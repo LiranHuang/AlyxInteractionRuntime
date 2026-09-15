@@ -1,20 +1,25 @@
 from __future__ import annotations
 
 import calendar
+import copy
 import glob
 import hashlib
 import json
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app.config_service import get_active_agent_session_artifacts_dir, get_active_chat_agent_id, session_key_matches_active_agent
+
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 ROUTES_PATH = SERVICE_ROOT / 'state' / 'qqma_session_routes.json'
 TURNS_PATH = SERVICE_ROOT / 'state' / 'qqma_turn_correlation.json'
 SESSION_MAP_PATH = SERVICE_ROOT / 'state' / 'openclaw_sessions.json'
-OPENCLAW_AGENT_SESSION_DIR = Path.home() / '.openclaw' / 'agents' / 'qqmanageragent' / 'sessions'
+OPENCLAW_AGENT_SESSION_DIR = get_active_agent_session_artifacts_dir()
 _LOCK = threading.RLock()
+_JSON_CACHE: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 DEFAULT_PENDING_TIMEOUT_MS = 3_600_000
 DEFAULT_OBSERVE_WINDOW_MS = 600_000
@@ -30,8 +35,15 @@ def now_iso() -> str:
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         if path.exists():
+            stat = path.stat()
+            fingerprint = (int(stat.st_mtime_ns), int(stat.st_size))
+            cached = _JSON_CACHE.get(path)
+            if cached and cached[0] == fingerprint:
+                return copy.deepcopy(cached[1])
             data = json.loads(path.read_text(encoding='utf-8'))
-            return data if isinstance(data, dict) else {}
+            normalized = data if isinstance(data, dict) else {}
+            _JSON_CACHE[path] = (fingerprint, normalized)
+            return copy.deepcopy(normalized)
     except Exception:
         return {}
     return {}
@@ -39,9 +51,40 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
-    tmp.replace(path)
+    payload = json.dumps(data, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+    tmp_path = ''
+    try:
+        with tempfile.NamedTemporaryFile(
+            'w',
+            encoding='utf-8',
+            dir=path.parent,
+            prefix=f'.{path.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as tmp:
+            tmp.write(payload)
+            tmp_path = tmp.name
+        last_error: PermissionError | None = None
+        for attempt in range(6):
+            try:
+                Path(tmp_path).replace(path)
+                last_error = None
+                break
+            except PermissionError as exc:
+                last_error = exc
+                if attempt >= 5:
+                    break
+                time.sleep(0.05 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+        stat = path.stat()
+        _JSON_CACHE[path] = ((int(stat.st_mtime_ns), int(stat.st_size)), copy.deepcopy(data))
+    finally:
+        if tmp_path:
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def _iso_to_ms(value: str | None) -> int:
@@ -186,11 +229,9 @@ def route_key_for(scene: str, group_id: str | None = None, user_id: str | None =
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     clean_lane = str(lane or '').strip().replace(':', '_')
-    # Main path: normal group QQMA routing stays one-to-one by group_id.
-    # Short-lived observed_* lanes isolate high-frequency旁听推理 from the
-    # long-lived group persona/memory session.
+    # Every group has exactly one route/session owner, regardless of task lane.
     if gid:
-        return f'group:{gid}:{clean_lane}' if clean_lane.startswith('observed_') else f'group:{gid}'
+        return f'group:{gid}'
     suffix = f':{clean_lane}' if clean_lane else ''
     return f'private:{uid or "unknown"}{suffix}'
 
@@ -198,43 +239,48 @@ def route_key_for(scene: str, group_id: str | None = None, user_id: str | None =
 def session_key_for_route(route_key: str, reset_generation: str = '') -> str:
     seed = f'{route_key}:{reset_generation}' if reset_generation else route_key
     digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:12]
-    return f'agent:qqmanageragent:conv:{digest}'
+    return f'agent:{get_active_chat_agent_id()}:conv:{digest}'
+
+
+def _upsert_route_in_data(data: dict[str, Any], *, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> tuple[str, dict[str, Any]]:
+    route_key = route_key_for(scene, group_id, user_id, lane)
+    now = now_iso()
+    route = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
+    if not route:
+        route = {
+            'route_key': route_key,
+            'scene': 'group' if str(group_id or '').strip() else 'private',
+            'group_id': str(group_id or '').strip(),
+            'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
+            'session_id': str(session_id or '').strip(),
+            'lane': str(lane or '').strip(),
+            'last_seen_output_id': '',
+            'last_seen_output_ids': [],
+            'last_seen_timestamp_ms': int(time.time() * 1000),
+            'created_at': now,
+            'updated_at': now,
+        }
+    else:
+        route.update({
+            'scene': 'group' if str(group_id or '').strip() else 'private',
+            'group_id': str(group_id or '').strip(),
+            'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
+            'session_id': str(session_id or route.get('session_id') or '').strip(),
+            'lane': str(lane or route.get('lane') or '').strip(),
+            'updated_at': now,
+        })
+        route.setdefault('last_seen_output_id', '')
+        route.setdefault('last_seen_output_ids', [])
+        route.setdefault('last_seen_timestamp_ms', int(time.time() * 1000))
+        route.setdefault('created_at', now)
+    data[route_key] = route
+    return route_key, route
 
 
 def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> dict[str, Any]:
-    route_key = route_key_for(scene, group_id, user_id, lane)
-    now = now_iso()
     with _LOCK:
         data = _read_json(ROUTES_PATH)
-        route = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
-        if not route:
-            route = {
-                'route_key': route_key,
-                'scene': 'group' if str(group_id or '').strip() else 'private',
-                'group_id': str(group_id or '').strip(),
-                'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
-                'session_id': str(session_id or '').strip(),
-                'lane': str(lane or '').strip(),
-                'last_seen_output_id': '',
-                'last_seen_output_ids': [],
-                'last_seen_timestamp_ms': int(time.time() * 1000),
-                'created_at': now,
-                'updated_at': now,
-            }
-        else:
-            route.update({
-                'scene': 'group' if str(group_id or '').strip() else 'private',
-                'group_id': str(group_id or '').strip(),
-                'user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
-                'session_id': str(session_id or route.get('session_id') or '').strip(),
-                'lane': str(lane or route.get('lane') or '').strip(),
-                'updated_at': now,
-            })
-            route.setdefault('last_seen_output_id', '')
-            route.setdefault('last_seen_output_ids', [])
-            route.setdefault('last_seen_timestamp_ms', int(time.time() * 1000))
-            route.setdefault('created_at', now)
-        data[route_key] = route
+        _route_key, route = _upsert_route_in_data(data, scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
         _write_json(ROUTES_PATH, data)
         return route
 
@@ -408,12 +454,10 @@ def claim_route_interim_delivery(route_key: str, run_id: str, output_id: str, *,
 
 
 def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS, final_delivery_required: bool = True) -> dict[str, Any]:
-    route = upsert_route(scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
-    route_key = str(route.get('route_key') or route_key_for(scene, group_id, user_id, lane)).strip()
     now_ms = int(time.time() * 1000)
     with _LOCK:
         data = _read_json(ROUTES_PATH)
-        current = data.get(route_key) if isinstance(data.get(route_key), dict) else dict(route)
+        route_key, current = _upsert_route_in_data(data, scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
         run_ids = current.get('active_run_ids') if isinstance(current.get('active_run_ids'), list) else []
         run_ids = [str(x) for x in run_ids if str(x).strip()]
         rid = str(run_id or '').strip()
@@ -548,6 +592,18 @@ def active_routes() -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for raw_key, raw in list(data.items()):
             if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+                continue
+            if not session_key_matches_active_agent(str(raw.get('session_id') or '')):
+                raw['qqma_poll_active'] = False
+                raw['qqma_poll_state'] = 'idle'
+                raw['qqma_poll_until_ms'] = 0
+                raw['qqma_observe_until_ms'] = 0
+                raw['active_run_ids'] = []
+                raw['qqma_typing_until_ms'] = 0
+                raw['qqma_response_session_id'] = ''
+                raw['updated_at'] = now_iso()
+                data[raw_key] = raw
+                changed = True
                 continue
             route = dict(raw)
             route_key = str(route.get('route_key') or raw_key or '').strip()
@@ -718,7 +774,7 @@ def release_route_delivery_signature(route_key: str, signature: str) -> None:
         data[key] = route
         _write_json(ROUTES_PATH, data)
 
-def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', task_type: str = '', lane: str = '', billing_note: str = '', access_context: dict[str, Any] | None = None, reply_delivery: dict[str, Any] | None = None) -> None:
+def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', trace_id: str = '', ingress_started_at: float = 0.0, task_type: str = '', lane: str = '', billing_note: str = '', access_context: dict[str, Any] | None = None, reply_delivery: dict[str, Any] | None = None) -> None:
     rid = str(run_id or '').strip()
     if not rid:
         return
@@ -732,6 +788,8 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
             'group_id': str(group_id or '').strip(),
             'speaker_user_id': str(user_id or '').strip(),
             'inbound_message_id': str(inbound_message_id or '').strip(),
+            'trace_id': str(trace_id or '').strip()[:120],
+            'ingress_started_at': float(ingress_started_at or 0.0),
             'task_type': str(task_type or '').strip(),
             'lane': str(lane or '').strip().replace(':', '_'),
             'billing_note': str(billing_note or '').strip(),
@@ -740,9 +798,10 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
             'submitted_at': now_iso(),
             'submitted_at_ms': now_ms,
         }
-        # Keep this bounded; exact old turn correlation is not needed forever.
-        if len(data) > 2000:
-            items = sorted(data.items(), key=lambda kv: str((kv[1] or {}).get('submitted_at') or ''))[-1500:]
+        # Mirror attribution only needs recent correlations. Keeping 400 rows
+        # bounds synchronous submit persistence without changing active runs.
+        if len(data) > 500:
+            items = sorted(data.items(), key=lambda kv: str((kv[1] or {}).get('submitted_at') or ''))[-400:]
             data = dict(items)
         _write_json(TURNS_PATH, data)
 

@@ -4,10 +4,13 @@ import json
 import re
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_system_master
+from qq_agent_service.app.config_service import active_agent_session_key, available_qqma_models, current_qqma_primary_model, get_active_chat_agent_id, set_qqma_primary_model, set_session_model_override
 from qq_agent_service.app.openclaw_persistent_backend import (
     OPENCLAW_QQMA_SESSIONS_PATH,
     SESSION_MAP_PATH,
@@ -24,40 +27,14 @@ from qq_agent_service.app.qqma_session_routes import session_key_for_route, upse
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
-OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
 OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
 PENDING_TTL_SECONDS = 120
 
-SLASH_COMMANDS = {'/reset', '/new', '/models', '/status', '/restart'}
-
-DEFAULT_MODELS = [
-    'openai/gpt-5.5',
-    'openai/gpt-5.4',
-    'openai/gpt-5.4-mini',
-    'openai/gpt-5.3-codex-spark',
-]
+SLASH_COMMANDS = {'/reset', '/new', '/models', '/status', '/stop', '/restart'}
 
 
 def _available_models() -> list[str]:
-    """Primary + fallbacks + models-map keys of the qqmanageragent agent config."""
-    result: list[str] = []
-    try:
-        cfg = json.loads(OPENCLAW_CONFIG_PATH.read_text(encoding='utf-8'))
-    except Exception:
-        cfg = {}
-    for agent in (cfg.get('agents', {}) or {}).get('list', []) or []:
-        if not isinstance(agent, dict) or str(agent.get('id') or '') != 'qqmanageragent':
-            continue
-        model = agent.get('model') if isinstance(agent.get('model'), dict) else {}
-        primary = str(model.get('primary') or '').strip()
-        fallbacks = [str(x) for x in (model.get('fallbacks') or []) if str(x or '').strip()]
-        models_map = agent.get('models') if isinstance(agent.get('models'), dict) else {}
-        keys = [str(x) for x in models_map.keys() if str(x or '').strip()]
-        for mid in [primary, *fallbacks, *keys]:
-            if mid and mid not in result:
-                result.append(mid)
-        break
-    return result or list(DEFAULT_MODELS)
+    return available_qqma_models()
 
 
 def _current_session_key(scene: str, user_id: str | None, group_id: str | None) -> str:
@@ -65,32 +42,21 @@ def _current_session_key(scene: str, user_id: str | None, group_id: str | None) 
     try:
         return _session_key_for_conversation(conversation_id, group_id, user_id, '')
     except Exception:
-        return str((_cfg() or {}).get('default_session_key') or 'agent:qqmanageragent:main')
+        return active_agent_session_key('main')
 
 
-def _set_session_model(session_key: str, model_id: str) -> bool:
-    provider, _, model = str(model_id or '').partition('/')
-    if not model:
-        provider, model = 'openai', str(model_id or '').strip()
-    if not model:
-        return False
-    sessions = _read_json(OPENCLAW_QQMA_SESSIONS_PATH)
-    entry = sessions.get(session_key) if isinstance(sessions.get(session_key), dict) else {'label': session_key}
-    entry = dict(entry)
-    entry['label'] = str(entry.get('label') or session_key)
-    entry['model'] = model
-    entry['modelProvider'] = provider
-    entry['modelOverride'] = model
-    entry['providerOverride'] = provider
-    entry['modelOverrideSource'] = 'user'
-    entry['updatedAt'] = int(time.time() * 1000)
-    sessions[session_key] = entry
-    OPENCLAW_QQMA_SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OPENCLAW_QQMA_SESSIONS_PATH.with_suffix(OPENCLAW_QQMA_SESSIONS_PATH.suffix + '.tmp')
-    tmp.write_text(json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
-    tmp.replace(OPENCLAW_QQMA_SESSIONS_PATH)
-    _log('qqma_slash_model_switched', {'session_key': session_key, 'provider': provider, 'model': model})
-    return True
+def _set_session_model(session_key: str, model_id: str) -> tuple[bool, str]:
+    pin_ok = set_session_model_override(session_key, model_id, source='user')
+    primary_ok = set_qqma_primary_model(model_id)
+    restart_reply = _restart_gateway() if primary_ok else ''
+    _log('qqma_slash_model_switched', {
+        'session_key': session_key,
+        'model': model_id,
+        'pin_ok': pin_ok,
+        'primary_ok': primary_ok,
+        'scope': 'qqmanageragent_default',
+    })
+    return bool(pin_ok and primary_ok), restart_reply
 
 
 def _rotate_session(scene: str, user_id: str | None, group_id: str | None, lane: str = '') -> tuple[str, str]:
@@ -142,16 +108,58 @@ def _pop_pending_models(conversation_id: str) -> dict[str, Any] | None:
     return entry if isinstance(entry, dict) else None
 
 
+def _gateway_session_model(session_key: str) -> str:
+    """Return the model used by the most recent Gateway session turn."""
+    key = str(session_key or '').strip()
+    if not key:
+        return ''
+    try:
+        proc = subprocess.run(
+            [
+                OPENCLAW_BIN,
+                'gateway',
+                'call',
+                'sessions.get',
+                '--params',
+                json.dumps({'key': key, 'limit': 1}, separators=(',', ':')),
+                '--json',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        response = json.loads(proc.stdout or '{}')
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return ''
+    if proc.returncode != 0 or not isinstance(response, dict):
+        return ''
+    messages = response.get('messages')
+    if not isinstance(messages, list):
+        return ''
+    for message in reversed(messages):
+        if not isinstance(message, dict) or str(message.get('role') or '') != 'assistant':
+            continue
+        model = str(message.get('model') or '').strip()
+        provider = str(message.get('provider') or '').strip()
+        if model:
+            return f'{provider}/{model}' if provider else model
+    return ''
+
+
 def _status_reply(scene: str, user_id: str | None, group_id: str | None) -> str:
     session_key = _current_session_key(scene, user_id, group_id)
     sessions = _read_json(OPENCLAW_QQMA_SESSIONS_PATH)
     entry = sessions.get(session_key) if isinstance(sessions.get(session_key), dict) else {}
-    current = str(entry.get('modelOverride') or entry.get('model') or '')
+    current = current_qqma_primary_model()
+    session_pin = str(entry.get('modelOverride') or entry.get('model') or '')
+    realtime_model = _gateway_session_model(session_key)
     worker_url = str((_cfg() or {}).get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916')
     worker = _probe_worker_health(worker_url, timeout_seconds=4)
     lines = [
         f'session: {session_key}',
-        f'当前模型: {current or "默认"}',
+        f'当前QQMA默认模型: {current or "默认"}',
+        f'当前会话实时模型: {realtime_model or session_pin or "无"}',
         f'可用模型: {", ".join(_available_models())}',
         f'worker: {worker.get("status") or "unknown"}',
         f'gateway_client_ready: {bool(worker.get("gateway_client_ready", False))}',
@@ -176,6 +184,35 @@ def _restart_gateway() -> str:
         return f'触发 Gateway 重启失败：{exc.__class__.__name__}: {str(exc)[:160]}'
 
 
+def _stop_current_session(scene: str, user_id: str | None, group_id: str | None) -> str:
+    session_key = _current_session_key(scene, user_id, group_id)
+    worker_url = str((_cfg() or {}).get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').rstrip('/')
+    payload = json.dumps({'session_key': session_key, 'reason': 'qqma_slash_stop'}, ensure_ascii=False).encode('utf-8')
+    request = urllib.request.Request(
+        f'{worker_url}/abort',
+        data=payload,
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            result = json.loads(response.read().decode('utf-8') or '{}')
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        _log('qqma_slash_stop_failed', {
+            'session_key': session_key,
+            'error_type': exc.__class__.__name__,
+            'error': str(exc)[:200],
+        })
+        return '停止失败，worker 没接住。'
+    aborted = bool(result.get('aborted', False))
+    _log('qqma_slash_stop_completed', {
+        'session_key': session_key,
+        'aborted': aborted,
+        'run_ids': list(result.get('run_ids') or [])[:10],
+    })
+    return '已停止当前会话。' if aborted else '当前没有正在运行的任务。'
+
+
 def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | None, text: str) -> tuple[bool, str]:
     if not is_system_master(user_id):
         return False, ''
@@ -190,8 +227,10 @@ def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | 
     if idx < 0 or idx >= len(models):
         return True, '数字超出范围，请重新发送 /models 查看可用模型喵。'
     session_key = _current_session_key(scene, user_id, group_id)
-    if _set_session_model(session_key, models[idx]):
-        return True, f'已将当前会话模型切换为 {models[idx]} 喵。'
+    ok, restart_reply = _set_session_model(session_key, models[idx])
+    if ok:
+        suffix = 'Gateway 正在重启以应用新默认模型。' if restart_reply else '请稍后用 /restart 应用新默认模型。'
+        return True, f'已将 QQMA 默认模型切换为 {models[idx]} 喵。{suffix}'
     return True, '切换模型失败，请稍后重试喵。'
 
 
@@ -200,7 +239,7 @@ def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str
     if not text.startswith('/'):
         return _maybe_apply_pending_model(scene, user_id, group_id, text)
     cmd, _, _rest = text.partition(' ')
-    cmd = cmd.lower()
+    cmd = cmd.lower().split('@', 1)[0]
     if cmd not in SLASH_COMMANDS:
         return False, ''
     if not is_system_master(user_id):
@@ -223,6 +262,8 @@ def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str
         return True, f'已轮换绑定 session：\n旧: {previous_key or "无"}\n新: {new_key}'
     if cmd == '/models':
         models = _available_models()
+        if not models:
+            return True, '当前 QQMA 配置没有可用模型 allowlist。'
         _store_pending_models(conversation_id, models)
         lines = ['当前可用模型（回复数字切换，2分钟内有效）：']
         lines.extend(f'{i + 1}. {model}' for i, model in enumerate(models))
@@ -230,6 +271,8 @@ def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str
         return True, '\n'.join(lines)
     if cmd == '/status':
         return True, _status_reply(scene, user_id, group_id)
+    if cmd == '/stop':
+        return True, _stop_current_session(scene, user_id, group_id)
     if cmd == '/restart':
         return True, _restart_gateway()
     return False, ''

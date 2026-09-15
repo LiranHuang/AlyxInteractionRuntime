@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
-    CATGIRL_SPEECH_REMINDER_BLOCK,
     QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT,
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _build_worker_request,
@@ -118,6 +118,9 @@ def main() -> None:
     main_group_payload = build_payload(group_id='111840729')
     main_group_message = _message_text_for_payload(main_group_payload)
     worker_req = _build_worker_request(group_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    traced_payload = build_payload(group_id='987654321')
+    traced_payload['_trace_id'] = 'qqa-test-trace-001'
+    traced_worker_req = _build_worker_request(traced_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     tick_payload = build_payload(group_id='987654321')
     tick_payload['task_type'] = 'group_proactive_topic'
     tick_payload.pop('current_speaker', None)
@@ -131,9 +134,10 @@ def main() -> None:
     arsenal_payload['content'] = '买那个礼包'
     arsenal_payload['quoted_context'] = {'present': True, 'text': 'VIII Caernarvon Action X 礼包 ¥46', 'author': 'Alyx', 'user_id': '2267236706'}
     arsenal_payload['arsenal_qqa_tool'] = {
-        'enabled': True,
+        'enabled': False,
+        'mode': 'activation_guidance',
         'tool_script': '/home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_qqa_tool.py',
-        'recommended_command': '军火库商品',
+        'recommended_command': '军火库',
         'scene': 'group',
         'user_id': '534612161',
         'group_id': '987654321',
@@ -146,6 +150,7 @@ def main() -> None:
     assert group_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal group chat should use only the narrow dual-output prompt'
     assert worker_req.get('extra_system_prompt') == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal worker request should carry only the narrow dual-output prompt'
     assert worker_req.get('source_reply_delivery_mode') == 'message_tool_only', 'normal worker request should enable OpenClaw visible reply tool mode'
+    assert traced_worker_req.get('trace_id') == 'qqa-test-trace-001', 'worker request must preserve the ingress trace id'
     worker_audit = worker_req.get('memory_prompt_audit') or {}
     assert worker_audit.get('rewrite_backend') == 'deterministic', 'worker audit should expose the canonical query rewrite backend'
     assert (worker_audit.get('llm_query_rewrite') or {}).get('enabled') is False, 'worker audit should expose whether LLM query rewrite was enabled'
@@ -156,10 +161,9 @@ def main() -> None:
     assert 'extra_system_prompt' not in image_worker_req, 'image+text bypass should not carry the dual-output interim prompt'
     assert 'message(action="send")' in group_system, 'dual-output prompt must require message tool interim replies'
     assert 'send at most two interim replies total' in group_system, 'dual-output prompt must cap interim reply count'
-    assert '【铁血军火库工具上下文】' in arsenal_message, 'clear arsenal intent should inject the arsenal QQA tool context'
-    assert arsenal_message.count('【铁血军火库工具上下文】') == 1, 'arsenal QQA tool context label must not be duplicated'
-    assert 'qqma_qqa_tool.py' in arsenal_message, 'arsenal tool context must point QQMA at the canonical QQA helper'
-    assert 'recommended_command: 军火库商品' in arsenal_message, 'arsenal tool context must recommend the product-list command'
+    assert '【铁血军火库路由上下文】' in arsenal_message, 'generic recharge intent should inject activation guidance'
+    assert '只提示用户发送“军火库”' in arsenal_message
+    assert '不得调用 qqma_recharge_action' in arsenal_message
 
     built_arsenal_payload, _built_ctx = _build_qqma_prompt_payload(
         base_payload={'task_type': 'chat', 'message_id': 'build-arsenal-001'},
@@ -176,9 +180,36 @@ def main() -> None:
         quoted_context_obj={'present': True, 'text': 'VIII Caernarvon Action X 礼包 ¥46'},
         quoted_context='VIII Caernarvon Action X 礼包 ¥46',
     )
-    assert built_arsenal_payload.get('arsenal_qqa_tool', {}).get('enabled') is True, 'QQMA payload builder should attach arsenal tool context for pronoun purchase with product context'
+    generic_tool = built_arsenal_payload.get('arsenal_qqa_tool', {})
+    assert generic_tool.get('enabled') is False, 'generic/pronoun purchase intent must not invoke a purchase tool'
+    assert generic_tool.get('mode') == 'activation_guidance'
+    assert generic_tool.get('recommended_command') == '军火库'
     assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
     assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
+    with patch('qq_agent_service.app.router.ironblood_arsenal.match_explicit_product_names', return_value=[{'name': '进阶战令'}]):
+        built_product_payload, _product_ctx = _build_qqma_prompt_payload(
+            base_payload={'task_type': 'chat', 'message_id': 'build-product-001'},
+            task_type='chat',
+            current_text='进阶战令',
+            raw_content='进阶战令',
+            user_id='534612161',
+            group_id='',
+            display_name='Leon',
+            sender_card='',
+            nickname='LeonYellow',
+            current_speaker={'user_id': '534612161', 'group_id': '', 'nickname': 'LeonYellow', 'roles': ['owner']},
+            recent=[],
+            quoted_context_obj={'present': False, 'text': ''},
+            quoted_context='',
+        )
+    product_tool = built_product_payload.get('arsenal_qqa_tool', {})
+    assert product_tool.get('enabled') is True
+    assert product_tool.get('mode') == 'explicit_product_selection'
+    assert product_tool.get('recommended_command') == '进阶战令'
+    product_message = _message_text_for_payload(built_product_payload)
+    assert '【铁血军火库工具上下文】' in product_message
+    assert 'matched_product_names: ["进阶战令"]' in product_message
+    assert '不得调用 qqma_recharge_action' in product_message
     built_non_arsenal_payload, _non_ctx = _build_qqma_prompt_payload(
         base_payload={'task_type': 'chat', 'message_id': 'build-normal-001'},
         task_type='chat',
@@ -246,27 +277,26 @@ def main() -> None:
 
     assert 'persona_context' not in worker_req, 'stable Alyx persona must not be sent through worker payload'
     assert worker_req.get('message'), 'worker request prompt text missing'
-    assert CATGIRL_SPEECH_REMINDER_BLOCK == '【猫娘发言提醒】\n作为可爱的猫娘，你必须用猫娘的方式思考和猫娘的语气回复，多使用不重复的emoji、kaomoji以及sticker让回复更加可爱，不要连续使用相同表情；回复前评估当前发言可信度；不得附和编造任何架空、影射性内容。', 'catgirl speech reminder text should match canonical wording'
-    assert CATGIRL_SPEECH_REMINDER_BLOCK.count('【猫娘发言提醒】') == 1, 'catgirl reminder label should have one canonical owner'
-    assert CATGIRL_SPEECH_REMINDER_BLOCK.count('可信度') == 1, 'catgirl reminder should have one concise confidence reminder'
-    assert CATGIRL_SPEECH_REMINDER_BLOCK.count('不得附和编造任何架空、影射性内容') == 1, 'catgirl reminder should have one concise fabrication/innuendo guard'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('【QQMA群管上下文】') == 1, 'moderation context label should have one canonical owner'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('moderation_actions') == 1, 'moderation action field should be named once in the canonical context'
-    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('执行层会校验') == 1, 'moderation action contract should keep execution validation in one place'
-    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('不要圣母、道德训话、教育、审判、居高临下或自视清高') == 1, 'anti-preach style rule should live in the canonical moderation context'
+    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('QQMA Group Moderation Policy') == 1, 'moderation injection must point to its AGENTS.md owner exactly once'
+    assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('\\n') == 2, 'moderation injection should remain one heading plus two short reminder lines'
+    assert 'LeonYellow' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed target policy belongs in AGENTS.md, not per-turn injection'
+    assert 'niuniu_penalty' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed action policy belongs in AGENTS.md, not per-turn injection'
+    assert 'QQMA Group Moderation Policy' in agent_prompt, 'detailed moderation owner missing from AGENTS.md'
+    assert agent_prompt.count('### QQMA Group Moderation Policy') == 1, 'detailed moderation policy must have one canonical owner'
+    assert 'final JSON must include a non-empty `moderation_actions`' in agent_prompt, 'Leon attack action requirement missing from AGENTS.md'
+    assert '`niuniu_penalty` only for a member persistently attacking Alyx' in agent_prompt, '牛牛 penalty boundary missing from AGENTS.md'
+    assert 'Never describe a proposed action as already executed' in agent_prompt, 'moderation execution truth boundary missing from AGENTS.md'
     assert 'sharp-tongue 嘴炮语气' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not force a sharp-tongue persona branch'
     assert '按 qqma-ironblood-group-moderation 审查' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not use heavy review wording'
     assert '{"action":"recall"' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not inline long helper JSON examples'
-    assert '需要工具调用的自然语言请求' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'tool-call interim rule should not live in catgirl reminder'
-    assert 'tool-call assistant' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'tool-call assistant wording should be removed from catgirl reminder'
-    assert '工具完成后最终回复仍必须是 QQMA JSON' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'final JSON tool-call wording should be removed from catgirl reminder'
-    assert '多使用不同emoji' not in CATGIRL_SPEECH_REMINDER_BLOCK, 'old duplicate emoji wording should be replaced, not kept'
-    assert worker_req['message'].count('【猫娘发言提醒】') == 1, 'catgirl speech reminder should be injected exactly once in worker request'
+    assert worker_req['message'].count('【猫娘发言提醒】') == 0, 'stable persona rules must not be duplicated into each worker request'
     assert worker_req['message'].count('【QQMA群管上下文】') == 1, 'group moderation context should be injected exactly once in worker request'
     assert private_message.count('【QQMA群管上下文】') == 0, 'private chat should not receive group moderation context'
     assert private_sentinel_message.count('【QQMA群管上下文】') == 0, 'private sentinel group_id should not receive group moderation context'
     assert worker_req['message'].count('【QQMA群管动作输出契约】') == 0, 'old split moderation action contract label should be removed'
-    assert worker_req['message'].rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'catgirl speech reminder should be the final current-message tail'
+    assert worker_req['message'].rstrip().endswith(str(payload['current_user_message'])), 'current user message should remain the prompt tail'
     assert '需要工具调用的自然语言请求' not in worker_req['message'], 'tool-call interim rule should not be injected through foreground message reminder'
     assert 'tool-call assistant' not in worker_req['message'], 'tool-call assistant wording should not be injected through foreground message reminder'
     assert '工具完成后最终回复仍必须是 QQMA JSON' not in worker_req['message'], 'final JSON tool-call wording should not be injected through foreground message reminder'
@@ -379,9 +409,8 @@ def main() -> None:
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
     assert '【当前用户消息】\n这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
-    assert long_message.count('【猫娘发言提醒】') == 1, 'catgirl speech reminder should be injected once'
-    assert long_message.index('【当前用户消息】\n这条消息必须保留在尾部') < long_message.index('【猫娘发言提醒】'), 'catgirl speech reminder should follow current user message'
-    assert long_message.rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'catgirl speech reminder should remain at prompt tail'
+    assert long_message.count('【猫娘发言提醒】') == 0, 'stable persona rules must not be duplicated into long prompts'
+    assert long_message.rstrip().endswith('这条消息必须保留在尾部'), 'current user message should remain the long prompt tail'
     assert '发言偏好: 喜欢短回复、不要重复解释、偏好带验证证据' not in long_message, 'speech preference should not be injected through user profile block'
     assert '中性印象: 普通军团成员、经常讨论 WOTB、组队、军团相关话题' not in long_message, 'neutral impression should not be injected through user profile block'
     assert '正面印象: 喜欢短回复、重视系统稳定性和数据一致性' not in long_message, 'positive impression should not be injected through user profile block'
@@ -459,28 +488,26 @@ def main() -> None:
     assert group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'quoted context should precede current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
-    observed_payload['observed_subsession_lane'] = 'observed_chat_testlane'
     observed_payload['observed_group_chat'] = {
         'source': 'qqa_observed_non_at_text',
         'decision_mode': 'autonomous_reply_or_silent',
-        'subsession_lane': 'observed_chat_testlane',
-        'short_lifecycle': {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'},
+        'route': 'current_group_session',
     }
     observed_payload.pop('quoted_context', None)
     observed_payload.pop('quoted_context_text', None)
     observed_message = _message_text_for_payload(observed_payload)
     assert '【当前用户消息】' in observed_message, 'observed non-at should keep current-message injection path'
-    assert observed_message.count('【猫娘发言提醒】') == 1, 'observed non-at should inject catgirl speech reminder exactly once'
-    assert observed_message.index('【当前用户消息】') < observed_message.index('【猫娘发言提醒】'), 'observed non-at catgirl reminder should follow current user message'
-    assert observed_message.rstrip().endswith(CATGIRL_SPEECH_REMINDER_BLOCK), 'observed non-at reminder should be prompt tail'
+    assert observed_message.count('【猫娘发言提醒】') == 0, 'observed non-at should not duplicate stable persona rules'
+    assert observed_message.rstrip().endswith(str(observed_payload['current_user_message'])), 'observed current user message should remain the prompt tail'
     assert '【Alyx人设】' not in observed_message, 'observed non-at should not inject full Alyx persona block'
-    assert '猫猫士多店库存:' not in observed_message, 'observed non-at should not inject cat-feeding inventory'
+    assert '该用户猫猫士多店库存:' not in observed_message, 'observed non-at should not inject cat-feeding inventory'
     assert '【群聊上下文】' not in observed_message, 'observed non-at must not inject standalone group chat context'
     assert observed_message.index('【旁听路径上下文】') < observed_message.index('【当前发言人】') < observed_message.index('【用户好感度】') < observed_message.index('【当前用户消息】')
-    assert 'route: observed_non_at_short_lived' in observed_message, 'observed context bridge lifecycle block missing'
-    assert 'subsession_lane: observed_chat_testlane' in observed_message, 'observed context bridge lane missing'
-    assert 'ttl_seconds: 180' in observed_message, 'observed lifecycle ttl missing from prompt bridge'
-    assert '不要把该 lane 当作主群会话' in observed_message, 'observed lane isolation rule missing'
+    assert 'route: observed_non_at_in_group_session' in observed_message, 'observed group-session route marker missing'
+    assert 'session_scope: current_group' in observed_message, 'observed group-session scope missing'
+    assert 'subsession_lane:' not in observed_message, 'observed payload must not create a subsession lane'
+    assert 'ttl_seconds:' not in observed_message, 'observed payload must not carry a short-session ttl'
+    assert '注入当前群长期会话' in observed_message, 'observed group-session injection rule missing'
     recent_context_path = '/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/534612161.md'
     assert '【单用户先前对话记录】' in group_message, 'single-user recent context block missing'
     assert recent_context_path in group_message, 'single-user recent context path missing from actual message text'
@@ -509,9 +536,11 @@ def main() -> None:
     assert '【当前发言人】' in token_message and '【群聊上下文】' not in token_message and '【单用户先前对话记录】' in token_message, 'other-user group prompt should not inject duplicate group context block'
     assert '【已确认记忆/事实标记】' not in token_message, 'other-user prompt must not get a special hard-coded fact-mark block'
     assert worker_req.get('group_recent_context', {}).get('group_id') == '987654321', 'group recent context missing from worker request'
-    assert '猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
-    assert '猫猫士多店库存: 小鱼干×2\n猫猫士多店道具: 不接受虚空投喂和互动' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
-    assert group_message.count('猫猫士多店道具:') == 1, 'cat-store evidence policy should be injected once'
+    assert '该用户猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
+    assert '该用户猫猫士多店库存: 小鱼干×2\n不接受虚空投喂和互动' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
+    assert group_message.count('该用户猫猫士多店库存:') == 1, 'cat-store inventory label should be injected once'
+    assert group_message.count('不接受虚空投喂和互动；') == 1, 'cat-store evidence policy should be injected once'
+    assert '猫猫士多店道具:' not in group_message, 'obsolete cat-store evidence label must be absent'
     assert '可用V3事件:' not in group_message, 'V3 item event list should not be prompt-facing unlock guidance'
     assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
     assert '官方商店: 猫猫士多店' not in group_message, 'cat store name must not be a separate injected field'
@@ -594,6 +623,8 @@ def main() -> None:
     assert 'Do not add a new QQA route or duplicate moderation owner' not in agent_prompt, 'old standalone moderation owner should be replaced by skill owner'
     assert 'High-load tools, cross-group sending, scheduling/timers, and moderation actions may be authorized only by LeonYellow' in agent_prompt, 'AGENTS.md heavy request authority boundary missing'
     assert 'Group adult topics → redirect to private' in agent_prompt, 'AGENTS.md group adult redirect boundary missing'
+    assert '泛代充/充值/氪金/购买意图' in agent_prompt, 'AGENTS.md generic recharge guidance rule missing'
+    assert '绝不能调用 `qqma_recharge_action`' in agent_prompt, 'AGENTS.md recharge action boundary missing'
     assert 'Verify claims from profile/context/memory/tools' in agent_prompt, 'AGENTS.md confidence evidence rule missing'
     assert 'Label fiction/野史' in agent_prompt, 'AGENTS.md fictional label guidance missing'
 
@@ -613,6 +644,69 @@ def main() -> None:
     assert worker_req.get('group_memory_context', {}).get('path') == group_memory_text, 'group memory context missing from worker request'
 
     print('OK: QQMA payload injection verified')
+
+
+def test_prompt_plan_scene_contracts() -> None:
+    memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
+
+    class FakeMemoryService:
+        def assemble_front_prompt(self, **_kwargs):
+            return {'prompt_text': memory_text, 'front_prompt': {}, 'l2_query_rewrite': {}}
+
+        def assemble_tick_prompt(self, **kwargs):
+            assert 'candidate_user_ids' not in kwargs
+            return {
+                'prompt_text': memory_text,
+                'candidate_user_ids': [],
+                'l1_injected_message_ids': [],
+                'l1_image_source_facts': [],
+            }
+
+    with patch('qq_agent_service.app.openclaw_persistent_backend.MemoryService', FakeMemoryService):
+        group = build_payload(group_id='987654321')
+        group['current_user_message'] = '唯一当前消息-9241'
+        group_message = _message_text_for_payload(group)
+        assert group['_prompt_plan']['scene'] == 'group_chat'
+        assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('memory_l1_l2_l3') == 1
+        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】', '【QQMA群管上下文】'):
+            assert group_message.count(heading) == 1
+        assert group_message.count('小鱼干×2') == 1
+        assert group_message.count('唯一当前消息-9241') == 1
+        group_request = _build_worker_request(group, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+        plan_audit = group_request['prompt_plan_audit']
+        assert plan_audit['scene'] == 'group_chat'
+        assert plan_audit['total_chars'] == len(group_request['message'])
+        assert all(row['selected_reason'] and 'sha256' in row and 'budget_chars' in row for row in plan_audit['blocks'])
+
+        memory_build = build_payload(group_id='987654321')
+        memory_build['current_user_message'] = '请记住我以后偏好短回复'
+        memory_build_message = _message_text_for_payload(memory_build)
+        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
+            assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
+
+        private = build_payload(group_id='private')
+        private_message = _message_text_for_payload(private)
+        assert private['_prompt_plan']['scene'] == 'private_chat'
+        assert private_message.count('【QQMA群管上下文】') == 0
+        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】'):
+            assert private_message.count(heading) == 1
+        for forbidden in ('group_id:', '群名片:', '群头衔:', '群角色:'):
+            assert forbidden not in private_message
+
+        tick = {
+            'task_type': 'group_proactive_topic',
+            'current_user_message': '唯一Tick任务-5129',
+            'group': {'group_id': '987654321'},
+            'group_recent_context': {'group_id': '987654321', 'entries': []},
+            'group_proactive_topic': {'poke_candidates': [{'user_id': '1001'}]},
+        }
+        tick_message = _message_text_for_payload(tick)
+        assert tick['_prompt_plan']['scene'] == 'group_tick'
+        assert tick_message.count('【QQMA群管上下文】') == 1
+        assert '【猫娘道具库存】' not in tick_message
+        assert '【用户好感度】' not in tick_message
+        assert 'candidate_user' not in tick_message and '候选用户' not in tick_message
+        assert tick_message.count('唯一Tick任务-5129') == 1
 
 
 if __name__ == '__main__':

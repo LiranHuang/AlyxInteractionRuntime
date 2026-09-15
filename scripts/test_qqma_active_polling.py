@@ -5,6 +5,7 @@ from pathlib import Path
 
 from qq_agent_service.app import qqma_session_mirror as mirror
 from qq_agent_service.app import qqma_session_routes as routes
+from qq_agent_service.app import openclaw_persistent_backend as backend
 
 
 def test_route_activation_observe_and_expiry():
@@ -14,14 +15,16 @@ def test_route_activation_observe_and_expiry():
         routes.ROUTES_PATH = Path(td) / 'routes.json'
         routes.TURNS_PATH = Path(td) / 'turns.json'
         try:
-            routes.upsert_route(scene='private', group_id='', user_id='10001', session_id='sess-private')
+            private_session = routes.session_key_for_route('private:10001')
+            default_session = routes.session_key_for_route('private:10002')
+            routes.upsert_route(scene='private', group_id='', user_id='10001', session_id=private_session)
             assert routes.active_routes() == []
 
             active = routes.activate_route_polling(
                 scene='private',
                 group_id='',
                 user_id='10001',
-                session_id='sess-private',
+                session_id=private_session,
                 run_id='run-1',
                 timeout_ms=60_000,
             )
@@ -35,12 +38,12 @@ def test_route_activation_observe_and_expiry():
                 scene='private',
                 group_id='',
                 user_id='10002',
-                session_id='sess-private-default',
+                session_id=default_session,
                 run_id='run-default',
             )
             default_pending_delta = default_active['qqma_poll_until_ms'] - default_active['qqma_last_submit_ms']
             assert 3_599_000 <= default_pending_delta <= 3_601_000
-            assert default_active['qqma_response_session_id'] == 'sess-private-default'
+            assert default_active['qqma_response_session_id'] == default_session
             assert default_active['qqma_response_group_id'] == ''
             assert default_active['qqma_response_user_id'] == '10002'
 
@@ -112,6 +115,62 @@ def test_record_turn_persists_own_run_id_for_runless_output_correlation():
             assert turn['lane'] == 'recharge'
         finally:
             routes.TURNS_PATH = old_turns_path
+
+
+def test_submit_only_tool_request_survives_turn_correlation_write_failure():
+    old_cfg = backend._cfg
+    old_run_server_worker = backend._run_server_worker
+    old_record_turn = backend.record_turn
+    old_pin = backend._pin_configured_group_session_model
+    try:
+        backend._cfg = lambda: {
+            'worker_mode': 'server',
+            'worker_url': 'http://127.0.0.1:18916',
+            'fallback_to_subprocess_worker': False,
+        }
+        backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg: None
+        backend._run_server_worker = lambda request_payload, worker_url: {
+            'reply': '',
+            'reply_suppressed': True,
+            'run_id': 'run-weekly-topics',
+            'backend_used': 'persistent_node_worker',
+        }
+        backend.record_turn = lambda **kwargs: (_ for _ in ()).throw(PermissionError('[WinError 5] access denied'))
+
+        result = backend.generate_reply_via_persistent_session({
+            'task_type': 'weekly_report_topics_analyzer',
+            'persistent_session_key': 'agent:qqmanageragent:weekly-report:analyzer:v3:2026-w35:topics:test',
+            'persistent_submit_only': True,
+            'disable_route_polling': True,
+            'group': {'group_id': '469117293'},
+            'user': {'user_id': '534612161'},
+            'content': 'analyze topics',
+        }, 300)
+
+        assert result['reply_suppressed'] is True
+        assert result['reason'] == 'submitted_to_qqma_session'
+        assert result['session_key'].endswith(':topics:test')
+        assert result['run_id'] == 'run-weekly-topics'
+
+        try:
+            backend.generate_reply_via_persistent_session({
+                'task_type': 'chat',
+                'persistent_session_key': 'agent:qqmanageragent:test',
+                'persistent_submit_only': True,
+                'disable_route_polling': False,
+                'group': {'group_id': '469117293'},
+                'user': {'user_id': '534612161'},
+                'content': 'hello',
+            }, 30)
+            raised = False
+        except PermissionError:
+            raised = True
+        assert raised is True
+    finally:
+        backend._cfg = old_cfg
+        backend._run_server_worker = old_run_server_worker
+        backend.record_turn = old_record_turn
+        backend._pin_configured_group_session_model = old_pin
 
 
 def test_expired_private_pending_route_is_claimed_for_failure_notice():
@@ -189,11 +248,12 @@ def test_interim_delivery_does_not_complete_required_final_state():
     with tempfile.TemporaryDirectory() as td:
         routes.ROUTES_PATH = Path(td) / 'routes.json'
         try:
+            group_session = routes.session_key_for_route('group:123')
             routes.activate_route_polling(
                 scene='group',
                 group_id='123',
                 user_id='456',
-                session_id='sess-group',
+                session_id=group_session,
                 run_id='run-long',
                 timeout_ms=60_000,
             )
@@ -218,15 +278,16 @@ def test_main_route_requires_bound_session_and_group_window():
     with tempfile.TemporaryDirectory() as td:
         routes.ROUTES_PATH = Path(td) / 'routes.json'
         try:
+            group_session = routes.session_key_for_route('group:123')
             active = routes.activate_route_polling(
                 scene='group',
                 group_id='123',
                 user_id='456',
-                session_id='sess-group',
+                session_id=group_session,
                 run_id='run-1',
                 timeout_ms=60_000,
             )
-            assert active['qqma_response_session_id'] == 'sess-group'
+            assert active['qqma_response_session_id'] == group_session
             assert active['qqma_response_group_id'] == '123'
             assert active['qqma_response_user_id'] == ''
             assert routes.active_routes()[0]['route_key'] == 'group:123'
@@ -240,7 +301,7 @@ def test_main_route_requires_bound_session_and_group_window():
                 scene='group',
                 group_id='123',
                 user_id='456',
-                session_id='sess-group',
+                session_id=group_session,
                 run_id='run-2',
                 timeout_ms=60_000,
             )
@@ -258,11 +319,12 @@ def test_observed_route_keeps_existing_active_window_semantics():
     with tempfile.TemporaryDirectory() as td:
         routes.ROUTES_PATH = Path(td) / 'routes.json'
         try:
+            group_session = routes.session_key_for_route('group:123')
             route = routes.upsert_route(
                 scene='group',
                 group_id='123',
                 user_id='456',
-                session_id='sess-observed',
+                session_id=group_session,
                 lane='observed_456',
             )
             data = routes._read_json(routes.ROUTES_PATH)
@@ -275,7 +337,7 @@ def test_observed_route_keeps_existing_active_window_semantics():
             routes._write_json(routes.ROUTES_PATH, data)
             active = routes.active_routes()
             assert len(active) == 1
-            assert active[0]['route_key'] == 'group:123:observed_456'
+            assert active[0]['route_key'] == 'group:123'
         finally:
             routes.ROUTES_PATH = old_routes_path
 
@@ -832,6 +894,7 @@ def test_polling_audit_cleanup_removes_only_expired_polling_events():
 if __name__ == '__main__':
     test_route_activation_observe_and_expiry()
     test_record_turn_persists_own_run_id_for_runless_output_correlation()
+    test_submit_only_tool_request_survives_turn_correlation_write_failure()
     test_expired_private_pending_route_is_claimed_for_failure_notice()
     test_per_run_deadline_expiry_keeps_newer_pending_run_active()
     test_main_route_requires_bound_session_and_group_window()

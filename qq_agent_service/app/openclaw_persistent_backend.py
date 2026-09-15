@@ -7,9 +7,11 @@ import json
 import mimetypes
 import re
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -36,15 +38,13 @@ QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = get_active_chat_agent_id()
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 _CONSECUTIVE_WORKER_FAILURES = 0
+_SESSION_MAPPING_LOCK = threading.RLock()
+_CONFIG_LOCK = threading.RLock()
+_CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
-    '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件；无关或证据不足就正常聊天或静默。\n'
-    '如果有上述言语攻击的行为则使用毒舌技能回击。\n'
-    '针对 LeonYellow（user_id=534612161）的明确人身攻击、侮辱、威胁或恶意骚扰，必须请求实际群管措施：最终 JSON 必须带非空 `moderation_actions`；证据明确时至少撤回或短禁言，严重或重复时可升级踢出。\n'
-    '回复要短、直接、就事论事；不要圣母、道德训话、教育、审判、居高临下或自视清高。警告只说边界和后果，不讲大道理。\n'
-    '需要真实群管 API 动作时，最终 JSON 可带 `moderation_actions`；无需动作省略或写空数组。可用动作：recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence/poke/niuniu_penalty。\n'
-    'niuniu_penalty 仅用于持续攻击 Alyx 且证据明确的群友：target_user_id 必填，lock_rounds 可选；执行层会把目标牛牛参数改为之前一半，并在 lock_rounds>0 时挂锁牛卡效果。\n'
-    '只基于明确证据；不要把口头建议写成已执行；执行层会校验 group_id/target/message_id/权限/NapCat 返回。'
+    '群聊事件按 AGENTS.md「Moderation & Operations / QQMA Group Moderation Policy」执行；只基于明确证据，无关或证据不足则正常聊天或 NO_REPLY。\n'
+    '如需处置，最终 JSON 的 `moderation_actions` 只写请求动作，执行结果以执行层校验为准。'
 )
 QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
     'QQMA dual-output contract for natural-language turns that use tools: '
@@ -61,6 +61,69 @@ QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-im
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
     f'{QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT}\n{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class PromptBlock:
+    block_id: str
+    content: str
+    source: str
+    priority: int = 100
+    selected_reason: str = 'scene_contract'
+    budget_chars: int = 0
+
+
+@dataclass
+class PromptPlan:
+    scene: str
+    blocks: list[PromptBlock] = field(default_factory=list)
+
+    def add(
+        self,
+        block_id: str,
+        lines: list[str] | tuple[str, ...],
+        *,
+        source: str,
+        priority: int = 100,
+        selected_reason: str = 'scene_contract',
+        budget_chars: int = 0,
+    ) -> None:
+        content = '\n'.join(str(line) for line in lines if str(line).strip()).strip()
+        if not content:
+            return
+        if any(block.block_id == block_id for block in self.blocks):
+            raise ValueError(f'duplicate prompt block: {block_id}')
+        self.blocks.append(PromptBlock(
+            block_id=block_id,
+            content=content,
+            source=source,
+            priority=priority,
+            selected_reason=selected_reason,
+            budget_chars=max(0, int(budget_chars or 0)),
+        ))
+
+    def render(self) -> str:
+        return '\n'.join(block.content for block in sorted(self.blocks, key=lambda item: item.priority))
+
+    def audit(self) -> dict[str, Any]:
+        ordered = sorted(self.blocks, key=lambda item: item.priority)
+        return {
+            'scene': self.scene,
+            'total_chars': len('\n'.join(block.content for block in ordered)),
+            'blocks': [
+                {
+                    'block_id': block.block_id,
+                    'source': block.source,
+                    'priority': block.priority,
+                    'selected_reason': block.selected_reason,
+                    'budget_chars': block.budget_chars,
+                    'chars': len(block.content),
+                    'sha256': hashlib.sha256(block.content.encode('utf-8')).hexdigest()[:12],
+                }
+                for block in ordered
+            ],
+        }
+
 
 def _canonical_group_id(group_id: Any) -> str:
     value = str(group_id or '').strip()
@@ -85,17 +148,13 @@ def _observed_group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
     if str(payload.get('task_type') or '').strip() != 'observed_group_chat':
         return []
     ctx = payload.get('observed_group_chat') if isinstance(payload.get('observed_group_chat'), dict) else {}
-    lifecycle = ctx.get('short_lifecycle') if isinstance(ctx.get('short_lifecycle'), dict) else {}
     lines = [
         '【旁听路径上下文】',
-        'route: observed_non_at_short_lived',
+        'route: observed_non_at_in_group_session',
         f"source: {str(ctx.get('source') or 'qqa_observed_non_at_special')}",
         f"decision_mode: {str(ctx.get('decision_mode') or 'autonomous_reply_or_silent')}",
-        f"subsession_lane: {str(ctx.get('subsession_lane') or payload.get('observed_subsession_lane') or '')}",
-        f"short_lifecycle_enabled: {str(bool(lifecycle.get('enabled', True))).lower()}",
-        f"ttl_seconds: {int(lifecycle.get('ttl_seconds') or 180)}",
-        f"writeback: {str(lifecycle.get('writeback') or 'group_memory_and_turn_correlation_only')}",
-        '说明: 这是非@旁听短生命周期子会话；用于判断是否需要稀有回复。不要把该 lane 当作主群会话，也不要把旁听消息当作用户主动找 Alyx。',
+        'session_scope: current_group',
+        '说明: 这是注入当前群长期会话的非@旁听消息，用于判断是否需要稀有回复；不要把旁听消息误判为用户主动找 Alyx。',
     ]
     if bool(ctx.get('team_match_keyword_hit', False)):
         lines.append('tool_intent: team_match_keyword_detected')
@@ -170,32 +229,10 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
     gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
     if not uid:
         return []
-    if _is_memory_build_only_request(current_text):
-        payload['_qqma_memory_v2_query_plan'] = {
-            'schema_version': 'qqma_recall_query_plan_v1',
-            'route': 'memory_build_only',
-            'raw_text': str(current_text or '').strip(),
-            'current_user_id': uid,
-            'group_id': gid,
-            'recall_skipped': True,
-            'skip_reason': 'memory_build_only_request',
-        }
-        payload['_qqma_memory_v2_sections'] = {
-            'owner': 'memory_build_only',
-            'sections': {
-                'temporary_memory': {'title': '【临时记忆】', 'items': 0},
-                'stable_memory': {'title': '【稳定记忆】', 'items': 0},
-                'long_term_memory': {'title': '【长期记忆】', 'items': 0},
-            },
-            'front_title_counts': {'【临时记忆】': 0, '【稳定记忆】': 0, '【长期记忆】': 0},
-        }
-        _log('qqma_memory_v2_recall_skipped', {
-            'route': 'memory_build_only',
-            'user_id': uid[:64],
-            'group_id': gid[:64],
-            'text_preview': str(current_text or '')[:80],
-        })
-        return []
+    # Direct mentions and private messages are the canonical user-memory
+    # injection path. Even an explicit memory-build request must receive all
+    # three layers so the model can reconcile the new fact with existing state.
+    _log('memory_front_prompt_start', {'user_id': uid[:64], 'group_id': gid[:64]})
     try:
         packet = MemoryService().assemble_front_prompt(
             user_id=uid,
@@ -206,6 +243,11 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
             recalled_l2=payload.get('recalled_l2_memory') if isinstance(payload.get('recalled_l2_memory'), list) else None,
             recalled_l3=payload.get('recalled_l3_user_profile') if isinstance(payload.get('recalled_l3_user_profile'), list) else None,
         )
+        _log('memory_front_prompt_end', {
+            'user_id': uid[:64],
+            'group_id': gid[:64],
+            'timings_ms': packet.get('timings_ms') if isinstance(packet.get('timings_ms'), dict) else {},
+        })
         rewrite = packet.get('l2_query_rewrite') if isinstance(packet.get('l2_query_rewrite'), dict) else {}
         payload['_qqma_memory_v2_query_plan'] = rewrite.get('query_plan') if isinstance(rewrite.get('query_plan'), dict) else {}
         payload['_qqma_memory_v2_sections'] = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
@@ -226,7 +268,7 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
             'error_type': exc.__class__.__name__,
             'error': str(exc)[:200],
         })
-        return []
+        raise RuntimeError('QQMA memory prompt assembly failed; refusing incomplete prompt') from exc
     return prompt_text.splitlines() if prompt_text else []
 
 
@@ -236,16 +278,13 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
         return []
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
     recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
-    topic = payload.get('group_proactive_topic') if isinstance(payload.get('group_proactive_topic'), dict) else {}
     gid = _canonical_group_id(group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
     if not gid:
         return []
-    candidates = topic.get('poke_candidates') if isinstance(topic.get('poke_candidates'), list) else []
     try:
         packet = MemoryService().assemble_tick_prompt(
             group_id=gid,
             group_recent_context=recent_ctx,
-            candidate_user_ids=[str(item) for item in candidates],
             current_text=current_text,
             task_type=task_type,
         )
@@ -272,7 +311,7 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
             'error_type': exc.__class__.__name__,
             'error': str(exc)[:200],
         })
-        return []
+        raise RuntimeError('QQMA tick memory prompt assembly failed; refusing incomplete prompt') from exc
     return prompt_text.splitlines() if prompt_text else []
 
 
@@ -366,18 +405,20 @@ def _cat_feeding_inventory_lines(payload: dict[str, Any]) -> list[str]:
         return []
     inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
     if not bool(inventory.get('enabled')):
-        return []
+        return ['【猫娘道具库存】', '库存状态不可用；禁止推断、虚构、投喂或消耗任何道具。']
     raw_lines = cat_feeding.injection_lines(inventory)
     if not raw_lines:
-        return []
-    lines = [raw_lines[0]]
-    policy_line = next((line for line in raw_lines if line == cat_feeding.CAT_STORE_EVIDENCE_POLICY), '')
-    if policy_line:
-        lines.append(policy_line)
-    return lines
+        return ['【猫娘道具库存】', '库存为空；禁止虚构或投喂不存在的道具。']
+    return ['【猫娘道具库存】', *raw_lines]
 
 
-def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
+_AFFINITY_DETAIL_MARKERS = (
+    '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
+    '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
+)
+
+
+def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
     profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
     if not affinity:
@@ -404,6 +445,7 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
         lines.append('关系: ' + '；'.join(relationship_parts))
     if tone_rule:
         lines.append(f'关系语气: {tone_rule[:120]}')
+    include_details = any(marker in str(current_text or '') for marker in _AFFINITY_DETAIL_MARKERS)
     storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
     chapter = storyline.get('chapter') if storyline.get('chapter') not in (None, '') else status.get('chapter')
     chapter_progress = status.get('chapter_progress') if status.get('chapter_progress') not in (None, '') else affinity.get('chapter_progress')
@@ -412,14 +454,14 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
     if chapter_progress in (None, ''):
         chapter_progress = storyline.get('chapter_progress')
     chapter_title = str(storyline.get('title') or '').strip()
-    if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
+    if include_details and (str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title):
         title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
         progress_part = f' · {chapter_progress}%' if str(chapter_progress or '').strip() else ''
         lines.append(f'剧情: 第{chapter or 1}章{title_part}{progress_part}')
     unlock = storyline.get('chapter_unlock_interaction') if isinstance(storyline.get('chapter_unlock_interaction'), dict) else {}
     target_chapter = unlock.get('target_chapter') if unlock.get('target_chapter') not in (None, '') else storyline.get('target_chapter')
     target_chapter_no = int(target_chapter or 0) if str(target_chapter or '').isdigit() else 0
-    if unlock and target_chapter_no:
+    if include_details and unlock and target_chapter_no:
         target_chapter_data = {}
         try:
             from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE
@@ -461,16 +503,15 @@ def _user_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
         )
     key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
-    if clean_key_memories:
+    if include_details and clean_key_memories:
         lines.append('关键记忆: ' + '；'.join(clean_key_memories[:3])[:220])
-    lines.extend(_cat_feeding_inventory_lines(payload))
     if len(lines) == 1:
         lines.append('- 无')
     return lines
 
 
-def _user_profile_and_affinity_prompt_lines(payload: dict[str, Any]) -> list[str]:
-    return _user_affinity_prompt_lines(payload)
+def _user_profile_and_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
+    return _user_affinity_prompt_lines(payload, current_text=current_text)
 
 
 def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
@@ -530,7 +571,18 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
 
 
 def load_config() -> dict:
-    return yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8')) or {}
+    global _CONFIG_CACHE
+    path = BASE / 'config/config.yaml'
+    stat = path.stat()
+    fingerprint = (int(stat.st_mtime_ns), int(stat.st_size))
+    with _CONFIG_LOCK:
+        if _CONFIG_CACHE and _CONFIG_CACHE[0] == fingerprint:
+            return _CONFIG_CACHE[1]
+        loaded = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        if not isinstance(loaded, dict):
+            loaded = {}
+        _CONFIG_CACHE = (fingerprint, loaded)
+        return loaded
 
 
 def _log(event_type: str, payload: dict) -> None:
@@ -616,24 +668,14 @@ def _write_json(path: Path, data: dict) -> None:
 def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
     data = payload if isinstance(payload, dict) else {}
     task_type = str(data.get('task_type') or '')
-    explicit_lane = str(data.get('observed_subsession_lane') or '').strip().replace(':', '_')
     if task_type == 'join_request_review':
         return 'join_request_review'
     if task_type == 'qqma_recharge_dispatch':
         return 'recharge'
     if task_type == 'arsenal_catalog_update_dispatch':
         return 'arsenal_catalog_update'
-    if task_type in {'observed_group_chat', 'newcomer_group_chat'}:
-        if explicit_lane.startswith('observed_'):
-            return explicit_lane
-        message_id = str(data.get('message_id') or data.get('inbound_message_id') or '').strip()
-        seed = message_id or str(int(time.time() * 1000))
-        digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
-        if task_type == 'newcomer_group_chat':
-            return f'observed_newcomer_{digest}'
-        return f'observed_chat_{digest}'
-    # Normal @, welcome, approval, billing/affinity, and management operations
-    # stay on the long-lived main group session.
+    # Normal @, observed/non-@, newcomer, proactive, welcome, billing/affinity,
+    # and management operations all stay on the one long-lived group session.
     return ''
 
 
@@ -648,6 +690,11 @@ def build_conversation_id(group_id: str | None, user_id: str | None, lane: str =
 
 
 def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
+    with _SESSION_MAPPING_LOCK:
+        return _session_key_for_conversation_locked(conversation_id, group_id, user_id, lane)
+
+
+def _session_key_for_conversation_locked(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
     data = _read_json(SESSION_MAP_PATH)
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     existing = data.get(conversation_id)
@@ -672,7 +719,6 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
             })
             data[conversation_id] = existing
             _write_json(SESSION_MAP_PATH, data)
-            upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key, lane=lane)
             _log('openclaw_session_key_rotated', {
                 'conversation_id': conversation_id,
                 'previous_session_key': previous_session_key,
@@ -685,10 +731,6 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
             })
             return session_key
         session_key = str(existing.get('session_key') or '')
-        existing['updated_at'] = now
-        data[conversation_id] = existing
-        _write_json(SESSION_MAP_PATH, data)
-        upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=session_key, lane=lane)
         _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': str(lane or '')})
         return session_key
 
@@ -706,9 +748,74 @@ def _session_key_for_conversation(conversation_id: str, group_id: str | None, us
         'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
     }
     _write_json(SESSION_MAP_PATH, data)
-    upsert_route(scene='group' if str(group_id or '').strip() else 'private', group_id=group_id, user_id=user_id, session_id=key, lane=lane)
     _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation, 'lane': str(lane or '')})
     return key
+
+
+def _is_unavailable_bound_session_error(exc: Exception) -> tuple[bool, str]:
+    text = f"{exc.__class__.__name__}: {str(exc or '')}".lower()
+    signals = {
+        'archived': ('session is archived', 'session "', 'restore it before starting new work'),
+        'missing': ('session not found', 'session_not_found', 'session does not exist', 'unknown session'),
+    }
+    if signals['archived'][0] in text or (
+        signals['archived'][1] in text and signals['archived'][2] in text
+    ):
+        return True, 'archived'
+    if any(signal in text for signal in signals['missing']):
+        return True, 'missing'
+    return False, ''
+
+
+def _replace_unavailable_conversation_session(
+    conversation_id: str,
+    group_id: str | None,
+    user_id: str | None,
+    lane: str,
+    expected_session_key: str,
+    reason: str,
+) -> tuple[str, bool]:
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    with _SESSION_MAPPING_LOCK:
+        data = _read_json(SESSION_MAP_PATH)
+        existing = data.get(conversation_id) if isinstance(data.get(conversation_id), dict) else {}
+        current_session_key = str(existing.get('session_key') or '').strip()
+        if current_session_key and current_session_key != str(expected_session_key or '').strip():
+            return current_session_key, False
+        reset_generation = f'unavailable-{time.time_ns()}'
+        session_key = session_key_for_route(conversation_id, reset_generation)
+        replacement = dict(existing)
+        replacement.update({
+            'session_key': session_key,
+            'active_agent_id': get_active_chat_agent_id(),
+            'scope': 'group' if str(group_id or '').strip() else 'private',
+            'group_id': str(group_id or ''),
+            'user_id': '' if str(group_id or '').strip() else str(user_id or ''),
+            'created_at': str(existing.get('created_at') or now),
+            'updated_at': now,
+            'reset_at': now,
+            'reset_generation': reset_generation,
+            'previous_session_key': str(expected_session_key or '').strip(),
+            'reset_reason': f'bound_session_{reason}',
+            'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
+        })
+        data[conversation_id] = replacement
+        _write_json(SESSION_MAP_PATH, data)
+        upsert_route(
+            scene='group' if str(group_id or '').strip() else 'private',
+            group_id=group_id,
+            user_id=user_id,
+            session_id=session_key,
+            lane=lane,
+        )
+        _log('openclaw_unavailable_session_rebound', {
+            'conversation_id': conversation_id,
+            'previous_session_key': str(expected_session_key or '').strip(),
+            'session_key': session_key,
+            'reason': reason,
+            'lane': str(lane or ''),
+        })
+        return session_key, True
 
 
 def _pin_configured_group_session_model(
@@ -1072,7 +1179,27 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     # worker message context. Keep only the tool-call interim contract here
     # because OpenClaw treats extraSystemPrompt as the strongest place to shape
     # the assistant message that contains tool calls.
-    return QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
+    return QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT if _needs_tool_interim_contract(payload) else ''
+
+
+_TOOL_INTENT_MARKERS = (
+    '搜索', '查询', '查一下', '查找', '生成图片', '画一张', '做图', '调用工具',
+    '执行', '运行', '测试工具', '分段回复', '进度回复',
+)
+
+
+def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
+    if payload.get('arsenal_qqa_tool') or bool(payload.get('knowledge_native_tool_expected')):
+        return True
+    if isinstance(payload.get('source_facts'), list) and payload.get('source_facts'):
+        return True
+    text = str(
+        payload.get('current_user_message')
+        or payload.get('content')
+        or payload.get('user_input_with_ids')
+        or ''
+    )
+    return any(marker in text for marker in _TOOL_INTENT_MARKERS)
 
 
 def _uses_message_tool_interim_delivery(payload: dict[str, Any]) -> bool:
@@ -1135,18 +1262,16 @@ def _message_text_for_payload(payload: dict) -> str:
 
     proactive_task = str(payload.get('task_type') or '').strip() in {'group_proactive_topic', 'group_user_followup'}
     if proactive_task and not (isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip()):
-        ctx_lines = [
+        plan = PromptPlan(scene='group_tick')
+        plan.add('tick_contract', [
             '【QQA主动协作任务】',
             f"task_type: {str(payload.get('task_type') or '')}",
-        ]
-        ctx_lines.extend([
-            '【当前任务消息】',
-            base,
-        ])
-        ctx_lines.extend(_qqma_tick_memory_v2_context_lines(payload, current_text=base))
-        ctx_lines.extend(_memory_build_evidence_contract_lines(payload))
-        ctx_lines.extend(_group_moderation_context_lines(payload))
-        base = '\n'.join(ctx_lines)
+        ], source='proactive_payload', priority=10)
+        plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=20, selected_reason='tick_requires_moderation')
+        plan.add('tick_memory', _qqma_tick_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_tick_prompt', priority=30, selected_reason='tick_group_memory_required')
+        plan.add('current_task', ['【当前任务消息】', base], source='payload.current_user_message', priority=90)
+        payload['_prompt_plan'] = plan.audit()
+        base = plan.render()
     elif isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
         bind = speaker.get('wotb_binding') if isinstance(speaker.get('wotb_binding'), dict) else {}
         roles = speaker.get('roles') if isinstance(speaker.get('roles'), list) else []
@@ -1154,45 +1279,54 @@ def _message_text_for_payload(payload: dict) -> str:
         bind_text = '未绑定'
         if bind and str(bind.get('nickname') or '').strip():
             bind_text = f"{str(bind.get('nickname') or '')} / {str(bind.get('server') or '').upper()} / {str(bind.get('clan_tag') or '')}"
-        ctx_lines = []
-        ctx_lines.extend(_group_moderation_context_lines(payload))
-        ctx_lines.extend(_qqma_memory_v2_context_lines(payload, current_text=base))
-        ctx_lines.extend(_observed_group_chat_context_lines(payload))
-        ctx_lines.extend(_mentioned_user_context_lines(payload))
+        group_id = _canonical_group_id(speaker.get('group_id') or '')
+        is_group = bool(group_id)
+        is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
+        plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
+        if is_group:
+            plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=10, selected_reason='group_scene_requires_moderation')
+        plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
+        plan.add('observed_context', _observed_group_chat_context_lines(payload), source='payload.observed_group_chat', priority=30)
+        plan.add('mentioned_users', _mentioned_user_context_lines(payload), source='payload.mentioned_users', priority=40)
         if quoted_present:
-            ctx_lines.extend(['【被引用内容】'])
+            quote_lines = ['【被引用内容】']
             if quoted_author:
-                ctx_lines.append(f'发送人: {quoted_author}')
+                quote_lines.append(f'发送人: {quoted_author}')
             else:
-                ctx_lines.append('发送人: 未知')
+                quote_lines.append('发送人: 未知')
             if quoted.get('quoted_message_id'):
-                ctx_lines.append(f'message_id: {str(quoted.get("quoted_message_id") or "")}')
+                quote_lines.append(f'message_id: {str(quoted.get("quoted_message_id") or "")}')
             if quoted.get('user_id'):
-                ctx_lines.append(f'user_id: {str(quoted.get("user_id") or "")}')
+                quote_lines.append(f'user_id: {str(quoted.get("user_id") or "")}')
             if quoted.get('image_count'):
-                ctx_lines.append(f'图片数: {int(quoted.get("image_count") or 0)}')
+                quote_lines.append(f'图片数: {int(quoted.get("image_count") or 0)}')
             if quoted_text:
-                ctx_lines.append(f'内容: {quoted_text}')
-        ctx_lines.extend([
+                quote_lines.append(f'内容: {quoted_text}')
+            plan.add('quoted_context', quote_lines, source='payload.quoted_context', priority=50, selected_reason='quoted_context_present')
+        speaker_lines = [
             '【当前发言人】',
             f"user_id: {str(speaker.get('user_id') or '')}",
-            f"group_id: {str(speaker.get('group_id') or '')}",
-            f"群名片: {str(speaker.get('card') or '')}",
             f"QQ昵称: {str(speaker.get('nickname') or '')}",
-            f"群头衔: {str(speaker.get('title') or speaker.get('special_title') or '')}",
-            f"群角色: {str(speaker.get('group_role') or '')}",
             f"WOTB绑定: {bind_text}",
             f"角色: {role_text}",
-        ])
-        ctx_lines.extend(_user_profile_and_affinity_prompt_lines(payload))
-        ctx_lines.extend(_join_request_review_context_lines(payload))
-        ctx_lines.extend(_arsenal_qqa_tool_context_lines(payload))
-        ctx_lines.extend(_memory_build_evidence_contract_lines(payload))
-        ctx_lines.extend([
-            '【当前用户消息】',
-            base,
-        ])
-        base = '\n'.join(ctx_lines)
+        ]
+        if is_group:
+            speaker_lines[2:2] = [
+                f"group_id: {group_id}",
+                f"群名片: {str(speaker.get('card') or '')}",
+                f"群头衔: {str(speaker.get('title') or speaker.get('special_title') or '')}",
+                f"群角色: {str(speaker.get('group_role') or '')}",
+            ]
+        plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
+        plan.add('relationship', _user_profile_and_affinity_prompt_lines(payload, current_text=base), source='payload.user_profile_context.affinity', priority=65)
+        if not is_observed:
+            plan.add('cat_inventory', _cat_feeding_inventory_lines(payload), source='cat_feeding.injection_context', priority=66, selected_reason='direct_user_inventory_required')
+        plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
+        plan.add('arsenal_tool', _arsenal_qqa_tool_context_lines(payload), source='payload.arsenal_qqa_tool', priority=72)
+        plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
+        plan.add('current_message', ['【当前用户消息】', base], source='payload.current_user_message', priority=90)
+        payload['_prompt_plan'] = plan.audit()
+        base = plan.render()
 
     return base
 
@@ -1322,6 +1456,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
         'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
         'memory_prompt_audit': memory_prompt_audit,
+        'prompt_plan_audit': prompt_payload.get('_prompt_plan') if isinstance(prompt_payload.get('_prompt_plan'), dict) else {},
         'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
         'latency_category': _latency_category_for_payload(prompt_payload),
     }
@@ -1403,6 +1538,18 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     started = time.time()
     ingress_started_at = float(payload.get('_ingress_started_at') or 0.0)
     inbound_message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '')
+
+    def _perf(stage: str, stage_started: float, **extra: Any) -> None:
+        marker = {
+            'stage': stage,
+            'message_id': inbound_message_id,
+            'duration_ms': round((time.perf_counter() - stage_started) * 1000, 3),
+        }
+        if ingress_started_at > 0:
+            marker['elapsed_ms'] = int((time.time() - ingress_started_at) * 1000)
+        marker.update(extra)
+        _log('perf_marker', marker)
+
     _log('persistent_attempted', {'timeout_seconds': timeout_seconds})
     if ingress_started_at > 0:
         _log('perf_marker', {'stage': 'persistent_start', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
@@ -1475,8 +1622,65 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 return _run_subprocess_worker(request_payload), True
         return _run_subprocess_worker(request_payload), False
 
+    def _run_with_unavailable_session_rebind(
+        request_payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool, dict[str, Any]]:
+        nonlocal session_key
+        try:
+            parsed_result, fell_back = _run(request_payload)
+            return parsed_result, fell_back, request_payload
+        except Exception as first_exc:
+            unavailable, unavailable_reason = _is_unavailable_bound_session_error(first_exc)
+            if not unavailable or not used_custom or bool(session_key_override):
+                raise
+            previous_session_key = session_key
+            replacement_key, replaced = _replace_unavailable_conversation_session(
+                conversation_id,
+                group_id,
+                user_id,
+                lane,
+                previous_session_key,
+                unavailable_reason,
+            )
+            session_key = replacement_key
+            retry_payload = dict(request_payload)
+            retry_payload['session_key'] = replacement_key
+            _pin_configured_group_session_model(replacement_key, group_id, lane, cfg)
+            _log('openclaw_unavailable_session_retry_started', {
+                'request_id': str(request_payload.get('request_id') or ''),
+                'conversation_id': conversation_id,
+                'previous_session_key': previous_session_key,
+                'session_key': replacement_key,
+                'reason': unavailable_reason,
+                'mapping_replaced': replaced,
+            })
+            try:
+                parsed_result, fell_back = _run(retry_payload)
+            except Exception as retry_exc:
+                _log('openclaw_unavailable_session_retry_failed', {
+                    'request_id': str(request_payload.get('request_id') or ''),
+                    'conversation_id': conversation_id,
+                    'previous_session_key': previous_session_key,
+                    'session_key': replacement_key,
+                    'reason': unavailable_reason,
+                    'error_type': retry_exc.__class__.__name__,
+                    'error_message': str(retry_exc)[:300],
+                })
+                raise retry_exc from first_exc
+            _log('openclaw_unavailable_session_retry_succeeded', {
+                'request_id': str(request_payload.get('request_id') or ''),
+                'conversation_id': conversation_id,
+                'previous_session_key': previous_session_key,
+                'session_key': replacement_key,
+                'reason': unavailable_reason,
+                'mapping_replaced': replaced,
+            })
+            return parsed_result, fell_back, retry_payload
+
+    worker_http_started = time.perf_counter()
     try:
-        parsed, fell_back_to_subprocess = _run(req)
+        parsed, fell_back_to_subprocess, req = _run_with_unavailable_session_rebind(req)
+        _perf('worker_http_end', worker_http_started, run_id=str(parsed.get('run_id') or ''))
         _CONSECUTIVE_WORKER_FAILURES = 0
     except Exception as exc:
         transient, signal = _is_transient_connection_error(exc)
@@ -1558,6 +1762,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             reply_delivery = dict(reply_delivery)
             reply_delivery['final_reply_only'] = True
         try:
+            record_turn_started = time.perf_counter()
             record_turn(
                 run_id=run_id_for_turn,
                 session_id=session_key,
@@ -1573,6 +1778,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
                 reply_delivery=reply_delivery,
             )
+            _perf('record_turn_end', record_turn_started, run_id=run_id_for_turn)
         except Exception as exc:
             if not bool(payload.get('disable_route_polling', False)):
                 raise
@@ -1594,12 +1800,11 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'task_type': str(payload.get('task_type') or ''),
             })
         else:
-            lifecycle_ctx = (payload.get('observed_group_chat') or {}).get('short_lifecycle') if isinstance((payload.get('observed_group_chat') or {}), dict) else {}
             reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
             freshness_ttl_seconds = int(reply_delivery.get('freshness_ttl_seconds') or 0) if isinstance(reply_delivery, dict) else 0
-            observed_timeout_ms = int(lifecycle_ctx.get('ttl_seconds') or 0) * 1000 if isinstance(lifecycle_ctx, dict) and lane.startswith('observed_') else DEFAULT_PENDING_TIMEOUT_MS
             freshness_timeout_ms = freshness_ttl_seconds * 1000 if freshness_ttl_seconds > 0 else (PROACTIVE_TOPIC_REPLY_TTL_MS if str(payload.get('task_type') or '').strip() == 'group_proactive_topic' else 0)
-            route_timeout_ms = freshness_timeout_ms if freshness_timeout_ms > 0 else observed_timeout_ms
+            route_timeout_ms = freshness_timeout_ms if freshness_timeout_ms > 0 else DEFAULT_PENDING_TIMEOUT_MS
+            activate_route_started = time.perf_counter()
             activate_route_polling(
                 scene='group' if str((payload.get('group') or {}).get('group_id') or '').strip() else 'private',
                 group_id=(payload.get('group') or {}).get('group_id'),
@@ -1609,6 +1814,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 run_id=run_id_for_turn,
                 timeout_ms=route_timeout_ms if route_timeout_ms > 0 else DEFAULT_PENDING_TIMEOUT_MS,
             )
+            _perf('activate_route_end', activate_route_started, run_id=run_id_for_turn)
             from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated
             notify_route_polling_activated()
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}

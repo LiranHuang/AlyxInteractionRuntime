@@ -1,29 +1,204 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const __filename = fileURLToPath(import.meta.url);
 
-const OPENCLAW_DIST = '/home/leon/.npm-global/lib/node_modules/openclaw/dist';
+const OPENCLAW_DIST = String(process.env.QQAGENT_OPENCLAW_DIST || '').trim()
+  || (process.platform === 'win32'
+    ? path.join(process.env.APPDATA || '', 'npm', 'node_modules', 'openclaw', 'dist')
+    : '/home/leon/.npm-global/lib/node_modules/openclaw/dist');
+const GATEWAY_URL = String(process.env.QQAGENT_GATEWAY_URL || 'ws://127.0.0.1:18789').trim();
+const GATEWAY_SCOPES = [
+  'operator.read',
+  'operator.write',
+  'operator.admin',
+];
+const GATEWAY_RPC_MAX_ATTEMPTS = 2;
+const GATEWAY_READY_TIMEOUT_MS = 15000;
 
-async function resolveCallGateway() {
+async function resolveRuntimeExport(filePrefix, exportName) {
   const entries = fs.readdirSync(OPENCLAW_DIST)
-    .filter((name) => /^call-[A-Za-z0-9_-]+\.js$/.test(name))
+    .filter((name) => name.startsWith(filePrefix) && name.endsWith('.js'))
     .sort();
   for (const name of entries) {
     const modulePath = path.join(OPENCLAW_DIST, name);
     const source = fs.readFileSync(modulePath, 'utf8');
-    if (!source.includes('callGateway')) continue;
-    const mod = await import(`file://${modulePath}`);
-    if (typeof mod.callGateway === 'function') return mod.callGateway;
+    if (!source.includes(exportName)) continue;
+    try {
+      const mod = await import(pathToFileURL(modulePath).href);
+      for (const value of Object.values(mod)) {
+        if (typeof value === 'function' && value.name === exportName) return value;
+      }
+    } catch {}
   }
-  throw new Error('Unable to locate current OpenClaw callGateway export');
+  throw new Error(`Unable to locate current OpenClaw ${exportName} export in ${OPENCLAW_DIST}`);
 }
 
-const callGateway = await resolveCallGateway();
+let gatewayClientState = null;
+let gatewayConnectionGeneration = 0;
+let callGatewayPromise = null;
+let gatewayResetPromise = null;
+
+function armGatewayReady(state) {
+  state.ready = false;
+  state.readyPromise = new Promise((resolve, reject) => {
+    state.resolveReady = resolve;
+    state.rejectReady = reject;
+  });
+}
+
+async function waitForGatewayReady(state, timeoutMs) {
+  if (state.ready) return;
+  let timer;
+  try {
+    await Promise.race([
+      state.readyPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('persistent gateway client readiness timeout')), Math.max(1000, Number(timeoutMs || 15000)));
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function resolveGatewayToken() {
+  const environmentToken = String(process.env.OPENCLAW_GATEWAY_TOKEN || '').trim();
+  if (environmentToken) return environmentToken;
+  const loadConfig = await resolveRuntimeExport('io-', 'loadConfig');
+  const config = await loadConfig();
+  const configuredToken = String(config?.gateway?.remote?.token || config?.gateway?.auth?.token || '').trim();
+  if (!configuredToken) throw new Error('OpenClaw Gateway token is missing from both the process environment and canonical config');
+  return configuredToken;
+}
+
+async function createPersistentGatewayCaller() {
+  const [token, GatewayClient, loadOrCreateDeviceIdentity] = await Promise.all([
+    resolveGatewayToken(),
+    resolveRuntimeExport('client-', 'GatewayClient'),
+    resolveRuntimeExport('device-identity-', 'loadOrCreateDeviceIdentity'),
+  ]);
+  const state = {
+    client: null,
+    ready: false,
+    readyPromise: null,
+    resolveReady: null,
+    rejectReady: null,
+    generation: ++gatewayConnectionGeneration,
+  };
+  armGatewayReady(state);
+  const client = new GatewayClient({
+    url: GATEWAY_URL,
+    token,
+    instanceId: `qqagent-worker-${process.pid}-${state.generation}`,
+    clientName: 'cli',
+    clientDisplayName: 'qqagent-persistent-worker',
+    mode: 'cli',
+    role: 'operator',
+    scopes: GATEWAY_SCOPES,
+    deviceIdentity: loadOrCreateDeviceIdentity(),
+    onHelloOk: () => {
+      state.ready = true;
+      state.resolveReady?.();
+    },
+    onClose: () => {
+      if (state.client !== client) return;
+      armGatewayReady(state);
+    },
+    onConnectError: (err) => {
+      if (!state.ready) state.rejectReady?.(err instanceof Error ? err : new Error(String(err || 'gateway connect failed')));
+    },
+  });
+  state.client = client;
+  gatewayClientState = state;
+  client.start();
+  try {
+    await waitForGatewayReady(state, GATEWAY_READY_TIMEOUT_MS);
+  } catch (err) {
+    if (gatewayClientState === state) gatewayClientState = null;
+    try { await client.stopAndWait({ timeoutMs: 1000 }); } catch { client.stop(); }
+    throw err;
+  }
+  return async (method, params, expectFinal, timeoutMs) => {
+    await waitForGatewayReady(state, Math.min(GATEWAY_READY_TIMEOUT_MS, Math.max(1000, Number(timeoutMs || GATEWAY_READY_TIMEOUT_MS))));
+    return await client.request(method, params || {}, {
+      expectFinal: !!expectFinal,
+      timeoutMs,
+    });
+  };
+}
+
+function getCallGateway() {
+  if (!callGatewayPromise) {
+    const guarded = createPersistentGatewayCaller().catch((err) => {
+      if (callGatewayPromise === guarded) callGatewayPromise = null;
+      throw err;
+    });
+    callGatewayPromise = guarded;
+  }
+  return callGatewayPromise;
+}
+
+export async function resetInternalGatewayClient() {
+  if (!gatewayResetPromise) {
+    const reset = (async () => {
+      const previous = gatewayClientState;
+      gatewayClientState = null;
+      callGatewayPromise = null;
+      if (previous?.client) {
+        try {
+          await previous.client.stopAndWait({ timeoutMs: 1000 });
+        } catch {
+          previous.client.stop();
+        }
+      }
+      await getCallGateway();
+    })();
+    gatewayResetPromise = reset;
+    reset.finally(() => {
+      if (gatewayResetPromise === reset) gatewayResetPromise = null;
+    }).catch(() => {});
+  }
+  return await gatewayResetPromise;
+}
+
+export function isRecoverableGatewayTransportError(err) {
+  const text = `${err?.code || ''} ${err?.name || ''} ${safeErr(err)}`.toLowerCase();
+  return /persistent gateway client readiness timeout|econnreset|econnrefused|socket hang up|websocket.*closed|gateway_closed|connection reset|connection refused|remote end closed|fetch failed|\b1006\b|\b502\b|bad gateway|\b407\b|proxy authentication required/.test(text);
+}
+
+export async function executeGatewayRpcWithReconnect(callerProvider, resetClient, method, params, expectFinal, timeoutMs) {
+  let lastError;
+  for (let attempt = 1; attempt <= GATEWAY_RPC_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const caller = await callerProvider();
+      return await caller(method, params, expectFinal, timeoutMs);
+    } catch (err) {
+      lastError = err;
+      if (attempt >= GATEWAY_RPC_MAX_ATTEMPTS || !isRecoverableGatewayTransportError(err)) throw err;
+      process.stderr.write(`${JSON.stringify({ event_type: 'gateway_transport_reconnect_started', payload: { method, attempt, error: safeErr(err) } })}\n`);
+      await resetClient();
+    }
+  }
+  throw lastError;
+}
+
+export function agentIdempotencyKey(req, sessionKey) {
+  const seed = String(req?.idempotency_key || req?.request_id || req?.trace_id || `${sessionKey}:${Date.now()}`);
+  return `qqagent-${createHash('sha256').update(seed).digest('hex').slice(0, 32)}`;
+}
+
+export function gatewayTransportStatus() {
+  return {
+    transport: 'in_process_persistent_gateway_client',
+    ready: !!gatewayClientState?.ready,
+    connection_generation: Number(gatewayClientState?.generation || 0),
+    openclaw_dist: OPENCLAW_DIST,
+  };
+}
 const RECENT_SESSION_PRECHECK = new Map();
 
 function readStdin() {
@@ -200,6 +375,11 @@ function extractMessageToolReplyText(msg) {
 function toolResultName(msg) {
   if (!msg || typeof msg !== 'object') return '';
   return String(msg.toolName || msg.tool_name || msg.name || msg.tool || '').trim();
+}
+
+function toolResultCallId(msg) {
+  if (!msg || typeof msg !== 'object') return '';
+  return String(msg.toolCallId || msg.tool_call_id || msg.toolUseId || msg.tool_use_id || '').trim();
 }
 
 function extractSourceReplyText(value) {
@@ -536,6 +716,7 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
           text: sourceReplyText || 'NO_REPLY',
           timestamp_ms: timestampMs,
           run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
+          tool_call_id: toolResultCallId(msg),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
           output_type: sourceReplyText ? 'assistant_interim' : 'tool_activity',
         });
@@ -582,72 +763,46 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   return out;
 }
 
-const OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw';
-const OPENCLAW_NODE_BIN_DIR = '/home/leon/.nvm/versions/node/v24.18.0/bin';
-const WINDOWS_NODE_BIN = process.env.QQAGENT_WINDOWS_NODE_BIN || '/mnt/c/Program Files/nodejs/node.exe';
-
-function openclawEnv() {
-  return {
-    ...process.env,
-    PATH: [OPENCLAW_NODE_BIN_DIR, '/home/leon/.npm-global/bin', process.env.PATH || ''].filter(Boolean).join(':'),
-  };
-}
-
-export async function runWrapperGatewayCall(method, params, expectFinal, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const args = ['gateway', 'call', '--json', '--timeout', String(timeoutMs)];
-    if (expectFinal) args.push('--expect-final');
-    args.push(method, '--params', JSON.stringify(params || {}));
-    const p = spawn(OPENCLAW_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'], env: openclawEnv() });
-    let out = '';
-    let err = '';
-    const t = setTimeout(() => {
-      p.kill('SIGKILL');
-      reject(new Error('timeout'));
-    }, timeoutMs + 5000);
-    p.stdout.on('data', (d) => (out += d.toString()));
-    p.stderr.on('data', (d) => (err += d.toString()));
-    p.on('error', (e) => { clearTimeout(t); reject(e); });
-    p.on('close', (code) => {
-      clearTimeout(t);
-      if (code !== 0) reject(new Error(safeErr(err || out)));
-      else resolve(parseJson(out));
-    });
-  });
-}
-
-export async function runWindowsGatewayCall(method, params, expectFinal, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const helper = String(process.env.QQAGENT_WINDOWS_GATEWAY_HELPER || '').trim();
-    if (!helper) {
-      reject(new Error('QQAGENT_WINDOWS_GATEWAY_HELPER is required for windows_cli transport'));
-      return;
-    }
-    const encodedParams = Buffer.from(JSON.stringify(params || {}), 'utf8').toString('base64');
-    const args = [helper, method, encodedParams, expectFinal ? 'true' : 'false', String(timeoutMs)];
-    const p = spawn(WINDOWS_NODE_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
-    const t = setTimeout(() => {
-      p.kill('SIGKILL');
-      reject(new Error('windows gateway transport timeout'));
-    }, timeoutMs + 5000);
-    p.stdout.on('data', (d) => (out += d.toString()));
-    p.stderr.on('data', (d) => (err += d.toString()));
-    p.on('error', (e) => { clearTimeout(t); reject(e); });
-    p.on('close', (code) => {
-      clearTimeout(t);
-      if (code !== 0) reject(new Error(safeErr(err || out)));
-      else resolve(parseJson(out));
-    });
-  });
+export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 20, opts = {}) {
+  const knownSourceReplies = Array.isArray(opts?.knownSourceReplies) ? opts.knownSourceReplies : eventOutputs;
+  const sourceToolCallIds = new Set(
+    knownSourceReplies
+      .map((output) => String(output?.tool_call_id || '').trim())
+      .filter(Boolean)
+  );
+  const sourceReplyTexts = new Set(
+    knownSourceReplies
+      .map((output) => String(output?.text || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  );
+  const seenIds = new Set();
+  return [...eventOutputs, ...transcriptOutputs]
+    .filter((output) => {
+      const id = String(output?.id || '').trim();
+      if (!id || seenIds.has(id)) return false;
+      const toolCallId = String(output?.tool_call_id || '').trim();
+      const normalizedText = String(output?.text || '').replace(/\s+/g, ' ').trim();
+      if (
+        output?.output_type === 'assistant_interim' &&
+        !id.startsWith('source-reply:') &&
+        ((toolCallId && sourceToolCallIds.has(toolCallId)) || (normalizedText && sourceReplyTexts.has(normalizedText)))
+      ) return false;
+      seenIds.add(id);
+      return true;
+    })
+    .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)))
+    .slice(0, Math.max(1, Number(limit || 20)));
 }
 
 export async function callInternalGateway(method, params, expectFinal, timeoutMs) {
-  if (String(process.env.QQAGENT_GATEWAY_TRANSPORT || '').trim() === 'windows_cli') {
-    return await runWindowsGatewayCall(method, params, expectFinal, timeoutMs);
-  }
-  return await callGateway({ method, params: params || {}, expectFinal: !!expectFinal, timeoutMs, clientName: 'cli', clientDisplayName: 'qqagent-persistent-worker', mode: 'cli' });
+  return await executeGatewayRpcWithReconnect(
+    getCallGateway,
+    resetInternalGatewayClient,
+    method,
+    params,
+    expectFinal,
+    timeoutMs,
+  );
 }
 
 function sanitizeKnowledgeSource(value) {
@@ -947,15 +1102,17 @@ function buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId =
 export async function runFlow(caller, req) {
   const started = Date.now();
   const timeoutMs = Number(req.timeout_seconds || 45) * 1000;
-  const sessionKey = req.session_key || 'agent:qqmanageragent:main';
+  const sessionKey = req.session_key || process.env.QQAGENT_WORKER_SESSION_KEY;
+  if (!sessionKey) throw new Error('session_key_required');
   const timings = {};
   const traceId = String(req.trace_id || `trace-${Date.now()}`);
   const requestText = String(req.message || req.current_user_message || '');
   const requestType = req.task_type === 'chat_long' ? 'LONG' : (/^(你好|hi|hello|在吗|在么|嗨)/i.test(requestText.trim()) && requestText.trim().length <= 12 ? 'HELLO' : (/(查|搜|最新|下载|测试版|资格|开放|iOS)/i.test(requestText) || requestText.length > 60 ? 'SEARCH' : 'NORMAL'));
+  const latencyCategory = ['casual', 'memory', 'group', 'tool'].includes(String(req.latency_category || '').trim()) ? String(req.latency_category).trim() : 'casual';
   const shortRequest = requestType === 'HELLO' || (requestType === 'NORMAL' && requestText.trim().length <= 24);
   const emitPhase = (phase, extra = {}) => {
     try {
-      process.stderr.write(`${JSON.stringify({ event_type: phase, payload: { trace_id: traceId, request_type: requestType, phase, elapsed_ms: Date.now() - started, ...extra } })}\n`);
+      process.stderr.write(`${JSON.stringify({ event_type: phase, payload: { trace_id: traceId, request_type: requestType, latency_category: latencyCategory, phase, elapsed_ms: Date.now() - started, ...extra } })}\n`);
     } catch {}
   };
   const phaseError = (phase, err) => {
@@ -984,12 +1141,17 @@ export async function runFlow(caller, req) {
   let sessionVisible = false;
   let sessionsGetUsed = false;
   let agentWaitPayloadUsed = false;
+  const submitOnly = req.submit_only !== false;
   const ttlSeconds = Math.max(0, Number(req.session_precheck_ttl_seconds || 0));
   const skipPrecheckIfRecent = !!req.skip_session_precheck_if_recent;
   const lastPrecheckAt = Number(RECENT_SESSION_PRECHECK.get(sessionKey) || 0);
   const now = Date.now();
   const ttlActive = skipPrecheckIfRecent && ttlSeconds > 0 && lastPrecheckAt > 0 && (now - lastPrecheckAt) < ttlSeconds * 1000;
-  if (ttlActive) {
+  if (submitOnly) {
+    timings.sessions_get_pre_ms = 0;
+    timings.session_precheck_skipped = true;
+    timings.session_precheck_skip_reason = 'submit_only';
+  } else if (ttlActive) {
     timings.sessions_get_pre_ms = 0;
     timings.session_precheck_skipped = true;
     timings.session_precheck_skip_reason = 'ttl_recent';
@@ -1012,15 +1174,33 @@ export async function runFlow(caller, req) {
     }
   }
 
-  // Invariant: QQMA worker submits must not set provider/model here.
-  // The OpenClaw session/Gateway owns model selection for this caller; forwarding req.model causes unauthorized override failures.
-  if (String(req.model || '').trim()) {
-    emitPhase('worker_model_override_ignored', { reason: 'session_gateway_owns_model_selection' });
-  }
   const finalMessage = String(req.message || 'ping');
-  const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: `qqagent-${Date.now()}` };
+  const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: agentIdempotencyKey(req, sessionKey) };
   if (String(req.agent_id || '').trim()) {
     agentParams.agentId = String(req.agent_id || '').trim();
+  }
+  if (Array.isArray(req.tools_allow)) {
+    const toolsAllow = [...new Set(req.tools_allow.map((name) => String(name || '').trim()).filter(Boolean))];
+    const sessionAgentId = String(req.agent_id || '').trim();
+    if (!toolsAllow.length) {
+      throw phaseError('agent_submit', new Error('empty_tools_allow'));
+    }
+    if (!sessionAgentId || !sessionKey.toLowerCase().startsWith(`agent:${sessionAgentId.toLowerCase()}:subagent:`)) {
+      throw phaseError('agent_submit', new Error('tools_allow_requires_subagent_session'));
+    }
+    await caller('sessions.create', {
+      key: sessionKey,
+      agentId: sessionAgentId,
+      parentSessionKey: `agent:${sessionAgentId}:main`,
+      spawnDepth: 1,
+    }, false, 15000);
+    await caller('sessions.patch', {
+      key: sessionKey,
+      agentId: sessionAgentId,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: toolsAllow,
+    }, false, 15000);
+    emitPhase('worker_tools_allow_forwarded', { tools_allow: toolsAllow, owner: 'subagent_inherited_tool_policy' });
   }
   if (String(req.source_reply_delivery_mode || '') === 'message_tool_only') {
     agentParams.sourceReplyDeliveryMode = 'message_tool_only';
@@ -1064,7 +1244,6 @@ export async function runFlow(caller, req) {
       process.stderr.write(`${JSON.stringify({ event_type: 'image_attachment_passed_to_openclaw', payload: { attachment_count: req.attachments.length, items: req.attachments.slice(0, 4).map((item) => ({ type: String(item?.type || ''), mime_type: String(item?.mimeType || ''), name: path.basename(String(item?.fileName || 'attachment')) })) } })}\n`);
     } catch {}
   }
-  const submitOnly = req.submit_only !== false;
   const agentSubmitStartedAt = Date.now();
   t0 = agentSubmitStartedAt;
   let agentResp;
@@ -1142,14 +1321,8 @@ async function main() {
   try {
     req = JSON.parse((await readStdin()) || '{}');
     const request_id = req.request_id || `req-${Date.now()}`;
-    let mode = 'direct_internal_client';
-    let flow;
-    try {
-      flow = await runFlow(callInternalGateway, req);
-    } catch (err) {
-      mode = 'gateway_call_wrapper';
-      flow = await runFlow(runWrapperGatewayCall, req);
-    }
+    const mode = 'in_process_persistent_gateway_client';
+    const flow = await runFlow(callInternalGateway, req);
     process.stdout.write(JSON.stringify({
       request_id,
       ok: true,

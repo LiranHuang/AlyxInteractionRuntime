@@ -14,10 +14,12 @@ from typing import Any
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
@@ -30,7 +32,8 @@ STOP = threading.Event()
 POLL_WAKE = threading.Event()
 THREAD: threading.Thread | None = None
 PRIVATE_TYPING_STATUS_MIN_INTERVAL_MS = 8_000
-ACTIVE_ROUTE_FAST_POLL_SECONDS = 0.2
+MIN_ROUTE_POLL_INTERVAL_SECONDS = 0.5
+ACTIVE_ROUTE_FAST_POLL_SECONDS = 0.5
 IDLE_ROUTE_OUTPUT_POLL_LIMIT = 20
 ACTIVE_ROUTE_OUTPUT_POLL_LIMIT = 100
 _TYPING_STATUS_LOCK = threading.Lock()
@@ -116,7 +119,12 @@ def _group_media_delivery_signature(group_id: str, output_id: str, text: str) ->
 
 def _send_private_typing_status(user_id: str | None, *, route_key: str = '', session_id: str = '', dry_run: bool = False, min_interval_ms: int = PRIVATE_TYPING_STATUS_MIN_INTERVAL_MS) -> bool:
     uid = str(user_id or '').strip()
-    if not uid or not uid.isdigit():
+    transport_name, transport_client = message_transport(
+        uid,
+        is_group=False,
+        napcat_client=get_napcat_client(),
+    ) if uid else ('napcat', get_napcat_client())
+    if not uid or (transport_name == 'napcat' and not uid.isdigit()):
         audit('private_typing_status_skipped', route_key=route_key, session_id=session_id, reason='invalid_user_id', user_id=safe_user_id(uid))
         return False
     throttle_key = str(route_key or f'private:{uid}').strip()
@@ -130,13 +138,13 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
         audit('private_typing_status_dry_run', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid))
         return True
     try:
-        result = get_napcat_client().set_input_status(uid, event_type=1)
+        result = transport_client.set_input_status(uid, event_type=1)
         success = bool(result.get('ok'))
         skipped = bool(result.get('skipped', False))
         if success and not skipped:
             with _TYPING_STATUS_LOCK:
                 _TYPING_STATUS_LAST_SENT_MS[throttle_key] = int(time.time() * 1000)
-        audit('private_typing_status_sent', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), success=success, skipped=skipped, status_code=int(result.get('status_code') or 0), error=str(result.get('error') or '')[:80])
+        audit('private_typing_status_sent', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), transport=transport_name, success=success, skipped=skipped, status_code=int(result.get('status_code') or 0), error=str(result.get('error') or '')[:80])
         return success
     except Exception as exc:
         audit('private_typing_status_failed', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid), error_type=exc.__class__.__name__, error_message=str(exc)[:160])
@@ -486,6 +494,38 @@ def _turn_context_for_output(output: dict[str, Any], session_id: str = '') -> di
     return {}
 
 
+def _turn_context_for_terminal_metadata(
+    metadata: dict[str, Any] | None,
+    active_run_ids: list[str],
+    session_id: str,
+    fallback: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Correlate runless terminal JSON to the active turn it explicitly names.
+
+    Transcript outputs may omit ``run_id``. Timestamp-only matching is unsafe
+    when another turn starts in the same persistent session before the first
+    turn's final JSON lands. The model contract already carries the exact source
+    ``message_id``; use that stable identifier before the timestamp fallback.
+    """
+    data = metadata if isinstance(metadata, dict) else {}
+    message_id = str(data.get('message_id') or '').strip()
+    if not message_id:
+        return dict(fallback or {})
+    sid = str(session_id or '').strip()
+    matches: list[dict[str, Any]] = []
+    for run_id in active_run_ids:
+        turn = turn_for_run(run_id)
+        if not isinstance(turn, dict):
+            continue
+        if sid and str(turn.get('session_id') or '').strip() not in {'', sid}:
+            continue
+        if str(turn.get('inbound_message_id') or '').strip() == message_id:
+            matches.append(turn)
+    if len(matches) == 1:
+        return dict(matches[0])
+    return dict(fallback or {})
+
+
 def _active_run_contexts(active_run_ids: list[str]) -> list[dict[str, Any]]:
     contexts: list[dict[str, Any]] = []
     for run_id in active_run_ids[:20]:
@@ -494,6 +534,7 @@ def _active_run_contexts(active_run_ids: list[str]) -> list[dict[str, Any]]:
             continue
         contexts.append({
             'run_id': str(turn.get('run_id') or run_id).strip(),
+            'trace_id': str(turn.get('trace_id') or '').strip(),
             'speaker_user_id': str(turn.get('speaker_user_id') or '').strip(),
             'group_id': str(turn.get('group_id') or '').strip(),
             'submitted_at': str(turn.get('submitted_at') or '').strip(),
@@ -631,28 +672,6 @@ def _route_tracks_active_final_delivery(route: dict[str, Any], active_run_ids: l
     )
 
 
-def _visible_terminal_run_ids_in_output_batch(outputs: list[Any], active_run_ids: list[str], session_id: str) -> set[str]:
-    terminal: set[str] = set()
-    for output in outputs:
-        if not isinstance(output, dict):
-            continue
-        output_type = str(output.get('output_type') or '').strip()
-        if output_type in {'assistant_interim', 'tool_activity'}:
-            continue
-        raw_text = str(output.get('text') or output.get('reply') or '').strip()
-        if not raw_text or not _looks_like_qqma_json_final(raw_text):
-            continue
-        text, _metadata = _normalized_output(output)
-        if not text:
-            continue
-        output_run_id = str(output.get('run_id') or '').strip()
-        turn_context = _turn_context_for_output(output, session_id)
-        run_id = _inferred_terminal_run_id(active_run_ids, output_run_id, turn_context)
-        if run_id:
-            terminal.add(run_id)
-    return terminal
-
-
 def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> list[str]:
     raw = output.get('text') or output.get('reply') or ''
     reply_text = str(normalize_model_reply_with_metadata(raw).get('reply') or '').strip()
@@ -700,6 +719,10 @@ def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', sessio
     if not gid or not uid or not gid.isdigit() or not uid.isdigit():
         audit('qqma_group_poke_skipped_invalid_target', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'skipped': True, 'reason': 'invalid_target'}
+    transport_name, _ = message_transport(gid, is_group=True, napcat_client=get_napcat_client())
+    if transport_name == 'qqbot':
+        audit('qqma_group_poke_skipped_qqbot', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
+        return {'success': True, 'skipped': True, 'reason': 'qqbot_group_management_unsupported'}
     if dry_run:
         audit('qqma_group_poke_dry_run', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'dry_run': True}
@@ -736,6 +759,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         'active_run_ids': active_run_ids,
         'active_run_contexts': _active_run_contexts(active_run_ids),
     }
+    if request_payload['active_run_contexts']:
+        request_payload['trace_id'] = str(request_payload['active_run_contexts'][0].get('trace_id') or '')
     _audit_recharge_session_event(
         'qqma_recharge_session_outputs_poll_started',
         route,
@@ -777,7 +802,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
     terminal_run_ids: set[str] = set()
-    visible_terminal_run_ids_in_batch = _visible_terminal_run_ids_in_output_batch(outputs, active_run_ids, session_id)
     for output in outputs:
         if not isinstance(output, dict):
             continue
@@ -816,7 +840,30 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if not turn_context and session_id:
             turn_context = latest_turn_for_session_before(session_id, 0)
         task_type = str((turn_context or {}).get('task_type') or '').strip()
+        trace_id = str((turn_context or {}).get('trace_id') or request_payload.get('trace_id') or '').strip()
+        submitted_at_ms = int((turn_context or {}).get('submitted_at_ms') or 0)
         raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        if not output_run_id and raw_text:
+            _, preliminary_metadata = _normalized_output(output)
+            turn_context = _turn_context_for_terminal_metadata(
+                preliminary_metadata,
+                active_run_ids,
+                session_id,
+                turn_context,
+            )
+            task_type = str((turn_context or {}).get('task_type') or '').strip()
+            trace_id = str((turn_context or {}).get('trace_id') or request_payload.get('trace_id') or '').strip()
+            submitted_at_ms = int((turn_context or {}).get('submitted_at_ms') or 0)
+        audit(
+            'qqma_latency_trace',
+            trace_id=trace_id,
+            run_id=output_run_id,
+            stage='model_output_observed',
+            elapsed_since_submit_ms=max(0, ts - submitted_at_ms) if submitted_at_ms and ts else None,
+            route_key=route_key,
+            session_id=session_id,
+            output_id=output_id,
+        )
         recharge_action_output = task_type == 'qqma_recharge_dispatch' and _is_recharge_action_output(raw_text)
         output_is_interim = False if recharge_action_output else _is_visible_interim_output(
             output_type,
@@ -935,18 +982,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 reply_preview=preview_text(raw_text, 120),
             )
             continue
-        if output_is_interim and interim_run_id and interim_run_id in visible_terminal_run_ids_in_batch:
-            _mark_nonterminal_output_seen(route_key, output_id)
-            audit(
-                'qqma_mirror_stale_interim_suppressed_terminal_in_batch',
-                route_key=route_key,
-                session_id=session_id,
-                output_id=output_id,
-                timestamp_ms=ts,
-                run_id=interim_run_id,
-                reply_preview=preview_text(raw_text, 120),
-            )
-            continue
         if task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
             _mark_terminal_output_seen(route_key, output_id, ts)
             if terminal_run_id:
@@ -1037,6 +1072,22 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
             proactive_group_topic = str((turn_context or {}).get('task_type') or '').strip() == 'group_proactive_topic'
+            if proactive_group_topic and not is_feature_enabled(group_id, 'chat_gate'):
+                _mark_terminal_output_seen(route_key, output_id, ts)
+                if terminal_run_id:
+                    terminal_run_ids.add(terminal_run_id)
+                    _complete_terminal_route_runs(route_key, [terminal_run_id], status='chat_gate_disabled_suppressed', output_id=output_id)
+                extend_route_observe_window(route_key)
+                audit(
+                    'qqma_mirror_proactive_topic_chat_gate_disabled_suppressed',
+                    route_key=route_key,
+                    session_id=session_id,
+                    output_id=output_id,
+                    group_id=safe_group_id(group_id),
+                    run_id=terminal_run_id,
+                    reply_preview=preview_text(text, 160),
+                )
+                continue
             metadata_message_id = str(metadata.get('message_id') or '').strip()
             if not output_is_interim and proactive_group_topic and metadata_message_id and _group_message_has_later_assistant_reply(group_id, metadata_message_id):
                 _mark_terminal_output_seen(route_key, output_id, ts)
@@ -1165,9 +1216,11 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'task_type': 'observed_group_chat' if observed_non_at else task_type,
                     'lane': 'observed' if observed_non_at else str((turn_context or {}).get('lane') or ''),
                     'inbound_message_id': str((turn_context or {}).get('inbound_message_id') or ''),
+                    'trace_id': trace_id,
                     'quote_message_id': quote_message_id,
                     'suppress_quote': bool(output_is_interim),
                     'suppress_affinity_display': bool(output_is_interim),
+                    'affinity_change': (profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
                     'observed_reply_delivery': 'napcat_quote_no_at' if quote_no_at else ('napcat_quote_with_at' if quote_with_at else ''),
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                 },
@@ -1222,7 +1275,16 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 user_id,
                 text,
                 source='qqma_session_mirror',
-                context={'session_id': session_id, 'output_id': output_id, 'qqma_reply': True, 'suppress_affinity_display': bool(output_is_interim)},
+                context={
+                    'session_id': session_id,
+                    'output_id': output_id,
+                    'trace_id': trace_id,
+                    'inbound_message_id': str((turn_context or {}).get('inbound_message_id') or ''),
+                    'current_turn': turn_context if isinstance(turn_context, dict) else {},
+                    'qqma_reply': True,
+                    'suppress_affinity_display': bool(output_is_interim),
+                    'affinity_change': (profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
+                },
                 dedupe_ttl_seconds=3600,
             )
             if not bool(sent.get('success', False)) and not _delivery_status_unknown(sent) and delivery_signature:
@@ -1383,18 +1445,35 @@ def scan_once(*, worker_url: str, dry_run: bool = False, max_workers: int | None
                 audit('qqma_mirror_route_worker_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
     return expired_notices + delivered
 
+
+def _has_pending_route(route_list: list[dict[str, Any]]) -> bool:
+    now_ms = int(time.time() * 1000)
+    for route in route_list:
+        if not isinstance(route, dict):
+            continue
+        if str(route.get('qqma_poll_state') or '').strip() != 'pending':
+            continue
+        if not bool(route.get('active_run_ids')):
+            continue
+        if int(route.get('qqma_poll_until_ms') or 0) > now_ms:
+            return True
+    return False
+
+
 def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: int = 1) -> None:
-    poll_interval_seconds = max(0.5, float(interval_seconds or 0.5))
+    poll_interval_seconds = max(MIN_ROUTE_POLL_INTERVAL_SECONDS, float(interval_seconds or MIN_ROUTE_POLL_INTERVAL_SECONDS))
     fast_poll_seconds = min(poll_interval_seconds, ACTIVE_ROUTE_FAST_POLL_SECONDS)
     mirror_workers = max(1, int(max_workers or 1))
     audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, fast_poll_seconds=fast_poll_seconds, dry_run=bool(dry_run), polling_mode='active_route_windows_60m', max_workers=mirror_workers)
     while not STOP.is_set():
         try:
             POLL_WAKE.clear()
-            scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers)
+            route_list = active_routes()
+            scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers, routes=route_list)
+            wait_seconds = fast_poll_seconds if _has_pending_route(route_list) else poll_interval_seconds
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        wait_seconds = fast_poll_seconds if active_routes() else poll_interval_seconds
+            wait_seconds = poll_interval_seconds
         POLL_WAKE.wait(wait_seconds)
     audit('qqma_mirror_listener_stopped')
 
