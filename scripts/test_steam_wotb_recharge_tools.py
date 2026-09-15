@@ -11467,7 +11467,12 @@ def test_main_control_capture_semantics_are_owned_by_qqma() -> None:
             "screen_inference": {"method": "window_capture_fallback"},
             "shop_column": "tank",
             "selected_column": "坦克",
-            "shop_category_selection": {"category": "tank"},
+            "shop_category_selection": {
+                "ok": True,
+                "category": "tank",
+                "label": "坦克",
+                "reason": "ocr shop title anchor: 坦克",
+            },
             "image_path": "/tmp/current.png",
         },
     )
@@ -11475,9 +11480,10 @@ def test_main_control_capture_semantics_are_owned_by_qqma() -> None:
     assert metadata["page_type"] == ""
     assert metadata["page_type_owner"] == "qqma"
     assert "screen_inference" not in metadata
-    assert "shop_column" not in metadata
-    assert "selected_column" not in metadata
-    assert "shop_category_selection" not in metadata
+    assert metadata["shop_column"] == "tank"
+    assert metadata["selected_column"] == "坦克"
+    assert metadata["shop_category_selection"]["category"] == "tank"
+    assert metadata["shop_category_selection"]["reason"] == "ocr shop title anchor: 坦克"
 
     blockers: list[str] = []
     runner.decision_screen_matches(

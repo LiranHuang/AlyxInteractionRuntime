@@ -160,6 +160,24 @@ def _set_page_type(metadata: dict[str, Any], page_type: str) -> dict[str, Any]:
         if isinstance(initial, dict):
             initial["page_type"] = page_type
     return metadata
+
+
+def qqma_owned_page_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Remove runner page classification while preserving observed shop evidence."""
+    normalized = normalize_metadata_paths(metadata)
+    normalized["page_type"] = ""
+    normalized["page_type_owner"] = "qqma"
+    normalized.pop("screen_inference", None)
+    page_analysis = normalized.get("page_analysis")
+    if isinstance(page_analysis, dict):
+        page_analysis = dict(page_analysis)
+        page_analysis.pop("page_type", None)
+        page_analysis.pop("initial_judgment", None)
+        if page_analysis:
+            normalized["page_analysis"] = page_analysis
+        else:
+            normalized.pop("page_analysis", None)
+    return normalized
 SHOP_CATEGORY_RAIL_THRESHOLD_RATIO = 0.26
 SHOP_CATEGORY_RAIL_SMOOTH_WINDOW = 2
 SHOP_CATEGORY_RAIL_MIN_GROUP_HEIGHT = 10
@@ -3756,7 +3774,8 @@ def capture_output_dir_from_metadata(metadata: dict[str, Any]) -> Path:
 
 def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
     wait_pre_capture_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
-    return infer_page_type(enrich_metadata_with_ocr(capture_current_page(capture_output_dir_from_metadata(metadata))))
+    captured = capture_current_page(capture_output_dir_from_metadata(metadata))
+    return qqma_owned_page_metadata(enrich_metadata_with_ocr(captured))
 
 
 def execute_game_logout_rail_sequence(
@@ -4105,10 +4124,11 @@ def decision_screen_matches(
     inference = metadata.get("screen_inference") if isinstance(metadata.get("screen_inference"), dict) else {}
     if expected_page_type != current_page_type:
         _set_page_type(metadata, expected_page_type)
+        metadata["page_type_owner"] = "qqma"
         metadata["screen_inference"] = {
-            "method": "agent_decision_override",
+            "method": "qqma_visual_decision",
             "confidence": 0.9,
-            "anchors": [str(decision.get("reason") or "agent visual decision")],
+            "anchors": [str(decision.get("reason") or "QQMA current-grid visual decision")],
             "previous": inference,
         }
 
@@ -4380,13 +4400,15 @@ def agent_payment_authorize_click_verified(
 
 
 def dispatch_uses_qqma_main_control(dispatch: dict[str, Any]) -> bool:
-    return str(dispatch.get("recharge_flow_mode") or "").strip() == "qqma_intervention_recharge_flow"
+    flow_mode = str(dispatch.get("recharge_flow_mode") or "").strip()
+    task_type = str(dispatch.get("task_type") or "").strip()
+    return flow_mode == "qqma_intervention_recharge_flow" or task_type == "arsenal_catalog_update_dispatch"
 
 
 def action_guard_metadata(dispatch: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
     normalized = _normalize_page_type_owner(dict(metadata))
     if dispatch_uses_qqma_main_control(dispatch):
-        return normalized
+        return qqma_owned_page_metadata(normalized)
     return infer_page_type(
         enrich_metadata_with_ocr(
             normalized,
