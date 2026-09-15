@@ -1,5 +1,6 @@
 import json
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from qq_agent_service.app import qqma_session_routes
@@ -26,12 +27,12 @@ def test_private_recharge_lane_isolated_from_main_private_route():
     assert session_key_for_route(normal) != session_key_for_route(recharge)
 
 
-def test_observed_group_route_uses_short_lived_isolated_lane():
+def test_observed_group_route_reuses_main_group_session():
     normal = route_key_for('group', '469117293', '111')
     observed = route_key_for('group', '469117293', '111', 'observed_chat_abc123')
     assert normal == 'group:469117293'
-    assert observed == 'group:469117293:observed_chat_abc123'
-    assert session_key_for_route(normal) != session_key_for_route(observed)
+    assert observed == normal
+    assert session_key_for_route(observed) == session_key_for_route(normal)
 
 
 def test_group_route_pending_run_is_detected_until_completed():
@@ -53,6 +54,45 @@ def test_group_route_pending_run_is_detected_until_completed():
             assert qqma_session_routes.route_has_pending_run(scene='group', group_id='111840729') is False
         finally:
             qqma_session_routes.ROUTES_PATH = old_path
+
+
+def test_activate_route_polling_persists_once():
+    with tempfile.TemporaryDirectory() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        old_write = qqma_session_routes._write_json
+        writes: list[str] = []
+        try:
+            qqma_session_routes.ROUTES_PATH = Path(td) / 'routes.json'
+
+            def counted_write(path, data):
+                writes.append(str(path))
+                return old_write(path, data)
+
+            qqma_session_routes._write_json = counted_write
+            qqma_session_routes.activate_route_polling(
+                scene='group', group_id='111840729', user_id='u1',
+                session_id=session_key_for_route('group:111840729'), run_id='run-once',
+            )
+            assert writes == [str(qqma_session_routes.ROUTES_PATH)]
+        finally:
+            qqma_session_routes._write_json = old_write
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes._JSON_CACHE.clear()
+
+
+def test_write_json_uses_unique_atomic_temp_files_under_parallel_writers():
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / 'routes.json'
+
+        def write_one(idx: int) -> None:
+            qqma_session_routes._write_json(path, {'idx': idx})
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(write_one, range(40)))
+
+        data = json.loads(path.read_text(encoding='utf-8'))
+        assert isinstance(data.get('idx'), int)
+        assert not list(path.parent.glob('*.tmp'))
 
 
 def test_active_routes_does_not_delete_expired_observed_session_files():

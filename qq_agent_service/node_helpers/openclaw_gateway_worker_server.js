@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { callInternalGateway, collectAssistantOutputs, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, collectAssistantOutputs, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
 const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
-const DEFAULT_SESSION_KEY = process.env.QQAGENT_WORKER_SESSION_KEY || 'agent:qqmanageragent:main';
+const DEFAULT_SESSION_KEY = String(process.env.QQAGENT_WORKER_SESSION_KEY || '').trim();
+if (!/^agent:(qqmanageragent|leon):main$/.test(DEFAULT_SESSION_KEY)) {
+  throw new Error(`invalid QQAGENT_WORKER_SESSION_KEY: ${DEFAULT_SESSION_KEY}`);
+}
 
 let gatewayClientReady = false;
 let lastHealthError = '';
@@ -37,6 +40,11 @@ function classifyRequestType(body) {
   if (body?.task_type === 'chat_long') return 'LONG';
   if (/(查|搜|最新|下载|测试版|资格|开放|iOS)/i.test(text) || text.length > 60) return 'SEARCH';
   return 'NORMAL';
+}
+
+function latencyCategory(body) {
+  const value = String(body?.latency_category || '').trim();
+  return ['casual', 'memory', 'group', 'tool'].includes(value) ? value : 'casual';
 }
 
 function summarizePayload(body, raw = '') {
@@ -145,6 +153,7 @@ function normalizeSourceReplyEvent(body) {
     text,
     timestamp_ms: timestampMs,
     run_id: runId,
+    tool_call_id: toolCallId,
     role: 'assistant',
     output_type: 'assistant_interim',
     session_key: sessionKey,
@@ -214,6 +223,7 @@ async function warmupGatewayClient() {
 async function resetGatewayClient(reason = 'manual_reset') {
   gatewayClientReady = false;
   console.log(JSON.stringify({ event_type: 'gateway_client_reset', payload: { session_key: lastSessionKey, reason } }));
+  await resetInternalGatewayClient();
   await warmupGatewayClient();
   if (gatewayClientReady) {
     console.log(JSON.stringify({ event_type: 'gateway_client_reinitialized', payload: { session_key: lastSessionKey, reason } }));
@@ -224,10 +234,12 @@ const server = http.createServer(async (req, res) => {
   const started = Date.now();
   try {
     if (req.method === 'GET' && req.url === '/health') {
-      return json(res, 200, {
-        status: 'ok',
+      const gatewayTransport = gatewayTransportStatus();
+      const workerReady = gatewayClientReady && gatewayTransport.ready;
+      return json(res, workerReady ? 200 : 503, {
+        status: workerReady ? 'ok' : 'degraded',
         service: 'openclaw-gateway-worker',
-        gateway_client_ready: gatewayClientReady,
+        gateway_client_ready: workerReady,
         session_key: lastSessionKey,
         last_error: lastHealthError,
         last_request_trace_id: lastRequestTraceId,
@@ -235,6 +247,7 @@ const server = http.createServer(async (req, res) => {
         last_success_at: lastSuccessAt ? nowIso() : '',
         last_failure_at: lastFailureAt ? nowIso() : '',
         last_failure_phase: lastFailurePhase,
+        gateway_transport: gatewayTransport,
       });
     }
     if (req.method === 'POST' && req.url === '/health/reset') {
@@ -243,6 +256,24 @@ const server = http.createServer(async (req, res) => {
       const reason = String(body.reason || 'transient_retry').slice(0, 120);
       await resetGatewayClient(reason);
       return json(res, 200, { ok: true, gateway_client_ready: gatewayClientReady, reason });
+    }
+    if (req.method === 'POST' && req.url === '/abort') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const sessionKey = String(body.session_key || body.sessionKey || lastSessionKey || DEFAULT_SESSION_KEY).trim();
+      const runId = String(body.run_id || body.runId || '').trim();
+      const expectedPrefix = DEFAULT_SESSION_KEY.split(':').slice(0, 2).join(':') + ':';
+      if (!sessionKey.startsWith(expectedPrefix)) {
+        return json(res, 400, { ok: false, error_type: 'InvalidSessionKey', error_message: 'session_key_outside_worker_agent' });
+      }
+      const result = await callInternalGateway('chat.abort', {
+        sessionKey,
+        ...(runId ? { runId } : {}),
+      }, false, 15000);
+      const runIds = Array.isArray(result?.runIds) ? result.runIds.map((value) => String(value || '')).filter(Boolean) : [];
+      const aborted = result?.aborted === true || runIds.length > 0;
+      logTrace('worker_session_abort_completed', { session_key: sessionKey, run_id: runId, aborted, run_ids: runIds });
+      return json(res, 200, { ok: true, aborted, run_ids: runIds, session_key: sessionKey });
     }
     if (req.method === 'POST' && req.url === '/source-reply-event') {
       const raw = await readBody(req);
@@ -260,23 +291,23 @@ const server = http.createServer(async (req, res) => {
       const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
       const activeRunIds = Array.isArray(body.active_run_ids) ? body.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
       const activeRunContexts = Array.isArray(body.active_run_contexts) ? body.active_run_contexts.slice(0, 20) : [];
+      const traceId = String(body.trace_id || activeRunContexts[0]?.trace_id || '').trim().slice(0, 120);
+      const gatewayStarted = Date.now();
+      logTrace('worker_session_outputs_gateway_started', { trace_id: traceId, session_key: sessionKey, active_run_ids: activeRunIds });
       const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
+      const gatewayRpcMs = Date.now() - gatewayStarted;
       const transcriptOutputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
-      const eventOutputs = sourceReplyEventsForSession(sessionKey, afterTimestampMs, limit);
-      const seen = new Set();
-      const outputs = [...eventOutputs, ...transcriptOutputs]
-        .filter((output) => {
-          const id = String(output?.id || '');
-          if (!id || seen.has(id)) return false;
-          seen.add(id);
-          return true;
-        })
-        .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)))
+      const sourceReplyHistory = sourceReplyEventsForSession(sessionKey, 0, MAX_SOURCE_REPLY_EVENTS);
+      const eventOutputs = sourceReplyHistory
+        .filter((event) => Number(event.timestamp_ms || 0) > afterTimestampMs)
         .slice(0, limit);
-      return json(res, 200, { ok: true, session_key: sessionKey, outputs });
+      const outputs = mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit, { knownSourceReplies: sourceReplyHistory });
+      logTrace('worker_session_outputs_gateway_finished', { trace_id: traceId, session_key: sessionKey, gateway_rpc_ms: gatewayRpcMs, output_count: outputs.length });
+      return json(res, 200, { ok: true, session_key: sessionKey, trace_id: traceId, gateway_rpc_ms: gatewayRpcMs, outputs });
     }
     if (req.method === 'POST' && req.url === '/generate') {
-      const traceId = `trace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const inboundTraceId = String(req.headers['x-qqagent-trace-id'] || '').trim().slice(0, 120);
+      const traceId = inboundTraceId || `trace-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       setPhase(traceId, 'worker_request_received');
       logTrace('worker_request_received', { trace_id: traceId, phase: 'worker_request_received', elapsed_ms: 0 });
       const raw = await readBody(req);
@@ -285,10 +316,11 @@ const server = http.createServer(async (req, res) => {
       const body = raw ? JSON.parse(raw) : {};
       body.trace_id = body.trace_id || traceId;
       const requestType = classifyRequestType(body);
+      const requestCategory = latencyCategory(body);
       const summary = summarizePayload(body, raw);
       setPhase(traceId, 'worker_payload_parsed');
-      logTrace('worker_payload_parsed', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_parsed', elapsed_ms: Date.now() - started });
-      logTrace('worker_payload_size_summary', { trace_id: traceId, request_type: requestType, phase: 'worker_payload_size_summary', elapsed_ms: Date.now() - started, ...summary });
+      logTrace('worker_payload_parsed', { trace_id: traceId, request_type: requestType, latency_category: requestCategory, phase: 'worker_payload_parsed', elapsed_ms: Date.now() - started });
+      logTrace('worker_payload_size_summary', { trace_id: traceId, request_type: requestType, latency_category: requestCategory, phase: 'worker_payload_size_summary', elapsed_ms: Date.now() - started, ...summary });
       try {
         logTrace('worker_payload_user_context_received', {
           trace_id: traceId,
@@ -340,13 +372,7 @@ const server = http.createServer(async (req, res) => {
           error_message: safeErr(err),
           stack_preview: String(err?.stack || '').slice(0, 400),
         });
-        const resetLike = /ECONNRESET|ConnectionResetError|1006|socket hang up/i.test(`${err?.name || ''} ${safeErr(err)}`);
-        if (resetLike) {
-          logTrace('gateway_reset_detected', { trace_id: traceId, request_type: requestType, phase: String(err?.phase || 'unknown'), elapsed_ms: Date.now() - started, error_message: safeErr(err) });
-          try {
-            await resetGatewayClient('runflow_failure_retry');
-          } catch {}
-        }
+        gatewayClientReady = gatewayClientReady && gatewayTransportStatus().ready;
         const errorType = String(err?.code || err?.name || 'Error');
         const noAssistantReply = errorType === 'no_assistant_reply' || safeErr(err) === 'no_assistant_reply';
         logTrace('worker_generate_response_sent', { trace_id: traceId, request_type: requestType, phase: 'worker_generate_response_sent', elapsed_ms: Date.now() - started, ok: false, fallback: false, reply_suppressed: noAssistantReply });

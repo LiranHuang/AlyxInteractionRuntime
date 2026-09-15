@@ -372,7 +372,7 @@ const flow = await runFlow(async (method, params) => {
   if (method === 'sessions.get') return { messages: [] };
   if (method === 'agent') return { runId: 'run-submit-only-1' };
   throw new Error(`unexpected method ${method}`);
-}, { session_key: 'agent:qqmanageragent:test-submit', message: '标记48条近似匹配', timeout_seconds: 5, model: 'openai/gpt-5.4-mini' });
+}, { session_key: 'agent:qqmanageragent:test-submit', message: '标记48条近似匹配', timeout_seconds: 5, model: 'openai/gpt-5.6-luna' });
 
 if (!flow.replySuppressed || flow.runId !== 'run-submit-only-1') {
   throw new Error(`submit-only runFlow did not suppress immediate reply: ${JSON.stringify(flow)}`);
@@ -380,6 +380,14 @@ if (!flow.replySuppressed || flow.runId !== 'run-submit-only-1') {
 
 if (calls.includes('agent.wait')) {
   throw new Error('submit-only runFlow still called agent.wait');
+}
+
+if (calls.includes('sessions.get')) {
+  throw new Error(`submit-only runFlow still called redundant sessions.get: ${JSON.stringify(calls)}`);
+}
+
+if (!flow.profile?.rpc_timings?.session_precheck_skipped || flow.profile?.rpc_timings?.session_precheck_skip_reason !== 'submit_only') {
+  throw new Error(`submit-only runFlow did not record canonical precheck skip: ${JSON.stringify(flow.profile)}`);
 }
 
 if (agentCalls.some((params) => params.provider || params.model)) {
