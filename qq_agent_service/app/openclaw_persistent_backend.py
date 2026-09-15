@@ -268,7 +268,7 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
             'error_type': exc.__class__.__name__,
             'error': str(exc)[:200],
         })
-        raise RuntimeError('QQMA memory prompt assembly failed; refusing incomplete prompt') from exc
+        return []
     return prompt_text.splitlines() if prompt_text else []
 
 
