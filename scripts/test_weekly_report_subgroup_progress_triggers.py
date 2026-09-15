@@ -268,6 +268,45 @@ def test_plain_subgroup_text_without_pending_image_stays_silent():
             weekly.is_feature_enabled = old_feature
 
 
+def test_pending_qqma_parse_replies_without_generic_qqma_fallthrough():
+    old_feature = weekly.is_feature_enabled
+    old_deputy = weekly.is_deputy_or_above
+    old_processed = weekly._is_processed_message
+    old_mark = weekly._mark_processed_message
+    old_store = weekly._store_item
+    try:
+        weekly.is_feature_enabled = lambda group_id, feature: True
+        weekly.is_deputy_or_above = lambda user_id: True
+        weekly._is_processed_message = lambda message_id: False
+        weekly._mark_processed_message = lambda message_id, group_id: None
+
+        def fake_store(ctx):
+            return {
+                'submission_id': weekly._submission_id(ctx),
+                'subgroup': 'HHC-V',
+                'download_status': 'downloaded',
+                'image_validation': {
+                    'is_valid': False,
+                    'image_validation_status': 'qqma_parse_failed',
+                    'reason': 'not_weekly_task_screenshot:unknown',
+                },
+            }
+
+        weekly._store_item = fake_store
+
+        routed = non_at_group_commands.route('V团进度', _ctx('V团进度', image=True, mention=True))
+        assert routed and routed.get('handled') is True
+        assert routed.get('non_at_handler') == 'weekly_control'
+        assert '收到 HHC-V 本周汇报截图' in routed.get('reply', '')
+        assert '待复验' in routed.get('reply', '')
+    finally:
+        weekly.is_feature_enabled = old_feature
+        weekly.is_deputy_or_above = old_deputy
+        weekly._is_processed_message = old_processed
+        weekly._mark_processed_message = old_mark
+        weekly._store_item = old_store
+
+
 def test_delete_weekly_subgroup_record_does_not_prompt_for_upload():
     with tempfile.TemporaryDirectory() as td:
         old_feature = weekly.is_feature_enabled
@@ -332,6 +371,7 @@ if __name__ == '__main__':
     test_image_then_text_uses_pending_upload_image()
     test_image_then_this_is_subgroup_progress_uses_pending_upload_image()
     test_plain_subgroup_text_without_pending_image_stays_silent()
+    test_pending_qqma_parse_replies_without_generic_qqma_fallthrough()
     test_delete_weekly_subgroup_record_does_not_prompt_for_upload()
     test_embedded_example_upload_phrase_does_not_trigger_weekly_upload()
     test_plain_progress_chat_does_not_trigger_weekly_upload()

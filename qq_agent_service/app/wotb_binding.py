@@ -470,12 +470,36 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
     nickname = str(chosen.get('canonical_nickname') or chosen.get('display_nickname') or chosen.get('nickname', '') or '')
     account_id = int(chosen.get('account_id') or chosen.get('_id') or chosen.get('player_id') or 0)
     bundle: dict[str, Any] = chosen.get('_profile_bundle') if isinstance(chosen.get('_profile_bundle'), dict) else {}
-    if not bundle:
-        try:
-            bundle = _build_profile_bundle(server, nickname, account_id, force_refresh=True)
-        except BlitzStarsUnavailable:
-            bundle = {}
-    profile = bundle.get('profile') or {}
+    profile = bundle.get('profile') if isinstance(bundle.get('profile'), dict) else {}
+    if not profile:
+        profile = {
+            '_id': account_id,
+            'nickname': nickname,
+            'region': server,
+            'statistics': {},
+            'last_battle_time': None,
+        }
+        clan_tag = str(chosen.get('clan_tag') or chosen.get('clan') or '').strip()
+        clan_name = str(chosen.get('clan_name') or '').strip()
+        bundle = {
+            **bundle,
+            'profile': profile,
+            'clan_info': bundle.get('clan_info') if isinstance(bundle.get('clan_info'), dict) else {
+                'clan_tag': clan_tag,
+                'clan_name': clan_name,
+                'role': '',
+                'role_raw': '',
+            },
+            '_profile_source': 'resolved_candidate_identity',
+            '_realtime_profile_fetched': False,
+        }
+        _log('wotb_bind_profile_hydrate_skipped', {
+            'user_id': str(user_id),
+            'nickname': nickname,
+            'server': server,
+            'account_id': str(account_id),
+            'reason': 'binding_uses_resolved_identity_profile_hydrates_on_query',
+        })
     bundle = _apply_rendered_clan_to_bind_bundle(bundle, profile, server=server, nickname=nickname)
     bucket[user_id] = {
         'user_id': user_id,

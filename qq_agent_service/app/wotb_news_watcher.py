@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
-from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, get_feature_config
+from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.outbound_service import send_group_text
 
@@ -749,7 +749,7 @@ def _evaluate_with_qqma(article: dict[str, Any], cfg: dict[str, Any]) -> dict[st
         'current_user_message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
         'message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
         'task_type': 'wotb_news_review',
-        'session_key': 'agent:qqmanageragent:main',
+        'session_key': active_agent_session_key('main'),
         'conversation_context': {'recent': []},
         'current_speaker': {'user_id': 'system:wotb_news_watcher', 'display_name': 'WoT Blitz News Watcher'},
         'submit_only': False,

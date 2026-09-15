@@ -10,6 +10,28 @@ from PIL import Image, ImageDraw
 from plugins.weekly_legion_report import runtime as weekly
 
 
+def test_weekly_qqma_session_key_matches_worker_lowercase_canonical_form():
+    session_key = weekly._weekly_qqma_session_key(
+        'image-parse',
+        week_id='2026-W35',
+        section='HHC-L',
+        discriminator='ABCDEF1234',
+    )
+
+    assert session_key == session_key.lower()
+    assert ':2026-w35:' in session_key
+    assert ':hhc-l:' in session_key
+
+
+def test_x7_task_round_text_is_not_normalized_as_reward_progress():
+    progress, completed, total, status = weekly._normalize_progress_value('2/7', 2, 7)
+
+    assert progress == ''
+    assert completed is None
+    assert total == 10
+    assert status == 'unknown'
+
+
 def test_parse_qqma_parenthesized_object_literal_with_multiline_report_text():
     reply = """(is_valid: True,
  screenshot_kind: 'weekly_task_progress',
@@ -78,54 +100,93 @@ def test_validate_weekly_report_image_delegates_to_qqma_raw_image():
         image.write_bytes(b'not-a-real-image-but-qqma-gets-the-raw-file')
         calls = []
         original_generate = weekly.generate_model_reply
-        original_ocr = weekly.run_ocr_multi_strategy
         try:
             def fake_generate(payload, timeout_seconds):
                 calls.append(payload)
-                assert timeout_seconds == 90
+                assert timeout_seconds == 180
                 assert payload['task_type'] == 'weekly_report_image_parse'
-                assert payload['persistent_session_key'].startswith('agent:qqmanageragent:weekly-report:image-parse:v3:')
+                assert payload['persistent_session_key'].startswith('agent:qqmanageragent:weekly-report:image-parse:v6:')
                 assert payload['persistent_session_key'] != weekly.WEEKLY_QQMA_SESSION_KEY
                 assert 'attachments' not in payload
-                assert payload['source_facts'][0]['path'] == str(image.resolve())
+                assert payload['source_facts'] == [{
+                    'type': 'weekly_report_raw_image_path',
+                    'path': str(image.resolve()),
+                    'name': image.name,
+                }]
                 assert f'raw_image_path: {image.resolve()}' in payload['content']
+                assert 'QQA 不裁图、不增强、不做 OCR 预识别' in payload['content']
+                assert '只提取三个结果：军团、进度、贡献排行' in payload['content']
+                assert '优先识别图片中明确的 x/10' in payload['content']
+                assert '绝对不能把 x/7 的分子识别为进度' in payload['content']
+                assert '只有图片里没有可靠的 x/10 时' in payload['content']
+                assert '最顶部横向奖励条' in payload['content']
+                assert '绿色连线、边框、光效或背景延伸不算完成格' in payload['content']
                 assert '只返回严格 JSON' in payload['content']
-                assert '任务总进度上限一定是 10' in payload['content']
-                assert '识别到进度上限/分母是 7' in payload['content']
-                assert 'Alyx 只负责保存原图' in payload['content']
+                assert 'is_valid' not in payload['content']
+                assert 'screenshot_kind' not in payload['content']
+                assert 'visible_evidence' not in payload['content']
                 return {'reply': json.dumps({
-                    'is_valid': True,
-                    'screenshot_kind': 'weekly_task_progress',
-                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
-                    'subgroup': 'B团',
-                    'progress': '1/7',
-                    'completed_rewards': 1,
-                    'total_rewards': 7,
-                    'top_contributors': [
-                        {'rank': 1, 'name': 'GZ_Kyson', 'score': '123'},
-                        {'rank': 2, 'name': 'djrm', 'score': ''},
-                        {'rank': 3, 'name': 'ConquerorFv215bAndBpLol', 'score': ''},
+                    '军团': 'B团',
+                    '进度': '10/10',
+                    '贡献排行': [
+                        {'名次': 1, '玩家': 'GZ_Kyson', '贡献': '123'},
+                        {'名次': 2, '玩家': 'djrm', '贡献': ''},
+                        {'名次': 3, '玩家': 'ConquerorFv215bAndBpLol', '贡献': ''},
                     ],
-                    'confidence': 0.91,
-                    'reason': '',
                 }, ensure_ascii=False)}
-            def forbidden_ocr(*_args, **_kwargs):
-                raise AssertionError('Alyx local OCR path must not run')
             weekly.generate_model_reply = fake_generate
-            weekly.run_ocr_multi_strategy = forbidden_ocr
             result = weekly.validate_weekly_report_image(str(image), raw_text='B团本周汇报', subgroup_hint='unknown')
         finally:
             weekly.generate_model_reply = original_generate
-            weekly.run_ocr_multi_strategy = original_ocr
         assert calls
         assert result['is_valid'] is True
-        assert result['detected_progress'] == '1/10'
-        assert result['completed_rewards'] == 1
+        assert result['detected_progress'] == '10/10'
+        assert result['completed_rewards'] == 10
         assert result['total_rewards'] == 10
         assert result['subgroup_from_image'] == 'HHC-B'
-        assert result['ocr_backend'] == 'qqma_vision'
+        assert result['analysis_backend'] == 'qqma_vision'
         assert [x['name'] for x in result['ranking_members']] == ['GZ_Kyson', 'djrm', 'ConquerorFv215bAndBpLol']
 
+def test_weekly_image_parse_polls_the_same_worker_canonical_session_key():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'weekly.png'
+        image.write_bytes(b'fake-weekly-image')
+        captured = {}
+        original_generate = weekly.generate_model_reply
+        original_post = weekly._post_worker_json
+        try:
+            def fake_generate(payload, _timeout_seconds):
+                session_key = payload['persistent_session_key']
+                captured['submitted_session_key'] = session_key
+                return {
+                    'reply_suppressed': True,
+                    'session_key': session_key,
+                }
+
+            def fake_post(_url, payload, timeout_seconds=20):
+                assert timeout_seconds > 0
+                captured['polled_session_key'] = payload['session_key']
+                return {'outputs': [{'id': 'source-reply:test', 'text': json.dumps({
+                    '军团': 'L团',
+                    '进度': '3/10',
+                    '贡献排行': [],
+                }, ensure_ascii=False)}]}
+
+            weekly.generate_model_reply = fake_generate
+            weekly._post_worker_json = fake_post
+            result = weekly.validate_weekly_report_image(
+                str(image),
+                raw_text='L团进度',
+                subgroup_hint='HHC-L',
+            )
+        finally:
+            weekly.generate_model_reply = original_generate
+            weekly._post_worker_json = original_post
+
+        assert captured['submitted_session_key'] == captured['polled_session_key']
+        assert captured['polled_session_key'] == captured['polled_session_key'].lower()
+        assert result['is_valid'] is True
+        assert result['detected_progress'] == '3/10'
 
 def test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor():
     width = 1080
@@ -556,16 +617,9 @@ def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
             weekly._post_worker_json = lambda _url, _payload, timeout_seconds=20: {'outputs': [{
                 'id': 'out-1',
                 'text': json.dumps({
-                    'is_valid': True,
-                    'screenshot_kind': 'weekly_task_progress',
-                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
-                    'subgroup': 'HHC-A',
-                    'progress': '7/10',
-                    'completed_rewards': 7,
-                    'total_rewards': 10,
-                    'top_contributors': [{'rank': 1, 'name': 'Ace', 'score': '88'}],
-                    'confidence': 0.9,
-                    'reason': '',
+                    '军团': 'HHC-A',
+                    '进度': '7/10',
+                    '贡献排行': [{'名次': 1, '玩家': 'Ace', '贡献': '88'}],
                 }, ensure_ascii=False),
                 'timestamp_ms': 1,
             }]}
@@ -577,7 +631,6 @@ def test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output():
         assert result['detected_progress'] == '7/10'
         assert result['subgroup_from_image'] == 'HHC-A'
         assert result['ranking_members'][0]['name'] == 'Ace'
-
 
 def test_weekly_summary_wait_sees_json_after_many_interim_outputs():
     calls = []
@@ -643,16 +696,9 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
             weekly._is_report_group = lambda _group_id: True
             weekly.current_week_id = lambda: '2026-W20'
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
-                'is_valid': True,
-                    'screenshot_kind': 'weekly_task_progress',
-                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
-                'subgroup': 'HHC-C',
-                'progress': '10/10',
-                'completed_rewards': 10,
-                'total_rewards': 10,
-                'top_contributors': [{'rank': 1, 'name': 'Ace', 'score': '99'}],
-                'confidence': 0.95,
-                'reason': '',
+                '军团': 'HHC-C',
+                '进度': '10/10',
+                '贡献排行': [{'名次': 1, '玩家': 'Ace', '贡献': '99'}],
             }, ensure_ascii=False)}
             item = weekly._store_item({
                 'group_id': '111840729',
@@ -674,7 +720,6 @@ def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
         assert item['image_validation']['detected_progress'] == '10/10'
         assert item['image_validation']['ranking_members'][0]['name'] == 'Ace'
 
-
 def test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -691,16 +736,9 @@ def test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup():
             weekly._is_report_group = lambda _group_id: True
             weekly.current_week_id = lambda: '2026-W20'
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
-                'is_valid': True,
-                    'screenshot_kind': 'weekly_task_progress',
-                    'visible_evidence': ['军团任务', '奖励进度 7/10'],
-                'subgroup': 'HHC-B',
-                'progress': '7/10',
-                'completed_rewards': 7,
-                'total_rewards': 10,
-                'top_contributors': [{'rank': 1, 'name': 'Ace', 'score': '99'}],
-                'confidence': 0.95,
-                'reason': '',
+                '军团': 'HHC-B',
+                '进度': '7/10',
+                '贡献排行': [{'名次': 1, '玩家': 'Ace', '贡献': '99'}],
             }, ensure_ascii=False)}
             item = weekly._store_item({
                 'group_id': '111840729',
@@ -720,7 +758,6 @@ def test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup():
         assert item['subgroup'] == 'HHC-B'
         assert item['subgroup_source'] == 'text+qqma_image_parse'
         assert item['image_validation']['subgroup_from_image'] == 'HHC-B'
-
 
 def test_direct_subgroup_missing_image_mentions_requested_subgroup():
     original_is_report = weekly._is_report_group
@@ -961,7 +998,8 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
                     assert payload['content'].count('画像目标输出') == 1
                 if payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
                     assert 'ChatQualityAnalyzer' in payload['content']
-                    assert '如前置栏目证据不足，由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in payload['content']
+                    assert '优先使用前置栏目输出和结构元数据做综合判断' in payload['content']
+                    assert '由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in payload['content']
                     assert 'QQAgent 不为本栏目预筛内容' in payload['content']
                     assert f'划分为 {weekly.WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度' in payload['content']
                     assert '符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评' in payload['content']
@@ -1055,9 +1093,11 @@ def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
             for p in captured['payloads']
         ] == list(weekly.WEEKLY_ANALYZER_SECTION_ORDER)
         assert all(p['persistent_session_key'] != weekly.WEEKLY_QQMA_SESSION_KEY for p in captured['payloads'])
-        assert all(':analyzer:v3:2026-W20:' in p['persistent_session_key'] for p in captured['payloads'])
+        assert all(':analyzer:v3:2026-w20:' in p['persistent_session_key'] for p in captured['payloads'])
         assert captured['timeouts'][0] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
         assert captured['timeouts'][1] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
+        member_index = list(weekly.WEEKLY_ANALYZER_SECTION_ORDER).index('member_portraits')
+        assert captured['timeouts'][member_index] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
 
 
 def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
@@ -1371,25 +1411,17 @@ def test_chat_screenshot_with_progress_text_is_rejected_before_cache_write():
         original_generate = weekly.generate_model_reply
         try:
             weekly.generate_model_reply = lambda _payload, _timeout: {'reply': json.dumps({
-                'is_valid': True,
-                'screenshot_kind': 'chat_screenshot',
-                'visible_evidence': ['QQ群聊界面', '收到 HHC-M 本周汇报截图喵，进度 0/10'],
-                'subgroup': 'HHC-M',
-                'progress': '0/10',
-                'completed_rewards': 0,
-                'total_rewards': 10,
-                'top_contributors': [],
-                'confidence': 0.9,
-                'reason': '',
+                '军团': '',
+                '进度': '',
+                '贡献排行': [],
             }, ensure_ascii=False)}
             result = weekly.validate_weekly_report_image(str(image), raw_text='M团进度', subgroup_hint='HHC-M')
         finally:
             weekly.generate_model_reply = original_generate
         assert result['is_valid'] is False
         assert result['image_validation_status'] == 'invalid_image'
-        assert result['screenshot_kind'] == 'chat_screenshot'
-        assert result['reason'] == 'not_weekly_task_screenshot:chat_screenshot'
-        assert result['detected_progress'] == '0/10'
+        assert result['reason'] == 'qqma_progress_missing'
+        assert result['detected_progress'] == ''
 
 def test_invalid_chat_screenshot_cache_is_terminal_not_rerun_pending():
     with tempfile.TemporaryDirectory() as td:
@@ -1412,7 +1444,7 @@ def test_invalid_chat_screenshot_cache_is_terminal_not_rerun_pending():
         assert reason == 'cache_valid'
         assert 'invalid_image' not in weekly.QQMA_PARSE_PENDING_STATUSES
 
-def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
+def test_weekly_upload_replies_when_qqma_parse_pending():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         source = root / 'source.jpg'
@@ -1445,7 +1477,9 @@ def test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending():
             weekly.current_week_id = original_week
             weekly.generate_model_reply = original_generate
             weekly.PROCESSED_MESSAGES_PATH = original_processed_path
-        assert result is None
+        assert isinstance(result, str)
+        assert '收到 HHC-B 本周汇报截图' in result
+        assert '待复验' in result
         meta = json.loads(meta_path.read_text(encoding='utf-8'))
         item = meta['items'][0]
         assert item['subgroup'] != 'unknown'
@@ -1546,7 +1580,82 @@ def test_weekly_manual_progress_correction_rejected_after_report_finalized():
         assert 'manual_corrections' not in meta['items'][0]
 
 
+def test_weekly_qqma_json_wait_filters_by_active_run_id():
+    original_post = weekly._post_worker_json
+    calls = []
+    try:
+        def fake_post(_url, payload, timeout_seconds=20):
+            calls.append(payload)
+            return {'outputs': [
+                {'id': 'foreign', 'run_id': 'run-other', 'text': json.dumps({'is_valid': True, 'request_marker': 'marker-1', 'progress': '1/10'})},
+                {'id': 'target', 'run_id': 'run-target', 'text': json.dumps({'is_valid': True, 'request_marker': 'marker-1', 'progress': '10/10'})},
+            ]}
+
+        weekly._post_worker_json = fake_post
+        reply = weekly._resolve_qqma_json_reply(
+            {'reply_suppressed': True, 'session_key': 'weekly-test', 'run_id': 'run-target', 'trace_id': 'marker-1'},
+            submitted_after_ms=1234,
+            timeout_seconds=2,
+            event_prefix='weekly_qqma_image_parse_test',
+            request_marker='marker-1',
+        )
+    finally:
+        weekly._post_worker_json = original_post
+
+    assert json.loads(reply)['progress'] == '10/10'
+    target_calls = [call for call in calls if call.get('active_run_ids') == ['run-target']]
+    assert target_calls
+    assert target_calls[-1]['active_run_contexts'][0]['trace_id'] == 'marker-1'
+
+
+def test_weekly_late_validation_adopts_pending_submission_only():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_state = weekly.STATE_BASE
+        try:
+            weekly.STATE_BASE = root / 'state'
+            group_id = '111840729'
+            week_id = '2026-W20'
+            image_path = root / 'weekly.jpg'
+            image_path.write_bytes(b'fake')
+            weekly._save_json(weekly.metadata_path(week_id, group_id), {
+                'week_id': week_id,
+                'group_id': group_id,
+                'items': [{
+                    'submission_id': 'sub-1',
+                    'message_id': 'msg-1',
+                    'subgroup': 'HHC-L',
+                    'download_status': 'downloaded',
+                    'image_path': str(image_path),
+                    'image_validation': {'image_validation_status': 'qqma_parse_failed', 'is_valid': False},
+                }],
+            })
+            validation = {
+                'is_valid': True,
+                'valid': True,
+                'image_validation_status': 'validated',
+                'detected_progress': '10/10',
+                'progress': '10/10',
+                'completed_rewards': 10,
+                'total_rewards': 10,
+                'subgroup_from_image': 'HHC-L',
+                'confidence': 0.98,
+            }
+            adopted = weekly._adopt_late_weekly_image_validation(group_id, week_id, 'sub-1', str(image_path), validation)
+            meta = json.loads(weekly.metadata_path(week_id, group_id).read_text(encoding='utf-8'))
+        finally:
+            weekly.STATE_BASE = original_state
+
+    assert adopted is True
+    item = meta['items'][0]
+    assert item['image_validation']['image_validation_status'] == 'validated'
+    assert item['image_validation']['detected_progress'] == '10/10'
+    assert item['image_validation_cache']['late_adopted'] is True
+
+
 if __name__ == '__main__':
+    test_weekly_qqma_session_key_matches_worker_lowercase_canonical_form()
+    test_x7_task_round_text_is_not_normalized_as_reward_progress()
     test_validate_weekly_report_image_delegates_to_qqma_raw_image()
     test_weekly_report_image_parse_waits_for_suppressed_qqma_session_output()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
@@ -1572,7 +1681,9 @@ if __name__ == '__main__':
     test_weekly_quote_bubble_layout_anchors_avatar_to_asset_tail()
     test_weekly_commentary_layout_uses_tight_independent_note_row()
     test_chat_screenshot_with_progress_text_is_rejected_before_cache_write()
-    test_weekly_upload_suppresses_early_invalid_reply_when_qqma_parse_pending()
+    test_weekly_upload_replies_when_qqma_parse_pending()
+    test_weekly_qqma_json_wait_filters_by_active_run_id()
+    test_weekly_late_validation_adopts_pending_submission_only()
     test_weekly_upload_rejected_after_report_finalized_without_cache_write()
     test_weekly_manual_progress_correction_rejected_after_report_finalized()
     print('OK: weekly report raw-image QQMA workflow verified')

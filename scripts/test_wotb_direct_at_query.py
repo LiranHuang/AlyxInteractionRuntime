@@ -6,7 +6,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
@@ -42,6 +41,10 @@ def main() -> None:
         assert wotb_stats._looks_like_wotb_command(text, _ctx()) is True  # noqa: SLF001
         assert wotb_stats._looks_like_mention_query(text, _ctx()) is True  # noqa: SLF001
         assert wotb_stats._query_player(_ctx(), text) == 'OK SteveN_SHIJ'  # noqa: SLF001
+        # QQBot ingress strips the native <@openid> token after converting it
+        # into a canonical at segment.  WOTB must trust that structured target
+        # even when the command text itself no longer contains @name.
+        assert wotb_stats._query_player(_ctx(), '查战绩') == 'OK SteveN_SHIJ'  # noqa: SLF001
         print('ok')
     finally:
         wotb_stats._find_binding_for_user = original_find  # noqa: SLF001

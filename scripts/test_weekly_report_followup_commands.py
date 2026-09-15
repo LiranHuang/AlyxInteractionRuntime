@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from qq_agent_service.app.napcat_client import NapCatClientService
+from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.weekly_legion_report import runtime as weekly
 
 
@@ -58,13 +59,14 @@ def test_main_group_id_uses_single_weekly_report_config_owner():
         weekly._weekly_allowed_group_ids = old_allowed
 
 
-def test_album_upload_encodes_local_image_as_base64():
+def test_snowluma_album_upload_uses_shared_local_path():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'final_report.jpg'
         image.write_bytes(b'fake image bytes')
         captured = {}
 
         client = object.__new__(NapCatClientService)
+        client.runtime = 'snowluma'
         client.call_api = lambda action, payload, timeout=12: captured.update({'action': action, 'payload': payload, 'timeout': timeout}) or {'ok': True}
 
         result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', str(image))
@@ -74,7 +76,26 @@ def test_album_upload_encodes_local_image_as_base64():
         assert captured['payload']['group_id'] == 111840729
         assert captured['payload']['album_id'] == 'album-123'
         assert captured['payload']['album_name'] == '周报'
+        assert captured['payload']['file'] == str(image.resolve())
+        assert not captured['payload']['file'].startswith('base64://')
+        assert captured['timeout'] == 120
+
+
+def test_napcat_webui_album_upload_keeps_base64_transport():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'final_report.jpg'
+        image.write_bytes(b'fake image bytes')
+        captured = {}
+
+        client = object.__new__(NapCatClientService)
+        client.runtime = 'napcat'
+        client.call_api = lambda action, payload, timeout=12: captured.update({'action': action, 'payload': payload, 'timeout': timeout}) or {'ok': True}
+
+        result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', str(image))
+
+        assert result['ok'] is True
         assert captured['payload']['file'].startswith('base64://')
+        assert captured['timeout'] == 120
 
 
 def test_forward_uploads_stored_long_image_to_main_group_album():
@@ -281,6 +302,50 @@ def test_weekly_image_send_unknown_delivery_is_not_success():
             weekly.send_group_image = old_image
 
 
+def test_non_at_resend_weekly_report_long_image_reaches_weekly_plugin():
+    with tempfile.TemporaryDirectory() as td:
+        old_state = weekly.STATE_BASE
+        old_current_week = weekly.current_week_id
+        old_is_feature = weekly.is_feature_enabled
+        old_role = weekly.is_leader_or_above
+        old_image = weekly.send_group_image
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.current_week_id = lambda now=None: '2026-W35'
+            weekly.is_feature_enabled = lambda group_id, feature: group_id == '469117293' and feature == 'weekly_report'
+            weekly.is_leader_or_above = lambda user_id: user_id == '534612161'
+            sent = []
+            weekly.send_group_image = lambda group_id, image_url, **kwargs: sent.append((group_id, image_url, kwargs)) or {'success': True}
+
+            gid = '469117293'
+            wd = weekly.week_dir('2026-W35', gid)
+            wd.mkdir(parents=True)
+            image = wd / 'final_report.jpg'
+            image.write_bytes(b'fake image')
+
+            result = non_at_group_commands.route('重发本周汇报长图', {
+                'scene': 'group',
+                'group_id': gid,
+                'user_id': '534612161',
+                'raw_text': '重发本周汇报长图',
+                'content': '重发本周汇报长图',
+                'message_segments': [],
+            })
+
+            assert isinstance(result, dict)
+            assert result.get('handled') is True
+            assert result.get('reply') == '本周汇报长图已重新发送喵。'
+            assert len(sent) == 1
+            assert sent[0][0] == gid
+            assert str(sent[0][1]).endswith('final_report.jpg')
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.current_week_id = old_current_week
+            weekly.is_feature_enabled = old_is_feature
+            weekly.is_leader_or_above = old_role
+            weekly.send_group_image = old_image
+
+
 def test_commentary_categories_do_not_fallback_to_topics():
     topics = [
         {'title': '每周任务截图集中上传', 'summary': '各分团集中上传本周任务截图。', 'heat': 0.8},
@@ -413,7 +478,7 @@ def test_final_report_selection_rejects_cross_group_and_regenerated_artifacts():
             weekly.STATE_BASE = old_state
 
 
-def test_status_command_resolves_pending_images_before_summary():
+def test_status_command_uses_local_summary_without_sync_revalidation():
     old_current_week = weekly.current_week_id
     old_is_feature = weekly.is_feature_enabled
     old_role = weekly.is_deputy_or_above
@@ -423,29 +488,22 @@ def test_status_command_resolves_pending_images_before_summary():
         weekly.current_week_id = lambda now=None: '2026-W30'
         weekly.is_feature_enabled = lambda group_id, feature: True
         weekly.is_deputy_or_above = lambda user_id: True
-        resolved_items = [{
-            'subgroup': 'HHC-B',
-            'download_status': 'downloaded',
-            'image_validation': {'is_valid': True, 'detected_progress': '4/10'},
-        }]
         calls = {}
 
         def fake_resolve(week_id, group_id, force_revalidate=False):
-            calls['resolve'] = (week_id, group_id, force_revalidate)
-            return {'items': resolved_items, 'pending_download_count': 0}
+            raise AssertionError('status command must not synchronously revalidate pending images')
 
         def fake_status(week_id=None, group_id=None, resolved_items=None, pending_download_count=None):
             calls['status'] = (week_id, group_id, resolved_items, pending_download_count)
-            return 'resolved weekly status'
+            return 'local weekly status'
 
         weekly._resolve_pending_images = fake_resolve
         weekly._status_text = fake_status
 
         result = weekly.try_handle('查看本周汇报状态', _mentioned_ctx('469117293'))
 
-        assert result == 'resolved weekly status'
-        assert calls['resolve'] == ('2026-W30', '469117293', False)
-        assert calls['status'] == ('2026-W30', '469117293', resolved_items, 0)
+        assert result == 'local weekly status'
+        assert calls['status'] == ('2026-W30', '469117293', None, None)
     finally:
         weekly.current_week_id = old_current_week
         weekly.is_feature_enabled = old_is_feature
@@ -531,9 +589,14 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
                 'week_id': '2026-W31',
                 'status': 'running',
                 'started_at': now.isoformat(),
+                'analyzer_fingerprint': 'same-input',
+                'analyzer_sections': {'topics': {'ok': True, 'parsed': {'topics': []}}},
             })
             started, reason = weekly._start_async_generation('469117293', '534612161', 'manual')
             assert (started, reason) == (True, 'started')
+            restarted = weekly._read_generation_status('469117293', '2026-W31')
+            assert restarted['analyzer_fingerprint'] == 'same-input'
+            assert restarted['analyzer_sections']['topics']['ok'] is True
 
             weekly._write_generation_status('469117293', '2026-W31', {
                 'group_id': '469117293',
@@ -568,6 +631,39 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
             weekly._send_weekly_images = old_send_images
             weekly.send_group_text = old_send_text
             weekly.threading.Thread = old_thread
+
+
+def test_final_generation_status_preserves_analyzer_cache():
+    with tempfile.TemporaryDirectory() as td:
+        old_gen_status = weekly.GEN_STATUS_PATH
+        try:
+            weekly.GEN_STATUS_PATH = Path(td) / '_generation_status'
+            weekly._write_generation_status('469117293', '2026-W31', {
+                'group_id': '469117293',
+                'week_id': '2026-W31',
+                'status': 'running',
+                'analyzer_fingerprint': 'same-input',
+                'analyzer_last_section': 'chat_quality_review',
+                'analyzer_sections': {
+                    'high_energy_quotes': {
+                        'ok': True,
+                        'parsed': {'high_energy_quotes': [{'quote': '继续冲'}]},
+                    },
+                },
+            })
+
+            final_status = weekly._preserve_weekly_analyzer_status_fields('469117293', '2026-W31', {
+                'group_id': '469117293',
+                'week_id': '2026-W31',
+                'status': 'failed',
+                'error_type': 'qqma_summary_failed',
+            })
+
+            assert final_status['analyzer_fingerprint'] == 'same-input'
+            assert final_status['analyzer_last_section'] == 'chat_quality_review'
+            assert final_status['analyzer_sections']['high_energy_quotes']['ok'] is True
+        finally:
+            weekly.GEN_STATUS_PATH = old_gen_status
 
 
 def test_startup_repair_marks_interrupted_running_generation_failed():
@@ -610,6 +706,80 @@ def test_startup_repair_marks_interrupted_running_generation_failed():
             assert unchanged['error'] == ''
         finally:
             weekly.GEN_STATUS_PATH = old_gen_status
+
+
+def test_weekly_summary_reuses_cached_analyzer_sections_after_restart():
+    with tempfile.TemporaryDirectory() as td:
+        old_state = weekly.STATE_BASE
+        old_gen_status = weekly.GEN_STATUS_PATH
+        old_order = weekly.WEEKLY_ANALYZER_SECTION_ORDER
+        old_required = weekly.WEEKLY_REQUIRED_ANALYZER_SECTIONS
+        old_structured = weekly._structured_weekly_report_payload
+        old_section_request = weekly._request_qqma_weekly_analyzer_section
+        try:
+            weekly.STATE_BASE = Path(td)
+            weekly.GEN_STATUS_PATH = Path(td) / '_generation_status'
+            weekly.WEEKLY_ANALYZER_SECTION_ORDER = ('topics',)
+            weekly.WEEKLY_REQUIRED_ANALYZER_SECTIONS = ('topics',)
+            structured = {
+                'week_id': '2026-W33',
+                'subgroups': [{'name': 'HHC', 'progress': '10/10'}],
+                'group_memory_retrieval_request': {},
+            }
+            fingerprint = weekly._weekly_analyzer_fingerprint(structured)
+            cached_reply = json.dumps({
+                'section': 'topics',
+                'topics': [{'title': '已缓存主题', 'summary': '服务重启前完成的分段'}],
+                'summary': '缓存命中',
+                'confidence': 0.9,
+            }, ensure_ascii=False)
+            weekly._write_generation_status('469117293', '2026-W33', {
+                'group_id': '469117293',
+                'week_id': '2026-W33',
+                'status': 'running',
+                'analyzer_fingerprint': fingerprint,
+                'analyzer_sections': {
+                    'topics': {
+                        'ok': True,
+                        'reply': cached_reply,
+                        'parsed': json.loads(cached_reply),
+                        'contract_error': '',
+                    },
+                },
+            })
+            weekly._structured_weekly_report_payload = lambda week_id, group_id: structured
+
+            def fail_if_called(**kwargs):
+                raise AssertionError('cached section should not be requested again')
+
+            weekly._request_qqma_weekly_analyzer_section = fail_if_called
+
+            result = weekly._request_qqma_weekly_summary('2026-W33', '469117293', str(Path(td) / 'weekly_report_collage.jpg'))
+
+            assert result['ok'] is True
+            assert result['raw']['section_results']['topics']['raw'] == {'cached': True}
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.GEN_STATUS_PATH = old_gen_status
+            weekly.WEEKLY_ANALYZER_SECTION_ORDER = old_order
+            weekly.WEEKLY_REQUIRED_ANALYZER_SECTIONS = old_required
+            weekly._structured_weekly_report_payload = old_structured
+            weekly._request_qqma_weekly_analyzer_section = old_section_request
+
+
+def test_weekly_analyzer_fingerprint_includes_prompt_contract_version():
+    old_version = weekly.WEEKLY_ANALYZER_PROMPT_CONTRACT_VERSION
+    structured = {
+        'week_id': '2026-W33',
+        'subgroups': [{'name': 'HHC', 'progress': '10/10'}],
+        'group_memory_retrieval_request': {},
+    }
+    try:
+        first = weekly._weekly_analyzer_fingerprint(structured)
+        weekly.WEEKLY_ANALYZER_PROMPT_CONTRACT_VERSION = old_version + '-next'
+        assert weekly._weekly_analyzer_fingerprint(structured) != first
+    finally:
+        weekly.WEEKLY_ANALYZER_PROMPT_CONTRACT_VERSION = old_version
 
 
 def test_weekly_subgroup_chart_label_uses_readable_short_names():
@@ -961,6 +1131,9 @@ def test_weekly_chat_quality_review_uses_plugin_dimensions_contract():
 
     source = Path(weekly.__file__).read_text(encoding='utf-8')
     assert '当前栏目：ChatQualityAnalyzer / 聊天质量锐评。' in source
+    assert '优先使用前置栏目输出和结构元数据做综合判断' in source
+    assert '由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in source
+    assert 'QQAgent 不为本栏目预筛内容' in source
     assert '不要复述 TopicAnalyzer 的热点标题' in source
     assert '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md' in source
     assert '像 Alyx 本喵在现场吐槽和撒娇' in source
@@ -1482,30 +1655,34 @@ def test_qqma_json_reply_wait_does_not_return_interim_status_on_timeout():
 
 def test_weekly_qqma_summary_timeout_budget_is_300_seconds():
     assert weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS == 300
+    assert 'member_portraits' in weekly.WEEKLY_QQMA_LONG_ANALYZER_SECTIONS
 
     source = Path(weekly.__file__).read_text(encoding='utf-8')
-    assert "section in {'topics', 'high_energy_quotes', 'chat_quality_review'}" in source
+    assert 'WEEKLY_QQMA_LONG_ANALYZER_SECTIONS' in source
     assert 'timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS' in source
     assert 'timeout_seconds=timeout' in source
-    assert 'generate_model_reply(payload, 180)' not in source
     assert 'timeout_seconds=180, event_prefix=\'weekly_qqma_summary\'' not in source
 
 
 if __name__ == '__main__':
     test_followup_prompt_appended_once()
     test_main_group_id_uses_single_weekly_report_config_owner()
-    test_album_upload_encodes_local_image_as_base64()
+    test_snowluma_album_upload_uses_shared_local_path()
+    test_napcat_webui_album_upload_keeps_base64_transport()
     test_forward_uploads_stored_long_image_to_main_group_album()
     test_forward_uses_album_upload_without_text_or_image_send_fallbacks()
     test_forward_accepts_materialized_final_report_after_reopen()
     test_weekly_image_send_unknown_delivery_is_not_success()
+    test_non_at_resend_weekly_report_long_image_reaches_weekly_plugin()
+    test_final_generation_status_preserves_analyzer_cache()
     test_commentary_categories_do_not_fallback_to_topics()
     test_high_energy_quotes_use_dedicated_panel_without_synthetic_blank_rows()
     test_high_energy_quote_bubble_tail_targets_avatar_center()
+    test_weekly_summary_reuses_cached_analyzer_sections_after_restart()
     test_settlement_command_requires_finalized_report_and_passes_effective_validation()
     test_settlement_accepts_materialized_final_report_after_reopen()
     test_latest_subgroup_submission_owns_structured_payload_collage_and_settlement()
-    test_weekly_memory_window_uses_current_group_for_member_portraits()
+    test_weekly_memory_window_uses_weekly_report_enabled_groups_for_member_portraits()
     test_final_report_only_selector_rejects_evidence_collage()
     test_dynamic_content_schema_is_normalized_to_single_contract()
     test_weekly_top_stats_use_template_counter_labels_once()

@@ -2684,7 +2684,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     # context.  Command ownership must instead use the already-normalized text,
     # otherwise an explicit bot-at causes a valid binding command to miss this
     # route and leak into generic chat.
-    wotb_command_text = str(clean_content if textual_hit else content or '').strip()
+    wotb_command_text = _strip_mentions(str(raw_text or content or ''), message_segments).strip()
     if wotb_stats._looks_like_wotb_command(wotb_command_text, {  # noqa: SLF001
         'scene': scene,
         'user_id': str(user_id or ''),
