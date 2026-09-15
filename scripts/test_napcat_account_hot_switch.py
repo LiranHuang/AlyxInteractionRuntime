@@ -82,6 +82,15 @@ def main() -> int:
         )
         with patch.object(reconcile_napcat_account, 'NAPCAT_CONFIG', config_path):
             canonical = reconcile_napcat_account._canonical_onebot_config()
+            local_calls: list[tuple[str, dict]] = []
+
+            def fake_local_post(url, **kwargs):
+                local_calls.append((str(url), dict(kwargs)))
+                return FakeResponse()
+
+            with patch.object(reconcile_napcat_account.httpx, 'post', side_effect=fake_local_post):
+                reconcile_napcat_account._snowluma_action('get_status', {}, timeout=5)
+            assert local_calls and local_calls[0][1].get('trust_env') is False
 
     network = canonical['network']
     assert len(network['httpServers']) == 1

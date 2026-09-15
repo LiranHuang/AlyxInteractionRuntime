@@ -141,6 +141,7 @@ def _snowluma_action(action: str, payload: dict[str, Any], timeout: float = 10) 
         json=dict(payload or {}),
         headers=headers,
         timeout=timeout,
+        trust_env=False,
     )
     body = response.json() if response.text else {}
     if response.status_code != 200 or not isinstance(body, dict):
@@ -207,7 +208,12 @@ def _webui_credential() -> tuple[str, float]:
     if not token:
         raise RuntimeError('napcat_webui_token_missing')
     digest = hashlib.sha256(f'{token}.napcat'.encode('utf-8')).hexdigest()
-    response = httpx.post(f'{_webui_base()}/auth/login', json={'hash': digest}, timeout=5)
+    response = httpx.post(
+        f'{_webui_base()}/auth/login',
+        json={'hash': digest},
+        timeout=5,
+        trust_env=False,
+    )
     body = response.json() if response.text else {}
     data = body.get('data') if isinstance(body, dict) and isinstance(body.get('data'), dict) else {}
     credential = str(data.get('Credential') or '').strip()
@@ -222,6 +228,7 @@ def _webui_post(path: str, payload: dict[str, Any], credential: str) -> dict[str
         json=payload,
         headers={'Authorization': f'Bearer {credential}', 'Content-Type': 'application/json'},
         timeout=10,
+        trust_env=False,
     )
     body = response.json() if response.text else {}
     if response.status_code != 200 or not isinstance(body, dict) or int(body.get('code') or 0) != 0:
