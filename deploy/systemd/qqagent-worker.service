@@ -3,14 +3,19 @@ Description=QQAgent Persistent Node Worker
 After=network.target
 
 [Service]
-WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent
+WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=OPENCLAW_WORKSPACE_ROOT=/mnt/d/OpenClawWorkspaces
+Environment=QQAGENT_REPO_ROOT=/mnt/d/OpenClawWorkspaces/QQAgent
 Environment=NODE_ENV=production
 Environment=QQAGENT_WORKER_HOST=127.0.0.1
 Environment=QQAGENT_WORKER_PORT=18916
 Environment=QQAGENT_WORKER_SESSION_KEY=agent:qqmanageragent:main
 Environment=QQMA_L2_LLM_QUERY_REWRITE=1
+Environment=QQMA_L2_RECALL_BACKEND=qqma_hybrid_v2
 Environment=QQAGENT_GATEWAY_TRANSPORT=windows_cli
-ExecStart=/usr/bin/bash /home/leon/OpenClawWorkspaces/QQAgent/deploy/wsl/start_qqagent_worker.sh
+EnvironmentFile=%h/.config/openclaw/gateway.env
+ExecStart=/usr/bin/bash /mnt/d/OpenClawWorkspaces/QQAgent/deploy/wsl/start_qqagent_worker.sh
 Restart=always
 RestartSec=3
 
