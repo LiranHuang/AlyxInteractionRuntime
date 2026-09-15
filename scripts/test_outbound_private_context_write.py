@@ -159,12 +159,57 @@ def test_non_friend_private_text_falls_back_to_group_temporary_session() -> None
 
         assert result['success'] is True
         assert result['delivery_route'] == 'temporary_private'
-        assert ('send_private_msg', {'user_id': 768571962, 'group_id': 111840729, 'message': '军火库菜单'}, 12) in fake.api_calls
+        assert ('send_private_msg', {'user_id': 768571962, 'group_id': 111840729, 'message': '军火库菜单'}, 20) in fake.api_calls
 
     _with_fake(run)
 
     assert conversation_calls == [('768571962', '', 'assistant', '军火库菜单')]
     assert recent_calls[0][1]['message_id'] == 'tmp-9003'
+
+
+def test_verify_identify_fail_private_text_falls_back_to_group_temporary_session() -> None:
+    class TemporaryFakeNapcat(FakeNapcat):
+        def __init__(self):
+            super().__init__()
+            self.api_calls = []
+
+        def send_private_msg(self, user_id, message, **_kwargs):
+            self.private_msgs.append((user_id, message))
+            return {
+                'ok': False,
+                'status_code': 200,
+                'body': {
+                    'retcode': 100,
+                    'status': 'failed',
+                    'wording': 'verify identify fail',
+                },
+            }
+
+        def call_api(self, action, payload, timeout=10, **_kwargs):
+            self.api_calls.append((action, payload, timeout))
+            if action == 'get_group_list':
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'data': [{'group_id': 111840729}]}}
+            if action == 'get_group_member_info':
+                return {
+                    'ok': True,
+                    'status_code': 200,
+                    'body': {'retcode': 0, 'data': {'group_id': 111840729, 'user_id': 670572603, 'nickname': 'Buyer', 'join_time': 1784540252}},
+                }
+            if action == 'send_private_msg':
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 'tmp-9004'}}}
+            raise AssertionError(action)
+
+    def run(_fake):
+        fake = TemporaryFakeNapcat()
+        outbound.get_napcat_client = lambda: fake
+
+        result = outbound.send_private_reply('670572603', '进阶战令确认页', source='router_reply')
+
+        assert result['success'] is True
+        assert result['delivery_route'] == 'temporary_private'
+        assert ('send_private_msg', {'user_id': 670572603, 'group_id': 111840729, 'message': '进阶战令确认页'}, 20) in fake.api_calls
+
+    _with_fake(run)
 
 
 def test_temporary_private_candidates_prefer_official_groups_before_group_list() -> None:
@@ -176,6 +221,60 @@ def test_temporary_private_candidates_prefer_official_groups_before_group_list()
     candidates = outbound._temporary_private_group_candidates(CandidateFakeNapcat(), '768571962', {})
 
     assert candidates[:3] == ['111840729', '469117293', '894271601']
+
+
+def test_temporary_private_media_timeout_does_not_retry_another_group() -> None:
+    class TimeoutFakeNapcat:
+        def __init__(self):
+            self.api_calls = []
+
+        def call_api(self, action, payload, timeout=10, **_kwargs):
+            self.api_calls.append((action, payload, timeout))
+            if action == 'get_group_member_info':
+                return {
+                    'ok': True,
+                    'status_code': 200,
+                    'body': {
+                        'retcode': 0,
+                        'data': {
+                            'group_id': payload['group_id'],
+                            'user_id': payload['user_id'],
+                            'nickname': 'Buyer',
+                            'join_time': 1784540252,
+                        },
+                    },
+                }
+            if action == 'send_private_msg':
+                return {
+                    'ok': False,
+                    'status_code': 0,
+                    'body': {'error': 'timed out'},
+                    'error': 'timed out',
+                    'duration_ms': 60000,
+                }
+            raise AssertionError(action)
+
+    fake = TimeoutFakeNapcat()
+    old_candidates = outbound._temporary_private_group_candidates
+    try:
+        outbound._temporary_private_group_candidates = lambda *_args, **_kwargs: ['111840729', '469117293']
+        result = outbound._send_temporary_private_message(
+            fake,
+            '2728549930',
+            [
+                {'type': 'text', 'data': {'text': '王牌小队确认页'}},
+                {'type': 'image', 'data': {'file': 'file:///tmp/ace-team.png'}},
+            ],
+            {},
+        )
+    finally:
+        outbound._temporary_private_group_candidates = old_candidates
+
+    assert result['ok'] is False
+    sends = [call for call in fake.api_calls if call[0] == 'send_private_msg']
+    assert len(sends) == 1
+    assert sends[0][1]['group_id'] == 111840729
+    assert sends[0][2] == 60
 
 
 def test_non_friend_private_no_temporary_group_releases_dedupe_claim() -> None:

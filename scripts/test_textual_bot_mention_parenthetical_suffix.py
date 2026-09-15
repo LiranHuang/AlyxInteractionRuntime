@@ -27,11 +27,11 @@ def test_textual_at_alyx_with_parenthetical_suffix() -> None:
     assert hit is True
     assert source == 'textual_at'
     assert prefix == '@Alyx(稳定性测试中)'
-    assert clean == '我曾经守卫过泸定桥'
+    assert clean == sample
     assert router_hit is True
     assert router_source == 'textual_at'
     assert router_prefix == '@Alyx(稳定性测试中)'
-    assert router_clean == '我曾经守卫过泸定桥'
+    assert router_clean == sample
 
 
 def test_textual_at_alyx_without_suffix() -> None:
@@ -41,11 +41,11 @@ def test_textual_at_alyx_without_suffix() -> None:
     assert hit is True
     assert source == 'textual_at'
     assert prefix == '@Alyx'
-    assert clean == '你好'
+    assert clean == sample
     assert router_hit is True
     assert router_source == 'textual_at'
     assert router_prefix == '@Alyx'
-    assert router_clean == '你好'
+    assert router_clean == sample
 
 
 def test_textual_at_other_user_is_not_alyx() -> None:

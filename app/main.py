@@ -41,7 +41,7 @@ from qq_agent_service.app.admin_console import (
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
-from qq_agent_service.app.config_service import load_runtime_config  # type: ignore
+from qq_agent_service.app.config_service import get_napcat_adapter_config_path, load_runtime_config  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
@@ -87,7 +87,7 @@ from bridge.envelope import normalize_napcat_event
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load((BASE / 'config/bridge.yaml').read_text(encoding='utf-8')) or {}
-NAPCAT_CFG = yaml.safe_load((BASE / 'config/adapters/napcat.yaml').read_text(encoding='utf-8')) or {}
+NAPCAT_CFG = yaml.safe_load(get_napcat_adapter_config_path().read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')

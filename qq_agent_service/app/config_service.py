@@ -17,11 +17,29 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
+QQBOT_ADAPTER_CONFIG_PATH = Path(
+    os.getenv('QQAGENT_QQBOT_CONFIG_PATH')
+    or PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'
+).expanduser().resolve()
+NAPCAT_ADAPTER_CONFIG_PATH = Path(
+    os.getenv('QQAGENT_NAPCAT_CONFIG_PATH')
+    or PROJECT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+).expanduser().resolve()
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
 _RUNTIME_CONFIG_CACHE_LOCK = threading.RLock()
 _RUNTIME_CONFIG_CACHE_KEY: tuple[str, int, int] | None = None
 _RUNTIME_CONFIG_CACHE_VALUE: dict[str, Any] = {}
+
+
+def get_qqbot_adapter_config_path() -> Path:
+    """Return the single QQBot adapter config path used by runtime callers."""
+    return QQBOT_ADAPTER_CONFIG_PATH
+
+
+def get_napcat_adapter_config_path() -> Path:
+    """Return the single NapCat config path used by runtime callers."""
+    return NAPCAT_ADAPTER_CONFIG_PATH
 
 
 def load_runtime_config() -> dict[str, Any]:

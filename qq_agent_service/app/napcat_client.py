@@ -11,9 +11,10 @@ import httpx
 import yaml
 from qq_agent_service.app.napcat_account_runtime import napcat_webui_session, read_napcat_account_state
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.config_service import get_napcat_adapter_config_path
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+NAPCAT_CFG_PATH = get_napcat_adapter_config_path()
 DEFAULT_TIMEOUT_SECONDS = 12
 MEDIA_SEGMENT_TIMEOUT_SECONDS = 120
 MEDIA_SEGMENT_TYPES = {'image', 'record', 'file', 'video'}

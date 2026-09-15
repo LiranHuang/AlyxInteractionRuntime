@@ -6,11 +6,11 @@ import re
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     """Detect textual @Alyx / Alyx wake-ups in raw text.
 
-    Returns: (hit, source, matched_prefix, cleaned_text)
+    Returns: (hit, source, matched_prefix, preserved_text)
     - hit: whether the message should be treated as directly mentioning the bot
     - source: textual_at|textual_name|textual_at_tail|none
     - matched_prefix: the portion that matched the wake-up (for auditing/debug)
-    - cleaned_text: message text with the wake-up prefix/suffix removed
+    - preserved_text: the original message text; mention detection must never rewrite content
     """
     raw = str(content or '').strip()
     if not raw:
@@ -23,15 +23,13 @@ def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     m_at = re.match(rf'^[\s\u3000]*[@＠]\s*(alyx){mention_suffix}(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
     if m_at:
         prefix = raw[:m_at.end()].strip()
-        clean = re.sub(rf'^[\s\u3000]*[@＠]\s*alyx{mention_suffix}[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
-        return True, 'textual_at', prefix, clean
+        return True, 'textual_at', prefix, raw
 
     # 2) Alyx 开头 + 分隔符
     m_name = re.match(rf'^[\s\u3000]*(alyx){mention_suffix}(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
     if m_name:
         prefix = raw[:m_name.end()].strip()
-        clean = re.sub(rf'^[\s\u3000]*alyx{mention_suffix}[\s\u3000:：,，]*', '', raw, flags=re.I).strip()
-        return True, 'textual_name', prefix, clean
+        return True, 'textual_name', prefix, raw
 
     # 3) Alyx 开头 + 无分隔常见唤醒短句白名单
     m_head = re.match(rf'^[\s\u3000]*(alyx){mention_suffix}(.+)$', raw, flags=re.I)
@@ -42,12 +40,11 @@ def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
         )
         if any(suffix.lower().startswith(x.lower()) for x in wake_starts):
             prefix = raw[:m_head.end() - len(suffix)].strip()
-            return True, 'textual_name', prefix, suffix
+            return True, 'textual_name', prefix, raw
 
     # 4) 尾部 @Alyx
     m_tail = re.search(rf'([\s\u3000]*[@＠]\s*alyx{mention_suffix}[\s\u3000]*)$', raw, flags=re.I)
     if m_tail:
-        clean = re.sub(rf'([\s\u3000]*[@＠]\s*alyx{mention_suffix}[\s\u3000]*)$', '', raw, flags=re.I).strip(' \u3000,，:：')
-        return True, 'textual_at_tail', m_tail.group(0).strip(), clean
+        return True, 'textual_at_tail', m_tail.group(0).strip(), raw
 
     return False, 'none', '', raw

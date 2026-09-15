@@ -5,6 +5,7 @@ After=network.target
 [Service]
 WorkingDirectory=/home/leon/OpenClawWorkspaces/QQAgent
 Environment=PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent
+Environment=QQAGENT_QQBOT_CONFIG_PATH=%h/.config/qqagent/qqbot_adapter.yaml
 Environment=QQMA_L2_LLM_QUERY_REWRITE=1
 EnvironmentFile=%h/.config/qqagent-unified-staging.env
 ExecStart=/home/leon/OpenClawWorkspaces/QQAgent/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18910
