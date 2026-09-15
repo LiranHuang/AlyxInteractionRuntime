@@ -149,7 +149,7 @@ def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str,
     )
 
 
-def _handle_capture_current_page(capture_sample: Any, capture_session: Any, payload: dict[str, Any]) -> dict[str, Any]:
+def _handle_capture_current_page(capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
     output_dir = Path(str(payload.get("output_dir") or ""))
     if not str(output_dir):
         raise ValueError("output_dir is required for capture_current_page")
@@ -159,7 +159,6 @@ def _handle_capture_current_page(capture_sample: Any, capture_session: Any, payl
         output_dir=output_dir,
         window_title_keyword="Blitz",
         note="qqma_runner_post_action_observation",
-        capture_session=capture_session,
     )
     return _completed_payload(
         op="capture_current_page",
@@ -169,7 +168,7 @@ def _handle_capture_current_page(capture_sample: Any, capture_session: Any, payl
     )
 
 
-def _dispatch_request(runner: Any, capture_sample: Any, capture_session: Any, request: dict[str, Any]) -> dict[str, Any]:
+def _dispatch_request(runner: Any, capture_sample: Any, request: dict[str, Any]) -> dict[str, Any]:
     op = str(request.get("op") or "").strip()
     payload = request.get("payload") if isinstance(request.get("payload"), dict) else {}
     started = time.perf_counter()
@@ -177,7 +176,7 @@ def _dispatch_request(runner: Any, capture_sample: Any, capture_session: Any, re
         if op == "store_page_action":
             result = _handle_store_page_action(runner, payload)
         elif op == "capture_current_page":
-            result = _handle_capture_current_page(capture_sample, capture_session, payload)
+            result = _handle_capture_current_page(capture_sample, payload)
         else:
             raise RuntimeError(f"unsupported host op: {op}")
     except Exception as exc:
@@ -220,7 +219,6 @@ def main() -> int:
         return 3
     runner = _load_store_page_runner()
     capture_sample = _load_capture_sample()
-    capture_session = capture_sample.DxgiCaptureSession()
     last_request_id = ""
     last_activity = time.monotonic()
     last_heartbeat = 0.0
@@ -247,7 +245,6 @@ def main() -> int:
                 "stopped_at": utc_now(),
                 "dpi_awareness": dpi_awareness,
             })
-            capture_session.close()
             return 0
         if not request_path.exists():
             time.sleep(max(0.01, float(args.poll_interval_seconds)))
@@ -261,7 +258,7 @@ def main() -> int:
         if not request_id or request_id == last_request_id:
             time.sleep(max(0.01, float(args.poll_interval_seconds)))
             continue
-        result = _dispatch_request(runner, capture_sample, capture_session, request)
+        result = _dispatch_request(runner, capture_sample, request)
         result["request_id"] = request_id
         result["host_pid"] = pid
         result["session_root"] = str(session_root)
