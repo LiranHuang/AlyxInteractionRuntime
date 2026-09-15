@@ -35,7 +35,7 @@ SOURCE_CATEGORY_ALIASES = {
     '推送': PUSH_SOURCE_CATEGORY,
 }
 GOLD_PRICE_RE = re.compile(r'(?:金币|金幣|gold|金券|票券|^\s*[\d,\s]+\s*$)', re.I)
-USD_PRICE_RE = re.compile(r'(?:US\s*\$|\$|USD)\s*([0-9]+(?:\.[0-9]{1,2})?)|([0-9]+(?:\.[0-9]{1,2})?)\s*USD', re.I)
+USD_PRICE_RE = re.compile(r'(?:US\s*[$＄]|[$＄]|USD)\s*([0-9]+(?:\.[0-9]{1,2})?)|([0-9]+(?:\.[0-9]{1,2})?)\s*USD', re.I)
 EUR_PRICE_RE = re.compile(r'(?:€|EUR)\s*([0-9]+(?:[\.,][0-9]{1,2})?)|([0-9]+(?:[\.,][0-9]{1,2})?)\s*(?:€|EUR)', re.I)
 DELTA_DAYS_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:天|日|d|day|days)', re.I)
 DELTA_HOURS_RE = re.compile(r'(\d+(?:\.\d+)?)\s*(?:小时|小時|时|時|h|hr|hrs|hour|hours)', re.I)
@@ -116,6 +116,65 @@ def _price_fact(value: Any) -> dict[str, Any] | None:
         'usd_price': usd_from_eur,
         'ebay_listing_price_eur': ebay_eur,
     }
+
+
+MAX_FAMILY_NAVIGATION_COUNT = 24
+
+
+def normalize_family_member(value: Any) -> tuple[dict[str, Any] | None, str]:
+    if not isinstance(value, dict):
+        return None, 'family_member_must_be_object'
+    title = str(value.get('title') or value.get('product_title') or '').strip()
+    if not title:
+        return None, 'family_member_missing_title'
+    price_text = str(value.get('price_text') or value.get('price') or '').strip()
+    if _price_fact(price_text) is None:
+        return None, 'family_member_invalid_price'
+    screenshot_path = _recorded_screenshot_path(
+        value.get('screenshot_path') or value.get('detail_screenshot_path') or value.get('image_path')
+    )
+    if not screenshot_path:
+        return None, 'family_member_missing_screenshot'
+    return {
+        'title': title,
+        'price_text': price_text,
+        'contents': [
+            str(item or '').strip()
+            for item in (value.get('contents') if isinstance(value.get('contents'), list) else [])
+            if str(item or '').strip()
+        ],
+        'labels': [
+            str(item or '').strip()
+            for item in (value.get('labels') if isinstance(value.get('labels'), list) else [])
+            if str(item or '').strip()
+        ],
+        'remaining_delist_time': str(value.get('remaining_delist_time') or '').strip(),
+        'screenshot_path': screenshot_path,
+    }, ''
+
+
+def family_member_key(value: dict[str, Any]) -> str:
+    title = re.sub(r'\s+', ' ', str(value.get('title') or '').strip()).casefold()
+    fact = _price_fact(value.get('price_text'))
+    usd = float(fact.get('usd_price') or 0) if fact else 0
+    return f'{title}|{usd:.2f}'
+
+
+def normalize_family_members(values: Any) -> tuple[list[dict[str, Any]] | None, str]:
+    if not isinstance(values, list) or not values:
+        return None, 'family_members_required'
+    members: list[dict[str, Any]] = []
+    keys: set[str] = set()
+    for value in values:
+        member, reason = normalize_family_member(value)
+        if not member:
+            return None, reason
+        key = family_member_key(member)
+        if key in keys:
+            return None, 'duplicate_family_member'
+        keys.add(key)
+        members.append(member)
+    return members, ''
 
 
 def _expires_at_from_delist_text(value: Any, *, now: datetime | None = None) -> str:
@@ -311,13 +370,15 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         if str(item or '').strip()
     ]
     is_family = bool(payload.get('is_family_product'))
-    family_members = [
-        str(item or '').strip()
-        for item in (payload.get('family_members') if isinstance(payload.get('family_members'), list) else [])
-        if str(item or '').strip()
-    ]
-    if is_family and not family_members:
-        return None, 'family_members_required'
+    raw_family_members = payload.get('family_members')
+    family_members: list[Any] = []
+    if is_family:
+        normalized_members, family_reason = normalize_family_members(raw_family_members)
+        if normalized_members is None:
+            return None, family_reason
+        family_members = normalized_members
+    elif isinstance(raw_family_members, list) and raw_family_members:
+        return None, 'family_members_for_non_family'
     run_id = _safe_id(payload.get('run_id') or payload.get('task_id') or time.strftime('manual-%Y%m%dT%H%M%SZ', time.gmtime()))
     remaining_delist_time = str(payload.get('remaining_delist_time') or '').strip()
     expires_at = str(
@@ -380,6 +441,13 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     record, reason = validate_record(_payload_with_current_page_fact_screenshot(payload if isinstance(payload, dict) else {}))
     if not record:
         return {'ok': False, 'recorded': False, 'reason': reason}
+    from qq_agent_service.app import arsenal_catalog_update_runner
+    pending_validation = arsenal_catalog_update_runner.validate_recording_product_against_awaiting(
+        str(record.get('run_id') or ''),
+        record,
+    )
+    if not pending_validation.get('ok'):
+        return {'ok': False, 'recorded': False, **pending_validation}
     path = _record_path(str(record.get('run_id') or ''))
     data = _read_json(path, {'version': 1, 'records': []})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
@@ -390,7 +458,6 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
     _write_json(path, data)
     try:
-        from qq_agent_service.app import arsenal_catalog_update_runner
         arsenal_catalog_update_runner.clear_awaiting_product_recording(str(record.get('run_id') or ''), record)
     except Exception:
         pass
@@ -651,10 +718,32 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         family_label = re.sub(r'\s*x\d+\s*$', '', title, flags=re.I).strip() or title
         series_key = _slugify(family_label)
         for member in family_members:
-            member_title = _record_member_title(member)
-            member_price = _price_fact(member)
+            if isinstance(member, dict):
+                member_title = str(member.get('title') or '').strip()
+                member_price = _price_fact(member.get('price_text'))
+                member_labels = [
+                    str(item or '').strip()
+                    for item in (member.get('labels') if isinstance(member.get('labels'), list) else [])
+                    if str(item or '').strip()
+                ]
+                member_contents = [
+                    str(item or '').strip()
+                    for item in (member.get('contents') if isinstance(member.get('contents'), list) else [])
+                    if str(item or '').strip()
+                ]
+                member_screenshot = _recorded_screenshot_path(member.get('screenshot_path'))
+                member_remaining = str(member.get('remaining_delist_time') or '').strip()
+                member_expires_at = _expires_at_from_delist_text(member_remaining) or expires_at
+            else:
+                member_title = _record_member_title(member)
+                member_price = _price_fact(member)
+                member_labels = labels
+                member_contents = explicit_contents
+                member_screenshot = detail_screenshot_path
+                member_remaining = remaining_delist_time
+                member_expires_at = expires_at
             if not member_title or member_price is None:
-                continue
+                raise ValueError('invalid_family_member_in_recording')
             member_usd = float(member_price.get('usd_price') or 0)
             member_eur = member_price.get('eur_price')
             member_ebay_eur = member_price.get('ebay_listing_price_eur')
@@ -662,17 +751,17 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 title=member_title,
                 usd=member_usd,
                 source_category=source_category,
-                labels=labels,
-                explicit_contents=explicit_contents,
-                detail_screenshot_path=detail_screenshot_path,
-                remaining_delist_time=remaining_delist_time,
-                expires_at=expires_at,
+                labels=member_labels,
+                explicit_contents=member_contents,
+                detail_screenshot_path=member_screenshot,
+                remaining_delist_time=member_remaining,
+                expires_at=member_expires_at,
                 series_key=series_key,
                 family_label=f'{family_label}系列',
                 source_price_currency=str(member_price.get('source_currency') or 'USD'),
                 eur_price=float(member_eur) if member_eur is not None else None,
                 ebay_listing_price_eur=float(member_ebay_eur) if member_ebay_eur is not None else None,
-                image_owner_key=f'wotb_auto_family_{series_key}_usd',
+                image_owner_key=(f'wotb_auto_family_{series_key}_usd' if not isinstance(member, dict) else ''),
             ))
         return rows
     usd = float(record.get('usd_price') or 0)

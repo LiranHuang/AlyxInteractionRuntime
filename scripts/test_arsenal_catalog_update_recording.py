@@ -2669,6 +2669,7 @@ def test_catalog_update_runner_uses_main_control_first_capture_before_submit() -
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
             patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(runner, '_capture_main_control_first_post_login_frame', fake_main_control_first_capture),
             patch.object(runner, 'submit_catalog_session', lambda _dispatch, _capture: calls.append('submit_catalog_session') or {'submitted': True, 'reason': 'submitted_to_qqma_session'}),
