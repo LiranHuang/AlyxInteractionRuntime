@@ -3,15 +3,69 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT))
 
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
 
+def _test_finalize_uses_resolved_identity_without_profile_hydrate() -> None:
+    original_bindings_path = wotb_stats.BINDINGS_PATH
+    original_build_profile_bundle = wotb_stats._build_profile_bundle  # noqa: SLF001
+    original_update_snapshot = wotb_stats._update_binding_snapshot  # noqa: SLF001
+    original_auto_grant = wotb_stats.wotb_binding._auto_grant_role_after_bind  # noqa: SLF001
+    original_fix_card = wotb_stats.wotb_binding._maybe_fix_group_card_after_bind  # noqa: SLF001
+    events: list[tuple[str, dict]] = []
+    original_log = wotb_stats._log
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            wotb_stats.BINDINGS_PATH = Path(tmp) / 'bindings.json'
+            wotb_stats._build_profile_bundle = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('binding finalize must not hydrate realtime profile'))  # noqa: SLF001
+            wotb_stats._update_binding_snapshot = lambda *args, **kwargs: None  # noqa: SLF001
+            wotb_stats.wotb_binding._auto_grant_role_after_bind = lambda *args, **kwargs: ''  # noqa: SLF001
+            wotb_stats.wotb_binding._maybe_fix_group_card_after_bind = lambda *args, **kwargs: ''  # noqa: SLF001
+            wotb_stats._log = lambda event, payload=None: events.append((event, dict(payload or {})))
+            wotb_stats.wotb_binding.configure(wotb_stats.__dict__)
+
+            reply = wotb_stats._finalize_bind_candidate(  # noqa: SLF001
+                {'scene': 'group', 'group_id': '111840729', 'user_id': '534612161'},
+                '3674074744',
+                {
+                    'nickname': 'GodofIs7',
+                    'canonical_nickname': 'GodofIs7',
+                    'region': 'asia',
+                    'server': 'asia',
+                    'account_id': 3009093195,
+                    'player_id': '3009093195',
+                },
+                target_display_name='HHC-VGod',
+                allow_replace=True,
+                bypass_daily_limit=True,
+            )
+            data = wotb_stats._load_json(wotb_stats.BINDINGS_PATH, {})  # noqa: SLF001
+        finally:
+            wotb_stats.BINDINGS_PATH = original_bindings_path
+            wotb_stats._build_profile_bundle = original_build_profile_bundle  # noqa: SLF001
+            wotb_stats._update_binding_snapshot = original_update_snapshot  # noqa: SLF001
+            wotb_stats.wotb_binding._auto_grant_role_after_bind = original_auto_grant  # noqa: SLF001
+            wotb_stats.wotb_binding._maybe_fix_group_card_after_bind = original_fix_card  # noqa: SLF001
+            wotb_stats._log = original_log
+            wotb_stats.wotb_binding.configure(wotb_stats.__dict__)
+
+    binding = data[wotb_stats.GLOBAL_BINDINGS_KEY]['3674074744']
+    assert '绑定成功' in reply
+    assert binding['nickname'] == 'GodofIs7'
+    assert binding['region'] == 'asia'
+    assert str(binding['account_id']) == '3009093195'
+    assert any(event == 'wotb_bind_profile_hydrate_skipped' for event, _ in events)
+    assert not any(event == 'wotb_bind_profile_bundle_unavailable' for event, _ in events)
+
+
 def main() -> None:
+    _test_finalize_uses_resolved_identity_without_profile_hydrate()
     calls: list[dict] = []
     original_resolve = wotb_stats.resolve_wotb_account_candidates
     original_finalize = wotb_stats._finalize_bind_candidate  # noqa: SLF001

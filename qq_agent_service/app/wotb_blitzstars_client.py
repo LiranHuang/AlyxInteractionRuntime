@@ -455,13 +455,14 @@ class BlitzStarsClient:
         role = ROLE_LABELS.get(str(role_raw or '').lower(), _humanize_role(role_raw))
         return {
             'ok': True,
+            'clan_id': clan_id,
             'clan_tag': clan_tag,
             'clan_name': clan_name,
             'player_nickname': candidate.nickname,
             'role': role,
             'role_raw': role_raw,
             'joined_at': item.get('joined_at'),
-            'source': 'blitzstars',
+            'source': 'wg/clans/accountinfo',
             'fetched_at': datetime.now(timezone.utc).isoformat(),
         }
 

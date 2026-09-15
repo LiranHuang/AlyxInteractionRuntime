@@ -4,10 +4,26 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import os
+import types
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.append(str(ROOT / 'qq_agent_service'))
+
+def _install_moderation_stub() -> None:
+    actions = types.ModuleType('plugins.moderation.actions')
+    actions.apply_qqma_moderation_actions = lambda *args, **kwargs: []
+    actions.normalize_moderation_actions = lambda value=None: []
+    moderation = types.ModuleType('plugins.moderation')
+    moderation.__path__ = []
+    moderation.actions = actions
+    moderation.apply_qqma_moderation_actions = actions.apply_qqma_moderation_actions
+    moderation.normalize_moderation_actions = actions.normalize_moderation_actions
+    sys.modules.setdefault('plugins.moderation', moderation)
+    sys.modules.setdefault('plugins.moderation.actions', actions)
+
+
+_install_moderation_stub()
 
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
@@ -32,6 +48,11 @@ class FakeClient:
             'statistics': {'all': {'battles': 100}, 'special': {'winrate': 55.5, 'dpb': 1234}, 'wn8': 2000},
             'clan': {'id': 357, 'tag': 'HHC', 'name': 'HHC_中国铁血军团'},
         }
+
+    def fetch_wg_account_profile(self, server, account_id):
+        profile = self.fetch_player_profile(server, account_id)
+        profile['source'] = 'wg/account/info'
+        return profile
 
     def fetch_player_clan_info(self, profile):
         clan = profile['clan']
@@ -61,6 +82,33 @@ class EmptyCoreClient(FakeClient):
             'region': server,
             'statistics': {'all': {}, 'special': {}},
             'clan': {'id': 357, 'tag': 'HHC', 'name': 'HHC_中国铁血军团'},
+        }
+
+
+class WgAccountInfoWithoutClanClient(FakeClient):
+    role_calls = 0
+
+    def fetch_wg_account_profile(self, server, account_id):
+        profile = super().fetch_wg_account_profile(server, account_id)
+        profile['clan'] = {}
+        return profile
+
+    def fetch_player_clan_info(self, profile):
+        return {'clan_id': None, 'clan_tag': None, 'clan_name': None}
+
+    def fetch_clan_member_role(self, server, clan_id_or_tag, account_id):
+        WgAccountInfoWithoutClanClient.role_calls += 1
+        assert clan_id_or_tag is None
+        return {
+            'ok': True,
+            'clan_id': 357,
+            'clan_tag': 'HHC',
+            'clan_name': 'HHC_中国铁血军团',
+            'role': 'Private',
+            'role_raw': 'private',
+            'joined_at': 1,
+            'source': 'wg/clans/accountinfo',
+            'fetched_at': '2026-09-11T00:00:00+00:00',
         }
 
 
@@ -100,10 +148,10 @@ def main() -> None:
         assert bundle['clan_info']['clan_tag'] == 'HHC'
         assert bundle['clan_info']['clan_name'] == 'HHC_中国铁血军团'
         assert bundle['clan_info']['role'] == 'Private'
-        assert bundle['clan_info']['role_source'] == 'binding_snapshot'
+        assert bundle['clan_info']['role_source'] == 'test'
         assert bundle['period_stats'] == {'30d': None, '60d': None, '90d': None}
         assert bundle['top_tanks'] == []
-        assert FakeClient.role_calls == 0
+        assert FakeClient.role_calls == 1
         assert FakeClient.period_calls == 0
         assert FakeClient.top_calls == 0
 
@@ -119,9 +167,25 @@ def main() -> None:
         browser_calls.clear()
         daily = wotb_stats._build_profile_bundle('asia', 'FastUser', 123, purpose=wotb_stats.WOTB_QUERY_PURPOSE_DAILY_FAST)  # noqa: SLF001
         assert daily['_query_purpose'] == wotb_stats.WOTB_QUERY_PURPOSE_DAILY_FAST
-        assert daily['_profile_source'] == 'blitzstars_current_api_fallback'
+        assert daily['_profile_source'] == 'wg_account_info'
         assert daily['clan_info']['clan_tag'] == 'HHC'
         assert daily['clan_info']['clan_name'] == 'HHC_中国铁血军团'
+
+        WgAccountInfoWithoutClanClient.role_calls = 0
+        wotb_stats.BlitzStarsClient = WgAccountInfoWithoutClanClient
+        daily_from_wg_clans = wotb_stats._build_profile_bundle('asia', 'FastUser', 789, purpose=wotb_stats.WOTB_QUERY_PURPOSE_DAILY_FAST)  # noqa: SLF001
+        assert daily_from_wg_clans['_profile_source'] == 'wg_account_info'
+        assert daily_from_wg_clans['clan_info']['clan_id'] == 357
+        assert daily_from_wg_clans['clan_info']['clan_tag'] == 'HHC'
+        assert daily_from_wg_clans['clan_info']['clan_name'] == 'HHC_中国铁血军团'
+        assert daily_from_wg_clans['clan_info']['role'] == 'Private'
+        assert daily_from_wg_clans['clan_info']['role_source'] == 'wg/clans/accountinfo'
+        assert WgAccountInfoWithoutClanClient.role_calls == 1
+        formatted_wg_clans = wotb_stats._format_profile_reply(daily_from_wg_clans)
+        assert '军团：\nHHC / HHC_中国铁血军团' in formatted_wg_clans
+        assert '职位：成员 / Private' in formatted_wg_clans
+
+        wotb_stats.BlitzStarsClient = FakeClient
         no_change = wotb_stats._record_clan_change(  # noqa: SLF001
             {'scene': 'group', 'group_id': 'g', 'user_id': 'u'},
             {'clan': {'clan_tag': 'HHC', 'clan_name': 'HHC_中国铁血军团', 'role': 'Private', 'role_raw': 'private'}},

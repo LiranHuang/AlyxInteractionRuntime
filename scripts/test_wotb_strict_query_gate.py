@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from plugins.wotb import runtime as wotb_stats
+from qq_agent_service.app import router
 
 
 def test_strict_query_gate_rejects_natural_language_tail() -> None:
@@ -122,6 +123,46 @@ def test_strict_leading_underscore_query_uses_single_raw_candidate_search() -> N
     assert seen_queries == ['__BHWH__']
     assert candidates and candidates[0]['nickname'] == '__BHWH__'
     assert candidates[0]['raw_exact_match'] is True
+
+
+def test_qqbot_self_mention_bind_command_enters_wotb_hard_route(monkeypatch) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def fake_looks(text: str, _ctx: dict) -> bool:
+        seen.append(('looks', text))
+        return text.startswith('绑定WOTB账号')
+
+    def fake_route(text: str, _ctx: dict) -> dict:
+        seen.append(('route', text))
+        return {'handled': True, 'reply': 'BOUND'}
+
+    monkeypatch.setattr(router.wotb_stats, '_looks_like_wotb_command', fake_looks)
+    monkeypatch.setattr(router, '_route_plugins', fake_route)
+    monkeypatch.setattr(router, 'update_user_seen', lambda *args, **kwargs: None)
+    monkeypatch.setattr(router, '_bot_self_id', lambda: '2267236706')
+    reply, events = router.handle_message(
+        'group',
+        'qqname_52673c41ee45e17efb73',
+        '111840729',
+        '@Alyx 绑定WOTB账号 finalending',
+        message_id='qqbot-bind-repro',
+        raw_text='@2267236706 绑定WOTB账号 finalending',
+        message_segments=[
+            {'type': 'at', 'data': {'qq': '2267236706'}},
+            {'type': 'text', 'data': {'text': ' 绑定WOTB账号 finalending'}},
+        ],
+        display_name='沙威玛哦沙威玛哦沙威玛',
+        sender_card='沙威玛哦沙威玛哦沙威玛',
+        nickname='沙威玛哦沙威玛哦沙威玛',
+        dry_run=True,
+        debug_skip_rate_limit=True,
+        transport='qqbot',
+        trusted_identity=True,
+    )
+
+    assert reply == 'BOUND'
+    assert ('route', '绑定WOTB账号 finalending') in seen
+    assert any(event.get('event_type') == 'wotb_hard_route_handled' for event in events)
 
 
 if __name__ == '__main__':

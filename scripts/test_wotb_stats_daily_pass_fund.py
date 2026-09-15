@@ -41,6 +41,7 @@ def test_wotb_daily_pass_charge_enters_legion_fund():
     with tempfile.TemporaryDirectory() as td:
         old = _patch_paths(td)
         try:
+            asset_service.initialize_store()
             asset_service.change_merit('u1', available_delta=3, lifetime_earned_delta=3, reason='seed', tx_type='seed')
             err, notice = wotb_stats._ensure_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, feature='WOTB 战绩查询')
             assert err is None

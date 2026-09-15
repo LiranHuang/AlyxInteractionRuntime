@@ -20,6 +20,20 @@ class WeeklyLegionReportPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
 
+    def should_handle(self, context: PluginContext) -> bool:
+        legacy = context.to_legacy()
+        text = str(context.content or '').strip()
+        media = legacy.get('media') if isinstance(legacy.get('media'), dict) else {}
+        segments = legacy.get('message_segments') if isinstance(legacy.get('message_segments'), list) else []
+        has_image = bool(media.get('images')) or any(
+            isinstance(item, dict) and str(item.get('type') or '') == 'image'
+            for item in segments
+        )
+        if has_image:
+            return True
+        weekly_tokens = ('周报', '汇报', '进度', '截图', 'HHC', '总部', '结算', '转发到主群', '修正')
+        return any(token in text for token in weekly_tokens)
+
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
