@@ -35,7 +35,7 @@ DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
 LOGIN_FORM_EXIT_STABLE_MISSES = 3
 SERVER_SWITCH_SETTLE_SECONDS = 1.0
 SERVER_MENU_CONFIRM_SETTLE_SECONDS = 1.5
-SERVER_REGION_LOADING_WAIT_SECONDS = 5.0
+SERVER_REGION_LOADING_WAIT_SECONDS = 15.0
 
 SERVER_ALIASES = {
     "asia": {"asia", "as", "apac", "asia-pacific", "asia pacific", "亚太", "亞太"},
@@ -505,15 +505,21 @@ def login_server_status_crop(image):
 
 def detect_login_selected_server(image) -> dict[str, object]:
     crop, _crop_box = login_server_status_crop(image)
-    raw_text = ocr_text(crop, psm=6).strip()
+    raw_texts: list[str] = []
     anchored: list[tuple[str, str]] = []
-    for text in raw_text.splitlines():
-        compact = "".join(text.split())
-        label = next((item for item in ("服务器", "服務器") if item in compact), "")
-        if not label:
-            continue
-        suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
-        anchored.append((text.strip(), suffix))
+    for psm in (11, 6):
+        attempt_text = ocr_text(crop, psm=psm).strip()
+        raw_texts.append(attempt_text)
+        for text in attempt_text.splitlines():
+            compact = "".join(text.split())
+            label = next((item for item in ("服务器", "服務器") if item in compact), "")
+            if not label:
+                continue
+            suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
+            anchored.append((text.strip(), suffix))
+        if anchored:
+            break
+    raw_text = "\n".join(text for text in raw_texts if text)
     if not anchored:
         return {
             "server": "",
@@ -1666,7 +1672,6 @@ def wait_for_login_controls(
                 if detected.get("status") == "ready" and current:
                     return hwnd, image, controls, detected
                 last_error = f"login server status unavailable on first login frame: {detected.get('status')}"
-                raise LoginServerReadyError(last_error, detected)
             except LoginServerReadyError:
                 raise
             except Exception as detect_exc:
