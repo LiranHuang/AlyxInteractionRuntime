@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
@@ -14,6 +15,8 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import connect_l2
 from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory_hybrid as hybrid
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 
+legacy_recall = importlib.import_module('qq_agent_service.app.qqma_memory_v2.recall_l2_memory')
+
 
 def _unit_vector(kind: str) -> list[float]:
     if kind == 'work':
@@ -23,7 +26,7 @@ def _unit_vector(kind: str) -> list[float]:
     return [0.0, 0.0, 1.0]
 
 
-def _fake_mxbai(text: str) -> list[float]:
+def _fake_retrieval_embedding(text: str, *, task_type: str = 'query') -> list[float]:
     value = str(text or '').lower()
     if 'bosch' in value or 'kit' in value or '工作' in value or '硕士' in value:
         return _unit_vector('work')
@@ -85,9 +88,9 @@ def test_hybrid_index_rebuild_and_scope_gate() -> None:
             scope='group',
             content='鹿管签到规则只适用于 g2 群。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             result = hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)
             assert result['ok'] is True
             assert result['indexed_rows'] == 2
@@ -137,7 +140,7 @@ def test_hybrid_index_rebuild_and_scope_gate() -> None:
             finally:
                 index_con.close()
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_compare_is_debug_only_and_old_recall_stays_local() -> None:
@@ -152,9 +155,11 @@ def test_hybrid_compare_is_debug_only_and_old_recall_stays_local() -> None:
             scope='private',
             content='LeonYellow 在 KIT 读硕士，毕业论文在 Bosch 进行。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
+        old_legacy_embed = legacy_recall.embed_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
+            legacy_recall.embed_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             compare = hybrid.debug_compare_l2_recall(
                 user_id='u1',
@@ -201,7 +206,8 @@ def test_hybrid_compare_is_debug_only_and_old_recall_stays_local() -> None:
             assert all(item['source'] == 'recall_l2_memory' for item in old_items)
             assert all(item.get('candidate_source') != 'mxbai_vector_plus_fts5_bm25' for item in old_items)
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
+            legacy_recall.embed_text = old_legacy_embed  # type: ignore[assignment]
 
 
 def test_hybrid_exact_fts_match_survives_recent_scope_candidate_cap() -> None:
@@ -232,9 +238,9 @@ def test_hybrid_exact_fts_match_survives_recent_scope_candidate_cap() -> None:
             con.commit()
         finally:
             con.close()
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             result = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -247,7 +253,7 @@ def test_hybrid_exact_fts_match_survives_recent_scope_candidate_cap() -> None:
             )
             assert 'exact-old-work' in [item['id'] for item in result['items']]
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_l2_recall_gate_blocks_low_signal_queries() -> None:
@@ -278,9 +284,9 @@ def test_hybrid_l2_recall_gate_blocks_low_signal_queries() -> None:
             scope='group',
             content='鹿榜规则是签到后查看排行。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             for query, user_id, group_id in (
                 ('确认', 'u2', 'g1'),
@@ -305,7 +311,7 @@ def test_hybrid_l2_recall_gate_blocks_low_signal_queries() -> None:
                 assert result['l2_recall_gate']['allowed'] is False, query
                 assert result['reason'] == 'low_signal_no_anchor', query
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_l2_recall_gate_blocks_ambient_group_chat() -> None:
@@ -320,9 +326,9 @@ def test_hybrid_l2_recall_gate_blocks_ambient_group_chat() -> None:
             scope='group',
             content='3281691075认为这很正常，没什么特别需要记录。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             for query in (
                 '你看我牛不',
@@ -358,7 +364,7 @@ def test_hybrid_l2_recall_gate_blocks_ambient_group_chat() -> None:
                 assert result['returned_count'] == 0, query
                 assert result['l2_recall_gate']['allowed'] is False, query
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_prefers_strong_fts_anchor_over_vector_only_noise() -> None:
@@ -381,9 +387,9 @@ def test_hybrid_prefers_strong_fts_anchor_over_vector_only_noise() -> None:
             scope='group',
             content='1282273575关注《坦克世界》弹夹车的分配机制，认为两边弹夹车数量会尽量相等。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             result = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -398,7 +404,7 @@ def test_hybrid_prefers_strong_fts_anchor_over_vector_only_noise() -> None:
             assert result['items'][0]['id'] == 'good-autoloader'
             assert result['items'][0]['fts_rank_score'] > 0.0
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_gate_allows_rich_question_with_strong_result_anchor() -> None:
@@ -413,9 +419,9 @@ def test_hybrid_gate_allows_rich_question_with_strong_result_anchor() -> None:
             scope='group',
             content='u1认为动物化词语不必然带贬义，反对先入为主把“猴子”理解成歧视。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             result = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -430,7 +436,7 @@ def test_hybrid_gate_allows_rich_question_with_strong_result_anchor() -> None:
             assert result['returned_count'] >= 1
             assert result['items'][0]['id'] == 'animalization-g1'
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_result_anchor_rejects_weak_overlap_only() -> None:
@@ -445,9 +451,9 @@ def test_hybrid_result_anchor_rejects_weak_overlap_only() -> None:
             scope='group',
             content='3281691075认为这很正常，没什么特别需要记录。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             result = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -462,7 +468,7 @@ def test_hybrid_result_anchor_rejects_weak_overlap_only() -> None:
             assert result['returned_count'] == 0
             assert result['dropped_reasons'].get('weak_anchor_drop', 0) >= 1
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_l2_recall_gate_keeps_anchored_positive_queries() -> None:
@@ -493,9 +499,9 @@ def test_hybrid_l2_recall_gate_keeps_anchored_positive_queries() -> None:
             scope='private',
             content='LeonYellow 在 KIT 读硕士，毕业论文在 Bosch 进行，平时会去上班。',
         )
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             arsenal = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -534,7 +540,7 @@ def test_hybrid_l2_recall_gate_keeps_anchored_positive_queries() -> None:
             assert work['returned_count'] >= 1
             assert work['items'][0]['id'] == 'work-u1'
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_hybrid_subject_binding_is_scope_only_not_a_relevance_anchor() -> None:
@@ -578,9 +584,9 @@ def test_hybrid_subject_binding_is_scope_only_not_a_relevance_anchor() -> None:
                 {'user_id': 'u1', 'names': ['LeonYellow'], 'bindings': [], 'facts': []},
             ],
         }
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         try:
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             assert hybrid.rebuild_l2_hybrid_index(db_path=db_path, index_path=index_path)['ok'] is True
             result = hybrid.debug_recall_l2_memory_hybrid(
                 user_id='u1',
@@ -613,7 +619,7 @@ def test_hybrid_subject_binding_is_scope_only_not_a_relevance_anchor() -> None:
             assert schedule['returned_count'] == 1
             assert schedule['items'][0]['id'] == 'work-u1'
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
 
 
 def test_l2_maintenance_refreshes_hybrid_derived_index() -> None:
@@ -637,11 +643,11 @@ def test_l2_maintenance_refreshes_hybrid_derived_index() -> None:
             con.commit()
         finally:
             con.close()
-        old_embed = hybrid.embed_mxbai
+        old_embed = hybrid.embed_retrieval_text
         old_mode = os.environ.get('QQMA_L2_RECALL_BACKEND')
         try:
             os.environ['QQMA_L2_RECALL_BACKEND'] = 'dual_debug'
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             result = build_l2_memory.run_l2_dream_maintenance(db_path=db_path)
             assert result['l2_hybrid_index']['ok'] is True
             assert result['l2_hybrid_index']['fresh'] is True
@@ -665,18 +671,18 @@ def test_l2_maintenance_refreshes_hybrid_derived_index() -> None:
                 con.close()
             calls = 0
 
-            def counting_embed(text: str) -> list[float]:
+            def counting_embed(text: str, *, task_type: str = 'query') -> list[float]:
                 nonlocal calls
                 calls += 1
-                return _fake_mxbai(text)
+                return _fake_retrieval_embedding(text, task_type=task_type)
 
-            hybrid.embed_mxbai = counting_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = counting_embed  # type: ignore[assignment]
             refreshed = build_l2_memory.run_l2_dream_maintenance(db_path=db_path)
             assert refreshed['l2_hybrid_index']['fresh'] is True
             assert refreshed['l2_hybrid_index']['reused_embeddings'] == 1
             assert calls == 1, 'only the new active L2 row should require a new hybrid embedding'
         finally:
-            hybrid.embed_mxbai = old_embed  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed  # type: ignore[assignment]
             if old_mode is None:
                 os.environ.pop('QQMA_L2_RECALL_BACKEND', None)
             else:
@@ -698,13 +704,13 @@ def test_active_l2_build_refreshes_hybrid_derived_index() -> None:
         )
         old_iter = build_l2_memory._iter_source_turns
         old_embed_text = build_l2_memory.embed_text
-        old_embed_hybrid = hybrid.embed_mxbai
+        old_embed_hybrid = hybrid.embed_retrieval_text
         old_mode = os.environ.get('QQMA_L2_RECALL_BACKEND')
         try:
             os.environ['QQMA_L2_RECALL_BACKEND'] = 'dual_debug'
             build_l2_memory._iter_source_turns = lambda **_: iter([source_turn])  # type: ignore[assignment]
             build_l2_memory.embed_text = lambda _text: [0.0] * 384  # type: ignore[assignment]
-            hybrid.embed_mxbai = _fake_mxbai  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = _fake_retrieval_embedding  # type: ignore[assignment]
             result = build_l2_memory.build_l2_memory(
                 db_path=db_path,
                 replace_scope=False,
@@ -720,7 +726,7 @@ def test_active_l2_build_refreshes_hybrid_derived_index() -> None:
         finally:
             build_l2_memory._iter_source_turns = old_iter  # type: ignore[assignment]
             build_l2_memory.embed_text = old_embed_text  # type: ignore[assignment]
-            hybrid.embed_mxbai = old_embed_hybrid  # type: ignore[assignment]
+            hybrid.embed_retrieval_text = old_embed_hybrid  # type: ignore[assignment]
             if old_mode is None:
                 os.environ.pop('QQMA_L2_RECALL_BACKEND', None)
             else:
