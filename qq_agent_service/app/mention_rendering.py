@@ -38,25 +38,6 @@ def render_text_with_at_mentions(
     return re.sub(r'\s+', ' ', rendered or str(text or '')).strip()
 
 
-def render_text_preserving_non_bot_mentions(
-    text: str,
-    message_segments: list[dict] | None,
-    self_id: str,
-) -> str:
-    sid = str(self_id or '').strip()
-    rendered = render_text_with_at_mentions(
-        text,
-        message_segments,
-        exclude_user_ids={sid} if sid else set(),
-    )
-    if not rendered:
-        return ''
-    if sid:
-        rendered = rendered.replace(f'@{sid}', ' ')
-    rendered = re.sub(r'@\s*alyx\b', ' ', rendered, flags=re.I)
-    return re.sub(r'\s+', ' ', rendered).strip()
-
-
 def render_text_preserving_context_mentions(
     text: str,
     message_segments: list[dict] | None,

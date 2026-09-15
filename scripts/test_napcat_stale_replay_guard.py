@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import importlib.util
+import sys
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE_ROOT = ROOT / 'qq_agent_service'
+for path in (str(ROOT), str(SERVICE_ROOT)):
+    while path in sys.path:
+        sys.path.remove(path)
+sys.path.insert(0, str(SERVICE_ROOT))
+sys.path.insert(0, str(ROOT))
+
+
+def _load_main():
+    module_name = 'qqa_app_main_for_napcat_stale_replay_test'
+    spec = importlib.util.spec_from_file_location(module_name, ROOT / 'app' / 'main.py')
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_napcat_stale_replay_message_is_ignored_before_routing() -> None:
+    main = _load_main()
+    logs: list[tuple[str, dict]] = []
+    old_audit = main.audit
+    old_auth_enabled = main.NAPCAT_CFG['napcat']['auth']['enabled']
+    old_validate = main.validate_napcat_inbound_account
+    old_load = main.load_runtime_config
+    try:
+        main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
+        main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
+        main.validate_napcat_inbound_account = lambda self_id: (True, '', {'generation': 7})
+        main.load_runtime_config = lambda: {
+            'acl': {'allowed_groups': ['469117293']},
+            'groups': {'registry': {'469117293': {'enabled': True, 'features': {'chat': True}}}},
+        }
+        response = TestClient(main.app).post('/api/v1/webhooks/napcat', json={
+            'post_type': 'message',
+            'message_type': 'group',
+            'self_id': '2267236706',
+            'group_id': '469117293',
+            'user_id': '534612161',
+            'message_id': 'stale-replay-mid',
+            'time': int(time.time()) - main.NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS - 30,
+            'raw_message': '@Alyx A团进度',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706'}},
+                {'type': 'text', 'data': {'text': ' A团进度'}},
+            ],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'napcat_stale_replay'}
+        event_types = [event_type for event_type, _payload in logs]
+        assert 'inbound_napcat_stale_replay_ignored' in event_types, event_types
+        assert 'inbound_napcat_raw' not in event_types, event_types
+        assert 'inbound_napcat_envelope' not in event_types, event_types
+    finally:
+        main.audit = old_audit
+        main.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
+        main.validate_napcat_inbound_account = old_validate
+        main.load_runtime_config = old_load
+
+
+def test_napcat_fresh_message_is_not_stale_replay() -> None:
+    main = _load_main()
+    assert main._is_napcat_stale_replay_message({
+        'post_type': 'message',
+        'time': 1000,
+    }, now=1000 + main.NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS - 1) is False
+
+
+def test_napcat_envelope_preserves_original_event_time() -> None:
+    from app.envelope import normalize_napcat_event
+
+    envelope = normalize_napcat_event({
+        'post_type': 'message',
+        'message_type': 'private',
+        'self_id': '2267236706',
+        'user_id': '534612161',
+        'message_id': 'event-time-mid',
+        'time': 1788195000,
+        'message': 'ping',
+    }, 'qq_private_default')
+    assert envelope['metadata']['napcat_event_time'] == 1788195000
+
+
+if __name__ == '__main__':
+    test_napcat_stale_replay_message_is_ignored_before_routing()
+    test_napcat_fresh_message_is_not_stale_replay()
+    test_napcat_envelope_preserves_original_event_time()
+    print('OK: napcat stale replay guard verified')

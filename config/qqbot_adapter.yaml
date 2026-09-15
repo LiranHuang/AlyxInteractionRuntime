@@ -1,0 +1,24 @@
+enabled: false
+account_id: default
+inbound:
+  token: ""
+  suppress_when_onebot_runtime_active: true
+outbound:
+  url: "http://127.0.0.1:18789/plugins/qqagent-qqbot/outbound"
+  action_url: "http://127.0.0.1:18789/plugins/qqagent-qqbot/action"
+  timeout_seconds: 45
+identity:
+  legacy_bot_id: "2267236706"
+  self_openids:
+    - "5582FFEBD2F1625C369DA1C974C581CB"
+    - "BE4359FFB0C560E3B5A23E34C76AEDA4"
+  groups:
+    "E382E5852230F9DE5AEF0A09F6CFA617": "1072756612"
+    "8501D512E8D0F8CF0AA61FF757EF4CDA": "111840729"
+    "35CBB1DEDF0E8588A4F3FF77271C693D": "469117293"
+    "2B0871CCEBF06814CAEE67F72E19D914": "894271601"
+    "724395FBB81A25B007C9D6394282BD43": "1051881741"
+  users:
+    "06201B219DACE6E0F09E891B298A1DEE": "534612161"
+    "3CE4164DFC94487437A77436AA15297A": "1990236739"
+    "356DE133934AE38547D89979E6ACC857": "3234387608"

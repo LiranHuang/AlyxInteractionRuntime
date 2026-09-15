@@ -87,7 +87,7 @@ def test_recent_identity_uses_enriched_current_speaker() -> None:
     )
     identity = _recent_identity_from_speaker(speaker)
     assert identity['sender_card'] == 'NapCat群名片'
-    assert identity['display_name'] == 'NapCat群名片'
+    assert identity['display_name'] == 'NapCat昵称'
     assert identity['nickname'] == 'NapCat昵称'
 
 

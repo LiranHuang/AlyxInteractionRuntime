@@ -48,13 +48,13 @@ def _has_arsenal_session(user_id: str, text: str) -> bool:
 
 
 def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
-    text = _strip(text)
+    text = _strip(text).replace('＃', '#')
     if not text:
         return False
     if _has_arsenal_session(user_id, text):
         return True
     exact_commands = {
-        '铁血军火库', '军火库', '铁血军火库指令', '军火库指令',
+        '#', '铁血军火库', '军火库', '铁血军火库指令', '军火库指令',
         '查看商品', '军火库商品', '金币商品', '金币/金券', '我的订单', '查看我的订单',
         '订单帮助', '军火库帮助', '功勋充值',
     }

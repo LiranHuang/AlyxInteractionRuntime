@@ -1,6 +1,12 @@
 from qq_agent_service.app import qqma_session_mirror as mirror
 
 
+# Keep this legacy regression deterministic even when the host identity map
+# routes the fixture user through QQBot. QQBot behavior has its own transport
+# action regression suite.
+mirror.message_transport = lambda *_args, **_kwargs: ('napcat', mirror.get_napcat_client())
+
+
 def reset_typing_throttle() -> None:
     with mirror._TYPING_STATUS_LOCK:
         mirror._TYPING_STATUS_LAST_SENT_MS.clear()

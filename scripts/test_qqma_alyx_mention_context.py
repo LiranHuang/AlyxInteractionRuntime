@@ -48,6 +48,18 @@ def main() -> None:
     assert turn['mentioned'] is True
     assert turn['clean_content'] == rendered, turn['clean_content']
 
+    textual_turn = build_inbound_turn(
+        {
+            **envelope,
+            'content': {'text': '@Alyx 我喜欢你'},
+            'message_segments': [{'type': 'text', 'data': {'text': '@Alyx 我喜欢你'}}],
+        },
+        {'message': [{'type': 'text', 'data': {'text': '@Alyx 我喜欢你'}}]},
+        {'trigger': {'self_id': bot_id}},
+    )
+    assert textual_turn['mentioned'] is True
+    assert textual_turn['clean_content'] == '@Alyx 我喜欢你', textual_turn['clean_content']
+
     at_only = [{'type': 'at', 'data': {'qq': bot_id}}]
     at_only_rendered = render_text_preserving_context_mentions('@2267236706', at_only, bot_id)
     assert at_only_rendered == '@Alyx', at_only_rendered
