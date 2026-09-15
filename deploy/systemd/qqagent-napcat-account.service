@@ -1,0 +1,14 @@
+[Unit]
+Description=QQAgent NapCat account reconciler
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=QQAGENT_NAPCAT_CONFIG_PATH=%h/.config/qqagent/napcat.yaml
+ExecStart=%h/.venvs/qqagent-wsl/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/reconcile_napcat_account.py --watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
