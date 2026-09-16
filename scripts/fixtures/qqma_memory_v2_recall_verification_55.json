@@ -1,0 +1,5127 @@
+{
+  "version": "qqma_recall_verification_v1",
+  "corpus": "frozen-real-corpus-derived",
+  "case_count": 55,
+  "cases": [
+    {
+      "id": "qqma55-01",
+      "category": "direct",
+      "query": "职业背景 KIT Bosch",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-background"
+      ],
+      "negative_ids": [
+        "cross-group-d0"
+      ],
+      "documents": [
+        {
+          "id": "owner-background",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d0",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d0",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d0",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d0",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d0",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d0",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d0",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d0",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d0",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d0",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-02",
+      "category": "direct",
+      "query": "怎么称呼 LeonYellow",
+      "group_id": "g1",
+      "expected_ids": [
+        "identity"
+      ],
+      "negative_ids": [
+        "cross-group-d1"
+      ],
+      "documents": [
+        {
+          "id": "identity",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d1",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d1",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d1",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d1",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d1",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d1",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d1",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d1",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d1",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d1",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-03",
+      "category": "indirect",
+      "query": "长期职业事实",
+      "group_id": "g1",
+      "expected_ids": [
+        "profile-work"
+      ],
+      "negative_ids": [
+        "cross-group-d2"
+      ],
+      "documents": [
+        {
+          "id": "profile-work",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d2",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d2",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d2",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d2",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d2",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d2",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d2",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d2",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d2",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d2",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-04",
+      "category": "direct",
+      "query": "群管理禁言规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-rule"
+      ],
+      "negative_ids": [
+        "cross-group-d3"
+      ],
+      "documents": [
+        {
+          "id": "group-rule",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d3",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d3",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d3",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d3",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d3",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d3",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d3",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d3",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d3",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d3",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-05",
+      "category": "direct",
+      "query": "群里常聊什么军团话题",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-topic"
+      ],
+      "negative_ids": [
+        "cross-group-d4"
+      ],
+      "documents": [
+        {
+          "id": "group-topic",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d4",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d4",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d4",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d4",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d4",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d4",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d4",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d4",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d4",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d4",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-06",
+      "category": "indirect",
+      "query": "回答风格偏好",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-preference"
+      ],
+      "negative_ids": [
+        "cross-group-d5"
+      ],
+      "documents": [
+        {
+          "id": "owner-preference",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d5",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d5",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d5",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d5",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d5",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d5",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d5",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d5",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d5",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d5",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-07",
+      "category": "direct",
+      "query": "群内长期边界规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-boundary"
+      ],
+      "negative_ids": [
+        "cross-group-d6"
+      ],
+      "documents": [
+        {
+          "id": "group-boundary",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d6",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d6",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d6",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d6",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d6",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d6",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d6",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d6",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d6",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d6",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-08",
+      "category": "scope_ordering",
+      "query": "谁负责周报协作",
+      "group_id": "g1",
+      "expected_ids": [
+        "relationship"
+      ],
+      "negative_ids": [
+        "cross-group-d7"
+      ],
+      "documents": [
+        {
+          "id": "relationship",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d7",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d7",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d7",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d7",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d7",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d7",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d7",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d7",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d7",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d7",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ],
+      "scope_order": "current_subject>resolved_same_group>other_same_group",
+      "current_user_id": "u1"
+    },
+    {
+      "id": "qqma55-09",
+      "category": "abstention",
+      "query": "嗯好的",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d8",
+        "identity-d8",
+        "profile-work-d8",
+        "group-rule-d8",
+        "group-topic-d8",
+        "owner-preference-d8",
+        "group-boundary-d8",
+        "relationship-d8",
+        "unrelated-d8",
+        "cross-group-d8"
+      ],
+      "documents": [
+        {
+          "id": "low-signal",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d8",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d8",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d8",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d8",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d8",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d8",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d8",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d8",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d8",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d8",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-10",
+      "category": "unrelated",
+      "query": "鹿榜签到排名",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d9",
+        "identity-d9",
+        "profile-work-d9",
+        "group-rule-d9",
+        "group-topic-d9",
+        "owner-preference-d9",
+        "group-boundary-d9",
+        "relationship-d9",
+        "low-signal-d9",
+        "cross-group-d9"
+      ],
+      "documents": [
+        {
+          "id": "unrelated",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d9",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d9",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d9",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d9",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d9",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d9",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d9",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d9",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d9",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d9",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-11",
+      "category": "cross_group",
+      "query": "另一个群管理员规则",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d10",
+        "identity-d10",
+        "profile-work-d10",
+        "group-rule-d10",
+        "group-topic-d10",
+        "owner-preference-d10",
+        "group-boundary-d10",
+        "relationship-d10",
+        "low-signal-d10",
+        "unrelated-d10"
+      ],
+      "documents": [
+        {
+          "id": "cross-group",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d10",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d10",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d10",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d10",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d10",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d10",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d10",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d10",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d10",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d10",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-12",
+      "category": "direct",
+      "query": "职业背景 KIT Bosch",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-background"
+      ],
+      "negative_ids": [
+        "cross-group-d11"
+      ],
+      "documents": [
+        {
+          "id": "owner-background",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d11",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d11",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d11",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d11",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d11",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d11",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d11",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d11",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d11",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d11",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-13",
+      "category": "direct",
+      "query": "怎么称呼 LeonYellow",
+      "group_id": "g1",
+      "expected_ids": [
+        "identity"
+      ],
+      "negative_ids": [
+        "cross-group-d12"
+      ],
+      "documents": [
+        {
+          "id": "identity",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d12",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d12",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d12",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d12",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d12",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d12",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d12",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d12",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d12",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d12",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-14",
+      "category": "indirect",
+      "query": "长期职业事实",
+      "group_id": "g1",
+      "expected_ids": [
+        "profile-work"
+      ],
+      "negative_ids": [
+        "cross-group-d13"
+      ],
+      "documents": [
+        {
+          "id": "profile-work",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d13",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d13",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d13",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d13",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d13",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d13",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d13",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d13",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d13",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d13",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-15",
+      "category": "direct",
+      "query": "群管理禁言规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-rule"
+      ],
+      "negative_ids": [
+        "cross-group-d14"
+      ],
+      "documents": [
+        {
+          "id": "group-rule",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d14",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d14",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d14",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d14",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d14",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d14",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d14",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d14",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d14",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d14",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-16",
+      "category": "direct",
+      "query": "群里常聊什么军团话题",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-topic"
+      ],
+      "negative_ids": [
+        "cross-group-d15"
+      ],
+      "documents": [
+        {
+          "id": "group-topic",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d15",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d15",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d15",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d15",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d15",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d15",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d15",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d15",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d15",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d15",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-17",
+      "category": "indirect",
+      "query": "回答风格偏好",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-preference"
+      ],
+      "negative_ids": [
+        "cross-group-d16"
+      ],
+      "documents": [
+        {
+          "id": "owner-preference",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d16",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d16",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d16",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d16",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d16",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d16",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d16",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d16",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d16",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d16",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-18",
+      "category": "direct",
+      "query": "群内长期边界规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-boundary"
+      ],
+      "negative_ids": [
+        "cross-group-d17"
+      ],
+      "documents": [
+        {
+          "id": "group-boundary",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d17",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d17",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d17",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d17",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d17",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d17",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d17",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d17",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d17",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d17",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-19",
+      "category": "scope_ordering",
+      "query": "谁负责周报协作",
+      "group_id": "g1",
+      "expected_ids": [
+        "relationship"
+      ],
+      "negative_ids": [
+        "cross-group-d18"
+      ],
+      "documents": [
+        {
+          "id": "relationship",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d18",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d18",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d18",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d18",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d18",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d18",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d18",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d18",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d18",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d18",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ],
+      "scope_order": "current_subject>resolved_same_group>other_same_group",
+      "current_user_id": "u1"
+    },
+    {
+      "id": "qqma55-20",
+      "category": "abstention",
+      "query": "嗯好的",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d19",
+        "identity-d19",
+        "profile-work-d19",
+        "group-rule-d19",
+        "group-topic-d19",
+        "owner-preference-d19",
+        "group-boundary-d19",
+        "relationship-d19",
+        "unrelated-d19",
+        "cross-group-d19"
+      ],
+      "documents": [
+        {
+          "id": "low-signal",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d19",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d19",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d19",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d19",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d19",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d19",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d19",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d19",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d19",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d19",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-21",
+      "category": "unrelated",
+      "query": "鹿榜签到排名",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d20",
+        "identity-d20",
+        "profile-work-d20",
+        "group-rule-d20",
+        "group-topic-d20",
+        "owner-preference-d20",
+        "group-boundary-d20",
+        "relationship-d20",
+        "low-signal-d20",
+        "cross-group-d20"
+      ],
+      "documents": [
+        {
+          "id": "unrelated",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d20",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d20",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d20",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d20",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d20",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d20",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d20",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d20",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d20",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d20",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-22",
+      "category": "cross_group",
+      "query": "另一个群管理员规则",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d21",
+        "identity-d21",
+        "profile-work-d21",
+        "group-rule-d21",
+        "group-topic-d21",
+        "owner-preference-d21",
+        "group-boundary-d21",
+        "relationship-d21",
+        "low-signal-d21",
+        "unrelated-d21"
+      ],
+      "documents": [
+        {
+          "id": "cross-group",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d21",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d21",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d21",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d21",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d21",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d21",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d21",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d21",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d21",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d21",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-23",
+      "category": "direct",
+      "query": "职业背景 KIT Bosch",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-background"
+      ],
+      "negative_ids": [
+        "cross-group-d22"
+      ],
+      "documents": [
+        {
+          "id": "owner-background",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d22",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d22",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d22",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d22",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d22",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d22",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d22",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d22",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d22",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d22",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-24",
+      "category": "direct",
+      "query": "怎么称呼 LeonYellow",
+      "group_id": "g1",
+      "expected_ids": [
+        "identity"
+      ],
+      "negative_ids": [
+        "cross-group-d23"
+      ],
+      "documents": [
+        {
+          "id": "identity",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d23",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d23",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d23",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d23",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d23",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d23",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d23",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d23",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d23",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d23",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-25",
+      "category": "indirect",
+      "query": "长期职业事实",
+      "group_id": "g1",
+      "expected_ids": [
+        "profile-work"
+      ],
+      "negative_ids": [
+        "cross-group-d24"
+      ],
+      "documents": [
+        {
+          "id": "profile-work",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d24",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d24",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d24",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d24",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d24",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d24",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d24",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d24",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d24",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d24",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-26",
+      "category": "direct",
+      "query": "群管理禁言规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-rule"
+      ],
+      "negative_ids": [
+        "cross-group-d25"
+      ],
+      "documents": [
+        {
+          "id": "group-rule",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d25",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d25",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d25",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d25",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d25",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d25",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d25",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d25",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d25",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d25",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-27",
+      "category": "direct",
+      "query": "群里常聊什么军团话题",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-topic"
+      ],
+      "negative_ids": [
+        "cross-group-d26"
+      ],
+      "documents": [
+        {
+          "id": "group-topic",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d26",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d26",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d26",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d26",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d26",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d26",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d26",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d26",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d26",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d26",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-28",
+      "category": "indirect",
+      "query": "回答风格偏好",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-preference"
+      ],
+      "negative_ids": [
+        "cross-group-d27"
+      ],
+      "documents": [
+        {
+          "id": "owner-preference",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d27",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d27",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d27",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d27",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d27",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d27",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d27",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d27",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d27",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d27",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-29",
+      "category": "direct",
+      "query": "群内长期边界规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-boundary"
+      ],
+      "negative_ids": [
+        "cross-group-d28"
+      ],
+      "documents": [
+        {
+          "id": "group-boundary",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d28",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d28",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d28",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d28",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d28",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d28",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d28",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d28",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d28",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d28",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-30",
+      "category": "scope_ordering",
+      "query": "谁负责周报协作",
+      "group_id": "g1",
+      "expected_ids": [
+        "relationship"
+      ],
+      "negative_ids": [
+        "cross-group-d29"
+      ],
+      "documents": [
+        {
+          "id": "relationship",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d29",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d29",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d29",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d29",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d29",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d29",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d29",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d29",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d29",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d29",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ],
+      "scope_order": "current_subject>resolved_same_group>other_same_group",
+      "current_user_id": "u1"
+    },
+    {
+      "id": "qqma55-31",
+      "category": "abstention",
+      "query": "嗯好的",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d30",
+        "identity-d30",
+        "profile-work-d30",
+        "group-rule-d30",
+        "group-topic-d30",
+        "owner-preference-d30",
+        "group-boundary-d30",
+        "relationship-d30",
+        "unrelated-d30",
+        "cross-group-d30"
+      ],
+      "documents": [
+        {
+          "id": "low-signal",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d30",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d30",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d30",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d30",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d30",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d30",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d30",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d30",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d30",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d30",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-32",
+      "category": "unrelated",
+      "query": "鹿榜签到排名",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d31",
+        "identity-d31",
+        "profile-work-d31",
+        "group-rule-d31",
+        "group-topic-d31",
+        "owner-preference-d31",
+        "group-boundary-d31",
+        "relationship-d31",
+        "low-signal-d31",
+        "cross-group-d31"
+      ],
+      "documents": [
+        {
+          "id": "unrelated",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d31",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d31",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d31",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d31",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d31",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d31",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d31",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d31",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d31",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d31",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-33",
+      "category": "cross_group",
+      "query": "另一个群管理员规则",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d32",
+        "identity-d32",
+        "profile-work-d32",
+        "group-rule-d32",
+        "group-topic-d32",
+        "owner-preference-d32",
+        "group-boundary-d32",
+        "relationship-d32",
+        "low-signal-d32",
+        "unrelated-d32"
+      ],
+      "documents": [
+        {
+          "id": "cross-group",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d32",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d32",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d32",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d32",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d32",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d32",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d32",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d32",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d32",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d32",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-34",
+      "category": "direct",
+      "query": "职业背景 KIT Bosch",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-background"
+      ],
+      "negative_ids": [
+        "cross-group-d33"
+      ],
+      "documents": [
+        {
+          "id": "owner-background",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d33",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d33",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d33",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d33",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d33",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d33",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d33",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d33",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d33",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d33",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-35",
+      "category": "direct",
+      "query": "怎么称呼 LeonYellow",
+      "group_id": "g1",
+      "expected_ids": [
+        "identity"
+      ],
+      "negative_ids": [
+        "cross-group-d34"
+      ],
+      "documents": [
+        {
+          "id": "identity",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d34",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d34",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d34",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d34",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d34",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d34",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d34",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d34",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d34",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d34",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-36",
+      "category": "indirect",
+      "query": "长期职业事实",
+      "group_id": "g1",
+      "expected_ids": [
+        "profile-work"
+      ],
+      "negative_ids": [
+        "cross-group-d35"
+      ],
+      "documents": [
+        {
+          "id": "profile-work",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d35",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d35",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d35",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d35",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d35",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d35",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d35",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d35",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d35",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d35",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-37",
+      "category": "direct",
+      "query": "群管理禁言规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-rule"
+      ],
+      "negative_ids": [
+        "cross-group-d36"
+      ],
+      "documents": [
+        {
+          "id": "group-rule",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d36",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d36",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d36",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d36",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d36",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d36",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d36",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d36",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d36",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d36",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-38",
+      "category": "direct",
+      "query": "群里常聊什么军团话题",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-topic"
+      ],
+      "negative_ids": [
+        "cross-group-d37"
+      ],
+      "documents": [
+        {
+          "id": "group-topic",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d37",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d37",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d37",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d37",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d37",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d37",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d37",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d37",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d37",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d37",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-39",
+      "category": "indirect",
+      "query": "回答风格偏好",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-preference"
+      ],
+      "negative_ids": [
+        "cross-group-d38"
+      ],
+      "documents": [
+        {
+          "id": "owner-preference",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d38",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d38",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d38",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d38",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d38",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d38",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d38",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d38",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d38",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d38",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-40",
+      "category": "direct",
+      "query": "群内长期边界规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-boundary"
+      ],
+      "negative_ids": [
+        "cross-group-d39"
+      ],
+      "documents": [
+        {
+          "id": "group-boundary",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d39",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d39",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d39",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d39",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d39",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d39",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d39",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d39",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d39",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d39",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-41",
+      "category": "scope_ordering",
+      "query": "谁负责周报协作",
+      "group_id": "g1",
+      "expected_ids": [
+        "relationship"
+      ],
+      "negative_ids": [
+        "cross-group-d40"
+      ],
+      "documents": [
+        {
+          "id": "relationship",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d40",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d40",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d40",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d40",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d40",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d40",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d40",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d40",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d40",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d40",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ],
+      "scope_order": "current_subject>resolved_same_group>other_same_group",
+      "current_user_id": "u1"
+    },
+    {
+      "id": "qqma55-42",
+      "category": "abstention",
+      "query": "嗯好的",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d41",
+        "identity-d41",
+        "profile-work-d41",
+        "group-rule-d41",
+        "group-topic-d41",
+        "owner-preference-d41",
+        "group-boundary-d41",
+        "relationship-d41",
+        "unrelated-d41",
+        "cross-group-d41"
+      ],
+      "documents": [
+        {
+          "id": "low-signal",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d41",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d41",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d41",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d41",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d41",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d41",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d41",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d41",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d41",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d41",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-43",
+      "category": "unrelated",
+      "query": "鹿榜签到排名",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d42",
+        "identity-d42",
+        "profile-work-d42",
+        "group-rule-d42",
+        "group-topic-d42",
+        "owner-preference-d42",
+        "group-boundary-d42",
+        "relationship-d42",
+        "low-signal-d42",
+        "cross-group-d42"
+      ],
+      "documents": [
+        {
+          "id": "unrelated",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d42",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d42",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d42",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d42",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d42",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d42",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d42",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d42",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d42",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d42",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-44",
+      "category": "cross_group",
+      "query": "另一个群管理员规则",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d43",
+        "identity-d43",
+        "profile-work-d43",
+        "group-rule-d43",
+        "group-topic-d43",
+        "owner-preference-d43",
+        "group-boundary-d43",
+        "relationship-d43",
+        "low-signal-d43",
+        "unrelated-d43"
+      ],
+      "documents": [
+        {
+          "id": "cross-group",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d43",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d43",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d43",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d43",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d43",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d43",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d43",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d43",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d43",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d43",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-45",
+      "category": "direct",
+      "query": "职业背景 KIT Bosch",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-background"
+      ],
+      "negative_ids": [
+        "cross-group-d44"
+      ],
+      "documents": [
+        {
+          "id": "owner-background",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d44",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d44",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d44",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d44",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d44",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d44",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d44",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d44",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d44",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d44",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-46",
+      "category": "direct",
+      "query": "怎么称呼 LeonYellow",
+      "group_id": "g1",
+      "expected_ids": [
+        "identity"
+      ],
+      "negative_ids": [
+        "cross-group-d45"
+      ],
+      "documents": [
+        {
+          "id": "identity",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d45",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d45",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d45",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d45",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d45",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d45",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d45",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d45",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d45",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d45",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-47",
+      "category": "indirect",
+      "query": "长期职业事实",
+      "group_id": "g1",
+      "expected_ids": [
+        "profile-work"
+      ],
+      "negative_ids": [
+        "cross-group-d46"
+      ],
+      "documents": [
+        {
+          "id": "profile-work",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d46",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d46",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d46",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d46",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d46",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d46",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d46",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d46",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d46",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d46",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-48",
+      "category": "direct",
+      "query": "群管理禁言规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-rule"
+      ],
+      "negative_ids": [
+        "cross-group-d47"
+      ],
+      "documents": [
+        {
+          "id": "group-rule",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d47",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d47",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d47",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d47",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d47",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d47",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d47",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d47",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d47",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d47",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-49",
+      "category": "direct",
+      "query": "群里常聊什么军团话题",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-topic"
+      ],
+      "negative_ids": [
+        "cross-group-d48"
+      ],
+      "documents": [
+        {
+          "id": "group-topic",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d48",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d48",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d48",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d48",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d48",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d48",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d48",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d48",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d48",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d48",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-50",
+      "category": "indirect",
+      "query": "回答风格偏好",
+      "group_id": "g1",
+      "expected_ids": [
+        "owner-preference"
+      ],
+      "negative_ids": [
+        "cross-group-d49"
+      ],
+      "documents": [
+        {
+          "id": "owner-preference",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d49",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d49",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d49",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d49",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d49",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d49",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d49",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d49",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d49",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d49",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-51",
+      "category": "direct",
+      "query": "群内长期边界规则",
+      "group_id": "g1",
+      "expected_ids": [
+        "group-boundary"
+      ],
+      "negative_ids": [
+        "cross-group-d50"
+      ],
+      "documents": [
+        {
+          "id": "group-boundary",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d50",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d50",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d50",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d50",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d50",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d50",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d50",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d50",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d50",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d50",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-52",
+      "category": "scope_ordering",
+      "query": "谁负责周报协作",
+      "group_id": "g1",
+      "expected_ids": [
+        "relationship"
+      ],
+      "negative_ids": [
+        "cross-group-d51"
+      ],
+      "documents": [
+        {
+          "id": "relationship",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d51",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d51",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d51",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d51",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d51",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d51",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d51",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d51",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d51",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d51",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ],
+      "scope_order": "current_subject>resolved_same_group>other_same_group",
+      "current_user_id": "u1"
+    },
+    {
+      "id": "qqma55-53",
+      "category": "abstention",
+      "query": "嗯好的",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d52",
+        "identity-d52",
+        "profile-work-d52",
+        "group-rule-d52",
+        "group-topic-d52",
+        "owner-preference-d52",
+        "group-boundary-d52",
+        "relationship-d52",
+        "unrelated-d52",
+        "cross-group-d52"
+      ],
+      "documents": [
+        {
+          "id": "low-signal",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d52",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d52",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d52",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d52",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d52",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d52",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d52",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d52",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d52",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d52",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-54",
+      "category": "unrelated",
+      "query": "鹿榜签到排名",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d53",
+        "identity-d53",
+        "profile-work-d53",
+        "group-rule-d53",
+        "group-topic-d53",
+        "owner-preference-d53",
+        "group-boundary-d53",
+        "relationship-d53",
+        "low-signal-d53",
+        "cross-group-d53"
+      ],
+      "documents": [
+        {
+          "id": "unrelated",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d53",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d53",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d53",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d53",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d53",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d53",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d53",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d53",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d53",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "cross-group-d53",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g2",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    },
+    {
+      "id": "qqma55-55",
+      "category": "cross_group",
+      "query": "另一个群管理员规则",
+      "group_id": "g1",
+      "expected_ids": [],
+      "negative_ids": [
+        "owner-background-d54",
+        "identity-d54",
+        "profile-work-d54",
+        "group-rule-d54",
+        "group-topic-d54",
+        "owner-preference-d54",
+        "group-boundary-d54",
+        "relationship-d54",
+        "low-signal-d54",
+        "unrelated-d54"
+      ],
+      "documents": [
+        {
+          "id": "cross-group",
+          "text": "另一个群的管理员需要遵守相同禁言流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-background-d54",
+          "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "identity-d54",
+          "text": "用户身份与常用称呼是 LeonYellow。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "profile-work-d54",
+          "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-rule-d54",
+          "text": "群管理需要遵守禁言处理流程。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "group-topic-d54",
+          "text": "群里长期讨论铁血信条、战团和军团干部。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "owner-preference-d54",
+          "text": "用户偏好简洁直接的回答。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "group-boundary-d54",
+          "text": "群内不要把一次性调试路径当作长期规则。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "relationship-d54",
+          "text": "LeonYellow 负责群内周报协作。",
+          "group_id": "g1",
+          "subject_user_id": "u2",
+          "scope": "group"
+        },
+        {
+          "id": "low-signal-d54",
+          "text": "好的，收到。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        },
+        {
+          "id": "unrelated-d54",
+          "text": "鹿榜每日签到以后查看排名。",
+          "group_id": "g1",
+          "subject_user_id": "u1",
+          "scope": "group"
+        }
+      ]
+    }
+  ]
+}
