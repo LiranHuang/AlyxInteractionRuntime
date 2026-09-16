@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.config_service import active_agent_session_key, available_qqma_models, current_qqma_primary_model, get_active_chat_agent_id, set_qqma_primary_model, set_session_model_override
+from qq_agent_service.app.config_service import active_agent_session_key, available_qqma_models, current_qqma_primary_model, get_active_chat_agent_id, get_openclaw_cli_path, set_qqma_primary_model, set_session_model_override
 from qq_agent_service.app.openclaw_persistent_backend import (
     OPENCLAW_QQMA_SESSIONS_PATH,
     SESSION_MAP_PATH,
@@ -27,7 +27,7 @@ from qq_agent_service.app.qqma_session_routes import session_key_for_route, upse
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
-OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
+OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
 SLASH_COMMANDS = {'/reset', '/new', '/models', '/status', '/stop', '/restart'}

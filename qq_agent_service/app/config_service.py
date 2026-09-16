@@ -17,6 +17,14 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
+OPENCLAW_CLI_FALLBACK_PATH = Path('/home/leon/.nvm/versions/node/v24.18.0/bin/openclaw')
+
+
+def get_openclaw_cli_path() -> Path:
+    """Return the canonical WSL OpenClaw CLI used by QQMA runtime tasks."""
+    return Path(os.getenv('OPENCLAW_BIN') or OPENCLAW_CLI_FALLBACK_PATH).expanduser()
+
+
 QQBOT_ADAPTER_CONFIG_PATH = Path(
     os.getenv('QQAGENT_QQBOT_CONFIG_PATH')
     or PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'

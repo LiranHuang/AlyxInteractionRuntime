@@ -5,8 +5,10 @@ import json
 import subprocess
 from pathlib import Path
 
+from qq_agent_service.app.config_service import get_openclaw_cli_path
 
-OPENCLAW_BIN = str(Path(os.environ.get('OPENCLAW_BIN') or '/home/leon/.npm-global/bin/openclaw').expanduser())
+
+OPENCLAW_BIN = str(get_openclaw_cli_path())
 OPENCLAW_NODE_BIN_DIR = str(Path(os.environ.get('OPENCLAW_NODE_BIN_DIR') or '/home/leon/.nvm/versions/node/v24.18.0/bin').expanduser())
 
 
