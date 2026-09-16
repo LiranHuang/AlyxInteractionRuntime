@@ -1,0 +1,32 @@
+[
+  {
+    "id": "private-work-background",
+    "query": "KIT Bosch 机械硕士毕业设计",
+    "documents": [
+      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"},
+      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"},
+      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"}
+    ],
+    "expected_ids": ["work"]
+  },
+  {
+    "id": "group-rule",
+    "query": "群管理禁言处理规则",
+    "documents": [
+      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"},
+      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"},
+      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"}
+    ],
+    "expected_ids": ["rule"]
+  },
+  {
+    "id": "deer-ranking",
+    "query": "鹿榜签到排名",
+    "documents": [
+      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"},
+      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"},
+      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"}
+    ],
+    "expected_ids": ["deer"]
+  }
+]

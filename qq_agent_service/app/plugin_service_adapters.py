@@ -99,8 +99,8 @@ class MemoryServiceAdapter:
         return inspect_l2_memory(user_id=user_id or None, group_id=group_id or None, status=status, limit=limit)
 
     def recall_l2(self, *, user_id: str, group_id: str = '', query: str, top_k: int = 8, min_score: float = 0.0) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import debug_recall_l2_memory_hybrid
-        return debug_recall_l2_memory_hybrid(user_id=user_id, group_id=group_id, query=query, top_k=top_k, min_score=min_score)
+        from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import debug_recall_l2_memory
+        return debug_recall_l2_memory(user_id=user_id, group_id=group_id, query=query, top_k=top_k, min_score=min_score)
 
     def recall_l3(self, *, user_id: str = '', group_id: str = '', query: str = '', top_k: int = 5) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import debug_recall_l3_profile

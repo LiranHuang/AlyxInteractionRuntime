@@ -15,7 +15,6 @@ from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import process_dual_debug_requests
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS, route_has_pending_run
 from qq_agent_service.app.group_registry import is_feature_enabled
@@ -1466,19 +1465,7 @@ def _process_memory_reliability_controls(data: dict[str, Any], now: float) -> tu
 
 
 def _process_l2_shadow_recall_drain() -> dict[str, Any]:
-    """The scheduler is the single owner of bounded L2 shadow evaluation."""
-    result = process_dual_debug_requests()
-    if int(result.get('processed') or 0) or int(result.get('failed') or 0):
-        audit(
-            'qqma_l2_shadow_recall_drained',
-            requested=int(result.get('requested') or 0),
-            processed=int(result.get('processed') or 0),
-            failed=int(result.get('failed') or 0),
-            min_score=float(result.get('min_score') or 0.0),
-            legacy_baseline=str(result.get('legacy_baseline') or ''),
-        )
-    return result
-
+    return {'processed': 0, 'failed': 0, 'reason': 'retired_single_model_vector_recall'}
 
 def run_once() -> dict[str, Any]:
     now = _now()
