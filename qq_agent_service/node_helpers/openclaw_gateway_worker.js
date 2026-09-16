@@ -19,7 +19,7 @@ const GATEWAY_READY_TIMEOUT_MS = 15000;
 
 async function resolveRuntimeExport(filePrefix, exportName) {
   const entries = fs.readdirSync(OPENCLAW_DIST)
-    .filter((name) => name.startsWith(filePrefix) && name.endsWith('.js'))
+    .filter((name) => name.startsWith(filePrefix) && (name.endsWith('.js') || name.endsWith('.mjs')))
     .sort();
   for (const name of entries) {
     const modulePath = path.join(OPENCLAW_DIST, name);
