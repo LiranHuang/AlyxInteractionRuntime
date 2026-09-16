@@ -505,6 +505,15 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if include_details and clean_key_memories:
         lines.append('关键记忆: ' + '；'.join(clean_key_memories[:3])[:220])
+    inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
+    if str(payload.get('task_type') or '').strip() != 'observed_group_chat' and bool(inventory.get('enabled')):
+        inventory_lines = cat_feeding.injection_lines(inventory)
+        if inventory_lines:
+            if inventory_lines[0].startswith('猫猫士多店库存:'):
+                lines.append('该用户' + inventory_lines[0])
+            policy = next((line for line in inventory_lines if line.startswith('猫猫士多店道具:')), '')
+            if policy:
+                lines.append(policy.removeprefix('猫猫士多店道具: '))
     if len(lines) == 1:
         lines.append('- 无')
     return lines
@@ -1323,8 +1332,6 @@ def _message_text_for_payload(payload: dict) -> str:
             ]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('relationship', _user_profile_and_affinity_prompt_lines(payload, current_text=base), source='payload.user_profile_context.affinity', priority=65)
-        if not is_observed:
-            plan.add('cat_inventory', _cat_feeding_inventory_lines(payload), source='cat_feeding.injection_context', priority=66, selected_reason='direct_user_inventory_required')
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
         plan.add('arsenal_tool', _arsenal_qqa_tool_context_lines(payload), source='payload.arsenal_qqa_tool', priority=72)
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
