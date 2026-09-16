@@ -66,8 +66,9 @@ from plugins.weekly_legion_report import runtime as weekly_legion_report  # type
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
+# Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
 from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
+from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
@@ -2710,19 +2711,6 @@ async def napcat_webhook(request: Request):
         )
         if bool(target_image_recall.get('handled')):
             return JSONResponse({'accepted': True, 'handled': True, 'reason': 'main_group_target_image_recall', 'target_image_recall': target_image_recall})
-        spam_guard_result = check_and_apply_group_spam_guard(
-            group_id=str(group_id or ''),
-            user_id=str(user_id or ''),
-            text=str(clean_content or raw_text or ''),
-            message_id=str(envelope.get('message_id', '') or ''),
-            message_segments=message_segments,
-            sender_role=sender_role,
-            self_id=self_id,
-            dry_run=staging_outbound_dry_run(),
-        )
-        if bool(spam_guard_result.get('handled')):
-            audit('inbound_group_spam_guard_handled', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'action': str(spam_guard_result.get('action') or ''), 'reason': str(spam_guard_result.get('reason') or '')})
-            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'spam_guard', 'spam_guard': {'action': spam_guard_result.get('action'), 'reason': spam_guard_result.get('reason')}})
     group_memory_recorded = False
     if scene == 'group':
         try:

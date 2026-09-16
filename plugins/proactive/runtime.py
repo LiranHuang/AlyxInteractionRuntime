@@ -22,6 +22,7 @@ from qq_agent_service.app import qqma_recharge_watchdog
 from qq_agent_service.app import merit_economy
 from qq_agent_service.app import arsenal_catalog_update_flow
 from plugins.pocket_palou import runtime as pocket_palou
+from plugins.moderation.actions import apply_qqma_moderation_actions
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -594,6 +595,19 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
     try:
         result = generate_model_reply(payload, timeout_seconds=30)
         ret = result if isinstance(result, dict) else {}
+        metadata = ret.get('metadata') if isinstance(ret.get('metadata'), dict) else {}
+        group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+        group_id = str(group.get('group_id') or '').strip()
+        # Tick decisions use the same QQMA-owned moderation executor as ordinary
+        # mentions.  An omitted/empty action list remains an ordinary silent/chat turn.
+        moderation_results = apply_qqma_moderation_actions(
+            metadata.get('moderation_actions'),
+            group_id=group_id,
+            source_user_id=str((payload.get('user') or {}).get('user_id') or '') if isinstance(payload.get('user'), dict) else '',
+            source_message_id=str(payload.get('message_id') or ''),
+        ) if group_id else []
+        if moderation_results:
+            audit('qqma_moderation_actions_applied', group_id=safe_group_id(group_id), source='proactive_tick', results=moderation_results[:3])
         session_key = str(ret.get('session_key') or '')
         run_id = str(ret.get('run_id') or '')
         if not session_key or not run_id:
@@ -657,6 +671,14 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
+        'current_speaker': {},
+        'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
+        'moderation_capability': {
+            'schema_version': 'qqma_group_moderation_v1',
+            'allowed_actions': ['recall', 'mute', 'unmute', 'kick', 'set_group_card', 'set_group_special_title', 'set_essence', 'poke', 'niuniu_penalty'],
+            'decision': 'QQMA decides from complete group_recent_context; no evidence means normal chat/NO_REPLY.',
+            'context_required': ['current_user_message', 'current_speaker', 'quoted_context', 'group_recent_context'],
+        },
         'group_proactive_topic': {
             'decision_mode': 'topic_poke_or_silent_then_topic_subtype',
             'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],

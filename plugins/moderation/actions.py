@@ -22,6 +22,24 @@ ALLOWED_ACTIONS = {
 MAX_ACTIONS = 3
 MAX_MUTE_SECONDS = 3 * 24 * 60 * 60
 
+# This capability is offered to QQMA for every group decision input (mentions and
+# proactive ticks alike).  It is deliberately a schema, not a classifier: QQMA
+# decides whether any action is warranted from the complete supplied context.
+QQMA_GROUP_MODERATION_CAPABILITY = {
+    'schema_version': 'qqma_group_moderation_v1',
+    'allowed_actions': sorted(ALLOWED_ACTIONS),
+    'action_fields': {
+        'action': 'string',
+        'target_user_id': 'QQ number when targeting a member',
+        'evidence_message_id': 'source message id for recall/set_essence',
+        'duration_seconds': 'mute duration, bounded by executor',
+        'reason': 'evidence-based reason',
+        'category': 'optional violation category',
+    },
+    'decision': 'QQMA may return moderation_actions=[] (or omit it) for normal chat/NO_REPLY.',
+    'context_required': ['current_user_message', 'current_speaker', 'quoted_context', 'group_recent_context'],
+}
+
 
 def _digits(value: Any) -> str:
     text = str(value or '').strip()
