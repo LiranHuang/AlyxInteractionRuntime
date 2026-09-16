@@ -505,6 +505,15 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if include_details and clean_key_memories:
         lines.append('关键记忆: ' + '；'.join(clean_key_memories[:3])[:220])
+    inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
+    if str(payload.get('task_type') or '').strip() != 'observed_group_chat' and bool(inventory.get('enabled')):
+        inventory_lines = cat_feeding.injection_lines(inventory)
+        if inventory_lines:
+            if inventory_lines[0].startswith('猫猫士多店库存:'):
+                lines.append('该用户' + inventory_lines[0])
+            policy = next((line for line in inventory_lines if line.startswith('猫猫士多店道具:')), '')
+            if policy:
+                lines.append(policy.removeprefix('猫猫士多店道具: '))
     if len(lines) == 1:
         lines.append('- 无')
     return lines
@@ -1183,16 +1192,20 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
 
 
 _TOOL_INTENT_MARKERS = (
-    '搜索', '查询', '查一下', '查找', '生成图片', '画一张', '做图', '调用工具',
-    '执行', '运行', '测试工具', '分段回复', '进度回复',
+    '分段回复', '短回复', '进度回复', 'interim reply',
 )
 
 
 def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
-    if payload.get('arsenal_qqa_tool') or bool(payload.get('knowledge_native_tool_expected')):
+    if (
+        payload.get('arsenal_qqa_tool')
+        or bool(payload.get('knowledge_native_tool_expected'))
+        or str(payload.get('task_type') or '') == 'knowledge_native'
+    ):
         return True
-    if isinstance(payload.get('source_facts'), list) and payload.get('source_facts'):
-        return True
+    # Do not turn a normal mention of tools/capabilities into permission to
+    # invoke the agent's ambient tool inventory. The sole normal-chat exception
+    # is an explicit QQ delivery-format request handled by this narrow contract.
     text = str(
         payload.get('current_user_message')
         or payload.get('content')
@@ -1203,7 +1216,7 @@ def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
 
 
 def _uses_message_tool_interim_delivery(payload: dict[str, Any]) -> bool:
-    return not _requires_final_reply_only(payload)
+    return not _requires_final_reply_only(payload) and _needs_tool_interim_contract(payload)
 
 
 def _join_request_review_context_lines(payload: dict) -> list[str]:
@@ -1319,8 +1332,6 @@ def _message_text_for_payload(payload: dict) -> str:
             ]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('relationship', _user_profile_and_affinity_prompt_lines(payload, current_text=base), source='payload.user_profile_context.affinity', priority=65)
-        if not is_observed:
-            plan.add('cat_inventory', _cat_feeding_inventory_lines(payload), source='cat_feeding.injection_context', priority=66, selected_reason='direct_user_inventory_required')
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
         plan.add('arsenal_tool', _arsenal_qqa_tool_context_lines(payload), source='payload.arsenal_qqa_tool', priority=72)
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)

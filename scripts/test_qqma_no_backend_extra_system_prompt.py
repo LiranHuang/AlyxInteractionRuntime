@@ -24,22 +24,28 @@ def test_image_qqma_turn_is_final_reply_only() -> None:
     assert backend._extra_system_prompt_for_payload(payload) == ''
 
 
-def test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt() -> None:
+def test_normal_qqma_turn_does_not_enable_ambient_tools() -> None:
     payload = {
         'task_type': 'chat',
         'current_user_message': '检查一下配置',
         'current_speaker': {'user_id': '534612161'},
     }
     req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
-    prompt = req['extra_system_prompt']
-    assert prompt == backend.QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
-    assert req['source_reply_delivery_mode'] == 'message_tool_only'
-    assert 'QQMA dual-output contract' in prompt
-    assert 'message(action="send")' in prompt
-    assert 'explicitly asks to test or use segmented replies' in prompt
-    assert 'not fixed canned phrases' in prompt
-    assert 'Sticker contract for QQMA' not in prompt
-    assert backend._extra_system_prompt_for_payload(payload) == backend.QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT
+    assert 'extra_system_prompt' not in req
+    assert 'source_reply_delivery_mode' not in req
+    assert backend._extra_system_prompt_for_payload(payload) == ''
+
+
+def test_capability_wording_does_not_enable_unrelated_tool_calls() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '普通聊天：说说你能做什么，不要测试 ClawHub capability。',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    assert 'extra_system_prompt' not in req
+    assert 'source_reply_delivery_mode' not in req
+    assert 'tools_allow' not in req
 
 
 def test_segmented_reply_test_request_keeps_message_tool_interim_contract() -> None:
@@ -194,7 +200,8 @@ def test_recharge_direct_image_attachment_compresses_large_grid_for_inline_deliv
 
 if __name__ == '__main__':
     test_image_qqma_turn_is_final_reply_only()
-    test_normal_qqma_turn_uses_only_minimal_autonomous_interim_system_prompt()
+    test_normal_qqma_turn_does_not_enable_ambient_tools()
+    test_capability_wording_does_not_enable_unrelated_tool_calls()
     test_segmented_reply_test_request_keeps_message_tool_interim_contract()
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
