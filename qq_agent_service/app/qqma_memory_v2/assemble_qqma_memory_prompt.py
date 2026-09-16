@@ -16,7 +16,6 @@ from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profi
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import enqueue_dual_debug_request, recall_l2_memory_hybrid
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 MAX_RECALL_QUERY_CHARS = 600
@@ -86,10 +85,7 @@ _PROFILE_TERM_HINTS = {
 }
 OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 PROMPT_MEMORY_MIN_SCOPE_SCORE = 0.40
-L2_RECALL_BACKEND_ENV = 'QQMA_L2_RECALL_BACKEND'
-L2_RECALL_BACKEND_LOCAL = 'local_faiss'
-L2_RECALL_BACKEND_HYBRID = 'qqma_hybrid_v2'
-L2_RECALL_BACKEND_DUAL_DEBUG = 'dual_debug'
+L2_RECALL_BACKEND_LOCAL = 'single_model_vector'
 _LLM_QUERY_REWRITE_CACHE: dict[str, tuple[float, str]] = {}
 _ALIAS_GLOBAL_GROUP = '__global__'
 
@@ -288,55 +284,18 @@ def recall_l2_for_front_prompt(
     query: str,
     query_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    mode = _l2_recall_backend_mode()
-    if mode == L2_RECALL_BACKEND_DUAL_DEBUG:
-        observation = enqueue_dual_debug_request(
-            user_id=user_id,
-            group_id=group_id,
-            query=query,
-            query_plan=query_plan,
-        )
-        return {
-            'items': [],
-            'backend': {
-                'mode': mode,
-                'prompt_source': 'none',
-                'enabled': False,
-                'returned_count': 0,
-                'observation': observation,
-            },
-        }
-    if mode == L2_RECALL_BACKEND_HYBRID:
-        items = recall_l2_memory_hybrid(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
-        return {
-            'items': items,
-            'backend': {
-                'mode': mode,
-                'prompt_source': L2_RECALL_BACKEND_HYBRID,
-                'enabled': True,
-                'returned_count': len(items),
-            },
-        }
+    """The prompt path has one recall policy: scoped vector similarity."""
     items = recall_l2_memory(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
     return {
         'items': items,
         'backend': {
-            'mode': mode,
+            'mode': L2_RECALL_BACKEND_LOCAL,
             'prompt_source': L2_RECALL_BACKEND_LOCAL,
+            'embedding_backend': 'same_as_l2_index',
             'enabled': True,
             'returned_count': len(items),
         },
     }
-
-
-def _l2_recall_backend_mode() -> str:
-    raw = str(os.environ.get(L2_RECALL_BACKEND_ENV) or L2_RECALL_BACKEND_DUAL_DEBUG).strip().lower()
-    if raw in {L2_RECALL_BACKEND_LOCAL, L2_RECALL_BACKEND_HYBRID, L2_RECALL_BACKEND_DUAL_DEBUG}:
-        return raw
-    # An unknown mode is an experiment configuration error: retain shadow
-    # comparison while withholding prompt-facing L2 until an explicit rollout.
-    return L2_RECALL_BACKEND_DUAL_DEBUG
-
 
 def _l1_prompt_candidates(l1_packet: dict[str, Any]) -> list[dict[str, Any]]:
     entries = l1_packet.get('prompt_messages') if isinstance(l1_packet.get('prompt_messages'), list) else []

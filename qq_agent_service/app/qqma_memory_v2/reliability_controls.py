@@ -15,7 +15,6 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     memory_v2_status,
     run_l2_semantic_quality_review,
 )
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import l2_hybrid_index_path
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     group_profile_root,
     l3_kg_db_path,
@@ -63,31 +62,7 @@ def _l2_metrics() -> dict[str, Any]:
 
 
 def _l2_shadow_metrics() -> dict[str, Any]:
-    path = l2_hybrid_index_path()
-    if not path.exists():
-        return {'available': False, 'reason': 'index_missing'}
-    con = sqlite3.connect(path)
-    try:
-        requests = {str(row[0]): int(row[1]) for row in con.execute(
-            'SELECT status, COUNT(*) FROM l2_dual_debug_requests GROUP BY status'
-        )}
-        recent = con.execute(
-            '''
-            SELECT COUNT(*), COALESCE(MAX(new_elapsed_ms), 0)
-            FROM l2_dual_debug_observations
-            WHERE observed_at >= datetime('now', '-1 day')
-            '''
-        ).fetchone()
-        return {
-            'available': True,
-            'requests': requests,
-            'observations_last_24h': int(recent[0] or 0),
-            'max_elapsed_ms_last_24h': int(recent[1] or 0),
-            'legacy_baseline': 'unavailable_offline_only',
-        }
-    finally:
-        con.close()
-
+    return {'available': False, 'reason': 'retired_single_model_vector_recall'}
 
 def collect_daily_audit(*, now: float) -> dict[str, Any]:
     run_id = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
@@ -105,9 +80,6 @@ def collect_daily_audit(*, now: float) -> dict[str, Any]:
         retry = int((counts if isinstance(counts, dict) else {}).get("retry", 0))
         if pending or retry:
             warnings.append({"code": "consumer_backlog", "consumer": consumer, "pending": pending, "retry": retry, "action": "observe next scheduler drain; investigate if older than 30m"})
-    shadow_pending = int((shadow.get('requests') if isinstance(shadow.get('requests'), dict) else {}).get('pending', 0))
-    if shadow_pending > 30:
-        warnings.append({'code': 'l2_shadow_backlog', 'pending': shadow_pending, 'action': 'inspect scheduler shadow drain and hybrid index health'})
     if not bool(vector.get("fresh")):
         warnings.append({"code": "l2_vector_not_fresh", "action": "rebuild index through approved maintenance path"})
     if not bool(kg.get("ok")):

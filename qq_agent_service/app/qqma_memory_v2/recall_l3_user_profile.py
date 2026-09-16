@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory_hybrid import embed_retrieval_texts
+from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     GROUP_SECTIONS,
     connect_l3_kg,
@@ -23,7 +23,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
 )
 
 DEFAULT_TOP_K = 6
-DEFAULT_MIN_SCORE = 0.25
+DEFAULT_MIN_SCORE = 0.45
 DEFAULT_PROMPT_BUDGET_CHARS = 1000
 SEMANTIC_ONLY_MIN_SCORE = 0.45
 KG_BFS_MAX_DEPTH = 2
@@ -85,27 +85,20 @@ def recall_l3_user_profile(
     path = user_profile_path(uid, root=profile_root_path)
     profile = _read_profile(path, user_id=uid) if path.exists() else {}
     items = _flatten_profile_items(profile) if profile else []
-    query_vec = embed_retrieval_texts([q], task_type='query')[0]
+    query_vec = embed_text(q)
     item_vectors = _document_vectors(items)
-    expansion = _merged_expansion(
-        _l2_seed_expansion(seed_l2_items),
-        _kg_expansion(subject_type='user', subject_id=uid, query=q, seed_l2_items=seed_l2_items, kg_db_path=kg_path),
-    )
+    del seed_l2_items, kg_path
     scored: list[dict[str, Any]] = []
     for item, item_vec in zip(items, item_vectors):
-        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec, expansion=expansion)
+        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec)
         if score < float(min_score):
-            continue
-        if not _has_recall_anchor(q, str(item.get('text') or ''), score=score, item=item, expansion=expansion):
             continue
         item['score'] = round(score, 4)
         item['source'] = 'recall_l3_user_profile'
         item['recall_path'] = recall_path
         scored.append(item)
-    scored.extend(_kg_graph_items(subject_type='user', subject_id=uid, query=q, expansion=expansion, kg_db_path=kg_path))
     scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
-    _touch_kg_nodes([node_id for item in returned for node_id in _json_list(item.get('kg_node_ids'))], kg_db_path=kg_path)
     return returned
 
 
@@ -184,28 +177,20 @@ def recall_l3_group_profile(
     path = group_profile_path(gid, root=profile_root_path)
     profile = _read_group_profile(path, group_id=gid) if path.exists() else {}
     items = _flatten_group_profile_items(profile) if profile else []
-    query_vec = embed_retrieval_texts([q], task_type='query')[0]
+    query_vec = embed_text(q)
     item_vectors = _document_vectors(items)
-    expansion = _merged_expansion(
-        _l2_seed_expansion(seed_l2_items),
-        _kg_expansion(subject_type='group', subject_id=gid, query=q, seed_l2_items=seed_l2_items, kg_db_path=kg_path),
-    )
+    del seed_l2_items, kg_path
     scored: list[dict[str, Any]] = []
     for item, item_vec in zip(items, item_vectors):
-        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec, expansion=expansion)
+        score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec)
         if score < float(min_score):
-            continue
-        if not _has_recall_anchor(q, str(item.get('text') or ''), score=score, item=item, expansion=expansion):
             continue
         item['score'] = round(score, 4)
         item['source'] = 'recall_l3_group_profile'
         item['recall_path'] = recall_path
         scored.append(item)
-    scored.extend(_kg_graph_items(subject_type='group', subject_id=gid, query=q, expansion=expansion, kg_db_path=kg_path))
-    scored.extend(_kg_knowledge_items(query=q, expansion=expansion, kg_db_path=kg_path))
     scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or 4)), prompt_budget_chars=max(200, int(prompt_budget_chars or 800)))
-    _touch_kg_nodes([node_id for item in returned for node_id in _json_list(item.get('kg_node_ids'))], kg_db_path=kg_path)
     return returned
 
 
@@ -358,7 +343,7 @@ def _document_vectors(items: list[dict[str, Any]]) -> list[list[float]]:
     texts = [str(item.get('text') or '') for item in items]
     missing = [text for text in dict.fromkeys(texts) if text and text not in _L3_DOCUMENT_EMBEDDING_CACHE]
     if missing:
-        vectors = embed_retrieval_texts(missing, task_type='document')
+        vectors = [embed_text(text) for text in missing]
         for text, vector in zip(missing, vectors):
             if len(_L3_DOCUMENT_EMBEDDING_CACHE) >= L3_DOCUMENT_EMBEDDING_CACHE_LIMIT:
                 _L3_DOCUMENT_EMBEDDING_CACHE.pop(next(iter(_L3_DOCUMENT_EMBEDDING_CACHE)))
@@ -367,28 +352,9 @@ def _document_vectors(items: list[dict[str, Any]]) -> list[list[float]]:
 
 
 def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], document_vec: list[float], expansion: dict[str, Any] | None = None) -> tuple[float, str]:
-    text = str(item.get('text') or '')
-    vector_score = _cosine(query_vec, document_vec)
-    lexical_score = _lexical_overlap(query, text)
-    # Query relevance owns ranking. Evidence and graph links can explain a
-    # relevant match but must never lift an unrelated profile item above the
-    # recall threshold on their own.
-    score = (vector_score * 0.82) + (lexical_score * 0.18)
-    recall_path = 'profile_direct'
-    direct_overlap = bool(_informative_anchor_terms(query) & _informative_anchor_terms(text))
-    l2_overlap = set(_json_list(item.get('evidence_l2_ids'))) & set((expansion or {}).get('l2_ids') or [])
-    kg_item_overlap = str(item.get('id') or '') in set((expansion or {}).get('profile_item_ids') or [])
-    entity_overlap = set(_json_list(item.get('entity_terms'))) & set((expansion or {}).get('terms') or [])
-    if direct_overlap and l2_overlap:
-        score += 0.04
-        recall_path = 'l2_linked_profile'
-    if direct_overlap and kg_item_overlap:
-        score += 0.03
-        recall_path = 'sqlite_kg_profile_expansion' if recall_path == 'profile_direct' else recall_path
-    if direct_overlap and entity_overlap:
-        score += 0.02
-        recall_path = 'l2_entity_expansion' if recall_path == 'profile_direct' else recall_path
-    return max(0.0, min(1.0, score)), recall_path
+    """L3 ranking is cosine similarity from the same configured L2 model."""
+    del item, query, expansion
+    return _cosine(query_vec, document_vec), 'profile_direct'
 
 
 def _has_recall_anchor(

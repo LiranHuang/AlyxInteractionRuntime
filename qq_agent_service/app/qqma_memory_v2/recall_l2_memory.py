@@ -11,7 +11,7 @@ from typing import Any
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, L2_VECTOR_INDEX_BACKEND, L2_VECTOR_INDEX_NUMPY_BACKEND, connect_l2, embed_text, l2_db_path, l2_faiss_index_path, l2_vector_index_path, l2_vector_index_status
 
 DEFAULT_TOP_K = 6
-DEFAULT_MIN_SCORE = 0.30
+DEFAULT_MIN_SCORE = 0.45
 DEFAULT_PROMPT_BUDGET_CHARS = 1200
 SEMANTIC_ONLY_MIN_SCORE = 0.45
 DEFAULT_INDEX_CANDIDATE_LIMIT = 24
@@ -60,8 +60,6 @@ def recall_l2_memory(
         item = _row_to_item(row)
         score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
         if score < float(min_score):
-            continue
-        if not _has_recall_anchor(context['query'], str(item.get('content') or ''), score=score, context=context):
             continue
         item['score'] = round(score, 4)
         item['source'] = 'recall_l2_memory'
@@ -373,20 +371,17 @@ def _candidate_source_for_backend(backend: str) -> str:
 
 
 def _index_scope_mask(*, subject_user_ids: Any, group_ids: Any, scopes: Any, context: dict[str, Any], con: sqlite3.Connection) -> Any:
+    """Apply the exact caller scope before vector ranking; never infer other groups."""
+    del con
     import numpy as np
-    uid = context['uid']
     gid = context['gid']
-    target_user_ids = set(context['target_user_ids'])
-    if uid and gid:
-        return (group_ids == gid) | (np.isin(subject_user_ids, list(target_user_ids)) & ((scopes == 'private') | (group_ids == '') | (group_ids == gid)))
-    if target_user_ids:
-        active_group_ids = _active_group_ids_for_users(con, user_ids=target_user_ids)
-        return np.isin(subject_user_ids, list(target_user_ids)) | np.isin(group_ids, active_group_ids)
+    target_user_ids = list(context['target_user_ids'])
+    private_for_targets = np.isin(subject_user_ids, target_user_ids) & ((scopes == 'private') | (group_ids == ''))
     if gid:
-        return group_ids == gid
-    return np.ones(len(subject_user_ids), dtype=bool)
-
-
+        return (group_ids == gid) | private_for_targets
+    if target_user_ids:
+        return private_for_targets
+    return np.zeros(len(subject_user_ids), dtype=bool)
 def _rows_by_ids(con: sqlite3.Connection, ids: list[str], *, vector_scores: dict[str, float] | None = None) -> list[Any]:
     if not ids:
         return []
@@ -421,61 +416,23 @@ def _rows_by_ids(con: sqlite3.Connection, ids: list[str], *, vector_scores: dict
 
 def _candidate_rows(con: sqlite3.Connection, *, uid: str, gid: str, target_user_ids: list[str] | None = None) -> list[sqlite3.Row]:
     scoped_user_ids = _dedupe_ids([uid, *(target_user_ids or [])])
-    if uid and gid:
-        placeholders = ','.join('?' for _ in scoped_user_ids) if scoped_user_ids else '?'
-        return list(con.execute(
-            f'''
-            SELECT * FROM l2_items
-            WHERE status = 'active'
-              AND (
-                group_id = ?
-                OR (subject_user_id IN ({placeholders}) AND (scope = 'private' OR group_id = '' OR group_id = ?))
-              )
-            ORDER BY last_seen_at DESC
-            LIMIT 240
-            ''',
-            (gid, *scoped_user_ids, gid),
-        ))
+    private_clause = ''
+    parameters: list[str] = []
     if scoped_user_ids:
-        active_group_ids = _active_group_ids_for_users(con, user_ids=set(scoped_user_ids))
-        user_placeholders = ','.join('?' for _ in scoped_user_ids)
-        if active_group_ids:
-            placeholders = ','.join('?' for _ in active_group_ids)
-            return list(con.execute(
-                f'''
-                SELECT * FROM l2_items
-                WHERE status = 'active'
-                  AND (
-                    subject_user_id IN ({user_placeholders})
-                    OR group_id IN ({placeholders})
-                  )
-                ORDER BY last_seen_at DESC
-                LIMIT 240
-                ''',
-                (*scoped_user_ids, *active_group_ids),
-            ))
-        return list(con.execute(
-            f'''
-            SELECT * FROM l2_items
-            WHERE status = 'active' AND subject_user_id IN ({user_placeholders})
-            ORDER BY last_seen_at DESC
-            LIMIT 200
-            ''',
-            (*scoped_user_ids,),
-        ))
+        placeholders = ','.join('?' for _ in scoped_user_ids)
+        private_clause = f"(subject_user_id IN ({placeholders}) AND (scope = 'private' OR group_id = ''))"
+        parameters.extend(scoped_user_ids)
     if gid:
-        return list(con.execute(
-            '''
-            SELECT * FROM l2_items
-            WHERE status = 'active' AND group_id = ?
-            ORDER BY last_seen_at DESC
-            LIMIT 200
-            ''',
-            (gid,),
-        ))
-    return list(con.execute("SELECT * FROM l2_items WHERE status = 'active' ORDER BY last_seen_at DESC LIMIT 120"))
-
-
+        where = "group_id = ?" + (f" OR {private_clause}" if private_clause else '')
+        parameters.insert(0, gid)
+    elif private_clause:
+        where = private_clause
+    else:
+        return []
+    return list(con.execute(
+        f"SELECT * FROM l2_items WHERE status = 'active' AND ({where}) ORDER BY last_seen_at DESC LIMIT 240",
+        parameters,
+    ))
 def _active_group_ids_for_user(con: sqlite3.Connection, *, uid: str) -> list[str]:
     return _active_group_ids_for_users(con, user_ids={uid})
 
@@ -526,45 +483,13 @@ def _row_to_item(row: Any) -> dict[str, Any]:
 
 
 def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], context: dict[str, Any] | None = None) -> float:
+    """Rank only by the configured embedding model's cosine similarity."""
+    del query, context
     if isinstance(item.get('vector_score'), (int, float)):
-        vector_score = max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
-    else:
-        stored_vec = [float(x) for x in (item.get('embedding') if isinstance(item.get('embedding'), list) else [])]
-        item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
-        vector_score = _cosine(query_vec, item_vec)
-    lexical_score = _lexical_overlap(query, str(item.get('content') or ''))
-    score = (vector_score * 0.76) + (lexical_score * 0.20)
-    if context:
-        score += _scope_boost(item, context=context)
-    return max(0.0, min(1.0, score))
-
-
-def _scope_boost(item: dict[str, Any], *, context: dict[str, Any]) -> float:
-    boost = 0.0
-    subject = _safe_id(item.get('subject_user_id'))
-    group = _safe_id(item.get('group_id'))
-    uid = context.get('uid') or ''
-    gid = context.get('gid') or ''
-    resolved_subjects = set(context.get('resolved_subject_user_ids') or [])
-    if subject and subject in resolved_subjects:
-        boost += 0.035
-    elif uid and subject == uid:
-        boost += 0.02
-    if gid and group == gid:
-        boost += 0.015
-    if str(item.get('scope') or '') == 'private' and subject in set(context.get('target_user_ids') or []):
-        boost += 0.015
-    return boost
-
-
-def _has_recall_anchor(query: str, content: str, *, score: float, context: dict[str, Any] | None = None) -> bool:
-    if score >= SEMANTIC_ONLY_MIN_SCORE:
-        return True
-    overlap = set(_anchor_terms(query)) & set(_anchor_terms(content))
-    if context:
-        overlap -= _subject_binding_anchor_terms(context)
-    return bool(overlap - WEAK_ANCHOR_TERMS)
-
+        return max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
+    stored_vec = [float(x) for x in (item.get('embedding') if isinstance(item.get('embedding'), list) else [])]
+    item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
+    return _cosine(query_vec, item_vec)
 
 def _debug_drop_reasons(rows: list[sqlite3.Row], *, context: dict[str, Any], query_vec: list[float], min_score: float) -> dict[str, int]:
     reasons: dict[str, int] = {}
@@ -573,9 +498,6 @@ def _debug_drop_reasons(rows: list[sqlite3.Row], *, context: dict[str, Any], que
         score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
         if score < float(min_score):
             reasons['below_min_score'] = reasons.get('below_min_score', 0) + 1
-            continue
-        if not _has_recall_anchor(context['query'], str(item.get('content') or ''), score=score, context=context):
-            reasons['no_lexical_or_semantic_anchor'] = reasons.get('no_lexical_or_semantic_anchor', 0) + 1
             continue
         reasons['selected_before_budget'] = reasons.get('selected_before_budget', 0) + 1
     if not rows:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,7 @@ OLD_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 
 
 def main() -> None:
+    now = datetime.now(timezone.utc)
     packet = assemble_front_prompt(
         user_id='u1',
         group_id='g1',
@@ -90,14 +91,14 @@ def main() -> None:
         current_text='@Alyx ？你穿越到哪一天了',
         user_recent_context={
             'entries': [
-                {'ts': '2026-07-31T13:53:46+00:00', 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '965440166', 'text': '@Alyx 新的废土活动是什么'},
-                {'ts': '2026-08-01T10:04:46+00:00', 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '2116632679', 'text': '@Alyx -3d加强什么时候实装'},
+                {'ts': (now - timedelta(minutes=30)).isoformat(), 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '965440166', 'text': '@Alyx 新的废土活动是什么'},
+                {'ts': (now - timedelta(minutes=29)).isoformat(), 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '2116632679', 'text': '@Alyx -3d加强什么时候实装'},
             ],
         },
         group_recent_context={
             'entries': [
-                {'ts': '2026-08-06T11:04:37+00:00', 'role': 'assistant', 'user_id': '2267236706', 'group_id': '111840729', 'text': '废土活动我这边没看到完整规则图，不敢乱编喵。一般先看游戏内活动页入口。'},
-                {'ts': '2026-08-06T11:05:17+00:00', 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '1884517865', 'text': '@Alyx ？你穿越到哪一天了'},
+                {'ts': (now - timedelta(minutes=2)).isoformat(), 'role': 'assistant', 'user_id': '2267236706', 'group_id': '111840729', 'text': '废土活动我这边没看到完整规则图，不敢乱编喵。一般先看游戏内活动页入口。'},
+                {'ts': (now - timedelta(minutes=1)).isoformat(), 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '1884517865', 'text': '@Alyx ？你穿越到哪一天了'},
             ],
         },
     )
@@ -121,8 +122,8 @@ def main() -> None:
         current_text='@Alyx 新的废土活动怎么参与',
         user_recent_context={
             'entries': [
-                {'ts': '2026-07-31T13:53:46+00:00', 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '965440166', 'text': '@Alyx 新的废土活动是什么'},
-                {'ts': '2026-07-31T13:56:54+00:00', 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '844218751', 'text': '@Alyx 怎么参与'},
+                {'ts': (now - timedelta(minutes=4)).isoformat(), 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '965440166', 'text': '@Alyx 新的废土活动是什么'},
+                {'ts': (now - timedelta(minutes=2)).isoformat(), 'role': 'user', 'user_id': '3168571359', 'group_id': '111840729', 'message_id': '844218751', 'text': '@Alyx 怎么参与'},
             ],
         },
         group_recent_context={'entries': []},
@@ -139,52 +140,6 @@ def main() -> None:
     assert '新的废土活动是什么' in relevant_prompt
     assert '怎么参与' in relevant_prompt
 
-    old_recall = front.recall_l2_memory
-    old_hybrid = front.recall_l2_memory_hybrid
-    old_compare = front.debug_compare_l2_recall
-    old_env = os.environ.get(front.L2_RECALL_BACKEND_ENV)
-    try:
-        front.recall_l2_memory = lambda **kwargs: [{'id': 'old', 'content': 'old 稳定记忆', 'score': 0.8, 'confidence': 0.8}]  # type: ignore[assignment]
-        front.recall_l2_memory_hybrid = lambda **kwargs: [{'id': 'new', 'content': 'hybrid 稳定记忆', 'score': 0.8, 'confidence': 0.8}]  # type: ignore[assignment]
-        front.debug_compare_l2_recall = lambda **kwargs: {  # type: ignore[assignment]
-            'old_returned_count': 1,
-            'new_returned_count': 1,
-            'overlap_ids': [],
-            'new_only_ids': ['new'],
-            'old_only_ids': ['old'],
-            'old_debug': {'elapsed_ms': 10, 'items': [{'id': 'old', 'content': 'old 稳定记忆', 'score': 0.8, 'confidence': 0.8}]},
-            'new_debug': {'elapsed_ms': 20, 'items': [{'id': 'new', 'content': 'hybrid 稳定记忆', 'score': 0.8, 'confidence': 0.8}]},
-            'observation': {'persisted': True},
-        }
-
-        os.environ.pop(front.L2_RECALL_BACKEND_ENV, None)
-        default_packet = assemble_front_prompt(user_id='u1', group_id='g1', current_text='backend smoke', recalled_l3=[], use_llm_query_rewrite=False)
-        assert 'old 稳定记忆' in default_packet['prompt_text']
-        assert 'hybrid 稳定记忆' not in default_packet['prompt_text']
-        assert default_packet['l2_recall_backend']['mode'] == front.L2_RECALL_BACKEND_LOCAL
-
-        os.environ[front.L2_RECALL_BACKEND_ENV] = front.L2_RECALL_BACKEND_DUAL_DEBUG
-        dual_packet = assemble_front_prompt(user_id='u1', group_id='g1', current_text='backend smoke', recalled_l3=[], use_llm_query_rewrite=False)
-        assert 'old 稳定记忆' in dual_packet['prompt_text']
-        assert 'hybrid 稳定记忆' not in dual_packet['prompt_text'], 'dual_debug must not change prompt-facing L2 candidates'
-        assert dual_packet['l2_recall_backend']['mode'] == front.L2_RECALL_BACKEND_DUAL_DEBUG
-        assert dual_packet['l2_recall_backend']['prompt_source'] == front.L2_RECALL_BACKEND_LOCAL
-        assert dual_packet['l2_recall_backend']['new_only_ids'] == ['new']
-        assert dual_packet['l2_recall_backend']['observation_persisted'] is True
-
-        os.environ[front.L2_RECALL_BACKEND_ENV] = front.L2_RECALL_BACKEND_HYBRID
-        hybrid_packet = assemble_front_prompt(user_id='u1', group_id='g1', current_text='backend smoke', recalled_l3=[], use_llm_query_rewrite=False)
-        assert 'hybrid 稳定记忆' in hybrid_packet['prompt_text']
-        assert 'old 稳定记忆' not in hybrid_packet['prompt_text']
-        assert hybrid_packet['l2_recall_backend']['prompt_source'] == front.L2_RECALL_BACKEND_HYBRID
-    finally:
-        front.recall_l2_memory = old_recall  # type: ignore[assignment]
-        front.recall_l2_memory_hybrid = old_hybrid  # type: ignore[assignment]
-        front.debug_compare_l2_recall = old_compare  # type: ignore[assignment]
-        if old_env is None:
-            os.environ.pop(front.L2_RECALL_BACKEND_ENV, None)
-        else:
-            os.environ[front.L2_RECALL_BACKEND_ENV] = old_env
 
 
 if __name__ == '__main__':

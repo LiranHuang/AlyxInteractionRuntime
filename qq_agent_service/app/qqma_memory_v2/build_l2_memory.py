@@ -61,8 +61,6 @@ DREAM_DECAY_CONFIDENCE_THRESHOLD = 0.62
 L3_KG_PENDING_STATUS = 'pending'
 L3_KG_PROCESSED_STATUS = 'processed'
 L3_KG_FAILED_STATUS = 'failed'
-L2_RECALL_BACKEND_ENV = 'QQMA_L2_RECALL_BACKEND'
-L2_HYBRID_LIFECYCLE_MODES = {'dual_debug', 'qqma_hybrid_v2'}
 L3_PROFILE_CONSUMER = 'profile_abstractor'
 L3_GRAPH_CONSUMER = 'knowledge_graph_extractor'
 L3_CONSUMERS = (L3_PROFILE_CONSUMER, L3_GRAPH_CONSUMER)
@@ -1694,37 +1692,11 @@ def l2_vector_index_status(*, db_path: Path | None = None, index_path: Path | No
 
 def _skipped_l2_derived_indexes(reason: str) -> dict[str, dict[str, Any]]:
     skipped = {'ok': True, 'skipped': True, 'reason': reason}
-    return {'l2_vector_index': dict(skipped), 'l2_hybrid_index': dict(skipped)}
+    return {'l2_vector_index': dict(skipped)}
 
 
 def _refresh_l2_derived_indexes(*, db_path: Path) -> dict[str, dict[str, Any]]:
-    vector_result = rebuild_l2_vector_index(db_path=db_path)
-    mode = str(os.environ.get(L2_RECALL_BACKEND_ENV) or 'qqma_hybrid_v2').strip().lower()
-    if mode not in L2_HYBRID_LIFECYCLE_MODES:
-        return {
-            'l2_vector_index': vector_result,
-            'l2_hybrid_index': {'ok': True, 'skipped': True, 'reason': 'hybrid_backend_inactive'},
-        }
-
-    from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory_hybrid as hybrid
-
-    status_before = hybrid.l2_hybrid_index_status(db_path=db_path)
-    if status_before.get('fresh'):
-        hybrid_result = {**status_before, 'ok': True, 'skipped': True, 'reason': 'already_fresh'}
-    else:
-        rebuilt = hybrid.rebuild_l2_hybrid_index(db_path=db_path)
-        status_after = hybrid.l2_hybrid_index_status(db_path=db_path)
-        is_fresh = bool(rebuilt.get('ok') and status_after.get('fresh'))
-        hybrid_result = {
-            **rebuilt,
-            'ok': is_fresh,
-            'fresh': bool(status_after.get('fresh')),
-            'status': str(status_after.get('status') or 'unknown'),
-        }
-        if rebuilt.get('ok') and not is_fresh:
-            hybrid_result['reason'] = 'post_rebuild_freshness_failed'
-    return {'l2_vector_index': vector_result, 'l2_hybrid_index': hybrid_result}
-
+    return {'l2_vector_index': rebuild_l2_vector_index(db_path=db_path)}
 
 def _write_faiss_vector_index(*, matrix: Any, index_path: Path) -> dict[str, Any]:
     try:

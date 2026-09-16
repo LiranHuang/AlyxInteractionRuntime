@@ -17,7 +17,7 @@ DEFAULT_USER_RECENT_LIMIT = 5
 DEFAULT_GROUP_L2_TOP_K = 4
 DEFAULT_CANDIDATE_L2_TOP_K = 2
 DEFAULT_L3_PER_CANDIDATE = 2
-DEFAULT_TICK_L2_MIN_SCORE = 0.30
+DEFAULT_TICK_L2_MIN_SCORE = 0.45
 MAX_TOPIC_QUERY_CHARS = 900
 MAX_ENTRY_TEXT_CHARS = 220
 RECENT_CONTEXT_IMAGE_DISPLAY_RE = re.compile(r'\[图片 media_ref=[^\]]+\]')
@@ -43,8 +43,7 @@ def assemble_qqma_tick_memory_prompt(
     topic_query = _topic_query(selected_group_entries, fallback=current_text)
     candidates = _candidate_user_ids(candidate_user_ids or [], selected_group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     recall_query = build_memory_recall_query(user_id='', current_text=topic_query, include_user_profile_terms=False)
-    # Tick/proactive uses the same rollout owner as ordinary replies. In
-    # dual_debug it only queues shadow evaluation and never injects L2.
+    # Tick/proactive uses the same scoped single-model vector recall as replies.
     group_l2_packet = recall_l2_for_front_prompt(user_id='', group_id=gid, query=recall_query)
     group_l2 = group_l2_packet.get('items') if isinstance(group_l2_packet.get('items'), list) else []
     candidate_l2 = _candidate_l2(candidates, current_group_id=gid, query=recall_query)
