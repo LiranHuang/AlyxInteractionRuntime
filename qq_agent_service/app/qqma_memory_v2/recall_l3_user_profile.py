@@ -27,6 +27,9 @@ DEFAULT_TOP_K = 6
 DEFAULT_MIN_SCORE = 0.45
 DEFAULT_PROMPT_BUDGET_CHARS = 1000
 SEMANTIC_ONLY_MIN_SCORE = 0.45
+# Nomic-only unrelated-query abstention, calibrated above the low-signal guard.
+ABSTENTION_MIN_SCORE = 0.52
+ABSTENTION_MIN_MARGIN = 0.025
 KG_BFS_MAX_DEPTH = 2
 KG_BFS_TIMEOUT_MS = 35
 KG_BFS_MAX_SEED_NODES = 24
@@ -98,6 +101,7 @@ def recall_l3_user_profile(
         item['source'] = 'recall_l3_user_profile'
         item['recall_path'] = recall_path
         scored.append(item)
+    scored = _apply_semantic_abstention(scored)
     scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
     return returned
@@ -191,6 +195,7 @@ def recall_l3_group_profile(
         item['source'] = 'recall_l3_group_profile'
         item['recall_path'] = recall_path
         scored.append(item)
+    scored = _apply_semantic_abstention(scored)
     scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or 4)), prompt_budget_chars=max(200, int(prompt_budget_chars or 800)))
     return returned
@@ -357,6 +362,18 @@ def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], doc
     """L3 ranking is cosine similarity from the same configured L2 model."""
     del item, query, expansion
     return _cosine(query_vec, document_vec), 'profile_direct'
+
+
+def _apply_semantic_abstention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use only Nomic score and margin; no lexical or anchor gate."""
+    if not items:
+        return []
+    scores = sorted((float(item.get('score') or 0.0) for item in items), reverse=True)
+    top = scores[0]
+    margin = top - scores[1] if len(scores) > 1 else top
+    if top < ABSTENTION_MIN_SCORE and margin < ABSTENTION_MIN_MARGIN:
+        return []
+    return items
 
 
 def _has_recall_anchor(

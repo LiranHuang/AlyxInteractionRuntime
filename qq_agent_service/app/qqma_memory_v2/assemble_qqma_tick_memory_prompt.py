@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query, recall_l2_for_front_prompt, render_front_memory_sections
+from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import _fair_allocate_recall_candidates, build_memory_recall_query, recall_l2_for_front_prompt, render_front_memory_sections
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
@@ -52,6 +52,7 @@ def assemble_qqma_tick_memory_prompt(
         *recall_l3_group_profile(group_id=gid, query=recall_query, top_k=3, prompt_budget_chars=520, seed_l2_items=stable),
         *_candidate_l3(candidates, query=recall_query, seed_l2_items=candidate_l2),
     ], text_key='text', limit=6)
+    stable, long_term = _fair_allocate_recall_candidates(stable, long_term, total=6)
     temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid)
     prompt_text = render_front_memory_sections(
         l1_candidates=temporary,
