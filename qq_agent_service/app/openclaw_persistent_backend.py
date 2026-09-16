@@ -43,8 +43,8 @@ _CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
-    '群聊事件按 AGENTS.md「Moderation & Operations / QQMA Group Moderation Policy」执行；只基于完整上下文和明确证据，无关或证据不足则正常聊天或 NO_REPLY。\n'
-    '普通 @ 与 proactive tick 均拥有同一群管能力；不得依赖入口关键词/攻击检测预判；如需处置，最终 JSON 的 `moderation_actions` 只写请求动作，执行结果以执行层校验为准；无动作时可省略或输出空数组。'
+    '按 AGENTS.md「QQMA Group Moderation Policy」执行：QQMA 基于当前/近期完整上下文自主判断；明确证据显示持续挑衅/辱骂 Alyx 或 LeonYellow，或群内倒垃圾式骂人/持续人身攻击，输出适当 `moderation_actions`；证据不足或普通争执不动作。\n'
+    '普通 @/proactive tick 同能力；不做入口关键词、攻击检测、计数器预判；动作仅为请求，执行结果由执行层校验；无动作省略或空数组。'
 )
 QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
     'QQMA dual-output contract for natural-language turns that use tools: '
@@ -376,28 +376,20 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
         message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
         if not uid or not gid or not message_id.isdigit():
             return []
-        return [
-            '【记忆构建触发评估】',
-            '这是用户主动 @ Alyx 的当前回复。若当前用户消息包含稳定、可长期复用的信息，且你会实际回复，不是 NO_REPLY，可在最终 JSON 增加 `memory_build_evidence` 对象。',
-            '格式: {"subject_user_id":"当前发言人QQ号","group_id":"当前群号","evidence_message_ids":["当前短数字消息id"],"confidence":0.0-1.0,"reason":"为什么值得构建记忆"}。',
-            '只有 confidence >= 0.78、证据 message_id 为短数字、不是即时闲聊/表情/一次性情绪时才输出；不确定就省略。',
-            f'subject_user_id: {uid}',
-            f'group_id: {gid}',
-            f'evidence_message_id: {message_id}',
-        ]
-    uid = str(speaker.get('user_id') or '').strip()
-    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-    message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
-    if uid and not gid and message_id.isdigit():
-        return [
-            '【记忆构建触发评估】',
-            '这是用户私聊 Alyx 的当前回复。若当前用户消息包含稳定、可长期复用的信息，且你会实际回复，不是 NO_REPLY，可在最终 JSON 增加 `memory_build_evidence` 对象。',
-            '格式: {"subject_user_id":"当前私聊用户QQ号","group_id":"","evidence_message_ids":["当前短数字消息id"],"confidence":0.0-1.0,"reason":"为什么值得构建记忆"}。',
-            '只有 confidence >= 0.78、证据 message_id 为短数字、不是即时闲聊/表情/一次性情绪时才输出；不确定就省略。',
-            f'subject_user_id: {uid}',
-            f'evidence_message_id: {message_id}',
-        ]
-    return []
+        channel = '用户主动 @ Alyx '
+    else:
+        uid = str(speaker.get('user_id') or '').strip()
+        gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
+        message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
+        if not uid or gid or not message_id.isdigit():
+            return []
+        channel = '用户私聊 Alyx '
+    return [
+        '【记忆构建触发评估】',
+        f'这是{channel}的当前回复；仅当当前消息含稳定、可长期复用的信息且你会实际回复（非 NO_REPLY）时，才可在最终 JSON 增加 `memory_build_evidence`。',
+        '只有 confidence >= 0.78、evidence_message_ids 仅含短数字消息 id、且不是即时闲聊/表情/一次性情绪时才输出；不确定就省略。',
+        f'格式: {{"subject_user_id":"{uid}","group_id":"{gid}","evidence_message_ids":["{message_id}"],"confidence":0.0-1.0,"reason":"为什么值得构建记忆"}}。',
+    ]
 
 
 def _cat_feeding_inventory_lines(payload: dict[str, Any]) -> list[str]:

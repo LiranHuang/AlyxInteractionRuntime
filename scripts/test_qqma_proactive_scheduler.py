@@ -813,9 +813,10 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
     lines = openclaw_persistent_backend._memory_build_evidence_contract_lines(payload)
     text = '\n'.join(lines)
     assert '这是用户私聊 Alyx 的当前回复' in text
+    assert text.count('【记忆构建触发评估】') == 1
     assert 'memory_build_evidence' in text
-    assert 'subject_user_id: 534612161' in text
-    assert 'evidence_message_id: 1825072663' in text
+    assert '"subject_user_id":"534612161"' in text
+    assert '"evidence_message_ids":["1825072663"]' in text
     assert '当前群号' not in text
 
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:

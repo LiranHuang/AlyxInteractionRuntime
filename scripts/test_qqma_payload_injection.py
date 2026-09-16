@@ -281,7 +281,9 @@ def main() -> None:
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('moderation_actions') == 1, 'moderation action field should be named once in the canonical context'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('QQMA Group Moderation Policy') == 1, 'moderation injection must point to its AGENTS.md owner exactly once'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('\n') == 2, 'moderation injection should remain one heading plus two short reminder lines'
-    assert 'LeonYellow' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed target policy belongs in AGENTS.md, not per-turn injection'
+    assert 'Alyx/LeonYellow' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'targeted persistent attacks must be covered by the compact canonical context'
+    assert '倒垃圾式骂人、持续人身攻击' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'group-wide abuse must be covered by the compact canonical context'
+    assert '证据不足、普通争执或无关内容不动作' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'ordinary disputes must not force moderation actions'
     assert 'niuniu_penalty' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed action policy belongs in AGENTS.md, not per-turn injection'
     assert 'QQMA Group Moderation Policy' in agent_prompt, 'detailed moderation owner missing from AGENTS.md'
     assert agent_prompt.count('### QQMA Group Moderation Policy') == 1, 'detailed moderation policy must have one canonical owner'
@@ -672,6 +674,7 @@ def test_prompt_plan_scene_contracts() -> None:
         memory_build_message = _message_text_for_payload(memory_build)
         for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
             assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
+        assert memory_build_message.count('【记忆构建触发评估】') == 1, 'memory trigger rule should have one canonical owner'
 
         private = build_payload(group_id='private')
         private_message = _message_text_for_payload(private)
