@@ -86,6 +86,8 @@ _PROFILE_TERM_HINTS = {
 OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 PROMPT_MEMORY_MIN_SCOPE_SCORE = 0.40
 L2_RECALL_BACKEND_LOCAL = 'single_model_vector'
+RECALL_COMBINED_TOP_K = 6
+RECALL_FAIR_MIN_PER_LAYER = 2
 _LLM_QUERY_REWRITE_CACHE: dict[str, tuple[float, str]] = {}
 _ALIAS_GLOBAL_GROUP = '__global__'
 
@@ -145,6 +147,9 @@ def assemble_front_prompt(
         l1_candidates=l1_candidates,
         l2_candidates=stable_prompt_candidates,
         l3_candidates=long_term_prompt_candidates,
+    )
+    stable_prompt_candidates, long_term_prompt_candidates = _fair_allocate_recall_candidates(
+        stable_prompt_candidates, long_term_prompt_candidates, total=RECALL_COMBINED_TOP_K,
     )
     prompt_text = render_front_memory_sections(
         l1_candidates=l1_candidates,
@@ -469,6 +474,34 @@ def render_front_memory_sections(
         _render_section('【稳定记忆】', _dedupe_section_items(l2_items), current_user_id=current_user_id, current_group_id=current_group_id),
         _render_section('【长期记忆】', _dedupe_section_items(l3_items), current_user_id=current_user_id, current_group_id=current_group_id),
     ])
+
+
+def _fair_allocate_recall_candidates(
+    l2_items: list[dict[str, Any]],
+    l3_items: list[dict[str, Any]],
+    *,
+    total: int = RECALL_COMBINED_TOP_K,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Allocate combined positions fairly, then rank each layer semantically.
+
+    Each available layer receives a guaranteed floor before remaining positions
+    go to the highest Nomic score. This avoids L2's larger default top-k
+    starving group/user-profile L3 candidates without introducing hybrid logic.
+    """
+    l2 = sorted(l2_items, key=lambda x: float(x.get('score') or 0.0), reverse=True)
+    l3 = sorted(l3_items, key=lambda x: float(x.get('score') or 0.0), reverse=True)
+    budget = max(0, int(total))
+    if not l2 or not l3:
+        return l2[:budget], l3[:budget]
+    floor = min(RECALL_FAIR_MIN_PER_LAYER, budget // 2)
+    selected_l2, selected_l3 = l2[:floor], l3[:floor]
+    remaining_l2, remaining_l3 = l2[floor:], l3[floor:]
+    while len(selected_l2) + len(selected_l3) < budget and (remaining_l2 or remaining_l3):
+        if not remaining_l3 or (remaining_l2 and float(remaining_l2[0].get('score') or 0.0) >= float(remaining_l3[0].get('score') or 0.0)):
+            selected_l2.append(remaining_l2.pop(0))
+        else:
+            selected_l3.append(remaining_l3.pop(0))
+    return selected_l2, selected_l3
 
 
 def _filter_prompt_section_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

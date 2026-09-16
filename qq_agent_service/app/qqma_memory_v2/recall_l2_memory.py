@@ -15,6 +15,12 @@ DEFAULT_TOP_K = 6
 DEFAULT_MIN_SCORE = 0.45
 DEFAULT_PROMPT_BUDGET_CHARS = 1200
 SEMANTIC_ONLY_MIN_SCORE = 0.45
+# Nomic-only abstention calibration.  Scope is a ranking preference, never an
+# access filter: group facts belonging to another speaker remain eligible.
+ABSTENTION_MIN_SCORE = 0.52
+ABSTENTION_MIN_MARGIN = 0.025
+CURRENT_SUBJECT_SCOPE_BONUS = 0.045
+RESOLVED_SUBJECT_SCOPE_BONUS = 0.030
 DEFAULT_INDEX_CANDIDATE_LIMIT = 24
 WEAK_ANCHOR_TERMS = {'alyx', '主人', '宝宝', '喜欢', '偏好'}
 QUERY_EMBEDDING_CACHE_LIMIT = 256
@@ -67,7 +73,8 @@ def recall_l2_memory(
         item['embedding_backend'] = EMBEDDING_BACKEND
         item['candidate_source'] = candidate_source
         scored.append(item)
-    scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('last_seen_at') or '')), reverse=True)
+    scored = _apply_semantic_abstention(scored)
+    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('last_seen_at') or '')), reverse=True)
     return _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
 
 
@@ -485,12 +492,39 @@ def _row_to_item(row: Any) -> dict[str, Any]:
 
 def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], context: dict[str, Any] | None = None) -> float:
     """Rank only by the configured embedding model's cosine similarity."""
-    del query, context
+    del query
     if isinstance(item.get('vector_score'), (int, float)):
-        return max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
-    stored_vec = [float(x) for x in (item.get('embedding') if isinstance(item.get('embedding'), list) else [])]
-    item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
-    return _cosine(query_vec, item_vec)
+        semantic = max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
+    else:
+        stored_vec = [float(x) for x in (item.get('embedding') if isinstance(item.get('embedding'), list) else [])]
+        item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
+        semantic = _cosine(query_vec, item_vec)
+    priority = _scope_priority(item, context or {})
+    item['scope_score'] = round(priority, 4)
+    item['rank_score'] = round(min(1.0, semantic + priority), 4)
+    return semantic
+
+def _scope_priority(item: dict[str, Any], context: dict[str, Any]) -> float:
+    """Small calibrated tie-breaker; unlike scope filtering it preserves peers."""
+    subject = str(item.get('subject_user_id') or '')
+    current = str(context.get('uid') or '')
+    resolved = {str(value) for value in context.get('resolved_subject_user_ids') or []}
+    if current and subject == current:
+        return CURRENT_SUBJECT_SCOPE_BONUS
+    if subject and subject in resolved:
+        return RESOLVED_SUBJECT_SCOPE_BONUS
+    return 0.0
+
+def _apply_semantic_abstention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reject unrelated batches using only Nomic score and top-score margin."""
+    if not items:
+        return []
+    scores = sorted((float(item.get('score') or 0.0) for item in items), reverse=True)
+    top = scores[0]
+    margin = top - scores[1] if len(scores) > 1 else top
+    if top < ABSTENTION_MIN_SCORE and margin < ABSTENTION_MIN_MARGIN:
+        return []
+    return items
 
 def _debug_drop_reasons(rows: list[sqlite3.Row], *, context: dict[str, Any], query_vec: list[float], min_score: float) -> dict[str, int]:
     reasons: dict[str, int] = {}
