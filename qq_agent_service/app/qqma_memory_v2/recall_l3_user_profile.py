@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text, embed_texts
+from qq_agent_service.app.qqma_memory_v2.recall_query_guard import should_skip_recall_query
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     GROUP_SECTIONS,
     connect_l3_kg,
@@ -78,7 +79,7 @@ def recall_l3_user_profile(
 ) -> list[dict[str, Any]]:
     uid = _safe_id(user_id)
     q = ' '.join(str(query or '').split())
-    if not uid or not q:
+    if not uid or not q or should_skip_recall_query(q):
         return []
     profile_root_path = profile_root or user_profile_root()
     kg_path = kg_db_path if kg_db_path is not None else (None if profile_root is not None else l3_kg_db_path())
@@ -171,7 +172,7 @@ def recall_l3_group_profile(
 ) -> list[dict[str, Any]]:
     gid = _safe_id(group_id)
     q = ' '.join(str(query or '').split())
-    if not gid or not q:
+    if not gid or not q or should_skip_recall_query(q):
         return []
     profile_root_path = profile_root or group_profile_root()
     kg_path = kg_db_path if kg_db_path is not None else (None if profile_root is not None else l3_kg_db_path())

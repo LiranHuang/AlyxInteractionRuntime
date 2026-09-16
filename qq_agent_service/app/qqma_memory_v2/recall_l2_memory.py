@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, L2_VECTOR_INDEX_BACKEND, L2_VECTOR_INDEX_NUMPY_BACKEND, connect_l2, embed_text, l2_db_path, l2_faiss_index_path, l2_vector_index_path, l2_vector_index_status
+from qq_agent_service.app.qqma_memory_v2.recall_query_guard import should_skip_recall_query
 
 DEFAULT_TOP_K = 6
 DEFAULT_MIN_SCORE = 0.45
@@ -37,7 +38,7 @@ def recall_l2_memory(
     use_vector_index: bool = True,
 ) -> list[dict[str, Any]]:
     context = _recall_context(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
-    if not context['query']:
+    if not context['query'] or should_skip_recall_query(context['query']):
         return []
     path = db_path or l2_db_path()
     if not path.exists():
@@ -101,7 +102,7 @@ def debug_recall_l2_memory(
     candidate_source = 'none'
     dropped_reasons: dict[str, int] = {}
     index_status = l2_vector_index_status(db_path=path)
-    if path.exists() and q:
+    if path.exists() and q and not should_skip_recall_query(q):
         con = connect_l2(path)
         try:
             query_vec = _embed_query_text(q)
