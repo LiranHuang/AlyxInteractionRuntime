@@ -100,12 +100,11 @@ def qqma_main_control_dispatch_rulebook_text() -> str:
 
 def qqma_main_control_system_prompt() -> str:
     return (
-        'Recharge loop only: inspect attached screenshots with native vision and call qqma_recharge_action directly. '
+        'Recharge loop only: inspect screenshot and call qqma_recharge_action directly. '
         'QQMA decides the next action in this session; runner executes and returns fresh screenshots/tool guidance. '
         'Only tool: qqma_recharge_action. No image tool, action JSON, shell, or command_path. '
-        'Minimal recharge-flow contract; step guidance arrives in tool results. '
-        'The first turn must call qqma_recharge_action exactly as required by the current screenshot; never return NO_REPLY before any recharge tool call. '
-        'Output exactly NO_REPLY only after a qqma_recharge_action result explicitly reports a terminal state.'
+        'First turn: call it from screenshot; never NO_REPLY before a tool call. '
+        'Output NO_REPLY only after its result explicitly reports a terminal state.'
     )
 
 
