@@ -1,9 +1,4 @@
-"""Compare Nomic and MiniLM fairly for the vector-only QQMA recall corpus.
-
-Both models receive identical scoped documents and queries; this script applies only
-cosine similarity, the same threshold, dedupe, top-k, and character budget. It
-never calls the production recall path and cannot alter an index.
-"""
+"""Evaluate QQMA's Nomic-only vector recall corpus without altering an index."""
 from __future__ import annotations
 
 import argparse
@@ -33,29 +28,6 @@ def nomic(texts: list[str]) -> list[list[float]]:
     with urllib.request.urlopen(request, timeout=30) as response:
         data = json.loads(response.read())
     return [list(map(float, vector)) for vector in data['embeddings']]
-
-
-_MINILM_RUNTIME: tuple[object, object] | None = None
-
-
-def minilm(texts: list[str]) -> list[list[float]]:
-    """Use production embedding when available, or explicit local model weights for evaluation."""
-    model_path = os.environ.get('QQMA_MINILM_PATH', '').strip()
-    if not model_path:
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import embed_text
-        return [embed_text(text) for text in texts]
-    global _MINILM_RUNTIME
-    import torch
-    from transformers import AutoModel, AutoTokenizer
-    if _MINILM_RUNTIME is None:
-        _MINILM_RUNTIME = (AutoTokenizer.from_pretrained(model_path, local_files_only=True), AutoModel.from_pretrained(model_path, local_files_only=True))
-    tokenizer, model = _MINILM_RUNTIME
-    encoded = tokenizer(texts, padding=True, truncation=True, max_length=128, return_tensors='pt')
-    with torch.no_grad():
-        output = model(**encoded).last_hidden_state
-    mask = encoded['attention_mask'].unsqueeze(-1).expand(output.size()).float()
-    pooled = (output * mask).sum(1) / mask.sum(1).clamp(min=1e-9)
-    return torch.nn.functional.normalize(pooled, p=2, dim=1).tolist()
 
 
 def evaluate(cases: list[dict], embed: Callable[[list[str]], list[list[float]]], *, threshold: float, top_k: int, budget: int) -> dict:
@@ -91,20 +63,12 @@ def main() -> int:
     cases = json.loads(Path(args.cases).read_text(encoding='utf-8'))
     common = {'threshold': args.threshold, 'top_k': args.top_k, 'budget': args.budget, 'case_count': len(cases), 'policy': 'cosine_only_same_scope_threshold_dedupe_topk_budget'}
     policy_args = {'threshold': args.threshold, 'top_k': args.top_k, 'budget': args.budget}
-    results = {}
-    for name, embedder in (('minilm', minilm), ('nomic', nomic)):
-        try:
-            results[name] = {'status': 'ok', **evaluate(cases, embedder, **policy_args)}
-        except Exception as exc:
-            results[name] = {'status': 'unavailable', 'error_type': type(exc).__name__, 'error': str(exc)[:240]}
-    result = {**results, **common}
-    available = [name for name, value in results.items() if value.get('status') == 'ok']
-    if len(available) == 2 and result[available[0]]['hit_at_k'] == result[available[1]]['hit_at_k'] and result[available[0]]['mean_precision_at_k'] == result[available[1]]['mean_precision_at_k']:
-        result['recommendation'] = 'tie'
-    else:
-        result['recommendation'] = max(available, key=lambda name: (result[name]['hit_at_k'], result[name]['mean_precision_at_k'])) if available else ''
+    try:
+        result = {'nomic': {'status': 'ok', **evaluate(cases, nomic, **policy_args)}, **common, 'embedding_model': 'nomic-embed-text'}
+    except Exception as exc:
+        result = {'nomic': {'status': 'unavailable', 'error_type': type(exc).__name__, 'error': str(exc)[:240]}, **common, 'embedding_model': 'nomic-embed-text'}
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if result['nomic']['status'] == 'ok' else 1
 
 
 if __name__ == '__main__':

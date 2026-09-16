@@ -3,12 +3,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -22,10 +25,14 @@ from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, asser
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import parse_user_memory, user_memory_path
 
-SCHEMA_VERSION = 'qqma_memory_v2_l2_v5'
-VECTOR_DIMENSIONS = 384
-EMBEDDING_MODEL = 'paraphrase-multilingual-MiniLM-L12-v2'
-EMBEDDING_BACKEND = f'sentence_transformers:{EMBEDDING_MODEL}'
+SCHEMA_VERSION = 'qqma_memory_v2_l2_v6_nomic'
+# QQMA L2 and L3 share this one production semantic-vector owner.
+VECTOR_DIMENSIONS = 768
+EMBEDDING_MODEL = 'nomic-embed-text'
+EMBEDDING_BACKEND = f'ollama:{EMBEDDING_MODEL}'
+NOMIC_OLLAMA_URL_ENV = 'QQMA_NOMIC_OLLAMA_URL'
+DEFAULT_NOMIC_OLLAMA_URL = 'http://127.0.0.1:11434'
+NOMIC_EMBED_TIMEOUT_SECONDS = 30
 DEFAULT_MAX_SOURCE_FILES = 300
 DEFAULT_MAX_ITEMS = 800
 DEFAULT_LLM_CHUNK_SIZE = 5
@@ -38,7 +45,7 @@ MIN_TEXT_CHARS = 8
 MAX_CONTENT_CHARS = 260
 L2_DB_NAME = 'qqma_memory_v2_l2.sqlite3'
 L2_STAGING_DB_NAME = 'qqma_memory_v2_l2_staging.sqlite3'
-L2_VECTOR_INDEX_VERSION = 'l2_vector_index_v2'
+L2_VECTOR_INDEX_VERSION = 'l2_vector_index_nomic_v1'
 L2_VECTOR_INDEX_BACKEND = 'faiss_index_flat_ip'
 L2_VECTOR_INDEX_NUMPY_BACKEND = 'numpy_exact_inner_product'
 BOT_USER_IDS = {'2267236706'}
@@ -489,24 +496,56 @@ def extract_l2_item(turn: SourceTurn) -> L2Item | None:
 
 
 def embed_text(text: str, *, dimensions: int = VECTOR_DIMENSIONS) -> list[float]:
+    """Embed with QQMA's sole production vector model: Ollama Nomic."""
     del dimensions
-    return _semantic_embed_text(text)
-
-
-@lru_cache(maxsize=1)
-def _semantic_embedding_model() -> Any:
-    from sentence_transformers import SentenceTransformer  # type: ignore
-
-    return SentenceTransformer(EMBEDDING_MODEL)
-
-
-@lru_cache(maxsize=4096)
-def _semantic_embed_text(text: str) -> list[float]:
     value = ' '.join(str(text or '').split())
     if not value:
         return []
-    vector = _semantic_embedding_model().encode(value, normalize_embeddings=True)
-    return [round(float(x), 8) for x in vector.tolist()]
+    return _nomic_embed_text(value)
+
+
+def embed_texts(texts: Iterable[str]) -> list[list[float]]:
+    """Batch Nomic embeddings without a MiniLM or lexical fallback path."""
+    values = [' '.join(str(text or '').split()) for text in texts]
+    nonempty = [value for value in values if value]
+    if not nonempty:
+        return [[] for _ in values]
+    vectors = _nomic_embed_many(nonempty)
+    iterator = iter(vectors)
+    return [next(iterator) if value else [] for value in values]
+
+
+@lru_cache(maxsize=4096)
+def _nomic_embed_text(value: str) -> list[float]:
+    return _nomic_embed_many([value])[0]
+
+
+def _nomic_embed_many(values: list[str]) -> list[list[float]]:
+    url = os.environ.get(NOMIC_OLLAMA_URL_ENV, DEFAULT_NOMIC_OLLAMA_URL).rstrip('/') + '/api/embed'
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({'model': EMBEDDING_MODEL, 'input': values}).encode('utf-8'),
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=NOMIC_EMBED_TIMEOUT_SECONDS) as response:
+            payload = json.loads(response.read().decode('utf-8'))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise RuntimeError(f'nomic_embedding_unavailable:{exc.__class__.__name__}') from exc
+    vectors = payload.get('embeddings') if isinstance(payload, dict) else None
+    if not isinstance(vectors, list) or len(vectors) != len(values):
+        raise RuntimeError('nomic_embedding_invalid_response')
+    normalized: list[list[float]] = []
+    for vector in vectors:
+        if not isinstance(vector, list) or len(vector) != VECTOR_DIMENSIONS:
+            raise RuntimeError('nomic_embedding_dimension_mismatch')
+        floats = [float(value) for value in vector]
+        norm = math.sqrt(sum(value * value for value in floats))
+        if norm <= 0:
+            raise RuntimeError('nomic_embedding_zero_vector')
+        normalized.append([round(value / norm, 8) for value in floats])
+    return normalized
 
 
 def _extract_l2_items_deterministic(turns: list[SourceTurn], *, max_items: int) -> list[L2Item]:
@@ -1537,6 +1576,33 @@ def _write_build_meta(con: sqlite3.Connection, *, mode: str, staging: bool, path
     for key, value in values.items():
         con.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', (key, value))
     con.commit()
+
+
+def reembed_l2_nomic_vectors(*, db_path: Path | None = None, batch_size: int = 32) -> dict[str, Any]:
+    """Replace every active L2 vector with a Nomic vector, then rebuild its index."""
+    target_db_path = db_path or l2_db_path()
+    if not target_db_path.exists():
+        return {'ok': False, 'reason': 'db_missing', 'db_path': str(target_db_path)}
+    con = connect_l2(target_db_path)
+    try:
+        rows = con.execute("SELECT id, content FROM l2_items WHERE status = 'active' ORDER BY id").fetchall()
+        updated = 0
+        size = max(1, min(int(batch_size or 32), 128))
+        for start in range(0, len(rows), size):
+            chunk = rows[start:start + size]
+            vectors = embed_texts([str(row['content'] or '') for row in chunk])
+            con.executemany(
+                'UPDATE l2_items SET embedding_json = ? WHERE id = ?',
+                [(json.dumps(vector, ensure_ascii=False, separators=(',', ':')), str(row['id'])) for row, vector in zip(chunk, vectors)],
+            )
+            updated += len(chunk)
+        _set_l2_meta_if_changed(con, 'embedding_backend', EMBEDDING_BACKEND)
+        _set_l2_meta_if_changed(con, 'schema_version', SCHEMA_VERSION)
+        con.commit()
+    finally:
+        con.close()
+    index = rebuild_l2_vector_index(db_path=target_db_path)
+    return {'ok': bool(index.get('ok')), 'db_path': str(target_db_path), 'embedding_backend': EMBEDDING_BACKEND, 'vector_dimensions': VECTOR_DIMENSIONS, 'active_rows_reembedded': updated, 'l2_vector_index': index}
 
 
 def rebuild_l2_vector_index(*, db_path: Path | None = None, index_path: Path | None = None) -> dict[str, Any]:

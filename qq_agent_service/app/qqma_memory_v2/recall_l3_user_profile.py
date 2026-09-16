@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text
+from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text, embed_texts
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     GROUP_SECTIONS,
     connect_l3_kg,
@@ -147,6 +147,7 @@ def debug_recall_l3_profile(
         'user_id': _safe_id(user_id),
         'group_id': _safe_id(group_id),
         'profile_counts': _profile_counts(profile),
+        'embedding_backend': EMBEDDING_BACKEND,
         'l3_kg': l3_kg_status(kg_path=kg_db_path),
         'returned_count': len(items),
         'top_k': max(1, int(top_k or DEFAULT_TOP_K)),
@@ -343,7 +344,7 @@ def _document_vectors(items: list[dict[str, Any]]) -> list[list[float]]:
     texts = [str(item.get('text') or '') for item in items]
     missing = [text for text in dict.fromkeys(texts) if text and text not in _L3_DOCUMENT_EMBEDDING_CACHE]
     if missing:
-        vectors = [embed_text(text) for text in missing]
+        vectors = embed_texts(missing)
         for text, vector in zip(missing, vectors):
             if len(_L3_DOCUMENT_EMBEDDING_CACHE) >= L3_DOCUMENT_EMBEDDING_CACHE_LIMIT:
                 _L3_DOCUMENT_EMBEDDING_CACHE.pop(next(iter(_L3_DOCUMENT_EMBEDDING_CACHE)))
