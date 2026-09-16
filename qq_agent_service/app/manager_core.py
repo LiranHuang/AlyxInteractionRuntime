@@ -16,7 +16,7 @@ from qq_agent_service.app.knowledge_base_tools import knowledge_base_read, knowl
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
-from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_DIR = get_qqmanager_memory_root()
@@ -32,7 +32,7 @@ LONG_TERM_STATE_PATH = SERVICE_ROOT / 'state/long_term_update_state.json'
 LONG_TERM_UPDATE_INTERVAL_SECONDS = 1800
 SENSITIVE_TERMS = ['密码', 'token', 'api key', 'apikey', '密钥', '地址', '/home/', '127.0.0.1', '端口', 'IP', 'ip']
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
-OPENCLAW_BIN = '/home/leon/.npm-global/bin/openclaw'
+OPENCLAW_BIN = str(get_openclaw_cli_path())
 KNOWLEDGE_REBUILD_COMMANDS = {'重建知识库索引'}
 MASTER_USER_ID = '534612161'
 MASTER_HELP_SECRET = '534612161'
