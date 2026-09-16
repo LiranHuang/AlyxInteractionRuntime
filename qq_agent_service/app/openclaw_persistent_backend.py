@@ -1488,7 +1488,9 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     req['cat_feeding_inventory'] = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
     req['qqma_access_context'] = payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {}
-    req['quoted_context'] = payload.get('quoted_context') if isinstance(payload.get('quoted_context'), dict) else {'present': bool(str(payload.get('quoted_context_text') or '').strip()), 'text': str(payload.get('quoted_context_text') or '')[:1200]}
+    quoted_context = payload.get('quoted_context')
+    if isinstance(quoted_context, dict) and quoted_context.get('present'):
+        req['quoted_context'] = quoted_context
     req['current_user_message'] = str(payload.get('current_user_message') or '')
     if isinstance(payload.get('join_request_review_payload'), dict):
         req['join_request_review_payload'] = payload.get('join_request_review_payload')

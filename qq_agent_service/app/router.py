@@ -740,8 +740,7 @@ def _build_qqma_prompt_payload(
         'user_input_with_ids': composed_user_input,
         'user_input_with_user_id': f"[user_id:{str(user_id or '')}] 当前用户消息：{current_text}",
         'current_user_message': current_text,
-        'quoted_context': quoted_context_obj,
-        'quoted_context_text': quoted_context,
+        **({'quoted_context': quoted_context_obj} if quoted_context_obj.get('present') else {}),
         'debug_backend': debug_backend if debug_backend in {'persistent', 'cli'} else 'persistent',
         'debug_force_persistent_fail': bool(debug_force_persistent_fail),
         'conversation_context': {'recent': [], 'summary': ''},
@@ -1810,7 +1809,11 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
         if not isinstance(segment, dict) or segment.get('type') != 'reply':
             continue
         data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
-        inline_text = str(data.get('text') or data.get('content') or data.get('body') or '').strip()
+        inline_text_value = data.get('text') or data.get('content') or data.get('body') or ''
+        if isinstance(inline_text_value, list):
+            inline_text = _segments_to_text(_normalize_napcat_message_segments(inline_text_value))
+        else:
+            inline_text = str(inline_text_value).strip()
         if inline_text:
             break
     if quoted_message_id and inline_text:
@@ -1818,9 +1821,9 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
             'quoted_message_id': quoted_message_id,
             'text': inline_text,
             'forward_record_expanded': False,
-            'user_id': '',
-            'nickname': '',
-            'sender_card': '',
+            'user_id': str(data.get('user_id') or data.get('sender_id') or data.get('qq') or '').strip(),
+            'nickname': str((data.get('sender') or {}).get('nickname') if isinstance(data.get('sender'), dict) else '').strip(),
+            'sender_card': str((data.get('sender') or {}).get('card') if isinstance(data.get('sender'), dict) else '').strip(),
             'message_segments': [],
             'media': {'images': [], 'audio': [], 'files': []},
             'image_count': 0,
@@ -1886,7 +1889,7 @@ def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dic
         prompt_lines.append(f'text={text[:500]}')
     if image_count:
         prompt_lines.append(f'images={image_count}')
-    payload = {'present': bool(text or image_count), 'author': author[:80], 'text': text[:1200], 'image_count': image_count, 'quoted_message_id': quoted_message_id, 'user_id': sender_user_id}
+    payload = {'present': bool(text or image_count), 'author': author[:80], 'sender': author[:80], 'text': text[:1200], 'image_count': image_count, 'quoted_message_id': quoted_message_id, 'user_id': sender_user_id}
     return '\n'.join(prompt_lines), payload
 
 
@@ -2946,14 +2949,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         )
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
-            payload['quoted_message'] = {
-                'quoted_message_id': quoted_message.get('quoted_message_id', ''),
-                'text': quoted_message.get('text', ''),
-                'user_id': quoted_message.get('user_id', ''),
-                'nickname': quoted_message.get('nickname', ''),
-                'sender_card': quoted_message.get('sender_card', ''),
-                'image_count': quoted_message.get('image_count', 0),
-            }
         inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
         forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
         text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, message_id)
