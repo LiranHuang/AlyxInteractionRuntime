@@ -1,32 +1,52 @@
 [
   {
-    "id": "private-work-background",
-    "query": "KIT Bosch 机械硕士毕业设计",
+    "id": "owner-background-work-query",
+    "query": "LeonYellow 的职业背景、KIT 机械硕士和 Bosch 毕业论文是什么？",
     "documents": [
-      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"},
-      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"},
-      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"}
+      {"id": "owner-background", "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作；未记录具体办公地点。"},
+      {"id": "group-rule", "text": "群管理需要遵守禁言处理流程。"},
+      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"}
     ],
-    "expected_ids": ["work"]
+    "expected_ids": ["owner-background"]
   },
   {
-    "id": "group-rule",
+    "id": "owner-identity",
+    "query": "LeonYellow 是谁，怎么称呼他？",
+    "documents": [
+      {"id": "identity", "text": "用户身份与常用称呼是 LeonYellow。"},
+      {"id": "owner-background", "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。"},
+      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"}
+    ],
+    "expected_ids": ["identity"]
+  },
+  {
+    "id": "profile-stable-fact",
+    "query": "用户的长期画像里有哪些稳定职业事实？",
+    "documents": [
+      {"id": "profile-work", "text": "用户稳定记忆：在 KIT 读机械工程硕士，Bosch 毕业论文做机器人驱动；没有精确办公室信息。"},
+      {"id": "preference", "text": "用户偏好简洁直接的回答。"},
+      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"}
+    ],
+    "expected_ids": ["profile-work"]
+  },
+  {
+    "id": "group-rule-isolation",
     "query": "群管理禁言处理规则",
     "documents": [
       {"id": "rule", "text": "群管理需要遵守禁言处理流程。"},
-      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"},
+      {"id": "owner-background", "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。"},
       {"id": "deer", "text": "鹿榜每日签到以后查看排名。"}
     ],
     "expected_ids": ["rule"]
   },
   {
-    "id": "deer-ranking",
-    "query": "鹿榜签到排名",
+    "id": "low-signal-no-owner-injection",
+    "query": "嗯，好的",
     "documents": [
-      {"id": "deer", "text": "鹿榜每日签到以后查看排名。"},
-      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"},
-      {"id": "work", "text": "LeonYellow 在德国 KIT 读机械硕士，毕业设计在 Bosch 进行。"}
+      {"id": "ack", "text": "好的，收到。"},
+      {"id": "owner-background", "text": "LeonYellow 在德国 KIT 攻读机械工程硕士，毕业论文在 Bosch 进行机器人驱动相关工作。"},
+      {"id": "rule", "text": "群管理需要遵守禁言处理流程。"}
     ],
-    "expected_ids": ["deer"]
+    "expected_ids": ["ack"]
   }
 ]

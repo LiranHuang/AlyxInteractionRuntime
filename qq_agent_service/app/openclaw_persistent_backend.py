@@ -1183,16 +1183,20 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
 
 
 _TOOL_INTENT_MARKERS = (
-    '搜索', '查询', '查一下', '查找', '生成图片', '画一张', '做图', '调用工具',
-    '执行', '运行', '测试工具', '分段回复', '进度回复',
+    '分段回复', '短回复', '进度回复', 'interim reply',
 )
 
 
 def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
-    if payload.get('arsenal_qqa_tool') or bool(payload.get('knowledge_native_tool_expected')):
+    if (
+        payload.get('arsenal_qqa_tool')
+        or bool(payload.get('knowledge_native_tool_expected'))
+        or str(payload.get('task_type') or '') == 'knowledge_native'
+    ):
         return True
-    if isinstance(payload.get('source_facts'), list) and payload.get('source_facts'):
-        return True
+    # Do not turn a normal mention of tools/capabilities into permission to
+    # invoke the agent's ambient tool inventory. The sole normal-chat exception
+    # is an explicit QQ delivery-format request handled by this narrow contract.
     text = str(
         payload.get('current_user_message')
         or payload.get('content')
@@ -1203,7 +1207,7 @@ def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
 
 
 def _uses_message_tool_interim_delivery(payload: dict[str, Any]) -> bool:
-    return not _requires_final_reply_only(payload)
+    return not _requires_final_reply_only(payload) and _needs_tool_interim_contract(payload)
 
 
 def _join_request_review_context_lines(payload: dict) -> list[str]:

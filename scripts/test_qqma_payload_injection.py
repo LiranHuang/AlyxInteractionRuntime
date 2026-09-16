@@ -23,7 +23,7 @@ def build_payload(*, group_id: str) -> dict:
     profile['interests'] = [{'topic': 'WOTB'}, {'topic': '技术排障'}]
     profile_summary = summarize_user_profile(profile, include_private=True)
     return {
-        'task_type': 'knowledge_native',
+        'task_type': 'chat',
         'current_user_message': '帮我查一下本群成员名片情况',
         'content': '帮我查一下本群成员名片情况',
         'raw_content': '帮我查一下本群成员名片情况',
@@ -146,10 +146,10 @@ def main() -> None:
     arsenal_message = _message_text_for_payload(arsenal_payload)
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
 
-    assert knowledge_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal/knowledge chat should use only the narrow dual-output prompt'
-    assert group_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal group chat should use only the narrow dual-output prompt'
-    assert worker_req.get('extra_system_prompt') == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal worker request should carry only the narrow dual-output prompt'
-    assert worker_req.get('source_reply_delivery_mode') == 'message_tool_only', 'normal worker request should enable OpenClaw visible reply tool mode'
+    assert knowledge_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'native knowledge requests retain the narrow tool contract'
+    assert group_system == '', 'normal group chat must not advertise the ambient tool inventory'
+    assert 'extra_system_prompt' not in worker_req, 'normal worker request must not carry a tool trigger prompt'
+    assert 'source_reply_delivery_mode' not in worker_req, 'normal worker request must not enable OpenClaw visible reply tool mode'
     assert traced_worker_req.get('trace_id') == 'qqa-test-trace-001', 'worker request must preserve the ingress trace id'
     worker_audit = worker_req.get('memory_prompt_audit') or {}
     assert worker_audit.get('rewrite_backend') == 'deterministic', 'worker audit should expose the canonical query rewrite backend'
@@ -159,8 +159,8 @@ def main() -> None:
     assert 'extra_system_prompt' not in tick_worker_req, 'group_proactive_topic tick should not carry the dual-output interim prompt'
     assert image_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'image+text bypass should not enable interim message tool mode'
     assert 'extra_system_prompt' not in image_worker_req, 'image+text bypass should not carry the dual-output interim prompt'
-    assert 'message(action="send")' in group_system, 'dual-output prompt must require message tool interim replies'
-    assert 'send at most two interim replies total' in group_system, 'dual-output prompt must cap interim reply count'
+    assert 'message(action="send")' not in group_system, 'normal chat must not trigger message-tool delivery'
+    assert 'send at most two interim replies total' not in group_system, 'normal chat must not carry the interim tool contract'
     assert '【铁血军火库路由上下文】' in arsenal_message, 'generic recharge intent should inject activation guidance'
     assert '只提示用户发送“军火库”' in arsenal_message
     assert '不得调用 qqma_recharge_action' in arsenal_message
@@ -261,7 +261,7 @@ def main() -> None:
     assert built_private_sentinel_payload['_ingress_started_at'] == original_ingress_started_at, 'QQMA payload builder must preserve raw NapCat ingress timestamp'
     assert built_private_sentinel_payload['user_profile']['group_id'] == '', 'private sentinel group_id should be normalized before prompt metadata'
     assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
-    assert 'Do not send an interim reply before every tool call or every small check' in group_system, 'dual-output prompt must avoid per-tool chatter'
+    assert 'Do not send an interim reply before every tool call or every small check' not in group_system, 'normal chat must not carry the tool-call interim contract'
     assert '## Strict JSON Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
     assert 'Required schema: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
     assert '`message_id` only when replying to exact source message' in agent_prompt, 'QQMA JSON contract must route quote replies by message_id'
@@ -628,12 +628,7 @@ def main() -> None:
     assert 'Verify claims from profile/context/memory/tools' in agent_prompt, 'AGENTS.md confidence evidence rule missing'
     assert 'Label fiction/野史' in agent_prompt, 'AGENTS.md fictional label guidance missing'
 
-    assert group_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'normal chat extra system prompt should stay narrowed to dual-output only'
-    archive_path = Path('/home/leon/OpenClawWorkspaces/QQAgent/archive/20260630_qqma_normal_extra_system_prompt.md')
-    assert archive_path.exists(), 'normal extra_system_prompt archive missing'
-    archive_text = archive_path.read_text(encoding='utf-8')
-    assert 'normal chat `_extra_system_prompt_for_payload(...)` now returns only the' in archive_text, 'archive should document narrow normal extra prompt owner'
-    assert 'narrow dual-output `message(action="send")` interim-reply contract' in archive_text, 'archive should document message-tool interim contract'
+    assert group_system == '', 'normal chat must not add a tool-triggering extra system prompt'
     assert 'A direct insult or hostile command aimed at Alyx is already reusable negative interaction evidence' not in group_system, 'long direct insult profile_ops guidance should be absent'
     assert '用户会用直接辱骂或敌意催促表达不满' not in group_system, 'direct insult negative profile_ops example should be absent'
     assert 'current_speaker.user_id' in agent_prompt, 'QQMA user_id source instruction missing from AGENTS.md'

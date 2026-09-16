@@ -465,7 +465,7 @@ def extract_l2_item(turn: SourceTurn) -> L2Item | None:
         return None
     if turn.confidence < MIN_CONFIDENCE:
         return None
-    if not _looks_stable(clean):
+    if turn.source_type != 'user_profile_stable_fact' and not _looks_stable(clean):
         return None
     if _looks_like_question(clean) and 'stable_marker' not in flags:
         return None
@@ -998,6 +998,12 @@ def _iter_source_turns(
                 if gid and _safe_id(entry.group_id) not in {gid, 'private'}:
                     continue
                 yield SourceTurn(entry.timestamp, entry.user_id, entry.group_id, entry.message_id, 'user_memory', path.name, entry.confidence, entry.text)
+        # user_profile_v2 is the durable owner for facts deliberately retained
+        # outside a raw conversation transcript.  Project only active L3
+        # stable facts with preserved message evidence; this keeps the L2
+        # provenance contract intact and makes owner facts available after a
+        # transcript compaction or migration.
+        yield from _iter_user_profile_stable_fact_turns(uid, root=root)
     # Recent contexts are L1/triggering inputs. They are intentionally not part
     # of the canonical L2 source stream except when an explicit compatibility
     # caller opts into group-recent fallback.
@@ -1168,6 +1174,51 @@ def _iter_user_recent_source_turns(user_id: str, *, group_id: str) -> Iterable[S
             display_name=_clean_identity_text(raw.get('display_name')),
             sender_card=_clean_identity_text(raw.get('sender_card')),
             aliases=_identity_aliases_from_values(_as_list(raw.get('aliases'))),
+        )
+
+
+def _iter_user_profile_stable_fact_turns(user_id: str, *, root: Path) -> Iterable[SourceTurn]:
+    path = root / 'user_profile_v2' / f'{_safe_id(user_id)}.json'
+    if not path.exists():
+        return
+    try:
+        profile = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(profile, dict) or _safe_id(profile.get('user_id')) != _safe_id(user_id):
+        return
+    evidence = profile.get('evidence') if isinstance(profile.get('evidence'), dict) else {}
+    document_source_ids = _as_string_list(evidence.get('source_ids'))
+    timestamp = str(profile.get('updated_at') or profile.get('generated_at') or '')
+    for raw in profile.get('stable_facts') if isinstance(profile.get('stable_facts'), list) else []:
+        if not isinstance(raw, dict) or str(raw.get('status') or 'active') != 'active':
+            continue
+        text = _clean_source_text(raw.get('text') or '')
+        if not text:
+            continue
+        source_ids = _as_string_list(raw.get('source_ids')) + _as_string_list(raw.get('evidence_message_ids')) + document_source_ids
+        # An L3 profile item is itself a durable, auditable source when the raw
+        # conversation id has been compacted away. Keep that provenance visibly
+        # distinct from a QQ message id rather than fabricating one.
+        message_id = next((value for value in source_ids if _looks_like_message_id(value)), '')
+        if not message_id:
+            item_id = str(raw.get('id') or '').strip()
+            if not item_id:
+                continue
+            message_id = 'PROFILE' + hashlib.sha256(f'{_safe_id(user_id)}:{item_id}'.encode('utf-8')).hexdigest()[:24]
+        try:
+            confidence = float(raw.get('confidence') or profile.get('confidence') or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        yield SourceTurn(
+            timestamp,
+            _safe_id(user_id),
+            'private',
+            message_id,
+            'user_profile_stable_fact',
+            f'{path.name}:{str(raw.get("id") or "stable_fact")[:80]}',
+            max(MIN_CONFIDENCE, min(0.98, confidence)),
+            text,
         )
 
 
@@ -1367,6 +1418,7 @@ def _looks_like_message_id(value: str) -> bool:
     return bool(
         re.fullmatch(r'\d+', value)
         or re.fullmatch(r'ROBOT[0-9A-Za-z_-]+', value)
+        or re.fullmatch(r'PROFILE[0-9a-f]{24}', value)
         or re.fullmatch(r'[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}', value)
     )
 
@@ -2770,6 +2822,10 @@ def _normalize_extraction_mode(value: str) -> str:
 
 def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def _as_string_list(value: Any) -> list[str]:
+    return [str(item).strip() for item in _as_list(value) if str(item).strip()]
 
 
 def _json_list(value: Any) -> list[str]:
