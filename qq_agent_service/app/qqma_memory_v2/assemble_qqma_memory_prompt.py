@@ -133,7 +133,7 @@ def assemble_front_prompt(
                 query=recall_query,
                 seed_l2_items=stable,
             ),
-            *recall_l3_group_profile(group_id=group_id, query=recall_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable),
+            *recall_l3_group_profile(group_id=group_id, query=recall_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable, current_user_id=user_id, resolved_subject_user_ids=l3_subject_user_ids),
         ]
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
     # selector. Do not apply the L2/L3 scope threshold a second time here.
@@ -488,8 +488,11 @@ def _fair_allocate_recall_candidates(
     go to the highest Nomic score. This avoids L2's larger default top-k
     starving group/user-profile L3 candidates without introducing hybrid logic.
     """
-    l2 = sorted(l2_items, key=lambda x: float(x.get('score') or 0.0), reverse=True)
-    l3 = sorted(l3_items, key=lambda x: float(x.get('score') or 0.0), reverse=True)
+    # score is the Nomic acceptance score; rank_score includes only the
+    # calibrated ownership/rule tie-breakers and never removes candidates.
+    rank = lambda x: float(x.get('rank_score') or x.get('score') or 0.0)
+    l2 = sorted(l2_items, key=rank, reverse=True)
+    l3 = sorted(l3_items, key=rank, reverse=True)
     budget = max(0, int(total))
     if not l2 or not l3:
         return l2[:budget], l3[:budget]
@@ -497,7 +500,7 @@ def _fair_allocate_recall_candidates(
     selected_l2, selected_l3 = l2[:floor], l3[:floor]
     remaining_l2, remaining_l3 = l2[floor:], l3[floor:]
     while len(selected_l2) + len(selected_l3) < budget and (remaining_l2 or remaining_l3):
-        if not remaining_l3 or (remaining_l2 and float(remaining_l2[0].get('score') or 0.0) >= float(remaining_l3[0].get('score') or 0.0)):
+        if not remaining_l3 or (remaining_l2 and rank(remaining_l2[0]) >= rank(remaining_l3[0])):
             selected_l2.append(remaining_l2.pop(0))
         else:
             selected_l3.append(remaining_l3.pop(0))
