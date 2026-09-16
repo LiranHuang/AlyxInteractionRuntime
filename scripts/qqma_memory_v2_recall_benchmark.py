@@ -9,8 +9,15 @@ from __future__ import annotations
 import argparse
 import json
 import tempfile
+import time
+import sys
 from pathlib import Path
 from typing import Any, Callable
+
+# Keep the documented file entry point equivalent to ``python -m scripts...``.
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_memory_prompt as assembly
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
@@ -72,6 +79,7 @@ def _evaluate_case(case: dict[str, Any], *, top_k: int, root: Path, embedder: Em
     _insert_case(db, list(case.get('documents') or []), embedder)
     _write_profiles(profiles, list(case.get('documents') or []))
     gid = str(case.get('group_id') or '') or None
+    started = time.perf_counter()
     l2_items = l2_recall.recall_l2_memory(user_id='u1', group_id=gid, query=str(case.get('query') or ''), top_k=top_k, min_score=.45, db_path=db, use_vector_index=False)
     l3_items = []
     if gid:
@@ -82,12 +90,32 @@ def _evaluate_case(case: dict[str, Any], *, top_k: int, root: Path, embedder: Em
     returned_ids = [str(item.get('id') or '') for item in returned_items]
     expected = {str(x) for x in case.get('expected_ids') or []}
     negatives = {str(x) for x in case.get('negative_ids') or []}
+    # Positive cases may intentionally contain hard distractors; abstention
+    # labels are evaluated as leaks only when the case has no expected hit.
+    abstention_negatives = {str(x) for x in case.get('abstention_negative_ids') or []}
+    if not expected:
+        abstention_negatives |= negatives
     cross_group = any(str(item.get('group_id') or '') not in ('', str(case.get('group_id') or '')) for item in selected_l2)
+    rank = next((i + 1 for i, item_id in enumerate(returned_ids) if item_id in expected), None)
+    competing_users = {str(item.get('subject_user_id') or '') for item in [*selected_l2, *selected_l3]
+                       if str(item.get('id') or '') not in expected}
+    target_user_ids = {str(x) for x in case.get('expected_subject_user_ids') or []}
+    if not target_user_ids:
+        target_user_ids = {str(doc.get('subject_user_id') or '') for doc in case.get('documents') or []
+                           if str(doc.get('id') or '') in expected}
+    first_target = next((i for i, item in enumerate([*selected_l2, *selected_l3])
+                         if str(item.get('id') or '') in expected), None)
+    ordering_ok = first_target is not None and not any(
+        str(item.get('subject_user_id') or '') not in target_user_ids
+        for item in [*selected_l2, *selected_l3][:first_target])
     return {'id': str(case.get('id') or ''), 'category': str(case.get('category') or ''),
             'returned_ids': returned_ids, 'l2_ids': [str(x.get('id') or '') for x in selected_l2],
             'l3_ids': [str(x.get('id') or '') for x in selected_l3],
-            'hit': bool(expected & set(returned_ids)), 'negative_leak': bool(negatives & set(returned_ids)),
-            'cross_group_leak': cross_group, 'abstained': not returned_ids}
+            'hit': rank is not None, 'rank': rank, 'mrr': round(1 / rank, 4) if rank else 0.0,
+            'negative_leak': bool(abstention_negatives & set(returned_ids)), 'cross_group_leak': cross_group,
+            'abstained': not returned_ids, 'unrelated_false_recall': (not expected and bool(returned_ids)),
+            'latency_ms': round((time.perf_counter() - started) * 1000, 2),
+            'cross_user_ordering_ok': ordering_ok, 'competing_user_ids': sorted(competing_users)}
 
 
 def evaluate(cases: list[dict[str, Any]], *, top_k: int = 3, embedder: Embedder | None = None) -> dict[str, Any]:
@@ -105,19 +133,33 @@ def evaluate(cases: list[dict[str, Any]], *, top_k: int = 3, embedder: Embedder 
     n = max(1, len(rows)); leaks = sum(r['negative_leak'] or r['cross_group_leak'] for r in rows)
     by: dict[str, list[dict[str, Any]]] = {}
     for row in rows: by.setdefault(row['category'], []).append(row)
+    def metrics(group: list[dict[str, Any]]) -> dict[str, Any]:
+        denom = max(1, len(group)); positive = [r for r in group if r['rank']]
+        return {'cases': len(group), 'hit_at_1': round(sum(r['rank'] == 1 for r in group) / denom, 4),
+                'hit_at_6': round(sum(r['rank'] is not None and r['rank'] <= 6 for r in group) / denom, 4),
+                'mrr': round(sum(r['mrr'] for r in group) / denom, 4),
+                'cross_user_ordering_rate': round(sum(r['cross_user_ordering_ok'] for r in positive) / max(1, len(positive)), 4),
+                'cross_group_leaks': sum(r['cross_group_leak'] for r in group),
+                'negative_leaks': sum(r['negative_leak'] for r in group),
+                'abstentions': sum(r['abstained'] for r in group),
+                'unrelated_false_recalls': sum(r['unrelated_false_recall'] for r in group),
+                'latency_ms_avg': round(sum(r['latency_ms'] for r in group) / denom, 2),
+                'latency_ms_p95': round(sorted(r['latency_ms'] for r in group)[min(len(group) - 1, int(len(group) * .95))], 2)}
     return {'case_count': len(rows), 'embedding_backend': l2_builder.EMBEDDING_BACKEND,
-            'embedding_model': l2_builder.EMBEDDING_MODEL, 'hit_at_k': round(sum(r['hit'] for r in rows) / n, 4),
+            'embedding_model': l2_builder.EMBEDDING_MODEL, 'hit_at_1': metrics(rows)['hit_at_1'],
+            'hit_at_6': metrics(rows)['hit_at_6'], 'mrr': metrics(rows)['mrr'],
+            'cross_user_ordering_rate': metrics(rows)['cross_user_ordering_rate'],
             'abstention_or_negative_safety': round(1 - leaks / n, 4), 'negative_leaks': leaks,
+            'cross_group_leaks': sum(r['cross_group_leak'] for r in rows),
             'abstentions': sum(r['abstained'] for r in rows),
-            'by_category': {k: {'cases': len(v), 'hit_at_k': round(sum(x['hit'] for x in v) / len(v), 4),
-                               'negative_leaks': sum(x['negative_leak'] or x['cross_group_leak'] for x in v),
-                               'abstentions': sum(x['abstained'] for x in v)} for k, v in sorted(by.items())},
-            'cases': rows}
+            'unrelated_false_recalls': sum(r['unrelated_false_recall'] for r in rows),
+            'latency_ms_avg': metrics(rows)['latency_ms_avg'], 'latency_ms_p95': metrics(rows)['latency_ms_p95'],
+            'by_category': {k: metrics(v) for k, v in sorted(by.items())}, 'cases': rows}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument('--fixture', default=str(Path(__file__).parent / 'fixtures/qqma_memory_v2_recall_verification_55.json'))
+    parser.add_argument('--fixture', default=str(Path(__file__).parent / 'fixtures/qqma_memory_v2_recall_verification_v2.json'))
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--output')
     args = parser.parse_args()
