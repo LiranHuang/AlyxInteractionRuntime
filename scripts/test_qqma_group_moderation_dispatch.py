@@ -46,7 +46,7 @@ def test_tick_without_model_actions_does_not_execute_group_moderation() -> None:
     finally:
         runtime.generate_model_reply = old_generate
         runtime.apply_qqma_moderation_actions = old_apply
-    assert called == [True]
+    assert called == []
     assert actions.normalize_moderation_actions(None) == []
 
 

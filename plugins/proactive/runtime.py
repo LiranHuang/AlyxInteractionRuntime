@@ -599,13 +599,17 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
         group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
         group_id = str(group.get('group_id') or '').strip()
         # Tick decisions use the same QQMA-owned moderation executor as ordinary
-        # mentions.  An omitted/empty action list remains an ordinary silent/chat turn.
-        moderation_results = apply_qqma_moderation_actions(
-            metadata.get('moderation_actions'),
-            group_id=group_id,
-            source_user_id=str((payload.get('user') or {}).get('user_id') or '') if isinstance(payload.get('user'), dict) else '',
-            source_message_id=str(payload.get('message_id') or ''),
-        ) if group_id else []
+        # mentions.  Missing/empty actions remain an ordinary silent/chat turn and
+        # must never reach the executor.
+        moderation_actions = metadata.get('moderation_actions')
+        moderation_results = []
+        if group_id and isinstance(moderation_actions, list) and moderation_actions:
+            moderation_results = apply_qqma_moderation_actions(
+                moderation_actions,
+                group_id=group_id,
+                source_user_id=str((payload.get('user') or {}).get('user_id') or '') if isinstance(payload.get('user'), dict) else '',
+                source_message_id=str(payload.get('message_id') or ''),
+            )
         if moderation_results:
             audit('qqma_moderation_actions_applied', group_id=safe_group_id(group_id), source='proactive_tick', results=moderation_results[:3])
         session_key = str(ret.get('session_key') or '')

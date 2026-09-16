@@ -21,7 +21,6 @@ from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
-from plugins.moderation.actions import QQMA_GROUP_MODERATION_CAPABILITY
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
@@ -45,9 +44,7 @@ _CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     '群聊事件按 AGENTS.md「Moderation & Operations / QQMA Group Moderation Policy」执行；只基于完整上下文和明确证据，无关或证据不足则正常聊天或 NO_REPLY。\n'
-    '普通 @ 与 proactive tick 均拥有同一群管能力；不得依赖入口关键词/攻击检测预判。\n'
-    f'群管动作 schema/capability: {json.dumps(QQMA_GROUP_MODERATION_CAPABILITY, ensure_ascii=False, sort_keys=True)}\n'
-    '如需处置，最终 JSON 的 `moderation_actions` 只写请求动作，执行结果以执行层校验为准；无动作时可省略或输出空数组。'
+    '普通 @ 与 proactive tick 均拥有同一群管能力；不得依赖入口关键词/攻击检测预判；如需处置，最终 JSON 的 `moderation_actions` 只写请求动作，执行结果以执行层校验为准；无动作时可省略或输出空数组。'
 )
 QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
     'QQMA dual-output contract for natural-language turns that use tools: '
