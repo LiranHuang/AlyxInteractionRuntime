@@ -19,8 +19,11 @@ SEMANTIC_ONLY_MIN_SCORE = 0.45
 # access filter: group facts belonging to another speaker remain eligible.
 ABSTENTION_MIN_SCORE = 0.52
 ABSTENTION_MIN_MARGIN = 0.025
-CURRENT_SUBJECT_SCOPE_BONUS = 0.045
-RESOLVED_SUBJECT_SCOPE_BONUS = 0.030
+# Ranking preferences are deliberately small additions to cosine similarity: all
+# candidates that passed scope and the semantic threshold remain eligible.
+CURRENT_SUBJECT_SCOPE_BONUS = 0.080
+RESOLVED_SUBJECT_SCOPE_BONUS = 0.055
+SAME_GROUP_RULE_SCOPE_BONUS = 0.015
 DEFAULT_INDEX_CANDIDATE_LIMIT = 24
 WEAK_ANCHOR_TERMS = {'alyx', '主人', '宝宝', '喜欢', '偏好'}
 QUERY_EMBEDDING_CACHE_LIMIT = 256
@@ -513,6 +516,12 @@ def _scope_priority(item: dict[str, Any], context: dict[str, Any]) -> float:
         return CURRENT_SUBJECT_SCOPE_BONUS
     if subject and subject in resolved:
         return RESOLVED_SUBJECT_SCOPE_BONUS
+    # Group-scoped rules are useful to every member, but must not outrank an
+    # explicitly addressed/current speaker solely because they are rules.
+    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
+    item_type = str(item.get('type') or '')
+    if str(item.get('scope') or '') == 'group' and (item_type in {'group_rule', 'rule'} or str(metadata.get('section') or '') == 'rules'):
+        return SAME_GROUP_RULE_SCOPE_BONUS
     return 0.0
 
 def _apply_semantic_abstention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -1,4 +1,4 @@
-"""Offline QQMA recall benchmark over the frozen 55-case corpus.
+"""Offline QQMA recall benchmark over the frozen 259-case corpus.
 
 Each case is loaded into a disposable L2 database and disposable L3 profiles,
 then queried through the same Nomic-backed recall and combined-layer allocation

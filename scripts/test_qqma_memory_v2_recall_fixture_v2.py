@@ -15,7 +15,7 @@ def test_v2_fixture_is_large_curated_and_auditable():
     cases = data['cases']
     assert data['version'] == 'qqma_recall_verification_v2'
     assert data['embedding_backend'] == 'ollama:nomic-embed-text'
-    assert len(cases) >= 200
+    assert len(cases) == 259
     assert {case['category'] for case in cases} >= REQUIRED_CATEGORIES
     assert len({case['id'] for case in cases}) == len(cases)
     assert len({case['query'] for case in cases}) == len(cases)
@@ -26,6 +26,9 @@ def test_v2_fixture_is_large_curated_and_auditable():
         assert len(ids) == len(set(ids))
         assert set(case['expected_ids']).isdisjoint(case['negative_ids'])
         assert all(doc.get('source_id') and doc.get('source_type') for doc in case['documents'])
+        # Every fixture document is explicitly scoped; this prevents the
+        # benchmark loader from silently turning omitted scope into group data.
+        assert all(doc.get('group_id') and doc.get('scope') for doc in case['documents'])
 
 
 def test_negative_corpus_cases_are_explicit_abstention_cases():

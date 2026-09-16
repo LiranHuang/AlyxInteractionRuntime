@@ -66,6 +66,11 @@ KNOWLEDGE_QUERY_STOP_TERMS = {
 }
 NOISY_CJK_BIGRAM_CHARS = set('的了是在有没无不为问吗呢吧啊呀哦喵我你他她它这那哪什么和与及就都把被给从到里中上下个')
 L3_DOCUMENT_EMBEDDING_CACHE_LIMIT = 2048
+# Small semantic tie-breakers; L3 remains Nomic-only and cross-user candidates
+# are retained. Group profiles carry subject_user_ids for this purpose.
+CURRENT_SUBJECT_PROFILE_BONUS = 0.080
+RESOLVED_SUBJECT_PROFILE_BONUS = 0.055
+GROUP_RULE_PROFILE_BONUS = 0.015
 _L3_DOCUMENT_EMBEDDING_CACHE: dict[str, list[float]] = {}
 
 
@@ -79,6 +84,7 @@ def recall_l3_user_profile(
     profile_root: Path | None = None,
     seed_l2_items: list[dict[str, Any]] | None = None,
     kg_db_path: Path | None = None,
+    resolved_subject_user_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     uid = _safe_id(user_id)
     q = ' '.join(str(query or '').split())
@@ -98,11 +104,12 @@ def recall_l3_user_profile(
         if score < float(min_score):
             continue
         item['score'] = round(score, 4)
+        item['rank_score'] = round(min(1.0, score + _profile_scope_priority(item, current_user_id=uid, resolved_subject_user_ids=resolved_subject_user_ids)), 4)
         item['source'] = 'recall_l3_user_profile'
         item['recall_path'] = recall_path
         scored.append(item)
     scored = _apply_semantic_abstention(scored)
-    scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
+    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
     return returned
 
@@ -173,6 +180,8 @@ def recall_l3_group_profile(
     profile_root: Path | None = None,
     seed_l2_items: list[dict[str, Any]] | None = None,
     kg_db_path: Path | None = None,
+    current_user_id: str | None = None,
+    resolved_subject_user_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     gid = _safe_id(group_id)
     q = ' '.join(str(query or '').split())
@@ -192,11 +201,12 @@ def recall_l3_group_profile(
         if score < float(min_score):
             continue
         item['score'] = round(score, 4)
+        item['rank_score'] = round(min(1.0, score + _profile_scope_priority(item, current_user_id=current_user_id, resolved_subject_user_ids=resolved_subject_user_ids)), 4)
         item['source'] = 'recall_l3_group_profile'
         item['recall_path'] = recall_path
         scored.append(item)
     scored = _apply_semantic_abstention(scored)
-    scored.sort(key=lambda item: (float(item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
+    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or 4)), prompt_budget_chars=max(200, int(prompt_budget_chars or 800)))
     return returned
 
@@ -356,6 +366,19 @@ def _document_vectors(items: list[dict[str, Any]]) -> list[list[float]]:
                 _L3_DOCUMENT_EMBEDDING_CACHE.pop(next(iter(_L3_DOCUMENT_EMBEDDING_CACHE)))
             _L3_DOCUMENT_EMBEDDING_CACHE[text] = list(vector)
     return [list(_L3_DOCUMENT_EMBEDDING_CACHE.get(text) or []) for text in texts]
+
+
+def _profile_scope_priority(item: dict[str, Any], *, current_user_id: str | None, resolved_subject_user_ids: list[str] | None) -> float:
+    subjects = {str(value).strip() for value in (item.get('subject_user_ids') or []) if str(value).strip()}
+    current = str(current_user_id or '').strip()
+    resolved = {str(value).strip() for value in (resolved_subject_user_ids or []) if str(value).strip()}
+    if current and current in subjects:
+        return CURRENT_SUBJECT_PROFILE_BONUS
+    if subjects & resolved:
+        return RESOLVED_SUBJECT_PROFILE_BONUS
+    if str(item.get('type') or '') == 'rules':
+        return GROUP_RULE_PROFILE_BONUS
+    return 0.0
 
 
 def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], document_vec: list[float], expansion: dict[str, Any] | None = None) -> tuple[float, str]:
