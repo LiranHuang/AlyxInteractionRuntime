@@ -951,7 +951,7 @@
         {
           "id": "cross-group",
           "text": "另一个群的管理员需要遵守相同禁言流程。",
-          "group_id": "g1",
+          "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group"
         },
@@ -1975,7 +1975,7 @@
         {
           "id": "cross-group",
           "text": "另一个群的管理员需要遵守相同禁言流程。",
-          "group_id": "g1",
+          "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group"
         },
@@ -2999,7 +2999,7 @@
         {
           "id": "cross-group",
           "text": "另一个群的管理员需要遵守相同禁言流程。",
-          "group_id": "g1",
+          "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group"
         },
@@ -4023,7 +4023,7 @@
         {
           "id": "cross-group",
           "text": "另一个群的管理员需要遵守相同禁言流程。",
-          "group_id": "g1",
+          "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group"
         },
@@ -5047,7 +5047,7 @@
         {
           "id": "cross-group",
           "text": "另一个群的管理员需要遵守相同禁言流程。",
-          "group_id": "g1",
+          "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group"
         },
