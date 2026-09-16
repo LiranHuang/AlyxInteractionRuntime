@@ -7,9 +7,7 @@ import { createHash } from 'node:crypto';
 const __filename = fileURLToPath(import.meta.url);
 
 const OPENCLAW_DIST = String(process.env.QQAGENT_OPENCLAW_DIST || '').trim()
-  || (process.platform === 'win32'
-    ? path.join(process.env.APPDATA || '', 'npm', 'node_modules', 'openclaw', 'dist')
-    : '/home/leon/.npm-global/lib/node_modules/openclaw/dist');
+  || '/home/leon/.nvm/versions/node/v24.18.0/lib/node_modules/openclaw/dist';
 const GATEWAY_URL = String(process.env.QQAGENT_GATEWAY_URL || 'ws://127.0.0.1:18789').trim();
 const GATEWAY_SCOPES = [
   'operator.read',
