@@ -2422,8 +2422,10 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         command.setdefault('target_product_name', str(dispatch.get('target_product_name') or ''))
     if action in COMMON_ACTIONS and decision:
         # Common geometry/wait/scroll semantics are normalized once here; the
-        # runner still owns recharge authorization and transition gates.
-        command['agent_decision'] = normalize_action(action, decision)
+        # runner still owns recharge authorization and transition gates. Use the
+        # latest page fact as the same-frame geometry source for absolute points.
+        capture = _load_page_fact(_artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')))
+        command['agent_decision'] = normalize_action(action, decision, capture=capture)
         command['agent_decision'].pop('action', None)
     return command
 

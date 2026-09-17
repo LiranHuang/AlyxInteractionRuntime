@@ -2850,6 +2850,31 @@ def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabiliza
             assert events == ['action', 'stable_capture']
 
 
+def test_catalog_coordinate_click_carries_page_fact_window_rect_to_mocked_runner() -> None:
+    """The Arsenal path must preserve capture geometry before Windows execution."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        commands: list[dict] = []
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'), patch.object(
+            runner,
+            '_run_windows_store_page_action',
+            lambda paths, command_path: commands.append(json.loads(command_path.read_text(encoding='utf-8'))) or SimpleNamespace(returncode=0, stdout='', stderr=''),
+        ), patch.object(runner, '_observe_current_page', lambda _paths, enrich_with_ocr=False: {'page_type': 'garage_page'}):
+            paths = runner.artifact_paths('window-rect-regression')
+            paths['page_fact'].parent.mkdir(parents=True, exist_ok=True)
+            grid_path = _prime_current_grid(paths)
+            paths['page_fact'].write_text(json.dumps({'window_rect': [11, 22, 1333, 777], 'screenshot_path': str(paths['store_scans'] / 'raw_observation_20260908T120000Z.png')}), encoding='utf-8')
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'window-rect-regression',
+                'target_type': 'page_exit',
+                'grid_json': str(grid_path),
+                'grid_cell': 'R01C01',
+            })
+
+        assert result['ok'] is True, result
+        assert commands[0]['agent_decision']['window_rect'] == [11, 22, 1333, 777]
+
+
 def test_catalog_update_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
     command = runner._command_for_action('coordinate_click', {
         'target_type': 'shop_category',
