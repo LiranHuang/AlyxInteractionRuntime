@@ -137,11 +137,16 @@ def test_arsenal_catalog_worker_request_restricts_runtime_tools() -> None:
     worker_source = backend.WORKER_PATH.read_text(encoding='utf-8')
     runner_source = (backend.WORKER_PATH.parents[1] / 'app/arsenal_catalog_update_runner.py').read_text(encoding='utf-8')
     assert "'operator.admin'" in worker_source
-    assert "caller('sessions.create'" in worker_source
-    assert "caller('sessions.patch'" in worker_source
-    assert 'inheritedToolAllow: toolsAllow' in worker_source
+    assert "caller('sessions.create'" not in worker_source
+    assert "caller('sessions.patch'" not in worker_source
+    assert 'inheritedToolAllow: toolsAllow' not in worker_source
     assert 'agentParams.toolsAllow' not in worker_source
-    assert "active_agent_session_key('subagent:arsenal-catalog-update')" in runner_source
+    assert "worker_tools_allow_requested" in worker_source
+    assert "direct_agent_tool_registry" in worker_source
+    assert "active_agent_session_key('arsenal-catalog-update')" in runner_source
+    assert "active_agent_session_key('subagent:arsenal-catalog-update')" not in runner_source
+    plugin_manifest = (backend.WORKER_PATH.parents[2] / 'plugins/qqma-recharge-action/openclaw.plugin.json').read_text(encoding='utf-8')
+    assert '"arsenal_catalog_action"' in plugin_manifest
 
 
 def test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit() -> None:

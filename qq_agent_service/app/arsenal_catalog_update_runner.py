@@ -58,7 +58,10 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '1072756612', '572532390')
-CATALOG_SESSION_KEY_PREFIX = active_agent_session_key('subagent:arsenal-catalog-update')
+# Direct QQManagerAgent main-control lane.  Per-run isolation lives in the
+# conversation lane, run_id, and artifacts; this key must never become a
+# subagent session because subagent sessions are tool-less for this flow.
+CATALOG_SESSION_KEY_PREFIX = active_agent_session_key('arsenal-catalog-update')
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -653,6 +656,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(run_id)}' if run_id else CATALOG_SESSION_KEY_PREFIX
     payload = {
         'task_type': TASK_TYPE,
+        'run_id': run_id,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
         'content': content,
         'raw_content': content,
@@ -727,6 +731,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(requested_run_id)}'
     payload = {
         'task_type': TASK_TYPE,
+        'run_id': requested_run_id,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
         'content': content,
         'raw_content': content,
