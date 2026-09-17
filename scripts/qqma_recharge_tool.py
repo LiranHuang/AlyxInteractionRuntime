@@ -4,10 +4,16 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Ensure standalone execution resolves the canonical repository package entry.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from qq_agent_service.app import arsenal_orders
 from qq_agent_service.app import qqma_recharge_login_worker as worker
@@ -25,6 +31,7 @@ from qq_agent_service.app.qqma_recharge_tool_runtime import (
     build_tool_result_bridge,
     compact_tool_result_text_payload as _runtime_tool_result_text_payload,
 )
+from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, normalize_action, normalize_result
 from qq_agent_service.app.qqma_recharge_runner import (
     QQMA_WRITABLE_PAGE_TYPES,
     RECHARGE_FLOW_CATEGORY_LABELS,
@@ -1993,6 +2000,9 @@ def _template_response(
 
 
 def _annotate(tool: str, result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path]) -> dict[str, Any]:
+    if tool in COMMON_ACTIONS:
+        capture = result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else None
+        result = normalize_result(tool, result, capture=capture)
     return _template_response(tool, result, dispatch, paths)
 
 
@@ -2410,6 +2420,11 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
             command[key] = payload[key]
     if action in {'select_product', 'select_product_variant', 'switch_purchase_page'}:
         command.setdefault('target_product_name', str(dispatch.get('target_product_name') or ''))
+    if action in COMMON_ACTIONS and decision:
+        # Common geometry/wait/scroll semantics are normalized once here; the
+        # runner still owns recharge authorization and transition gates.
+        command['agent_decision'] = normalize_action(action, decision)
+        command['agent_decision'].pop('action', None)
     return command
 
 

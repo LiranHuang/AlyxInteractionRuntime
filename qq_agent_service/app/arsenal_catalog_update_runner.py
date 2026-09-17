@@ -38,6 +38,7 @@ from qq_agent_service.app.qqma_recharge_login_worker import (
 )
 from qq_agent_service.app.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id, write_runner_status
 from qq_agent_service.app.qqma_recharge_tool_runtime import build_tool_result_bridge
+from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, normalize_action
 
 
 TASK_TYPE = 'arsenal_catalog_update_dispatch'
@@ -1491,7 +1492,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'relative_point', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
     }
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
@@ -1855,10 +1856,24 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
     if action not in {'waiting', 'close_page', 'coordinate_click', 'scroll_store', 'back_to_shop', 'category_complete', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
+    # Shared actions have one schema/geometry contract; workflow gates below remain Arsenal-owned.
+    if action in COMMON_ACTIONS:
+        payload = normalize_action(action, payload)
     run_id = str(payload.get('run_id') or '').strip() or active_run_id()
     if not run_id:
         raise ValueError('missing_run_id')
     paths = artifact_paths(run_id)
+    # Carry the latest capture geometry into the shared action context. This
+    # prevents absolute-point execution from reaching the Windows runner without
+    # its window_rect, while keeping capture freshness owned by the runner.
+    if action in COMMON_ACTIONS and action == 'coordinate_click' and not payload.get('window_rect'):
+        try:
+            capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+        except Exception:
+            capture = {}
+        if isinstance(capture, dict) and capture.get('window_rect'):
+            payload = dict(payload)
+            payload['window_rect'] = capture['window_rect']
     existing_apply_result: dict[str, Any] | None = None
     try:
         loaded_apply = json.loads(paths['final_apply'].read_text(encoding='utf-8'))
