@@ -674,6 +674,10 @@ def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
     if task_type == 'qqma_recharge_dispatch':
         return 'recharge'
     if task_type == 'arsenal_catalog_update_dispatch':
+        run_id = str(data.get('run_id') or '').strip()
+        if run_id:
+            clean_run_id = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '-' for ch in run_id)
+            return f'arsenal_catalog_update:{clean_run_id}'
         return 'arsenal_catalog_update'
     # Normal @, observed/non-@, newcomer, proactive, welcome, billing/affinity,
     # and management operations all stay on the one long-lived group session.

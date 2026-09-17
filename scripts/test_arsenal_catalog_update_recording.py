@@ -3162,6 +3162,8 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert result['submitted'] is True
         payload = next(item for item in calls if 'persistent_session_key' in item)
         assert payload['persistent_session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
+        assert ':subagent:' not in payload['persistent_session_key']
+        assert payload['persistent_session_key'].startswith('agent:qqmanageragent:arsenal-catalog-update:')
         assert payload['disable_route_polling'] is True
         assert 'Do not restart login' in payload['content']
         assert 'next response must contain exactly one arsenal_catalog_action tool call' in payload['content']

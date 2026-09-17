@@ -1183,22 +1183,18 @@ export async function runFlow(caller, req) {
     if (!toolsAllow.length) {
       throw phaseError('agent_submit', new Error('empty_tools_allow'));
     }
-    if (!sessionAgentId || !sessionKey.toLowerCase().startsWith(`agent:${sessionAgentId.toLowerCase()}:subagent:`)) {
-      throw phaseError('agent_submit', new Error('tools_allow_requires_subagent_session'));
+    if (!sessionAgentId) {
+      throw phaseError('agent_submit', new Error('tools_allow_requires_agent_id'));
     }
-    await caller('sessions.create', {
-      key: sessionKey,
-      agentId: sessionAgentId,
-      parentSessionKey: `agent:${sessionAgentId}:main`,
-      spawnDepth: 1,
-    }, false, 15000);
-    await caller('sessions.patch', {
-      key: sessionKey,
-      agentId: sessionAgentId,
-      inheritedToolPolicyVersion: 1,
-      inheritedToolAllow: toolsAllow,
-    }, false, 15000);
-    emitPhase('worker_tools_allow_forwarded', { tools_allow: toolsAllow, owner: 'subagent_inherited_tool_policy' });
+    // Direct QQManagerAgent requests use the agent's configured plugin/tool
+    // registry.  Do not create a subagent or patch inherited policy here:
+    // that path is intentionally tool-less and was the catalog routing bug.
+    emitPhase('worker_tools_allow_requested', {
+      tools_allow: toolsAllow,
+      owner: 'direct_agent_tool_registry',
+      agent_id: sessionAgentId,
+      session_key: sessionKey,
+    });
   }
   if (String(req.source_reply_delivery_mode || '') === 'message_tool_only') {
     agentParams.sourceReplyDeliveryMode = 'message_tool_only';
