@@ -1856,13 +1856,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
     if action not in {'waiting', 'close_page', 'coordinate_click', 'scroll_store', 'back_to_shop', 'category_complete', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
-    # Shared actions have one schema/geometry contract; workflow gates below remain Arsenal-owned.
-    if action in COMMON_ACTIONS:
-        payload = normalize_action(action, payload)
     run_id = str(payload.get('run_id') or '').strip() or active_run_id()
     if not run_id:
         raise ValueError('missing_run_id')
     paths = artifact_paths(run_id)
+    capture: dict[str, Any] = {}
     # Carry the latest capture geometry into the shared action context. This
     # prevents absolute-point execution from reaching the Windows runner without
     # its window_rect, while keeping capture freshness owned by the runner.
@@ -1871,9 +1869,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
         except Exception:
             capture = {}
-        if isinstance(capture, dict) and capture.get('window_rect'):
-            payload = dict(payload)
-            payload['window_rect'] = capture['window_rect']
+    # Normalize after loading the latest capture: an absolute point may omit
+    # window_rect in the model decision when the same-frame page fact owns it.
+    # This keeps the shared safety contract strict without regressing Arsenal's
+    # capture-backed command path.
+    if action in COMMON_ACTIONS:
+        payload = normalize_action(action, payload, capture=capture if isinstance(capture, dict) else None)
     existing_apply_result: dict[str, Any] | None = None
     try:
         loaded_apply = json.loads(paths['final_apply'].read_text(encoding='utf-8'))
