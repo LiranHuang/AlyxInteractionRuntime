@@ -3620,13 +3620,13 @@ def test_shop_front_menu_is_curated_and_series_expandable():
 
 
 def test_fixed_usd_rate_formula_pricing_anchor():
-    assert arsenal_catalog.FIXED_USD_RATE_FORMULA_CEILING == 19.99
-    assert arsenal_catalog.FIXED_USD_RATE_K == -30.0
-    assert arsenal_catalog.FIXED_USD_RATE_D == 170.0
-    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.0
+    assert arsenal_catalog.FIXED_USD_PRICE_FORMULA_CEILING == 20.0
+    assert arsenal_catalog.FIXED_USD_PRICE_K == 67 / 13
+    assert arsenal_catalog.FIXED_USD_PRICE_D == 25 / 13
+    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.154
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
     assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'fixed_usd_rate_formula_v4'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v5'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3640,33 +3640,19 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_standard_cny(238) == 35.99
     assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
-    assert round(arsenal_catalog.fixed_usd_rate_from_usd(4.99), 4) == 5.5003
-    assert round(arsenal_catalog.fixed_usd_rate_from_usd(19.99), 4) == 5.0003
-    assert arsenal_catalog.fixed_usd_rate_from_usd(24.99) == 5.0
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(0.99) == 6
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1.99) == 11
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(2.99) == 17
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(3.99) == 22
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(4.99) == 27
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(6.99) == 38
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 48
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 53
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(10.99) == 58
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(14.99) == 77
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(16.99) == 87
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 100
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == 125
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(29.99) == 150
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(35.99) == 180
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(44.99) == 225
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(79.99) == 400
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(99.99) == 500
+    # Anchor points and the strict boundary use the direct price formula.
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 38
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 105
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 103
+    # Preserve Python's final int(round(...)) semantics.
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == int(round((67 / 13) * 7.1 + 25 / 13))
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 5.154))
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 33
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49
     assert arsenal_catalog.usd_price_from_eur(23.99) == 19.99
-    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 100
+    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 105
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(23.99) == 17.99
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(32.99) == 24.74
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(None) is None

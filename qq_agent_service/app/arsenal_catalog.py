@@ -147,13 +147,19 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 )
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
-FIXED_USD_RATE_FORMULA_CEILING = 19.99
-FIXED_USD_RATE_K = -30.0
-FIXED_USD_RATE_D = 170.0
-FIXED_USD_RATE_ABOVE_CEILING = 5.0
+# Canonical recharge pricing: interpolate the two user-defined anchors directly
+# as CNY price y = K*x + D through (USD 7, CNY 38) and (USD 20, CNY 105).
+FIXED_USD_PRICE_FORMULA_CEILING = 20.0
+FIXED_USD_PRICE_K = 67 / 13
+FIXED_USD_PRICE_D = 25 / 13
+FIXED_USD_RATE_ABOVE_CEILING = 5.154
+# Legacy constant names remain aliases for integrations that import them.
+FIXED_USD_RATE_FORMULA_CEILING = FIXED_USD_PRICE_FORMULA_CEILING
+FIXED_USD_RATE_K = FIXED_USD_PRICE_K
+FIXED_USD_RATE_D = FIXED_USD_PRICE_D
 EUR_TO_USD_PRICE_DIVISOR = 1.20
 EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
-FIXED_USD_RATE_PRICING_ANCHOR = 'fixed_usd_rate_formula_v4'
+FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v5'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0
@@ -206,14 +212,15 @@ def usd_price_from_standard_cny(standard_price_cny: float | int | str | None) ->
 
 
 def fixed_usd_rate_from_usd(usd_price: float | int | str | None) -> float | None:
+    """Return the effective CNY/USD rate implied by the canonical price curve."""
     try:
-        amount = float(usd_price or 0)
+        usd = float(usd_price or 0)
     except (TypeError, ValueError):
         return None
-    if amount <= 0:
+    if usd <= 0:
         return None
-    if amount <= FIXED_USD_RATE_FORMULA_CEILING:
-        return (FIXED_USD_RATE_D + FIXED_USD_RATE_K / abs(FIXED_USD_RATE_K) * amount) / abs(FIXED_USD_RATE_K)
+    if usd <= FIXED_USD_PRICE_FORMULA_CEILING:
+        return (FIXED_USD_PRICE_K * usd + FIXED_USD_PRICE_D) / usd
     return FIXED_USD_RATE_ABOVE_CEILING
 
 
@@ -222,10 +229,15 @@ def fixed_recharge_price_cny_from_usd(usd_price: float | int | str | None) -> in
         usd = float(usd_price or 0)
     except (TypeError, ValueError):
         return None
-    rate = fixed_usd_rate_from_usd(usd)
-    if rate is None:
+    if usd <= 0:
         return None
-    return int(round(usd * rate))
+    if usd <= FIXED_USD_PRICE_FORMULA_CEILING:
+        # Direct price interpolation; do not convert K/D through the legacy
+        # effective-rate formula.
+        price_cny = FIXED_USD_PRICE_K * usd + FIXED_USD_PRICE_D
+    else:
+        price_cny = usd * FIXED_USD_RATE_ABOVE_CEILING
+    return int(round(price_cny))
 
 
 def apply_fixed_usd_pricing(product: dict[str, Any]) -> dict[str, Any]:

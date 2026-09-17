@@ -2925,7 +2925,7 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             assert [item[0] for item in sent] == ['111840729', '1051881741', '1072756612', '572532390']
             notice = sent[0][1]
             assert notice.startswith('【铁血军火库｜新品上架】'), notice
-            assert 'X M60：¥175' in notice, notice
+            assert 'X M60：¥180' in notice, notice
             assert '内容：X M60、涂装/外观 x1。' in notice, notice
             assert 'MEDIA:' in notice, notice
             assert '完整新品上架' not in notice, notice
