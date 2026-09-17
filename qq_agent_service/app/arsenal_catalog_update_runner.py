@@ -510,10 +510,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click using only its grid_cell; every other action is blocked.'
     if scan_progress.get('last_action') == 'family_member_invalid':
         guidance += (
-            ' Retry the same visible family_next/family_previous control with all current-member fields: '
-            'product_title, price_text, labels, contents, remaining_delist_time, and source_category; '
-            'price_text must be the visible USD/EUR cash offer price, never a gold/resource amount (put that amount in contents); '
-            'also copy the latest same-frame grid_json and grid_cell. Do not omit empty lists for labels or contents.'
+            ' Retry the same visible family_next/family_previous control with action=coordinate_click, the current page_type, and only the current same-frame grid_cell; '
+            'do not attach recording facts or grid data to this movement call. Product facts belong only to recording_product; when recording, retain the visible USD/EUR cash offer price and put gold/resource amounts in contents.'
         )
     if scan_progress.get('last_action') == 'category_complete':
         completed_label = str(scan_progress.get('last_completed_category_label') or '').strip()
@@ -543,7 +541,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     if scan_progress.get('pending_product_clicks'):
         guidance += (
             ' pending_product_clicks contains new USD product_card attempts that failed before details opened; '
-            'do not call category_complete for that source_category until each pending product is retried with the exact current same-frame grid_json or recorded from its detail page.'
+            'do not call category_complete until each pending product is retried with action=coordinate_click using only the current page_type and same-frame grid_cell, or recorded from its detail page.'
         )
     family = scan_progress.get('family_traversal') if isinstance(scan_progress.get('family_traversal'), dict) else {}
     if family and family.get('family_complete'):
@@ -622,7 +620,8 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
         '使用 arsenal_catalog_action(action=recording_product) 的唯一记录契约：普通单品提交最新详情可见的标题/价格/标签/内容并匹配 awaiting_product_recording；家族成员事实只保留 recording_product 所需字段，由后端闭环校验。所有记录必须带 source_category；系统自动绑定各页截图，不要手填路径；contents 只写当前详情真实奖励行。未闭环前禁止其他扫描动作。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
-        '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗。',
+        '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再关闭弹窗。',
+        '关闭弹窗使用 arsenal_catalog_action(action=coordinate_click,page_type=当前页面类型,grid_cell=当前截图可见关闭/返回控件)。',
         '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录，不作为商店四栏目之后的第五个扫描栏目。',
         '四个栏目每次都必须从起点开始：切入栏目后先检查工具返回的当前稳定帧；若中央栏目标题已经出现，直接完成 category_start_verified；否则使用 scroll_store，且 wheel_delta 必须为 -1800。后端依据最新截图和扫描状态保护起点与边界。',
         '橙色高亮为当前商品栏；注入的 grid 图是唯一视觉帧，同时用于页面判断与选择同帧 grid_cell。',

@@ -2882,6 +2882,23 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert 'target_product' not in text
         assert '购买' not in text
         assert '授权' not in text
+        movement_lines = [
+            line for line in text.splitlines()
+            if 'arsenal_catalog_action(action=' in line and any(action in line for action in ('coordinate_click', 'scroll_store', 'waiting'))
+        ]
+        assert movement_lines
+        assert all(not any(field in line for field in ('target_type=', 'grid_json=', 'visual_grid_json=', 'source_category=')) for line in movement_lines)
+
+
+def test_arsenal_catalog_followup_guidance_keeps_movement_payload_minimal() -> None:
+    guidance = runner._bridge_tool_guidance({
+        'last_action': 'family_member_invalid',
+        'pending_product_clicks': [{'source_category': 'discount'}],
+    })
+    movement_lines = [line for line in guidance.split('. ') if 'coordinate_click' in line or 'scroll_store' in line]
+    assert movement_lines
+    assert all(not any(field in line for field in ('target_type=', 'grid_json=', 'visual_grid_json=', 'source_category=')) for line in movement_lines)
+    assert 'recording facts' in guidance
 
 
 def test_catalog_bridge_guidance_blocks_non_target_product_details() -> None:
