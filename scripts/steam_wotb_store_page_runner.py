@@ -74,6 +74,7 @@ GAME_LOGOUT_LEFT_RAIL_SCROLL_REPEATS = 2
 GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS = 0.20
 GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS = POST_ACTION_OBSERVE_STABILIZE_SECONDS
 GAME_LOGOUT_LEFT_RAIL_MAX_WIDTH = 1298
+GAME_LOGOUT_SETTINGS_GEAR_SCREEN_POINT = [696, 1145]
 PRODUCT_DETAIL_BACK_POINT_RATIO = (0.076, 0.152)
 PRICE_TOKEN_RE = re.compile(r"(?:US\$|\$|USD\s*)(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:USD|美元)", re.I)
 GOLD_AMOUNT_TOKEN_RE = re.compile(r"(?<!\d)(\d{3,6})(?!\d)")
@@ -3799,8 +3800,6 @@ def execute_game_logout_rail_sequence(
             "settings_capture_screenshot_path": str(metadata.get("image_path") or metadata.get("screenshot_path") or ""),
         }
     visual_settings_point = visual_settings_gear_point(metadata)
-    if visual_settings_point:
-        points["settings_gear"] = visual_settings_point
     absolute_points = {name: execution_absolute_point(metadata, point, hwnd=hwnd) for name, point in points.items()}
     required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
     if not all(absolute_points.get(name) for name in required_points):
@@ -3812,7 +3811,7 @@ def execute_game_logout_rail_sequence(
             hwnd=hwnd,
         )
         time.sleep(GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS)
-    click_point_repeated(absolute_points["settings_gear"] or [], 1, hwnd=hwnd)
+    click_point_repeated(GAME_LOGOUT_SETTINGS_GEAR_SCREEN_POINT, 1, hwnd=hwnd)
     settings_capture: dict[str, Any] = {}
     disconnect_detection = "proportional_fallback"
     if visual_settings_point:

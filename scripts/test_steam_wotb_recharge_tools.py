@@ -3615,6 +3615,46 @@ def test_store_page_runner_visually_locates_logout_controls() -> None:
         assert runner.visual_disconnect_button_point({"image_path": str(settings_path)}) == [1496, 679]
 
 
+def test_store_page_runner_logout_uses_fixed_screen_gear_point_despite_visual_detection() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "garage.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(image_path)
+        clicks: list[list[int]] = []
+        original_visual_settings_point = runner.visual_settings_gear_point
+        original_visual_disconnect_point = runner.visual_disconnect_button_point
+        original_capture = runner.capture_current_page_like
+        original_drag_point = runner.drag_point
+        original_click_point_repeated = runner.click_point_repeated
+        original_sleep = runner.time.sleep
+        try:
+            runner.visual_settings_gear_point = lambda _metadata: [60, 756]
+            runner.visual_disconnect_button_point = lambda _metadata: None
+            runner.capture_current_page_like = lambda metadata: metadata
+            runner.drag_point = lambda *_args, **_kwargs: None
+            runner.click_point_repeated = lambda point, _count, hwnd=None: clicks.append(list(point))
+            runner.time.sleep = lambda _seconds: None
+            runner.execute_game_logout_rail_sequence(
+                {"image_path": str(image_path), "window_rect": [100, 200, 1200, 900]},
+                {},
+                hwnd=None,
+            )
+        finally:
+            runner.visual_settings_gear_point = original_visual_settings_point
+            runner.visual_disconnect_button_point = original_visual_disconnect_point
+            runner.capture_current_page_like = original_capture
+            runner.drag_point = original_drag_point
+            runner.click_point_repeated = original_click_point_repeated
+            runner.time.sleep = original_sleep
+
+    assert clicks[0] == [696, 1145]
+
+
 def test_store_page_runner_logout_resumes_from_visible_settings() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
