@@ -843,13 +843,40 @@ def _family_presence_key(product: dict[str, Any]) -> tuple[str, str]:
     return ('', '')
 
 
+def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Own the expires_at/remaining_delist_time pair during catalog merges."""
+    row = dict(incoming)
+    remaining = str(incoming.get('remaining_delist_time') or '').strip()
+    expires = str(incoming.get('expires_at') or '').strip()
+    if not remaining and not expires:
+        for key in ('remaining_delist_time', 'expires_at', 'expired_at'):
+            if key in existing and existing.get(key) not in (None, ''):
+                row[key] = existing[key]
+        return row
+    # A fresh remaining timer is the primary fact; always derive its expiry
+    # counterpart so the pair cannot drift. Explicit expiry alone clears the
+    # display string rather than leaving stale countdown text behind.
+    if remaining:
+        row['remaining_delist_time'] = remaining
+        row['expires_at'] = expires or _expires_at_from_delist_text(remaining)
+        row.pop('expired_at', None)
+    else:
+        row['remaining_delist_time'] = ''
+        row['expires_at'] = expires
+        row.pop('expired_at', None)
+    return row
+
+
 def _refresh_observed_existing_product(product: dict[str, Any], *, now_iso: str) -> dict[str, Any]:
+    # observed_existing_skus is an explicit fresh-observation writeback: clear
+    # the complete timer pair atomically so stale countdown text cannot survive.
     row = dict(product)
     row['status'] = 'available'
     row['updated_at'] = now_iso
     row['last_observed_existing_at'] = now_iso
     row.pop('expires_at', None)
     row.pop('expired_at', None)
+    row.pop('remaining_delist_time', None)
     return row
 
 
@@ -910,6 +937,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     recorded_products: dict[str, dict[str, Any]] = {}
     recorded_by_global_identity: dict[tuple[str, float], str] = {}
     observed_categories: set[str] = set()
+    filtered_existing_skus: list[str] = []
+    filtered_existing_keys: list[str] = []
     record_source_categories = set(categories)
     record_source_categories.add(PUSH_SOURCE_CATEGORY)
     for item in records:
@@ -933,11 +962,19 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
                 existing_product = existing_by_sku.get(matched_sku) or recorded_products.get(matched_sku) or {}
                 product = _preserve_existing_family_metadata(product, existing_product)
                 product['sku'] = matched_sku
+                # Existing products are filtered at finalization unless the
+                # completed detail record carries a fresh timer update.
+                if not str(product.get('remaining_delist_time') or '').strip() and not str(product.get('expires_at') or '').strip():
+                    filtered_existing_skus.append(matched_sku)
+                    filtered_existing_keys.append(f'{_normalize_title(product.get("name"))}|{_float_price(product.get("usd_price")):.2f}')
+                    # Keep a matched existing entry live for category pruning;
+                    # filtering means no write, not disappearance.
+                    continue
             recorded_products[str(product.get('sku') or '')] = product
             recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
-    seen_live_skus: set[str] = set(observed_existing)
+    seen_live_skus: set[str] = set(observed_existing) | set(filtered_existing_skus)
     observed_existing_categories = {
         str(existing_by_sku[sku].get('category') or '').strip()
         for sku in observed_existing
@@ -956,8 +993,10 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     for product in existing:
         sku = str(product.get('sku') or '').strip()
         if sku in recorded_products:
-            updated = dict(product)
-            updated.update(recorded_products.pop(sku))
+            incoming = recorded_products.pop(sku)
+            # The merge owner returns the complete row; replacing avoids
+            # resurrecting expired_at from the pre-merge destination.
+            updated = _merge_existing_delist_timer(product, incoming)
             next_products.append(updated)
             updated_skus.append(sku)
             if sku:
@@ -983,6 +1022,10 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
+    # A SKU has one finalization outcome: a later fresh timed update wins over
+    # an earlier filtered observation in the same run.
+    filtered_existing_skus = [sku for sku in filtered_existing_skus if sku not in set(updated_skus)]
+    filtered_existing_keys = [key for key in filtered_existing_keys if not any(key.startswith(f'{_normalize_title(product.get("name"))}|{_float_price(product.get("usd_price")):.2f}') for product in next_products if str(product.get('sku') or '') in set(updated_skus))]
     removed_skus: list[str] = []
     categories_set = set(categories)
     prune_categories = categories_set & (observed_categories | observed_existing_categories)
@@ -1008,6 +1051,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
+        'filtered_existing_skus': sorted(set(filtered_existing_skus)),
+        'filtered_existing_keys': sorted(set(filtered_existing_keys)),
         'observed_existing_skus': sorted(observed_existing),
         'skipped_prune_categories': skipped_prune_categories,
     }
@@ -1022,6 +1067,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
+        'filtered_existing_skus': sorted(set(filtered_existing_skus)),
+        'filtered_existing_keys': sorted(set(filtered_existing_keys)),
         'skipped_prune_categories': skipped_prune_categories,
         'product_count': final_product_count,
     }

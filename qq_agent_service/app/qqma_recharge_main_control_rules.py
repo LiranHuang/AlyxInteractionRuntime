@@ -22,8 +22,7 @@ QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE = (
     f'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE = (
-    'shop_category_identity_gate: 左栏图标形状 + 橙色高亮是当前栏目唯一身份依据；栏目标题只作辅助阅读，'
-    '标题 OCR 缺失或冲突不得覆盖高亮图标结论。切换后必须从新截图确认目标形状已高亮，再扫描商品或 scroll_store。'
+    'shop_category_identity_gate: 点击栏目图标后必须检查下一张截图，确认中央栏目标题与 intended target 完全一致；匹配后停止点击左栏图标并继续扫描，且在确认前不得点击商品、scroll_store 或再次尝试栏目。若不匹配，必须根据新截图重新识别正确图标。此为 QQMA 视觉状态规则，不是后端类别点击限制。左栏图标形状 + 橙色高亮仅作同帧识别证据；标题 OCR 缺失或冲突不得假定已匹配。'
 )
 QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
