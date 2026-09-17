@@ -1473,8 +1473,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
         'latency_category': _latency_category_for_payload(prompt_payload),
     }
-    if req['task_type'] == 'arsenal_catalog_update_dispatch':
-        req['tools_allow'] = ['arsenal_catalog_action']
     requested_model = str(payload.get('model') or '').strip()
     if requested_model:
         req['model'] = requested_model

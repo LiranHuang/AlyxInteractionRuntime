@@ -3212,7 +3212,7 @@ def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None
         cfg={},
     )
     assert request['agent_id'] == 'qqmanageragent'
-    assert request['tools_allow'] == ['arsenal_catalog_action']
+    assert 'tools_allow' not in request
 
 
 def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:
