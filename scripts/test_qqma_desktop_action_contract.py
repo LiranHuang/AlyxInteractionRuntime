@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import pytest
+
+from qq_agent_service.app.qqma_desktop_action_contract import (
+    COMMON_ACTIONS,
+    SCHEMA_VERSION,
+    execute_common_action,
+    normalize_action,
+)
+
+
+def test_common_actions_share_schema_and_bounded_wait():
+    assert COMMON_ACTIONS == ("waiting", "coordinate_click", "scroll_store")
+    waiting = normalize_action("waiting", {"wait_seconds": 999})
+    assert waiting["schema_version"] == SCHEMA_VERSION
+    assert waiting["wait_seconds"] == 5
+    assert waiting["fresh_capture"] is True
+
+
+def test_coordinate_click_requires_same_frame_geometry():
+    with pytest.raises(ValueError, match=r"grid_json\+grid_cell or relative_point"):
+        normalize_action("coordinate_click", {})
+    with pytest.raises(ValueError, match="window_rect"):
+        normalize_action("coordinate_click", {"relative_point": [10, 20]})
+    normalized = normalize_action(
+        "coordinate_click",
+        {"relative_point": [10, 20]},
+        capture={"window_rect": [1, 2, 800, 600]},
+    )
+    assert normalized["window_rect"] == [1, 2, 800, 600]
+
+
+def test_shared_executor_normalizes_success_and_error_without_live_runner():
+    success = execute_common_action(
+        "scroll_store", {"wheel_delta": -3}, lambda payload: {"status": "executed", "delta": payload["wheel_delta"]}
+    )
+    assert success["ok"] is True
+    assert success["action"] == "scroll_store"
+    assert success["schema_version"] == SCHEMA_VERSION
+    error = execute_common_action("waiting", {}, lambda _payload: (_ for _ in ()).throw(RuntimeError("mocked")))
+    assert error["ok"] is False
+    assert error["error"] == "mocked"
+    assert error["action"] == "waiting"
