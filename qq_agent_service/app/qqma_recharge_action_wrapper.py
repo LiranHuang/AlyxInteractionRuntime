@@ -65,7 +65,7 @@ def _followup_content_from_bridge(bridge: dict[str, Any]) -> str:
     return (
         '【QQMA recharge action result v1】\n'
         '同一会话继续：current_grid_source 网格图是唯一真实界面参考；只按该图判断当前画面并选择同帧 grid_cell，不要把动作回包状态当作页面变化证据。\n'
-        '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或购买后弹窗统一使用 action=coordinate_click + target_type=page_exit；按当前截图自由点击左上区域可见的 ← 或 X 等动态退出控件；若弹出“拒绝本次邀请”，点击可见“确认”。\n'
+        '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或购买后弹窗统一使用 action=coordinate_click，并填写当前截图判定的 page_type 与 grid_cell；按当前截图选择左上区域可见的 ← 或 X 等动态退出控件；若弹出“拒绝本次邀请”，点击可见“确认”。\n'
         '授权点击完成后，若仍在商品详情、商店、奖励弹窗或购买后弹窗，继续使用 page_exit 退回；只有车库/登录页可见后才调用 logout_account。\n'
         'grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。\n'
         + json.dumps(payload, ensure_ascii=False, indent=2)

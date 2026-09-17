@@ -269,9 +269,9 @@ def _main_control_initial_handoff_text(initial_fact: dict[str, Any]) -> str:
             lines.append(f'首帧网格图: {overlay_image}（唯一真实界面参考；用于视觉判断和选择 grid_cell）')
         if grid_json:
             suffix = f'；网格={rows}x{cols}' if rows and cols else ''
-            lines.append(f'coordinate_click 使用 visual_grid.grid_json: {grid_json}{suffix}')
+            lines.append(f'首帧网格仅用于视觉参考：{grid_json}{suffix}；动作只填写当前截图选择的 grid_cell，不要回传网格数据。')
             lines.append('grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。')
-            lines.append('关闭/返回活动、轮播、促销页、详情页、商店页或弹窗统一用 coordinate_click + target_type=page_exit；按当前截图点击左上区域可见的 ← 或 X；若弹出“拒绝本次邀请”，用 coordinate_click 点击“确认”。')
+            lines.append('关闭/返回活动、轮播、促销页、详情页、商店页或弹窗统一用 coordinate_click，并填写当前截图判定的 page_type 与 grid_cell；按当前截图点击左上区域可见的 ← 或 X；若弹出“拒绝本次邀请”，用 coordinate_click 点击“确认”。')
     return _lines(*lines)
 
 

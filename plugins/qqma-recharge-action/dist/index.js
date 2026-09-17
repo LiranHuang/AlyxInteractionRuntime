@@ -197,9 +197,29 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
 }, {
     additionalProperties: false,
     allOf: [
-        { if: { properties: { action: { const: "coordinate_click" } } }, then: { required: ["page_type", "grid_cell"], maxProperties: 3 } },
-        { if: { properties: { action: { const: "scroll_store" } } }, then: { required: ["page_type", "wheel_delta"], maxProperties: 3 } },
-        { if: { properties: { action: { const: "waiting" } } }, then: { required: ["page_type"], maxProperties: 2 } },
+        {
+            if: { properties: { action: { const: "coordinate_click" } } },
+            then: Type.Object({
+                action: Type.Literal("coordinate_click"),
+                page_type: ARSENAL_PAGE_TYPE_PARAMETER,
+                grid_cell: Type.String(),
+            }, { additionalProperties: false }),
+        },
+        {
+            if: { properties: { action: { const: "scroll_store" } } },
+            then: Type.Object({
+                action: Type.Literal("scroll_store"),
+                page_type: Type.Literal("shop_page"),
+                wheel_delta: Type.Number({ const: -1800 }),
+            }, { additionalProperties: false }),
+        },
+        {
+            if: { properties: { action: { const: "waiting" } } },
+            then: Type.Object({
+                action: Type.Literal("waiting"),
+                page_type: ARSENAL_PAGE_TYPE_PARAMETER,
+            }, { additionalProperties: false }),
+        },
     ],
 });
 function jsonObject(value) {

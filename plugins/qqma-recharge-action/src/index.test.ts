@@ -162,9 +162,21 @@ describe("qqma recharge plugin metadata", () => {
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
     const conditionalRequirements = (ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as {
-      allOf?: Array<{ if?: { properties?: Record<string, unknown> }; then?: { required?: string[] } }>;
+      allOf?: Array<{
+        if?: { properties?: Record<string, unknown> };
+        then?: { type?: string; properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
+      }>;
     }).allOf ?? [];
     expect(conditionalRequirements).toHaveLength(3);
+    expect(conditionalRequirements.map((item) => Object.keys(item.then?.properties ?? {}))).toEqual([
+      ["action", "page_type", "grid_cell"],
+      ["action", "page_type", "wheel_delta"],
+      ["action", "page_type"],
+    ]);
+    for (const conditional of conditionalRequirements) {
+      expect(conditional.then?.type).toBe("object");
+      expect(conditional.then?.additionalProperties).toBe(false);
+    }
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "coordinate_click",
       page_type: "shop_page",
@@ -183,9 +195,21 @@ describe("qqma recharge plugin metadata", () => {
     })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "scroll_store",
+      page_type: "shop_page",
       wheel_delta: -900,
     })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "scroll_store",
+      page_type: "shop_page",
+      wheel_delta: -1800,
+      source_category: "优惠",
+    })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "waiting",
+      page_type: "loading_page",
+      source_category: "优惠",
+    })).toBe(false);
   });
 
   it("accepts the existing empty production config", () => {

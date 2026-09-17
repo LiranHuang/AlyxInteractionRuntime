@@ -2849,7 +2849,8 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert 'grid_cell 优先写 RxxCyy:1..4' in text
         assert text.count('所有点击全局优先四宫格精确选点') == 1
         assert '购买按钮禁区' not in text
-        assert 'shop_entry 只能是右上角绿色底白色购物车按钮' in text
+        assert '只能用当前截图选择右上角绿色底白色购物车按钮主体内的 grid_cell' in text
+        assert 'target_type=shop_entry' not in text
         assert 'C23/C24 子格' in text
         assert '禁止跨帧复用固定格子' in text
         assert '单人优惠不属于优惠栏目商品' in text
