@@ -1868,6 +1868,80 @@ def test_family_product_recording_rejects_unclosed_or_fabricated_members() -> No
 
 
 
+def test_catalog_action_product_card_minimal_contract_uses_bound_current_category() -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run_windows_store_page_action(paths, command_path):
+        captured['command'] = json.loads(command_path.read_text(encoding='utf-8'))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
+        ):
+            paths = runner.artifact_paths('run-minimal')
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+            _prime_current_grid(paths)
+            result = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-minimal',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            })
+
+    assert result['status'] == 'store_page_action_executed'
+    command = captured['command']
+    assert command['agent_decision']['target_type'] == 'product_card'
+    assert command['agent_decision']['source_category'] == 'discount'
+    assert command['backend_routing']['owner'] == 'scan_state.current_category'
+
+
+def test_catalog_action_product_card_ignores_caller_and_capture_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
+        ):
+            paths = runner.artifact_paths('run-ignore')
+            runner._save_scan_state(paths, _verified_category_state('hot'))
+            _prime_current_grid(paths)
+            fact = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+            fact['product_source_category'] = 'discount'
+            runner._write_json(paths['page_fact'], fact)
+            result = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-ignore',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'source_category': 'discount',
+            })
+            history = sorted(paths['command_history'].glob('*.json'))[-1]
+            history_payload = json.loads(history.read_text(encoding='utf-8'))
+
+    assert result['status'] == 'store_page_action_executed'
+    assert history_payload['command']['backend_routing']['source_category'] == 'hot'
+
+
+def test_catalog_action_product_card_without_bound_category_fails_safely() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: (_ for _ in ()).throw(AssertionError('must not execute'))),
+        ):
+            paths = runner.artifact_paths('run-unbound')
+            _prime_current_grid(paths)
+            result = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-unbound',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            })
+
+    assert result['status'] == 'product_card_requires_bound_current_category'
+    assert result['ok'] is False
+
+
 def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1887,12 +1961,11 @@ def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
                 'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R10C12',
             })
-            assert result['status'] == 'category_completed'
-            assert result['boundary_status'] == 'next_category_visible:discount'
+            assert result['status'] == 'store_page_action_executed'
             state = runner._load_scan_state(paths)
             assert state['current_category'] == 'hot'
-            assert 'hot' in set(state.get('completed_categories') or [])
-            assert 'discount' not in set(state.get('visited_categories') or [])
+            assert 'hot' in set(state.get('visited_categories') or [])
+            assert 'discount' not in set(state.get('completed_categories') or [])
 
 
 def test_catalog_action_blocks_product_card_from_non_target_resource_category() -> None:
@@ -1914,11 +1987,10 @@ def test_catalog_action_blocks_product_card_from_non_target_resource_category() 
                 'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R10C07',
             })
-            assert result['status'] == 'category_completed'
-            assert result['boundary_status'] == 'non_target_category_visible:资源'
+            assert result['status'] == 'store_page_action_executed'
             state = runner._load_scan_state(paths)
             assert state['current_category'] == 'discount'
-            assert 'discount' in set(state.get('completed_categories') or [])
+            assert 'discount' in set(state.get('visited_categories') or [])
 
 
 def test_catalog_action_bottom_clipped_product_card_redirects_to_scroll_store() -> None:

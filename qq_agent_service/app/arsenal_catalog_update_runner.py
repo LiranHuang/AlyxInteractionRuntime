@@ -1444,6 +1444,33 @@ def _recording_required_result(
     return result
 
 
+def _backend_category_required_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Reject product movement when the scan owner cannot bind a category."""
+    capture = _observe_current_page(paths, enrich_with_ocr=False)
+    _write_json(paths['page_fact'], capture)
+    result = {
+        'ok': False,
+        'status': 'product_card_requires_bound_current_category',
+        'run_id': run_id,
+        'action': action,
+        'reason': 'product_card routing requires one canonical scan_state.current_category; caller source_category is ignored',
+        '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action='product_card_category_binding_failed'),
+    }
+    _append_command_history(paths, {
+        'action': action,
+        'agent_decision': payload,
+        'backend_routing': {'status': 'unbound', 'owner': 'scan_state.current_category'},
+    }, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def _append_command_history(paths: dict[str, Path], command: dict[str, Any], result: dict[str, Any] | None = None) -> None:
     paths['command_history'].mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -1524,12 +1551,16 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     for grid_key in ('grid_json', 'visual_grid_json'):
         if grid_key in decision:
             decision[grid_key] = windows_native_path(decision.get(grid_key))
-    return {
+    command = {
         'action': runner_action,
         'agent_decision': decision,
         'reason': str(payload.get('reason') or ''),
         'source': 'arsenal_catalog_action',
     }
+    routing = payload.get('_backend_routing')
+    if isinstance(routing, dict):
+        command['backend_routing'] = dict(routing)
+    return command
 
 
 def _resolve_catalog_semantics(
@@ -1538,9 +1569,16 @@ def _resolve_catalog_semantics(
     state: dict[str, Any],
     capture: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resolve runner-only routing from scan state and the latest capture."""
+    """Resolve runner-only routing from the canonical scan owner.
+
+    ``source_category`` in a movement request (or in an enriched capture that
+    originated from that request) is never routing evidence.  The scan state's
+    current_category is the sole owner of the category currently being scanned.
+    """
     resolved = dict(payload)
     current_category = _category_key(str(state.get('current_category') or ''))
+    if current_category not in TARGET_CATEGORIES:
+        current_category = ''
     # QQMA's page_type is the caller-owned semantic fact for movement. Only
     # fall back to generic capture.page_type when the caller omitted it.
     page_type = str(payload.get('page_type') or '').strip() or str(capture.get('page_type') or '').strip()
@@ -1572,7 +1610,7 @@ def _resolve_catalog_semantics(
                         resolved['source_category'] = observed_category
                     else:
                         resolved['target_type'] = 'product_card'
-                        resolved['source_category'] = _category_key(str(capture.get('product_source_category') or current_category))
+                        resolved['source_category'] = current_category
                 elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
                     resolved['target_type'] = 'shop_entry'
                 elif current_category in completed and next_category:
@@ -1583,7 +1621,7 @@ def _resolve_catalog_semantics(
                     resolved['source_category'] = observed_category
                 else:
                     resolved['target_type'] = 'product_card'
-                    resolved['source_category'] = _category_key(str(capture.get('product_source_category') or current_category))
+                    resolved['source_category'] = current_category
                     for key in ('product_title', 'visible_product_title', 'price_text'):
                         if capture.get(key) not in (None, ''):
                             resolved[key] = capture[key]
@@ -2003,6 +2041,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload = normalize_action(action, payload, capture=capture if isinstance(capture, dict) else None)
     state = _load_scan_state(paths)
     payload = _resolve_catalog_semantics(action, payload, state, capture)
+    if action == 'coordinate_click':
+        payload['_backend_routing'] = {
+            'owner': 'scan_state.current_category',
+            'target_type': str(payload.get('target_type') or ''),
+            'source_category': str(payload.get('source_category') or ''),
+        }
     existing_apply_result: dict[str, Any] | None = None
     try:
         loaded_apply = json.loads(paths['final_apply'].read_text(encoding='utf-8'))
@@ -2162,16 +2206,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
 
     if action == 'coordinate_click' and target_type == 'product_card':
         if source_category not in TARGET_CATEGORIES:
-            if previous_category in TARGET_CATEGORIES:
-                return _category_boundary_result(
-                    paths,
-                    state,
-                    run_id,
-                    previous_category,
-                    f'non_target_category_visible:{source_category or "missing"}',
-                    {'action': action, 'agent_decision': payload},
-                )
-            raise ValueError('product_card requires target source_category')
+            return _backend_category_required_result(paths, state, run_id, action, payload)
         if previous_category in TARGET_CATEGORIES and source_category != previous_category:
             return _category_boundary_result(
                 paths,
