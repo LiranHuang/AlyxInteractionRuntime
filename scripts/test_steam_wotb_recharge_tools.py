@@ -4149,7 +4149,7 @@ def test_store_page_runner_forced_logout_back_precedes_left_rail_scroll() -> Non
             runner.time.sleep = original_sleep
 
     assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[2:] == [("click", [696, 1145], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_fallback_lobby_logout_forces_back_before_settings() -> None:
@@ -4192,7 +4192,7 @@ def test_store_page_runner_fallback_lobby_logout_forces_back_before_settings() -
 
     assert report.ok is True
     assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[2:] == [("click", [696, 1145], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_forced_logout_still_scrolls_when_garage_detection_is_weak() -> None:
@@ -4221,7 +4221,7 @@ def test_store_page_runner_forced_logout_still_scrolls_when_garage_detection_is_
             runner.time.sleep = original_sleep
 
     assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[2:] == [("click", [696, 1145], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_uncertain_logout_plan_uses_two_back_clicks() -> None:
