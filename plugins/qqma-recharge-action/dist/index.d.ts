@@ -50,9 +50,10 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     remaining_delist_time: Type.TString;
     source_category: Type.TString;
 }>;
-export declare const FAMILY_NAVIGATION_REQUIRED_FIELDS: readonly ["product_title", "price_text", "labels", "contents", "remaining_delist_time", "source_category"];
+export declare const ARSENAL_PAGE_TYPE_VALUES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
 export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
+    page_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>>;
     grid_cell: Type.TOptional<Type.TString>;
     wheel_delta: Type.TOptional<Type.TNumber>;
     source_category: Type.TOptional<Type.TString>;

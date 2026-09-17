@@ -126,42 +126,35 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
   }),
 }, { additionalProperties: false });
 
-const ARSENAL_CATALOG_TARGET_TYPE_PARAMETER = Type.Union([
-  Type.Literal("shop_entry"),
-  Type.Literal("page_exit"),
-  Type.Literal("confirm_button"),
-  Type.Literal("shop_category"),
-  Type.Literal("category_start_reset"),
-  Type.Literal("product_card"),
-  Type.Literal("family_next"),
-  Type.Literal("family_previous"),
-  Type.Literal("back_button"),
-  Type.Literal("logout_button"),
-], {
-  description: "Catalog scan target type. category_start_reset is valid only with scroll_store: the backend first checks the current stable frame and skips scrolling when the central category title is already visible; otherwise it moves toward the start until verified. family_next/family_previous are the only navigation allowed while traversing one family detail; page_exit is the visible dynamic upper-left X/back control elsewhere.",
-});
-
-export const FAMILY_NAVIGATION_REQUIRED_FIELDS = [
-  "product_title",
-  "price_text",
-  "labels",
-  "contents",
-  "remaining_delist_time",
-  "source_category",
+export const ARSENAL_PAGE_TYPE_VALUES = [
+  "garage_page",
+  "lobby_page",
+  "login_page",
+  "shop_page",
+  "product_detail_page",
+  "task_popup",
+  "news_popup",
+  "product_popup",
+  "push_product_page",
+  "payment_page",
+  "loading_page",
 ] as const;
 
-const FAMILY_NAVIGATION_REQUIRED_SCHEMA = {
-  if: {
-    properties: {
-      action: { const: "coordinate_click" },
-      target_type: { enum: ["family_next", "family_previous"] },
-    },
-    required: ["action", "target_type"],
-  },
-  then: {
-    required: [...FAMILY_NAVIGATION_REQUIRED_FIELDS],
-  },
-};
+const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
+  Type.Literal("garage_page"),
+  Type.Literal("lobby_page"),
+  Type.Literal("login_page"),
+  Type.Literal("shop_page"),
+  Type.Literal("product_detail_page"),
+  Type.Literal("task_popup"),
+  Type.Literal("news_popup"),
+  Type.Literal("product_popup"),
+  Type.Literal("push_product_page"),
+  Type.Literal("payment_page"),
+  Type.Literal("loading_page"),
+], {
+  description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
+});
 
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   action: Type.String({
@@ -178,6 +171,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     ],
     description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundaries, or record the current product detail with recording_product.",
   }),
+  page_type: Type.Optional(ARSENAL_PAGE_TYPE_PARAMETER),
   grid_cell: Type.Optional(Type.String({
     description: "Same-frame grid cell id from the latest capture. The backend binds the capture and infers catalog routing from canonical scan state.",
   })),
@@ -215,9 +209,9 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
 }, {
   additionalProperties: false,
   allOf: [
-    { if: { properties: { action: { const: "coordinate_click" } } }, then: { required: ["grid_cell"], maxProperties: 2 } },
-    { if: { properties: { action: { const: "scroll_store" } } }, then: { required: ["wheel_delta"], maxProperties: 2 } },
-    { if: { properties: { action: { const: "waiting" } } }, then: { maxProperties: 1 } },
+    { if: { properties: { action: { const: "coordinate_click" } } }, then: { required: ["page_type", "grid_cell"], maxProperties: 3 } },
+    { if: { properties: { action: { const: "scroll_store" } } }, then: { required: ["page_type", "wheel_delta"], maxProperties: 3 } },
+    { if: { properties: { action: { const: "waiting" } } }, then: { required: ["page_type"], maxProperties: 2 } },
   ],
 });
 

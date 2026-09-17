@@ -1161,7 +1161,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
     if task_type == 'arsenal_catalog_update_dispatch':
-        shop_category_contract = 'Arsenal movement contract: waiting accepts only action; coordinate_click accepts action+grid_cell; scroll_store accepts action+wheel_delta=-1800. Backend binds the latest capture/grid and infers category/page/product routing from canonical scan state.'
+        shop_category_contract = 'Arsenal movement contract: waiting accepts action+page_type; coordinate_click accepts action+page_type+grid_cell; scroll_store accepts action+page_type+wheel_delta=-1800. page_type is the actual QQMA page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid and resolves routing from the QQMA page fact before generic capture.page_type.'
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
             'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '

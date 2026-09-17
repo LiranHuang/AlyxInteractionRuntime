@@ -125,6 +125,7 @@ describe("qqma recharge plugin metadata", () => {
     expect((ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).toEqual([
       "action",
+      "page_type",
       "grid_cell",
       "wheel_delta",
       "source_category",
@@ -166,22 +167,25 @@ describe("qqma recharge plugin metadata", () => {
     expect(conditionalRequirements).toHaveLength(3);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "coordinate_click",
+      page_type: "shop_page",
       grid_cell: "R04C10",
     })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "coordinate_click",
+      page_type: "shop_page",
       grid_cell: "R04C10",
       target_type: "page_exit",
     })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "scroll_store",
+      page_type: "shop_page",
       wheel_delta: -1800,
     })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "scroll_store",
       wheel_delta: -900,
     })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page" })).toBe(true);
   });
 
   it("accepts the existing empty production config", () => {

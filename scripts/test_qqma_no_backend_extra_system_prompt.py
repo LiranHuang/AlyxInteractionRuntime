@@ -90,9 +90,10 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'Backend binds the latest capture/grid' in catalog_prompt
     assert 'Allowed tools: arsenal_catalog_action and recording_product' not in catalog_prompt
     assert 'Do not claim a USD detail was recorded in a reason field' in catalog_prompt
-    assert 'waiting accepts only action' in catalog_prompt
-    assert 'coordinate_click accepts action+grid_cell' in catalog_prompt
-    assert 'scroll_store accepts action+wheel_delta=-1800' in catalog_prompt
+    assert 'waiting accepts action+page_type' in catalog_prompt
+    assert 'coordinate_click accepts action+page_type+grid_cell' in catalog_prompt
+    assert 'scroll_store accepts action+page_type+wheel_delta=-1800' in catalog_prompt
+    assert 'actual QQMA page class' in catalog_prompt
     assert 'target_type=shop_category' not in catalog_prompt
     assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' not in catalog_prompt
     assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt

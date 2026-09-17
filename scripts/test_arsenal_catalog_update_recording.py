@@ -31,7 +31,16 @@ def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, ob
     legacy_grid = str(request.pop('grid_json', '') or '')
     if action == 'scroll_store':
         request['wheel_delta'] = -1800
+        request.setdefault('page_type', 'shop_page')
+    elif action == 'waiting':
+        request.setdefault('page_type', 'shop_page')
     if action == 'coordinate_click':
+        if legacy_target == 'shop_entry':
+            request.setdefault('page_type', 'garage_page')
+        elif legacy_target in {'page_exit', 'family_next', 'family_previous'}:
+            request.setdefault('page_type', 'product_detail_page')
+        else:
+            request.setdefault('page_type', 'shop_page')
         capture = {}
         try:
             capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
@@ -2298,20 +2307,20 @@ def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> No
             assert normalized_grid.name == 'raw_observation_20260902T163147Z_qqma_grid.json'
 
 
-def test_catalog_action_rejects_coordinate_click_without_target_type() -> None:
+def test_catalog_action_rejects_coordinate_click_without_page_type() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
             try:
-                _run_catalog_action('coordinate_click', {
+                runner.run_catalog_action('coordinate_click', {
                     'run_id': 'run-1',
                     'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                     'grid_cell': 'R04C10',
                 })
             except ValueError as exc:
-                assert str(exc) == 'product_card requires target source_category'
+                assert str(exc) == 'coordinate_click requires an actual QQMA page_type'
             else:
-                pass
+                raise AssertionError('missing page_type must be rejected')
 
 
 def test_catalog_category_title_evidence_accepts_central_ocr_and_rejects_left_rail_selection() -> None:

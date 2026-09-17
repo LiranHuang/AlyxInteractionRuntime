@@ -23,6 +23,22 @@ export const ARSENAL_CATALOG_ACTIONS = [
 
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 
+export const ARSENAL_PAGE_TYPES = [
+  "garage_page",
+  "lobby_page",
+  "login_page",
+  "shop_page",
+  "product_detail_page",
+  "task_popup",
+  "news_popup",
+  "product_popup",
+  "push_product_page",
+  "payment_page",
+  "loading_page",
+] as const;
+
+export type ArsenalPageType = (typeof ARSENAL_PAGE_TYPES)[number];
+
 export type RechargeToolParams = {
   action: RechargeAction;
   task_id?: string;
@@ -58,6 +74,7 @@ export type ArsenalCatalogFamilyMember = {
 
 export type ArsenalCatalogToolParams = {
   action: ArsenalCatalogAction;
+  page_type?: ArsenalPageType;
   grid_cell?: string;
   wheel_delta?: number;
   source_category?: string;

@@ -617,7 +617,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '【QQMA arsenal catalog update task v2】',
         '唯一会话：独立军火库更新 runner 已按 QQMA 主控 runner 形态完成登录后首帧观察；QQMA 主控进商店与扫描决策，runner 只负责观察、执行与落盘。',
         'tool_names: arsenal_catalog_action',
-        'Arsenal movement contract: waiting accepts only action; coordinate_click accepts action+grid_cell; scroll_store accepts action+wheel_delta=-1800. The backend binds the latest capture/grid and infers routing from scan state. recording_product and category_complete retain only their genuinely required fact fields.',
+        'Arsenal movement contract: waiting accepts action+page_type; coordinate_click accepts action+page_type+grid_cell; scroll_store accepts action+page_type+wheel_delta=-1800. page_type is the actual QQMA page class classified from current_grid_source (garage/lobby/login, shop_page, product_detail_page, task/news/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent). The backend binds the latest capture/grid and resolves routing from this QQMA page fact before any generic capture page type. recording_product and category_complete retain only their genuinely required fact fields.',
         *qqma_main_control_pre_shop_rulebook_lines(),
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
         '使用 arsenal_catalog_action(action=recording_product) 的唯一记录契约：普通单品提交最新详情可见的标题/价格/标签/内容并匹配 awaiting_product_recording；家族成员事实只保留 recording_product 所需字段，由后端闭环校验。所有记录必须带 source_category；系统自动绑定各页截图，不要手填路径；contents 只写当前详情真实奖励行。未闭环前禁止其他扫描动作。',
@@ -1496,7 +1496,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
     }
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
@@ -1539,7 +1539,9 @@ def _resolve_catalog_semantics(
     """Resolve runner-only routing from scan state and the latest capture."""
     resolved = dict(payload)
     current_category = _category_key(str(state.get('current_category') or ''))
-    page_type = str(capture.get('page_type') or '').strip()
+    # QQMA's page_type is the caller-owned semantic fact for movement. Only
+    # fall back to generic capture.page_type when the caller omitted it.
+    page_type = str(payload.get('page_type') or '').strip() or str(capture.get('page_type') or '').strip()
     if action == 'coordinate_click':
         if str(state.get('required_recovery_action') or '').strip() == 'page_exit':
             resolved['target_type'] = 'page_exit'
@@ -1555,10 +1557,20 @@ def _resolve_catalog_semantics(
                 observed_category = _category_key(str(observed.get('category') or ''))
                 completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
                 next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
-                if page_type in {'product_detail_page', 'task_popup', 'news_popup', 'product_popup'}:
+                if page_type in {'product_detail_page', 'task_popup', 'news_popup', 'product_popup', 'push_product_page', 'payment_page'}:
                     resolved['target_type'] = 'page_exit'
                 elif page_type in {'garage_page', 'lobby_page', 'login_page'}:
                     resolved['target_type'] = 'shop_entry'
+                elif page_type == 'shop_page':
+                    if current_category in completed and next_category:
+                        resolved['target_type'] = 'shop_category'
+                        resolved['source_category'] = next_category
+                    elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
+                        resolved['target_type'] = 'shop_category'
+                        resolved['source_category'] = observed_category
+                    else:
+                        resolved['target_type'] = 'product_card'
+                        resolved['source_category'] = _category_key(str(capture.get('product_source_category') or current_category))
                 elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
                     resolved['target_type'] = 'shop_entry'
                 elif current_category in completed and next_category:
@@ -1916,20 +1928,38 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     # frame fields.  Bind those fields here, from the active run's latest
     # capture, before any validation or Windows command is constructed.
     payload = dict(payload or {})
+    page_type = str(payload.get('page_type') or '').strip()
+    allowed_page_types = {
+        'garage_page', 'lobby_page', 'login_page',
+        'shop_page', 'product_detail_page', 'task_popup', 'news_popup',
+        'product_popup', 'push_product_page', 'payment_page', 'loading_page',
+    }
+    if action in {'waiting', 'coordinate_click', 'scroll_store'} and page_type not in allowed_page_types:
+        raise ValueError(f'{action} requires an actual QQMA page_type')
+    if action == 'scroll_store' and page_type != 'shop_page':
+        raise ValueError('scroll_store requires page_type=shop_page')
     if action == 'coordinate_click':
         if not str(payload.get('grid_cell') or '').strip():
             raise ValueError('coordinate_click requires grid_cell')
         payload.pop('target_type', None)
         payload.pop('source_category', None)
-        payload.pop('page_type', None)
         payload.pop('visual_grid_json', None)
         payload.pop('relative_point', None)
     elif action == 'scroll_store':
         if payload.get('wheel_delta') != -1800:
             raise ValueError('scroll_store requires wheel_delta=-1800')
-        payload = {'action': action, 'run_id': payload.get('run_id'), 'wheel_delta': -1800}
+        payload = {
+            'action': action,
+            'run_id': payload.get('run_id'),
+            'page_type': payload.get('page_type'),
+            'wheel_delta': -1800,
+        }
     elif action == 'waiting':
-        payload = {'action': action, 'run_id': payload.get('run_id')}
+        payload = {
+            'action': action,
+            'run_id': payload.get('run_id'),
+            'page_type': payload.get('page_type'),
+        }
     run_id = str(payload.get('run_id') or '').strip() or active_run_id()
     if not run_id:
         raise ValueError('missing_run_id')

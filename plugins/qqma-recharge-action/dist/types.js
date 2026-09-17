@@ -17,4 +17,17 @@ export const ARSENAL_CATALOG_ACTIONS = [
     "logout_account",
     "abort_scan",
 ];
+export const ARSENAL_PAGE_TYPES = [
+    "garage_page",
+    "lobby_page",
+    "login_page",
+    "shop_page",
+    "product_detail_page",
+    "task_popup",
+    "news_popup",
+    "product_popup",
+    "push_product_page",
+    "payment_page",
+    "loading_page",
+];
 //# sourceMappingURL=types.js.map
