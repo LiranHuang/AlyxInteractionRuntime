@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders
-from qq_agent_service.app.config_service import active_agent_session_key
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_dispatcher import (
@@ -58,10 +57,10 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '1072756612', '572532390')
-# Direct QQManagerAgent main-control lane.  Per-run isolation lives in the
-# conversation lane, run_id, and artifacts; this key must never become a
-# subagent session because subagent sessions are tool-less for this flow.
-CATALOG_SESSION_KEY_PREFIX = active_agent_session_key('arsenal-catalog-update')
+# Stable direct QQManagerAgent main-control lane.  Per-run isolation lives
+# only in dispatch/state/artifact records and prompts; run_id must never enter
+# this session key or its conversation lane.
+CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -653,7 +652,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
 
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
-    session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(run_id)}' if run_id else CATALOG_SESSION_KEY_PREFIX
+    session_key = CATALOG_SESSION_KEY_PREFIX
     payload = {
         'task_type': TASK_TYPE,
         'run_id': run_id,
@@ -728,7 +727,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
         + base_content
     )
-    session_key = f'{CATALOG_SESSION_KEY_PREFIX}:{safe_task_id(requested_run_id)}'
+    session_key = CATALOG_SESSION_KEY_PREFIX
     payload = {
         'task_type': TASK_TYPE,
         'run_id': requested_run_id,
