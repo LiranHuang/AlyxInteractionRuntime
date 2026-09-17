@@ -6,7 +6,7 @@ import { Type } from "typebox";
 
 import { DEFAULT_ARSENAL_CATALOG_ACTION_URL, DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
 import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool } from "./recharge-client.js";
-import type { ArsenalCatalogAction, JsonObject, RechargeAction } from "./types.js";
+import type { ArsenalCatalogToolParams, JsonObject, RechargeAction } from "./types.js";
 
 export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
@@ -352,7 +352,7 @@ export default defineToolPlugin({
           parameters: ARSENAL_CATALOG_ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {
             signal?.throwIfAborted();
-            const { action, ...payload } = params as { action: ArsenalCatalogAction } & JsonObject;
+            const { action, ...payload } = params as ArsenalCatalogToolParams;
             if (action === "recording_product") {
               const result = await runRecordingProductTool(payload, config, { signal });
               const toolResult = await buildRechargeToolResult(result);
