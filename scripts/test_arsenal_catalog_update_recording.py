@@ -1923,12 +1923,15 @@ def test_catalog_action_product_card_ignores_caller_and_capture_category() -> No
     assert history_payload['command']['backend_routing']['source_category'] == 'hot'
 
 
-def test_catalog_action_product_card_without_bound_category_fails_safely() -> None:
+def test_catalog_action_product_card_without_bound_category_bootstraps_pending_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {
+                'page_type': 'shop_page',
+                'shop_category_title': {'category': 'hot', 'label': runner.TARGET_CATEGORY_LABEL_BY_KEY['hot']},
+            }),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: (_ for _ in ()).throw(AssertionError('must not execute'))),
         ):
             paths = runner.artifact_paths('run-unbound')
@@ -1937,9 +1940,73 @@ def test_catalog_action_product_card_without_bound_category_fails_safely() -> No
                 'action': 'coordinate_click', 'run_id': 'run-unbound',
                 'page_type': 'shop_page', 'grid_cell': 'R10C07',
             })
+            state = runner._load_scan_state(paths)
+            history = sorted(paths['command_history'].glob('*.json'))[-1]
+            history_payload = json.loads(history.read_text(encoding='utf-8'))
 
-    assert result['status'] == 'product_card_requires_bound_current_category'
+    assert result['status'] == 'category_start_verified_retry_action'
+    assert history_payload['command']['backend_routing']['source_category'] == 'hot'
+    assert result['next_action'] == 'retry_rejected_action'
+    assert state['current_category'] == 'hot'
+    assert state['category_start_status']['hot']['status'] == 'verified'
     assert result['ok'] is False
+
+
+def test_catalog_action_bootstrap_then_minimal_retry_executes_bound_category() -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(paths: dict[str, Path], command_path: Path) -> SimpleNamespace:
+        captured['command'] = json.loads(command_path.read_text(encoding='utf-8'))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {
+                **json.loads(paths['page_fact'].read_text(encoding='utf-8')),
+                'page_type': 'shop_page',
+                'shop_category_title': {'category': 'hot', 'label': runner.TARGET_CATEGORY_LABEL_BY_KEY['hot']},
+            }),
+            patch.object(runner, '_run_windows_store_page_action', fake_run),
+        ):
+            paths = runner.artifact_paths('run-bootstrap-retry')
+            _prime_current_grid(paths)
+            first = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-bootstrap-retry',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            })
+            second = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-bootstrap-retry',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            })
+
+    assert first['status'] == 'category_start_verified_retry_action'
+    assert second['status'] == 'store_page_action_executed'
+    assert captured['command']['agent_decision']['target_type'] == 'product_card'
+    assert captured['command']['agent_decision']['source_category'] == 'hot'
+
+
+def test_catalog_action_product_card_without_title_preserves_category_start_reset() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: (_ for _ in ()).throw(AssertionError('must not execute'))),
+        ):
+            paths = runner.artifact_paths('run-unbound-no-title')
+            _prime_current_grid(paths)
+            result = runner.run_catalog_action('coordinate_click', {
+                'action': 'coordinate_click', 'run_id': 'run-unbound-no-title',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            })
+            state = runner._load_scan_state(paths)
+
+    assert result['status'] == 'category_start_required'
+    assert result['next_action'] == 'scroll_store:category_start_reset'
+    assert state['current_category'] == 'hot'
+    assert state['category_start_status']['hot']['status'] == 'pending'
 
 
 def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
@@ -2913,7 +2980,7 @@ def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
         assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
         assert 'tool_names: arsenal_catalog_action' in text
         assert 'tool_names: arsenal_catalog_action, recording_product' not in text
-        assert 'coordinate_click,grid_cell=' in text
+        assert 'coordinate_click,page_type=shop_page,grid_cell=' in text
         assert 'target_type=close_button' not in text
         assert 'close_page / coordinate_click' not in text
         assert 'current_grid_source 网格图是唯一真实界面参考' in text

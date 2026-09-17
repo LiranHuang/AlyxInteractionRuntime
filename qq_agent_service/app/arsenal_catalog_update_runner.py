@@ -626,13 +626,13 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '四个栏目每次都必须从起点开始：切入栏目后先检查工具返回的当前稳定帧；若中央栏目标题已经出现，直接完成 category_start_verified；否则使用 scroll_store，且 wheel_delta 必须为 -1800。后端依据最新截图和扫描状态保护起点与边界。',
         '橙色高亮为当前商品栏；注入的 grid 图是唯一视觉帧，同时用于页面判断与选择同帧 grid_cell。',
         '商品卡处理只有四类：1) 外层清晰 USD 且商品卡完整露出：点击详情页并按上述契约判断普通单品或家族；2) 外层清晰金币/免费/非现金标记：跳过；3) 商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情；4) 商品卡完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认，不允许 category_complete。',
-        '无下标/不确定但完整露出商品卡时，使用 arsenal_catalog_action(action=coordinate_click,grid_cell=同帧格子)；详情页语义由后端根据最新截图和扫描状态推断。详情页若显示 USD，按 recording_product 规则处理。',
+        '无下标/不确定但完整露出商品卡时，使用 arsenal_catalog_action(action=coordinate_click,page_type=shop_page,grid_cell=同帧格子)；详情页语义由后端根据最新截图和扫描状态推断。详情页若显示 USD，按 recording_product 规则处理。',
         '商品卡必须来自当前橙色高亮栏目；栏目与页面语义由后端从 canonical scan state 推断。若画面已进入非目标栏目，使用 category_complete 并提交其必要的栏目事实。',
-        '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,grid_cell=同帧商品卡) 标记已观察，工具会跳过点击。',
+        '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,page_type=shop_page,grid_cell=同帧商品卡) 标记已观察，工具会跳过点击。',
         '优惠栏目下滑到“单人优惠”标题时，单人优惠不属于优惠栏目商品；视为优惠栏目结束，调用 arsenal_catalog_action(action=category_complete,source_category=优惠,boundary_status=next_section_single_offer)，不要点击单人优惠商品。',
         '每个栏目只有在中央栏目标题已触发 category_start_verified 后，才由 QQMA 从该起点向后扫描；到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目。未验证起点时后端拒绝完成栏目。',
         *qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category'),
-        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；系统自动绑定最新帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
+        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,page_type=当前页面类型,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；系统自动绑定最新帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
         'terminal report => output exactly NO_REPLY。',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
@@ -1609,8 +1609,12 @@ def _resolve_catalog_semantics(
                         resolved['target_type'] = 'shop_category'
                         resolved['source_category'] = observed_category
                     else:
+                        # A shop entry has no scan category yet. Bind the first
+                        # product attempt to backend order (or the observed
+                        # central title), never to caller/capture echoes.
+                        pending_category = observed_category or (next_category if not current_category else current_category)
                         resolved['target_type'] = 'product_card'
-                        resolved['source_category'] = current_category
+                        resolved['source_category'] = pending_category
                 elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
                     resolved['target_type'] = 'shop_entry'
                 elif current_category in completed and next_category:
@@ -1903,7 +1907,11 @@ def _category_start_required_result(
             source_category=source_category,
         ),
     }
-    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    history_command = {'action': action, 'agent_decision': payload}
+    routing = payload.get('_backend_routing')
+    if isinstance(routing, dict):
+        history_command['backend_routing'] = dict(routing)
+    _append_command_history(paths, history_command, result)
     write_runner_status(paths['status'], result)
     return result
 
