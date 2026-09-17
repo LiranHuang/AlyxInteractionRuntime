@@ -3800,6 +3800,8 @@ def execute_game_logout_rail_sequence(
             "settings_capture_screenshot_path": str(metadata.get("image_path") or metadata.get("screenshot_path") or ""),
         }
     visual_settings_point = visual_settings_gear_point(metadata)
+    if visual_settings_point:
+        points["settings_gear"] = visual_settings_point
     absolute_points = {name: execution_absolute_point(metadata, point, hwnd=hwnd) for name, point in points.items()}
     required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
     if not all(absolute_points.get(name) for name in required_points):

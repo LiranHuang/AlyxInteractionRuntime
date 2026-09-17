@@ -3804,7 +3804,7 @@ def test_store_page_runner_logout_execution_ignores_page_type_and_runs_rail_only
                 assert calls == [
                     ("drag", [164, 1102], [164, 805]),
                     ("drag", [164, 1102], [164, 805]),
-                    ("click", [165, 1216], 1),
+                    ("click", [696, 1145], 1),
                     ("click", [1172, 909], 1),
                 ]
         finally:
@@ -3845,7 +3845,7 @@ def test_store_page_runner_logout_left_rail_uses_mouse_drag_before_settings_clic
             runner.time.sleep = original_sleep
 
     assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[2:] == [("click", [160, 1031], 1), ("click", [1090, 780], 1)]
+    assert calls[2:] == [("click", [696, 1145], 1), ("click", [1090, 780], 1)]
 
 
 def test_store_page_runner_logout_waits_for_settings_before_disconnect() -> None:
@@ -3915,7 +3915,7 @@ def test_store_page_runner_logout_ignores_agent_settings_gear_point() -> None:
             runner.time.sleep = original_sleep
 
     assert calls[:2] == [("drag", [159, 938], [159, 695]), ("drag", [159, 938], [159, 695])]
-    assert calls[2] == ("click", [160, 1031], 1)
+    assert calls[2] == ("click", [696, 1145], 1)
     assert ("click", [350, 515], 1) not in calls
 
 
