@@ -156,6 +156,44 @@ def test_waiting_capture_after_hot_completion_switches_to_discount() -> None:
     assert resolved['source_category'] == 'discount'
 
 
+def test_shop_rail_cell_routes_pending_target_from_backend_state() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C01'},
+        {'current_category': 'hot', 'category_start_status': {'hot': {'status': 'pending'}}},
+        {'page_type': 'shop_page', 'shop_category_title': {'category': 'resource', 'label': '资源'}},
+    )
+    assert resolved['target_type'] == 'shop_category'
+    assert resolved['source_category'] == 'hot'
+
+
+def test_completed_scan_top_left_shop_exit_routes_page_exit() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C01'},
+        {'completed_categories': list(runner.TARGET_CATEGORIES)},
+        {'page_type': 'shop_page'},
+    )
+    assert resolved['target_type'] == 'page_exit'
+
+
+def test_required_page_exit_precedes_completed_scan_routing() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C02'},
+        {'completed_categories': list(runner.TARGET_CATEGORIES), 'required_recovery_action': 'page_exit'},
+        {'page_type': 'shop_page'},
+    )
+    assert resolved['target_type'] == 'page_exit'
+
+
+def test_product_area_cell_remains_product_card() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R10C07'},
+        {'current_category': 'hot', 'category_start_status': {'hot': {'status': 'verified'}}},
+        {'page_type': 'shop_page'},
+    )
+    assert resolved['target_type'] == 'product_card'
+    assert resolved['source_category'] == 'hot'
+
+
 def test_waiting_capture_first_scroll_selects_hot_category_start() -> None:
     resolved = runner._resolve_catalog_semantics(
         'scroll_store', {'action': 'scroll_store', 'wheel_delta': -1800}, {},
@@ -1294,12 +1332,10 @@ def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'hot', 'completed_categories': []})
+            runner._save_scan_state(paths, {'current_category': 'hot', 'completed_categories': ['hot']})
+            _prime_current_grid(runner.artifact_paths('run-1'))
             result = _run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
-                'target_type': 'shop_category',
-                'source_category': 'discount',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R05C02',
             })
             assert result['status'] == 'store_page_action_executed'
@@ -2339,7 +2375,7 @@ def test_catalog_action_blocks_category_switch_when_previous_category_has_pendin
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, {
                 'current_category': 'discount',
-                'completed_categories': ['hot'],
+                'completed_categories': ['hot', 'discount'],
                 'pending_product_clicks': [{
                     'key': runner._pending_product_key(
                         source_category='discount',
@@ -2353,11 +2389,9 @@ def test_catalog_action_blocks_category_switch_when_previous_category_has_pendin
                 }],
             })
 
+            _prime_current_grid(paths)
             result = _run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
-                'target_type': 'shop_category',
-                'source_category': '坦克',
-                'grid_json': str(paths['task_root'] / 'missing_grid.json'),
                 'grid_cell': 'R09C02',
             })
 

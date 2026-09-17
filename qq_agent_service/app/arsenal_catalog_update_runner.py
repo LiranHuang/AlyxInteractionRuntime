@@ -66,6 +66,10 @@ CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
 GRID_JSON_VISIBILITY_RETRY_COUNT = 4
 GRID_JSON_VISIBILITY_RETRY_DELAY_SECONDS = 0.15
+# The canonical shop layout is a 16x24 QQMA grid.  The fixed left rail occupies
+# columns C01-C03; product cards begin at C04.  Keep this geometry backend-owned
+# so a same-frame rail cell cannot be misrouted as a product-card click.
+SHOP_CATEGORY_RAIL_GRID_COLUMNS = frozenset({1, 2, 3})
 
 
 def send_group_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -1471,6 +1475,30 @@ def _backend_category_required_result(
     return result
 
 
+def _category_rail_target_required_result(
+    paths: dict[str, Path],
+    state: dict[str, Any],
+    run_id: str,
+    action: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Refuse a rail click when canonical scan order cannot name its target."""
+    capture = _observe_current_page(paths, enrich_with_ocr=False)
+    _write_json(paths['page_fact'], capture)
+    result = {
+        'ok': False,
+        'status': 'shop_category_requires_unambiguous_scan_target',
+        'run_id': run_id,
+        'action': action,
+        'reason': 'left-rail routing requires exactly one pending/current target from scan_state; caller fields are ignored',
+        'next_action': 'waiting:inspect_scan_state_or_abort_scan',
+        '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action='shop_category_target_binding_failed'),
+    }
+    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def _append_command_history(paths: dict[str, Path], command: dict[str, Any], result: dict[str, Any] | None = None) -> None:
     paths['command_history'].mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -1516,6 +1544,25 @@ def _terminal_run_rejected_result(run_id: str, terminal_result: dict[str, Any], 
 def _grid_cell_row(value: object) -> int:
     match = re.match(r'^\s*R(\d{1,2})C\d{1,2}(?::\d)?\s*$', str(value or ''), re.I)
     return int(match.group(1)) if match else 0
+
+
+def _grid_cell_column(value: object) -> int:
+    match = re.match(r'^\s*R\d{1,2}C(\d{1,2})(?::\d)?\s*$', str(value or ''), re.I)
+    return int(match.group(1)) if match else 0
+
+
+def _is_shop_category_rail_cell(value: object) -> bool:
+    """Classify only the fixed left-rail columns from the same-frame grid."""
+    return _grid_cell_column(value) in SHOP_CATEGORY_RAIL_GRID_COLUMNS
+
+
+def _canonical_pending_category(state: dict[str, Any]) -> str:
+    """Return the sole category owner for a shop rail click, never caller data."""
+    current = _category_key(str(state.get('current_category') or ''))
+    completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
+    if current in TARGET_CATEGORIES and current not in completed:
+        return current
+    return next((key for key in TARGET_CATEGORIES if key not in completed), '')
 
 
 def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1602,7 +1649,21 @@ def _resolve_catalog_semantics(
                 elif page_type in {'garage_page', 'lobby_page', 'login_page'}:
                     resolved['target_type'] = 'shop_entry'
                 elif page_type == 'shop_page':
-                    if current_category in completed and next_category:
+                    # Rail geometry is authoritative for category navigation. A
+                    # resource/non-target central title must not turn a visible
+                    # left-rail click into product_card; bind its category only
+                    # from the canonical pending/current scan order.
+                    if set(TARGET_CATEGORIES).issubset(completed):
+                        # Once the scan is complete, the same top-left grid
+                        # cells may contain the visible shop exit control.
+                        # Completion owns this final exit; never ask for a
+                        # nonexistent next category target.
+                        resolved['target_type'] = 'page_exit'
+                        resolved['source_category'] = ''
+                    elif _is_shop_category_rail_cell(payload.get('grid_cell')):
+                        resolved['target_type'] = 'shop_category'
+                        resolved['source_category'] = _canonical_pending_category(state)
+                    elif current_category in completed and next_category:
                         resolved['target_type'] = 'shop_category'
                         resolved['source_category'] = next_category
                     elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
@@ -2075,6 +2136,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 action,
             )
     target_type = str(payload.get('target_type') or '').strip()
+    if (
+        action == 'coordinate_click'
+        and page_type == 'shop_page'
+        and _is_shop_category_rail_cell(payload.get('grid_cell'))
+        and target_type == 'shop_category'
+        and _category_key(str(payload.get('source_category') or '')) not in TARGET_CATEGORIES
+    ):
+        return _category_rail_target_required_result(paths, state, run_id, action, payload)
 
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
