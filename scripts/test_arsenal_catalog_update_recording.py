@@ -98,59 +98,6 @@ def _prime_completed_family(
     })
 
 
-def test_arsenal_grid_image_is_staged_into_qqma_workspace() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source = root / 'windows_runner' / 'first_grid.png'
-        source.parent.mkdir(parents=True)
-        source.write_bytes(b'grid-png')
-        grid_json = root / 'windows_runner' / 'first_grid.json'
-        with patch.object(runner, 'QQMA_GRID_MEDIA_ROOT', root / 'qqmanageragent' / 'media'):
-            with patch.object(runner, '_visual_grid_for_screenshot', return_value={
-                'ok': True,
-                'overlay_image': str(source),
-                'grid_json': str(grid_json),
-            }):
-                facts, visual_grid = runner.source_facts_for_capture({
-                    'run_id': 'arsenal-catalog-update-test',
-                    'screenshot_path': str(source),
-                })
-
-        image_facts = runner._grid_image_facts(facts)
-        assert len(image_facts) == 1
-        staged = Path(image_facts[0]['path'])
-        media_root = (root / 'qqmanageragent' / 'media').resolve()
-        assert staged.is_file()
-        assert staged.read_bytes() == b'grid-png'
-        assert staged.parent == media_root
-        assert staged.name.endswith('_first_grid.png')
-        assert source.read_bytes() == b'grid-png'
-        assert visual_grid['grid_json'] == str(grid_json)
-        assert visual_grid['overlay_image'] == str(staged)
-
-
-def test_arsenal_dispatch_submits_staged_grid_not_windows_artifact() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        source = root / 'first_grid.png'
-        source.write_bytes(b'grid-png')
-        with patch.object(runner, 'QQMA_GRID_MEDIA_ROOT', root / 'qqmanageragent' / 'media'):
-            with patch.object(runner, '_visual_grid_for_screenshot', return_value={
-                'ok': True,
-                'overlay_image': str(source),
-                'grid_json': r'C:\\runs\\first_grid.json',
-            }):
-                content, facts = runner.dispatch_message(
-                    {'run_id': 'arsenal-catalog-update-test'},
-                    {'screenshot_path': str(source)},
-                )
-        staged = Path(facts[0]['path'])
-        assert str(staged) in content
-        assert str(source) not in content
-        assert r'C:\\runs\\first_grid.json' in content
-        assert staged.is_relative_to((root / 'qqmanageragent' / 'media').resolve())
-
-
 def test_recording_product_rejects_gold_price() -> None:
     result = recording.record_product({
         'run_id': 'test',
@@ -2985,9 +2932,7 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
 
     assert observed == [capture_path]
     assert facts[0]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
-    # A missing overlay is not handed off as an untrusted Windows path.
-    assert len(facts) == 1
-    assert visual_grid['overlay_image'] == ''
+    assert facts[1]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png'
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 

@@ -66,14 +66,6 @@ CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
 GRID_JSON_VISIBILITY_RETRY_COUNT = 4
 GRID_JSON_VISIBILITY_RETRY_DELAY_SECONDS = 0.15
-# Gateway only accepts local image paths from OpenClaw-trusted managed media
-# locations. Keep the Windows runner artifacts and grid JSON paths untouched;
-# copy only the first visual grid PNG into QQMA's managed workspace for the
-# model handoff.
-QQMA_AGENT_WORKSPACE = Path(
-    os.environ.get('OPENCLAW_QQMA_AGENT_WORKSPACE') or '/mnt/d/openclawworkspace/qqmanageragent'
-).expanduser()
-QQMA_GRID_MEDIA_ROOT = QQMA_AGENT_WORKSPACE / 'media' / 'arsenal_catalog_update'
 
 
 def send_group_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -426,7 +418,7 @@ def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
     }
 
 
-def source_facts_for_capture(capture: dict[str, Any], *, run_id: str = '') -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def source_facts_for_capture(capture: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     native_screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     if not native_screenshot_path:
         return [], {}
@@ -436,34 +428,8 @@ def source_facts_for_capture(capture: dict[str, Any], *, run_id: str = '') -> tu
     ]
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     if overlay:
-        staged_overlay = _stage_first_grid_png(overlay, str(run_id or capture.get('run_id') or ''))
-        # Keep the visual-grid metadata shape, but expose only the staged
-        # image to Gateway; grid_json remains the original Windows path. If
-        # staging cannot find the artifact, never leak its original path.
-        visual_grid = dict(visual_grid)
-        visual_grid['overlay_image'] = staged_overlay
-        if staged_overlay:
-            facts.append(_source_fact(staged_overlay, source='arsenal_catalog_update_grid_overlay', role='grid_cell_selection'))
+        facts.append(_source_fact(overlay, source='arsenal_catalog_update_grid_overlay', role='grid_cell_selection'))
     return facts, visual_grid if isinstance(visual_grid, dict) else {}
-
-
-def _stage_first_grid_png(overlay_path: str, run_id: str) -> str:
-    """Copy the grid overlay into QQMA's trusted workspace without mutating it."""
-    source = Path(str(overlay_path or '')).expanduser()
-    if not source.is_file():
-        return ''
-    safe_run_id = safe_task_id(run_id) or 'catalog-update'
-    media_root = QQMA_GRID_MEDIA_ROOT.expanduser().resolve()
-    media_root.mkdir(parents=True, exist_ok=True)
-    staged = (media_root / f'{safe_run_id}_first_grid.png').resolve()
-    try:
-        staged.relative_to(media_root)
-    except ValueError as exc:
-        raise ValueError('qqma_grid_media_path_outside_workspace') from exc
-    temporary = staged.with_suffix(f'{staged.suffix}.tmp')
-    shutil.copyfile(source, temporary)
-    temporary.replace(staged)
-    return str(staged)
 
 
 def _grid_image_facts(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -644,9 +610,7 @@ def _known_catalog_lines() -> list[str]:
 
 
 def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-    capture_for_facts = dict(capture)
-    capture_for_facts.setdefault('run_id', str(dispatch.get('run_id') or ''))
-    facts, visual_grid = source_facts_for_capture(capture_for_facts)
+    facts, visual_grid = source_facts_for_capture(capture)
     grid_json = windows_native_path(visual_grid.get('grid_json')) if isinstance(visual_grid, dict) else ''
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     lines = [
