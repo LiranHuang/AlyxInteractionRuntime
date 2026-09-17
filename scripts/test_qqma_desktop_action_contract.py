@@ -31,6 +31,21 @@ def test_coordinate_click_requires_same_frame_geometry():
     assert normalized["window_rect"] == [1, 2, 800, 600]
 
 
+def test_coordinate_click_uses_backend_bound_same_frame_grid_without_caller_path():
+    normalized = normalize_action(
+        "coordinate_click",
+        {"page_type": "shop_page", "grid_cell": "R03C02"},
+        capture={"grid_json": "/backend/latest-grid.json"},
+    )
+    assert normalized["grid_json"] == "/backend/latest-grid.json"
+    assert normalized["grid_cell"] == "R03C02"
+
+
+def test_coordinate_click_without_bound_grid_fails_safely():
+    with pytest.raises(ValueError, match=r"grid_json\+grid_cell or relative_point"):
+        normalize_action("coordinate_click", {"page_type": "shop_page", "grid_cell": "R03C02"})
+
+
 def test_shared_executor_normalizes_success_and_error_without_live_runner():
     success = execute_common_action(
         "scroll_store", {"wheel_delta": -3}, lambda payload: {"status": "executed", "delta": payload["wheel_delta"]}

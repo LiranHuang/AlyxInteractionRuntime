@@ -52,7 +52,16 @@ def normalize_action(action: str, payload: Mapping[str, Any] | None = None, *, c
         out["wait_seconds"] = max(0.0, min(requested, float(MAX_WAIT_SECONDS)))
         out["fresh_capture"] = True
     elif name == "coordinate_click":
-        has_grid = bool(_text(out.get("grid_json") or out.get("visual_grid_json")) and _text(out.get("grid_cell")))
+        # Grid geometry is backend-owned when a capture is bound. Callers only
+        # select the same-frame cell; never require them to echo a grid path.
+        bound_grid = _text(context.get("grid_json"))
+        if not bound_grid and isinstance(context.get("visual_grid"), Mapping):
+            bound_grid = _text(context["visual_grid"].get("grid_json"))
+        if bound_grid and not _text(out.get("grid_json") or out.get("visual_grid_json")):
+            out["grid_json"] = bound_grid
+        has_grid = bool(bound_grid and _text(out.get("grid_cell"))) or bool(
+            _text(out.get("grid_json") or out.get("visual_grid_json")) and _text(out.get("grid_cell"))
+        )
         point = out.get("relative_point")
         has_point = isinstance(point, (list, tuple)) and len(point) == 2
         if not has_grid and not has_point:

@@ -1497,6 +1497,9 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         for key, value in payload.items()
         if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
     }
+    bound_grid = str(payload.get('_bound_grid_json') or '').strip()
+    if bound_grid:
+        decision['grid_json'] = bound_grid
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
     elif action == 'abort_scan':
@@ -1940,8 +1943,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if action == 'coordinate_click':
         if not str(payload.get('grid_cell') or '').strip():
             raise ValueError('coordinate_click requires grid_cell')
+        # Movement routing and geometry are backend-owned. These fields may be
+        # present in stale/legacy callers, but must never influence this action.
         payload.pop('target_type', None)
         payload.pop('source_category', None)
+        payload.pop('grid_json', None)
         payload.pop('visual_grid_json', None)
         payload.pop('relative_point', None)
     elif action == 'scroll_store':
@@ -1973,16 +1979,22 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             capture = {}
     if action == 'coordinate_click':
-        visual_grid = capture.get('visual_grid') if isinstance(capture, dict) else None
-        latest_grid = str(visual_grid.get('grid_json') or '').strip() if isinstance(visual_grid, dict) else ''
+        # Derive from the bound screenshot first. Capture-provided grid fields
+        # are only metadata mirrors and must not override the same-frame owner.
+        latest_path = _latest_capture_grid_path(paths)
+        latest_grid = str(latest_path) if latest_path else ''
+        if not latest_grid:
+            visual_grid = capture.get('visual_grid') if isinstance(capture, dict) else None
+            latest_grid = str(visual_grid.get('grid_json') or '').strip() if isinstance(visual_grid, dict) else ''
         if not latest_grid:
             latest_grid = str(capture.get('grid_json') or '').strip()
         if not latest_grid:
-            latest_path = _latest_capture_grid_path(paths)
-            latest_grid = str(latest_path) if latest_path else ''
-        if not latest_grid:
             raise ValueError('coordinate_click requires latest capture grid')
-        payload['grid_json'] = latest_grid
+        # Bind geometry into the backend capture context, not the public action
+        # payload. The Windows command is constructed from this bound value
+        # after normalization, so caller-supplied grid paths cannot drift frames.
+        capture['grid_json'] = latest_grid
+        payload['_bound_grid_json'] = latest_grid
     # Normalize after loading the latest capture: an absolute point may omit
     # window_rect in the model decision when the same-frame page fact owns it.
     # This keeps the shared safety contract strict without regressing Arsenal's
