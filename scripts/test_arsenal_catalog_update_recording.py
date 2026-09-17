@@ -22,6 +22,9 @@ from plugins.arsenal import runtime as ironblood_arsenal
 def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, object]:
     """Canonical test adapter: seed state/capture, then send only public movement fields."""
     request = dict(payload)
+    # Existing behavioral fixtures focus on routing; provide the new required
+    # audit rationale unless a test explicitly exercises rejection.
+    request.setdefault('reason', f'test evidence for {action}')
     run_id = str(request.get('run_id') or 'run-1')
     paths = runner.artifact_paths(run_id)
     legacy_target = str(request.pop('target_type', '') or '')
@@ -1360,6 +1363,23 @@ def test_catalog_action_does_not_count_failed_scroll_as_boundary_progress() -> N
             })
             assert result['status'] == 'store_page_action_failed'
             assert 'category_scroll_counts' not in runner._load_scan_state(runner.artifact_paths('run-1'))
+            history = sorted(runner.artifact_paths('run-1')['command_history'].glob('*.json'))[-1]
+            assert json.loads(history.read_text(encoding='utf-8'))['command']['agent_decision']['reason'] == 'test evidence for scroll_store'
+
+
+def test_catalog_waiting_persists_reason_in_command_history() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'loading_page'}),
+        ):
+            result = _run_catalog_action('waiting', {'run_id': 'run-waiting'})
+            history = sorted(runner.artifact_paths('run-waiting')['command_history'].glob('*.json'))[-1]
+            history_payload = json.loads(history.read_text(encoding='utf-8'))
+
+    assert result['ok'] is True
+    assert history_payload['command']['agent_decision']['reason'] == 'test evidence for waiting'
 
 
 def test_catalog_action_does_not_mark_shop_entry_source_category_as_visited() -> None:
@@ -1923,7 +1943,7 @@ def test_catalog_action_product_card_minimal_contract_uses_bound_current_categor
             _prime_current_grid(paths)
             result = runner.run_catalog_action('coordinate_click', {
                 'action': 'coordinate_click', 'run_id': 'run-minimal',
-                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07', 'reason': 'visible product card is next',
             })
 
     assert result['status'] == 'store_page_action_executed'
@@ -1951,12 +1971,14 @@ def test_catalog_action_product_card_ignores_caller_and_capture_category() -> No
                 'action': 'coordinate_click', 'run_id': 'run-ignore',
                 'page_type': 'shop_page', 'grid_cell': 'R10C07',
                 'source_category': 'discount',
+                'reason': 'visible product card is next',
             })
             history = sorted(paths['command_history'].glob('*.json'))[-1]
             history_payload = json.loads(history.read_text(encoding='utf-8'))
 
     assert result['status'] == 'store_page_action_executed'
     assert history_payload['command']['backend_routing']['source_category'] == 'hot'
+    assert history_payload['command']['agent_decision']['reason'] == 'visible product card is next'
 
 
 def test_catalog_action_product_card_without_bound_category_bootstraps_pending_category() -> None:
@@ -1974,7 +1996,7 @@ def test_catalog_action_product_card_without_bound_category_bootstraps_pending_c
             _prime_current_grid(paths)
             result = runner.run_catalog_action('coordinate_click', {
                 'action': 'coordinate_click', 'run_id': 'run-unbound',
-                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07', 'reason': 'visible category title identifies the scan start',
             })
             state = runner._load_scan_state(paths)
             history = sorted(paths['command_history'].glob('*.json'))[-1]
@@ -2010,11 +2032,12 @@ def test_catalog_action_bootstrap_then_minimal_retry_executes_bound_category() -
             _prime_current_grid(paths)
             first = runner.run_catalog_action('coordinate_click', {
                 'action': 'coordinate_click', 'run_id': 'run-bootstrap-retry',
-                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07', 'reason': 'visible category title identifies the scan start',
             })
             second = runner.run_catalog_action('coordinate_click', {
                 'action': 'coordinate_click', 'run_id': 'run-bootstrap-retry',
                 'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'reason': 'the visible product card remains the next item',
             })
 
     assert first['status'] == 'category_start_verified_retry_action'
@@ -2035,7 +2058,7 @@ def test_catalog_action_product_card_without_title_preserves_category_start_rese
             _prime_current_grid(paths)
             result = runner.run_catalog_action('coordinate_click', {
                 'action': 'coordinate_click', 'run_id': 'run-unbound-no-title',
-                'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'page_type': 'shop_page', 'grid_cell': 'R10C07', 'reason': 'visible card needs detail inspection',
             })
             state = runner._load_scan_state(paths)
 
@@ -2480,6 +2503,15 @@ def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> No
             assert normalized_grid.name == 'raw_observation_20260902T163147Z_qqma_grid.json'
 
 
+def test_catalog_action_rejects_missing_reason_before_other_validation() -> None:
+    try:
+        runner.run_catalog_action('waiting', {'run_id': 'run-1', 'page_type': 'loading_page'})
+    except ValueError as exc:
+        assert str(exc) == 'arsenal_catalog_action requires non-empty reason'
+    else:
+        raise AssertionError('missing reason must be rejected')
+
+
 def test_catalog_action_rejects_coordinate_click_without_page_type() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2489,6 +2521,7 @@ def test_catalog_action_rejects_coordinate_click_without_page_type() -> None:
                     'run_id': 'run-1',
                     'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                     'grid_cell': 'R04C10',
+                    'reason': 'the current frame requires a click',
                 })
             except ValueError as exc:
                 assert str(exc) == 'coordinate_click requires an actual QQMA page_type'

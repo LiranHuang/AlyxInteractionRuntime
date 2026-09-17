@@ -204,7 +204,10 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   completed_categories: Type.Optional(Type.Array(Type.String({
     enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],
   }))),
-  reason: Type.Optional(Type.String()),
+  reason: Type.String({
+    minLength: 1,
+    description: "Required concise explanation of the current screenshot evidence and why QQMA chose this action. Never leave blank.",
+  }),
   waiting: Type.Optional(Type.Boolean()),
 }, {
   additionalProperties: false,
@@ -215,6 +218,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         action: Type.Literal("coordinate_click"),
         page_type: ARSENAL_PAGE_TYPE_PARAMETER,
         grid_cell: Type.String(),
+        reason: Type.String({ minLength: 1 }),
       }, { additionalProperties: false }),
     },
     {
@@ -223,6 +227,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         action: Type.Literal("scroll_store"),
         page_type: Type.Literal("shop_page"),
         wheel_delta: Type.Number({ const: -1800 }),
+        reason: Type.String({ minLength: 1 }),
       }, { additionalProperties: false }),
     },
     {
@@ -230,6 +235,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
       then: Type.Object({
         action: Type.Literal("waiting"),
         page_type: ARSENAL_PAGE_TYPE_PARAMETER,
+        reason: Type.String({ minLength: 1 }),
       }, { additionalProperties: false }),
     },
   ],

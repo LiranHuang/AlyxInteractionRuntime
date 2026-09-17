@@ -50,7 +50,7 @@ export type ArsenalCatalogToolParams = {
     remaining_delist_time?: string;
     boundary_status?: string;
     completed_categories?: string[];
-    reason?: string;
+    reason: string;
     waiting?: boolean;
 };
 export type ArsenalCatalogToolPayload = Omit<ArsenalCatalogToolParams, "action">;

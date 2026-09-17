@@ -169,9 +169,9 @@ describe("qqma recharge plugin metadata", () => {
     }).allOf ?? [];
     expect(conditionalRequirements).toHaveLength(3);
     expect(conditionalRequirements.map((item) => Object.keys(item.then?.properties ?? {}))).toEqual([
-      ["action", "page_type", "grid_cell"],
-      ["action", "page_type", "wheel_delta"],
-      ["action", "page_type"],
+      ["action", "page_type", "grid_cell", "reason"],
+      ["action", "page_type", "wheel_delta", "reason"],
+      ["action", "page_type", "reason"],
     ]);
     for (const conditional of conditionalRequirements) {
       expect(conditional.then?.type).toBe("object");
@@ -181,6 +181,7 @@ describe("qqma recharge plugin metadata", () => {
       action: "coordinate_click",
       page_type: "shop_page",
       grid_cell: "R04C10",
+      reason: "visible product card is the next unobserved item",
     })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "coordinate_click",
@@ -192,6 +193,7 @@ describe("qqma recharge plugin metadata", () => {
       action: "scroll_store",
       page_type: "shop_page",
       wheel_delta: -1800,
+      reason: "the category continues below the current viewport",
     })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "scroll_store",
@@ -204,10 +206,13 @@ describe("qqma recharge plugin metadata", () => {
       wheel_delta: -1800,
       source_category: "优惠",
     })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page", reason: "the page is still loading" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page", reason: "" })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "waiting",
       page_type: "loading_page",
+      reason: "the page is still loading",
       source_category: "优惠",
     })).toBe(false);
   });
@@ -335,11 +340,11 @@ describe("qqma recharge plugin metadata", () => {
 
   it("executes arsenal catalog actions through the independent catalog endpoint", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, status: "observed" } }));
-    const result = await runArsenalCatalogTool("scroll_store", { run_id: "run-1", wheel_delta: -1800 }, {}, { fetchImpl });
+    const result = await runArsenalCatalogTool("scroll_store", { run_id: "run-1", wheel_delta: -1800, reason: "the category continues below the current viewport" }, {}, { fetchImpl });
     expect(result).toEqual({ ok: true, status: "observed" });
     const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(calls[0][0]).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
-    expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", run_id: "run-1", wheel_delta: -1800 });
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", run_id: "run-1", wheel_delta: -1800, reason: "the category continues below the current viewport" });
   });
 });
 

@@ -326,8 +326,20 @@ async def internal_recording_product(request: Request):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
         payload = body if isinstance(body, dict) else {}
+        reason = str(payload.get('reason') or '').strip()
+        if not reason:
+            raise ValueError('arsenal_catalog_action requires non-empty reason')
+        payload['reason'] = reason
         result = arsenal_catalog_update_recording.record_product(payload)
         result = arsenal_catalog_update_runner.recording_product_tool_result(result)
+        run_id = str(payload.get('run_id') or result.get('run_id') or '').strip()
+        if run_id:
+            paths = arsenal_catalog_update_runner.artifact_paths(run_id)
+            arsenal_catalog_update_runner._append_command_history(
+                paths,
+                {'action': 'recording_product', 'agent_decision': payload, 'reason': reason},
+                result,
+            )
     except Exception as exc:
         log_event('internal_recording_product_failed', {
             'exception_type': exc.__class__.__name__,

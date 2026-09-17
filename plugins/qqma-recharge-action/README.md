@@ -4,7 +4,7 @@ OpenClaw tool plugin exposing QQAgent's stable `qqma_recharge_action` agent tool
 
 This package uses the public OpenClaw Plugin SDK entrypoint `openclaw/plugin-sdk/tool-plugin`. It does not import OpenClaw internal `dist` files.
 
-`qqma_recharge_action` forwards one bounded action to QQAgent's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from QQAgent. `arsenal_catalog_action` forwards scan movement to `/internal/arsenal-catalog-action`; its `recording_product` action forwards one product-detail fact record to `/internal/recording-product` and never clicks. Tests mock all network calls.
+`qqma_recharge_action` forwards one bounded action to QQAgent's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from QQAgent. `arsenal_catalog_action` forwards scan movement to `/internal/arsenal-catalog-action`; its `recording_product` action forwards one product-detail fact record to `/internal/recording-product` and never clicks. Every action variant requires a non-empty `reason` describing the screenshot evidence and decision; the backend retains it in command history/audit artifacts. Tests mock all network calls.
 
 ## Release Runbook
 
