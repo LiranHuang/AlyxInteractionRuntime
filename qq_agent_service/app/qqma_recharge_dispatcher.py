@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path
+from qq_agent_service.app.config_service import get_active_agent_sessions_path
 
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
@@ -19,7 +19,9 @@ RECHARGE_DIRECT_IMAGE_PROVIDER = 'openai'
 RECHARGE_DIRECT_IMAGE_MODEL = 'gpt-5.5'
 
 
-RECHARGE_SESSION_KEY_PREFIX = active_agent_session_key('recharge')
+# Stable direct QQManagerAgent recharge lane. Order/run identity belongs in
+# dispatch/state/artifact records and prompts, never in the session key.
+RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:qqma-recharge'
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS = 8
 RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
@@ -49,8 +51,8 @@ def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, A
 
 
 def _recharge_session_key_for_order(source_order_id: str) -> str:
-    order_id = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '-' for ch in str(source_order_id or '').strip())
-    return f'{RECHARGE_SESSION_KEY_PREFIX}:{order_id}' if order_id else RECHARGE_SESSION_KEY_PREFIX
+    """Return the one direct recharge lane; order identity stays in dispatch."""
+    return RECHARGE_SESSION_KEY_PREFIX
 
 
 def _submit_to_recharge_session(

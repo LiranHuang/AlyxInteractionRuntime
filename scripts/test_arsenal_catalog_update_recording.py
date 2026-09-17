@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
 from qq_agent_service.app import arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
-from qq_agent_service.app import qqma_recharge_login_worker
+from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispatcher
+from qq_agent_service.app import openclaw_persistent_backend
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -3161,9 +3162,9 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
             result = runner.resume_catalog_session(run_id)
         assert result['submitted'] is True
         payload = next(item for item in calls if 'persistent_session_key' in item)
-        assert payload['persistent_session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
+        assert payload['persistent_session_key'] == runner.CATALOG_SESSION_KEY_PREFIX
+        assert payload['persistent_session_key'] == 'agent:qqmanageragent:arsenal-catalog-update'
         assert ':subagent:' not in payload['persistent_session_key']
-        assert payload['persistent_session_key'].startswith('agent:qqmanageragent:arsenal-catalog-update:')
         assert payload['disable_route_polling'] is True
         assert 'Do not restart login' in payload['content']
         assert 'next response must contain exactly one arsenal_catalog_action tool call' in payload['content']
@@ -3176,6 +3177,42 @@ def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
         assert 'matches recorded_run_products' in payload['content']
         assert 'WZ-111 model 5A' in payload['content']
         assert f'run_id: {run_id}' in payload['content']
+        assert run_id not in payload['persistent_session_key']
+
+
+def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None:
+    catalog_keys = {runner.CATALOG_SESSION_KEY_PREFIX for _run_id in ('catalog-a', 'catalog-b')}
+    recharge_keys = {
+        qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)
+        for order_id in ('order-a', 'order-b')
+    }
+    assert catalog_keys == {'agent:qqmanageragent:arsenal-catalog-update'}
+    assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
+    assert catalog_keys != recharge_keys
+    assert openclaw_persistent_backend._conversation_lane_for_payload({
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'run_id': 'catalog-a',
+    }) == 'arsenal_catalog_update'
+    assert openclaw_persistent_backend._conversation_lane_for_payload({
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'run_id': 'catalog-b',
+    }) == 'arsenal_catalog_update'
+    for task_type in ('arsenal_catalog_update_dispatch', 'qqma_recharge_dispatch'):
+        assert openclaw_persistent_backend._agent_id_for_payload({'task_type': task_type}) == 'qqmanageragent'
+    request = openclaw_persistent_backend._build_worker_request(
+        {
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'current_user_message': 'catalog action',
+            'source_facts': [],
+        },
+        timeout_seconds=10,
+        session_key=next(iter(catalog_keys)),
+        system_presence_enabled=False,
+        system_presence_reason='',
+        cfg={},
+    )
+    assert request['agent_id'] == 'qqmanageragent'
+    assert request['tools_allow'] == ['arsenal_catalog_action']
 
 
 def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:

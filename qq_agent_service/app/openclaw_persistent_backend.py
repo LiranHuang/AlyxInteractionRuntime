@@ -682,10 +682,8 @@ def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
     if task_type == 'qqma_recharge_dispatch':
         return 'recharge'
     if task_type == 'arsenal_catalog_update_dispatch':
-        run_id = str(data.get('run_id') or '').strip()
-        if run_id:
-            clean_run_id = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '-' for ch in run_id)
-            return f'arsenal_catalog_update:{clean_run_id}'
+        # Run identity belongs to dispatch/state/artifacts and prompt content;
+        # never derive the persistent conversation lane from run_id.
         return 'arsenal_catalog_update'
     # Normal @, observed/non-@, newcomer, proactive, welcome, billing/affinity,
     # and management operations all stay on the one long-lived group session.
@@ -1437,9 +1435,9 @@ def _direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _agent_id_for_payload(payload: dict[str, Any]) -> str:
     if str(payload.get('task_type', '') or '') not in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
         return ''
-    if str(payload.get('recharge_prompt_mode', '') or '') != 'qqma_main_control_runner_vision_v1':
-        return ''
-    return QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
+    # Both direct lanes are explicitly owned by QQManagerAgent, including the
+    # autonomous recharge monitor, so tool/plugin injection uses one identity.
+    return 'qqmanageragent'
 
 
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
