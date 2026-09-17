@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import tempfile
 import base64
+import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
@@ -132,8 +135,7 @@ def test_arsenal_catalog_worker_request_restricts_runtime_tools() -> None:
         payload, 45, 'agent:qqmanageragent:arsenal-catalog-update:test', False, 'test', {'timeout_seconds': 45},
     )
     assert req['agent_id'] == backend.QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID
-    assert req['tools_allow'] == ['arsenal_catalog_action']
-    assert 'recording_product' not in req['tools_allow']
+    assert 'tools_allow' not in req
     worker_source = backend.WORKER_PATH.read_text(encoding='utf-8')
     runner_source = (backend.WORKER_PATH.parents[1] / 'app/arsenal_catalog_update_runner.py').read_text(encoding='utf-8')
     assert "'operator.admin'" in worker_source
@@ -147,6 +149,47 @@ def test_arsenal_catalog_worker_request_restricts_runtime_tools() -> None:
     assert "active_agent_session_key('subagent:arsenal-catalog-update')" not in runner_source
     plugin_manifest = (backend.WORKER_PATH.parents[2] / 'plugins/qqma-recharge-action/openclaw.plugin.json').read_text(encoding='utf-8')
     assert '"arsenal_catalog_action"' in plugin_manifest
+
+
+def test_direct_catalog_request_crosses_worker_boundary_without_subagent_tools_allow() -> None:
+    payload = {
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'current_user_message': '【QQMA arsenal catalog update task v2】',
+        'current_speaker': {'user_id': '534612161'},
+    }
+    request = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:arsenal-catalog-update', False, 'test', {'timeout_seconds': 45},
+    )
+    manifest = json.loads((backend.WORKER_PATH.parents[2] / 'plugins/qqma-recharge-action/openclaw.plugin.json').read_text(encoding='utf-8'))
+    assert 'arsenal_catalog_action' in manifest['contracts']['tools']
+    assert 'tools_allow' not in request
+
+    # Exercise the real runFlow boundary. A gateway that receives either the
+    # old request field or subagent-only agent parameter must reject it.
+    script = f"""
+import {{ runFlow }} from {json.dumps(str(backend.WORKER_PATH))};
+const request = JSON.parse(process.env.QQMA_TEST_REQUEST);
+const calls = [];
+const caller = async (method, params) => {{
+  calls.push({{ method, params }});
+  if (method === 'agent') {{
+    if ('toolsAllow' in params || 'tools_allow' in params) throw new Error('tools_allow_requires_subagent_session');
+    return {{ runId: 'test-run' }};
+  }}
+  return null;
+}};
+await runFlow(caller, request);
+process.stdout.write(JSON.stringify(calls));
+"""
+    env = {**os.environ, 'QQMA_TEST_REQUEST': json.dumps(request)}
+    result = subprocess.run(
+        ['node', '--input-type=module', '--eval', script],
+        cwd=backend.WORKER_PATH.parents[2], env=env, capture_output=True, text=True, check=True,
+    )
+    calls = json.loads(result.stdout)
+    agent_call = next(call for call in calls if call['method'] == 'agent')
+    assert 'toolsAllow' not in agent_call['params']
+    assert agent_call['params']['agentId'] == 'qqmanageragent'
 
 
 def test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachment_on_first_submit() -> None:
