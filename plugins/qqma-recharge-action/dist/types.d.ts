@@ -34,13 +34,8 @@ export type ArsenalCatalogFamilyMember = {
 };
 export type ArsenalCatalogToolParams = {
     action: ArsenalCatalogAction;
-    run_id?: string;
-    page_type?: string;
-    grid_json?: string;
-    visual_grid_json?: string;
     grid_cell?: string;
     wheel_delta?: number;
-    target_type?: string;
     source_category?: string;
     product_title?: string;
     visible_product_title?: string;

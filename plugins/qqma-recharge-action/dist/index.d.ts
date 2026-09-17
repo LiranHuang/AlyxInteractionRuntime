@@ -53,13 +53,8 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
 export declare const FAMILY_NAVIGATION_REQUIRED_FIELDS: readonly ["product_title", "price_text", "labels", "contents", "remaining_delist_time", "source_category"];
 export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
-    run_id: Type.TOptional<Type.TString>;
-    page_type: Type.TOptional<Type.TString>;
-    grid_json: Type.TOptional<Type.TString>;
-    visual_grid_json: Type.TOptional<Type.TString>;
     grid_cell: Type.TOptional<Type.TString>;
     wheel_delta: Type.TOptional<Type.TNumber>;
-    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"confirm_button">, Type.TLiteral<"shop_category">, Type.TLiteral<"product_card">, Type.TLiteral<"family_next">, Type.TLiteral<"family_previous">, Type.TLiteral<"back_button">, Type.TLiteral<"logout_button">]>>;
     source_category: Type.TOptional<Type.TString>;
     product_title: Type.TOptional<Type.TString>;
     visible_product_title: Type.TOptional<Type.TString>;

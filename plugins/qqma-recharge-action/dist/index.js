@@ -45,7 +45,7 @@ export const ACTION_PARAMETERS = Type.Object({
             "finalize_purchase_success",
             "abort_with_report",
         ],
-        description: "Action to execute. Use coordinate_click with target_type=page_exit for the current page's visible upper-left X/back control; use same-frame grid_cell targets such as shop entry/category/product/buy/authorize.",
+        description: "Action to execute. Use coordinate_click with a same-frame grid_cell; backend routing is inferred from the latest capture and canonical scan state."
     }),
     task_id: Type.Optional(Type.String({
         description: "Exact recharge task id from the current QQMA dispatch. Forwarded to QQAgent so the action cannot drift to another active order.",
@@ -165,29 +165,19 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         ],
         description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundaries, or record the current product detail with recording_product.",
     }),
-    run_id: Type.Optional(Type.String({
-        description: "Catalog update run id. Omit only when the QQAgent server has one active catalog update run.",
-    })),
-    page_type: Type.Optional(Type.String()),
-    grid_json: Type.Optional(Type.String({
-        description: "Exact same-frame Windows grid_json path returned by the latest arsenal_catalog_action result. Copy verbatim; never translate it to /mnt/... or reuse an older frame.",
-    })),
-    visual_grid_json: Type.Optional(Type.String({
-        description: "Alias for grid_json; use only the exact latest same-frame Windows path without translating or reusing it.",
-    })),
     grid_cell: Type.Optional(Type.String({
-        description: "Same-frame grid cell id from current_grid_source. For shop_category, choose the visible left-rail category button cell for source_category.",
+        description: "Same-frame grid cell id from the latest capture. The backend binds the capture and infers catalog routing from canonical scan state.",
     })),
     wheel_delta: Type.Optional(Type.Number({
-        description: "Catalog forward scan always executes -1800. With target_type=category_start_reset, the backend first checks the current stable frame; it executes +1800 only when the expected central title is absent, otherwise it verifies the start without scrolling.",
+        const: -1800,
+        description: "Canonical catalog scroll delta. Must be exactly -1800.",
     })),
-    target_type: Type.Optional(ARSENAL_CATALOG_TARGET_TYPE_PARAMETER),
     source_category: Type.Optional(Type.String({
         enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
-        description: "Current or target catalog category. For target_type=shop_category, this is the category QQMA is switching to.",
+        description: "Canonical category fact used only by category_complete or recording_product actions."
     })),
     product_title: Type.Optional(Type.String({
-        description: "Visible product card title when available. For product_card, click cards with a visible USD price or with no/occluded/uncertain price marker so the detail page can confirm USD.",
+        description: "Visible product card or detail title when available for recording and scan-state facts."
     })),
     visible_product_title: Type.Optional(Type.String({
         description: "Alias for product_title when reading a visible product card.",
@@ -211,7 +201,11 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     waiting: Type.Optional(Type.Boolean()),
 }, {
     additionalProperties: false,
-    allOf: [FAMILY_NAVIGATION_REQUIRED_SCHEMA],
+    allOf: [
+        { if: { properties: { action: { const: "coordinate_click" } } }, then: { required: ["grid_cell"], maxProperties: 2 } },
+        { if: { properties: { action: { const: "scroll_store" } } }, then: { required: ["wheel_delta"], maxProperties: 2 } },
+        { if: { properties: { action: { const: "waiting" } } }, then: { maxProperties: 1 } },
+    ],
 });
 function jsonObject(value) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : null;
