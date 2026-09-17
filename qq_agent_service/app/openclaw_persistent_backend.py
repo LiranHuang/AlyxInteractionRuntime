@@ -1161,19 +1161,17 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
     if task_type == 'arsenal_catalog_update_dispatch':
-        shop_category_contract = ' '.join(
-            qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category')
-        )
+        shop_category_contract = 'Arsenal movement contract: waiting accepts only action; coordinate_click accepts action+grid_cell; scroll_store accepts action+wheel_delta=-1800. Backend binds the latest capture/grid and infers category/page/product routing from canonical scan state.'
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
             'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
-            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; close or return from non-family detail pages, shop pages, and popups with coordinate_click + target_type=page_exit on the visible control. '
-            'Product-card handling has exactly three branches: clear outer USD card -> click detail and follow the injected recording contract; when 上一个/下一个 is visible, preserve the outer card as the family identity, traverse every child in one direction with target_type=family_next or family_previous until the backend closes the loop, then submit one structured family record; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first with price_text empty. '
-            'For catalog-listed products with the same category/title/USD price, mark the product_card through arsenal_catalog_action and skip opening detail. '
+            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields. '
+            'Product-card handling has exactly three branches: clear outer USD card -> click detail and follow the injected recording contract; family facts remain inside recording_product; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first. '
+            'For catalog-listed products already represented in canonical scan state, the backend skips opening detail. '
             'Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
             f'{shop_category_contract} '
-            'For each of 当红爆款/优惠/坦克/集装箱, first move to its start: until the central category title is visible and the tool reports category_start_verified, use scroll_store with target_type=category_start_reset. Left-rail selection alone is not start evidence. Only then scan forward with ordinary scroll_store and call category_complete at the boundary or repeated screen. '
-            'After all four target categories are complete, return to garage/login first with coordinate_click target_type=page_exit when needed; click the visible upper-left X or back arrow, which may be at the outer corner or one ring inward; only call logout_account after lobby/login is visible. '
+            'For each of 当红爆款/优惠/坦克/集装箱, first move to its start: until the central category title is visible and the tool reports category_start_verified, use scroll_store with wheel_delta=-1800. Left-rail selection alone is not start evidence. Only then scan forward and call category_complete at the boundary or repeated screen. '
+            'After all four target categories are complete, return to garage/login first with coordinate_click on the visible upper-left X or back arrow; only call logout_account after lobby/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )
     if _requires_final_reply_only(payload):

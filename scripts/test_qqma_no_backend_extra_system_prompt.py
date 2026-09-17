@@ -87,12 +87,14 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'only for close_page' not in catalog_prompt
     assert 'Allowed tool: arsenal_catalog_action' in catalog_prompt
     assert 'recording_product is an action inside that tool, never a top-level tool' in catalog_prompt
-    assert 'the next tool call must be arsenal_catalog_action(action=recording_product)' in catalog_prompt
+    assert 'Backend binds the latest capture/grid' in catalog_prompt
     assert 'Allowed tools: arsenal_catalog_action and recording_product' not in catalog_prompt
     assert 'Do not claim a USD detail was recorded in a reason field' in catalog_prompt
-    assert 'target_type=shop_category' in catalog_prompt
-    assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' in catalog_prompt
-    assert '不要复用旧 grid_json' in catalog_prompt
+    assert 'waiting accepts only action' in catalog_prompt
+    assert 'coordinate_click accepts action+grid_cell' in catalog_prompt
+    assert 'scroll_store accepts action+wheel_delta=-1800' in catalog_prompt
+    assert 'target_type=shop_category' not in catalog_prompt
+    assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' not in catalog_prompt
     assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt
 
 
@@ -145,7 +147,6 @@ def test_arsenal_catalog_worker_request_restricts_runtime_tools() -> None:
     assert 'agentParams.toolsAllow' not in worker_source
     assert "worker_tools_allow_requested" in worker_source
     assert "direct_agent_tool_registry" in worker_source
-    assert "active_agent_session_key('arsenal-catalog-update')" in runner_source
     assert "active_agent_session_key('subagent:arsenal-catalog-update')" not in runner_source
     plugin_manifest = (backend.WORKER_PATH.parents[2] / 'plugins/qqma-recharge-action/openclaw.plugin.json').read_text(encoding='utf-8')
     assert '"arsenal_catalog_action"' in plugin_manifest

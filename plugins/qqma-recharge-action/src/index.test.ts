@@ -46,7 +46,7 @@ describe("qqma recharge plugin metadata", () => {
     };
     expect(action.enum).not.toContain("close_page");
     expect(action.enum).toContain("coordinate_click");
-    expect(action.description).toContain("target_type=page_exit");
+    expect(action.description).toContain("same-frame grid_cell");
     expect(action.description).not.toContain("close_button");
     expect(TARGET_TYPE_VALUES).toEqual([
       "shop_entry",
@@ -125,13 +125,8 @@ describe("qqma recharge plugin metadata", () => {
     expect((ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).toEqual([
       "action",
-      "run_id",
-      "page_type",
-      "grid_json",
-      "visual_grid_json",
       "grid_cell",
       "wheel_delta",
-      "target_type",
       "source_category",
       "product_title",
       "visible_product_title",
@@ -153,65 +148,40 @@ describe("qqma recharge plugin metadata", () => {
     expect(boundaryStatus.enum).toContain("next_section_single_offer");
     expect(boundaryStatus.description).toContain("单人优惠");
     const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
-    expect(gridCell.description).toContain("For shop_category");
-    expect(gridCell.description).toContain("visible left-rail category button cell");
-    const gridJson = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_json as unknown as { description?: string };
-    expect(gridJson.description).toContain("Copy verbatim");
-    expect(gridJson.description).toContain("never translate it to /mnt/");
-    const sourceCategory = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.source_category as unknown as { description?: string };
-    expect(sourceCategory.description).toContain("For target_type=shop_category");
+    expect(gridCell.description).toContain("latest capture");
+    expect(gridCell.description).toContain("infers catalog routing");
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("grid_json");
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("visual_grid_json");
+    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("target_type");
     const priceText = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.price_text as unknown as { description?: string };
     expect(priceText.description).toContain("no price marker");
     expect(priceText.description).toContain("occluded/partial price");
     expect(priceText.description).toContain("Skip only clear gold/free/non-cash card markers");
     expect(priceText.description).not.toContain("Required when target_type=product_card");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
-    const targetType = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.target_type as unknown as { anyOf?: Array<{ const?: string }> };
-    const targetValues = (targetType.anyOf ?? []).map((item) => item.const);
-    expect(targetValues).toContain("page_exit");
-    expect(targetValues).toContain("category_start_reset");
-    expect(targetValues).toContain("family_next");
-    expect(targetValues).toContain("family_previous");
-    expect(targetValues).not.toContain("close_button");
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
     const conditionalRequirements = (ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as {
       allOf?: Array<{ if?: { properties?: Record<string, unknown> }; then?: { required?: string[] } }>;
     }).allOf ?? [];
-    expect(conditionalRequirements).toHaveLength(1);
-    expect(conditionalRequirements[0]?.if?.properties).toEqual({
-      action: { const: "coordinate_click" },
-      target_type: { enum: ["family_next", "family_previous"] },
-    });
-    const requiredFamilyFields = [
-      "product_title",
-      "price_text",
-      "labels",
-      "contents",
-      "remaining_delist_time",
-      "source_category",
-    ];
-    expect(conditionalRequirements[0]?.then?.required).toEqual(requiredFamilyFields);
-
-    const completeFamilyNavigation = {
-      action: "coordinate_click",
-      target_type: "family_next",
-      product_title: "博格个体涂装",
-      price_text: "$9.99",
-      labels: [],
-      contents: [],
-      remaining_delist_time: "",
-      source_category: "优惠",
-    };
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, completeFamilyNavigation)).toBe(true);
-    for (const field of requiredFamilyFields) {
-      const missingField = { ...completeFamilyNavigation } as Record<string, unknown>;
-      delete missingField[field];
-      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, missingField), field).toBe(false);
-    }
+    expect(conditionalRequirements).toHaveLength(3);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
       action: "coordinate_click",
-      target_type: "shop_entry",
+      grid_cell: "R04C10",
     })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "coordinate_click",
+      grid_cell: "R04C10",
+      target_type: "page_exit",
+    })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "scroll_store",
+      wheel_delta: -1800,
+    })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      action: "scroll_store",
+      wheel_delta: -900,
+    })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting" })).toBe(true);
   });
 
   it("accepts the existing empty production config", () => {

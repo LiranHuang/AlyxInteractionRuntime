@@ -500,14 +500,14 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
 
 def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     guidance = (
-        'The grid overlay is the only visual frame. For coordinate_click, copy the exact current page.capture.visual_grid.grid_json and choose a same-frame grid_cell. '
+        'The grid overlay is the only visual frame. For coordinate_click, provide only a same-frame grid_cell; the backend binds the latest capture/grid. '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details. '
         'Every target category must first reach category_start_verified from its visible central category title. '
-        'First inspect the current stable frame: if the expected central title is visible, the backend verifies the start without scrolling; only while the title is absent and category_start_status is pending should you use scroll_store target_type=category_start_reset. The backend rechecks before every reset, skips the +1800 scroll when the title is already visible, and blocks product clicks, forward scanning, and category_complete until verification.'
+        'First inspect the current stable frame: if the expected central title is visible, the backend verifies the start without scrolling; otherwise use scroll_store with wheel_delta=-1800. The backend rechecks the latest frame and protects the start gate.'
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
-        guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click with target_type=page_exit; every other action is blocked.'
+        guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click using only its grid_cell; every other action is blocked.'
     if scan_progress.get('last_action') == 'family_member_invalid':
         guidance += (
             ' Retry the same visible family_next/family_previous control with all current-member fields: '
@@ -521,12 +521,12 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         if next_label:
             guidance += (
                 f' Last result already marked {completed_label} complete; do not call category_complete for {completed_label} again. '
-                f'Next action: if the shop left rail is not visible, open the top-right shop_entry first; then coordinate_click target_type=shop_category source_category={next_label} on the current left category rail.'
+                f'Next action: if the shop left rail is not visible, use coordinate_click with the current-frame shop-entry grid_cell; then use coordinate_click with the current-frame category grid_cell for {next_label}.'
             )
         else:
             guidance += (
                 f' Last result already marked {completed_label} complete and all target categories are complete; '
-                'next action: if lobby/login is not visible, use coordinate_click target_type=page_exit on the visible upper-left X/back-arrow style control to return to garage; '
+                'next action: if lobby/login is not visible, use coordinate_click with the grid_cell of the visible upper-left X/back-arrow control to return to garage; '
                 'only call logout_account after lobby/login is visible.'
             )
     if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
@@ -557,7 +557,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         )
     elif scan_progress.get('awaiting_product_recording'):
         guidance += (
-            ' awaiting_product_recording means a new USD detail is open: if 上一个/下一个 is visible, call family_next/family_previous with the current member product_title, price_text, labels, contents, remaining_delist_time, and source_category (use empty lists, not omitted fields, when labels or contents are visibly empty), plus the latest same-frame grid_json and grid_cell; otherwise record the exact single product before page_exit, scroll_store, category_complete, shop_category, or logout_account.'
+            ' awaiting_product_recording means a new USD detail is open: submit recording_product with the current detail facts; do not navigate or scan until the backend closes the recording gate.'
         )
     return guidance
 
@@ -617,28 +617,28 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '【QQMA arsenal catalog update task v2】',
         '唯一会话：独立军火库更新 runner 已按 QQMA 主控 runner 形态完成登录后首帧观察；QQMA 主控进商店与扫描决策，runner 只负责观察、执行与落盘。',
         'tool_names: arsenal_catalog_action',
-        '使用 arsenal_catalog_action：coordinate_click / scroll_store / back_to_shop / waiting / logout_account / abort_scan。家族详情只用 coordinate_click + target_type=family_next 或 family_previous；其他详情页、商店页或弹窗关闭/返回只用 coordinate_click + target_type=page_exit，点击当前截图可见控件，不要使用 close_page。',
+        'Arsenal movement contract: waiting accepts only action; coordinate_click accepts action+grid_cell; scroll_store accepts action+wheel_delta=-1800. The backend binds the latest capture/grid and infers routing from scan state. recording_product and category_complete retain only their genuinely required fact fields.',
         *qqma_main_control_pre_shop_rulebook_lines(),
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
-        '使用 arsenal_catalog_action(action=recording_product) 的唯一记录契约：普通单品必须提交最新详情可见的标题/价格/标签/内容并匹配 awaiting_product_recording；若详情可见“上一个”或“下一个”，外层卡是家族入口，先固定一个方向调用 coordinate_click + target_type=family_next 或 family_previous，每次提交当前子商品可见的 product_title / price_text / labels / contents / remaining_delist_time，直到后端再次观察到首成员并返回 family_traversal_complete，再只提交一次 is_family_product=true 的外层家族标题/价格及后端 observed_members 原样结构化列表；禁止漏项、重复、改写或虚构成员，也不要求子商品标题/价格等于外层卡。所有记录必须带 source_category；系统自动绑定各页截图，不要手填路径；contents 只写当前详情真实奖励行；未闭环前禁止 page_exit、scroll_store、category_complete、shop_category、logout_account。',
+        '使用 arsenal_catalog_action(action=recording_product) 的唯一记录契约：普通单品提交最新详情可见的标题/价格/标签/内容并匹配 awaiting_product_recording；家族成员事实只保留 recording_product 所需字段，由后端闭环校验。所有记录必须带 source_category；系统自动绑定各页截图，不要手填路径；contents 只写当前详情真实奖励行。未闭环前禁止其他扫描动作。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
-        '进入商店前如果当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能看见 USD 价格或点进后能确认 USD，则先按商品详情页规则调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗，再进入商店。',
+        '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再用 arsenal_catalog_action(action=coordinate_click,grid_cell=当前截图可见关闭/返回控件) 关闭弹窗。',
         '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录，不作为商店四栏目之后的第五个扫描栏目。',
-        '四个栏目每次都必须从起点开始：切入栏目后先检查工具返回的当前稳定帧；若中央栏目标题已经出现，直接以该帧完成 category_start_verified，不执行滚动；只有标题未出现时才调用 scroll_store + target_type=category_start_reset。后端会在每次 reset 前再次检查当前稳定帧，仍未出现才执行 +1800，出现则跳过滚动并返回 category_start_verified。之后才可点击商品、用普通 scroll_store(-1800) 向后扫描或 category_complete。左栏橙色高亮只证明选中了栏目，不证明已到起点。',
+        '四个栏目每次都必须从起点开始：切入栏目后先检查工具返回的当前稳定帧；若中央栏目标题已经出现，直接完成 category_start_verified；否则使用 scroll_store，且 wheel_delta 必须为 -1800。后端依据最新截图和扫描状态保护起点与边界。',
         '橙色高亮为当前商品栏；注入的 grid 图是唯一视觉帧，同时用于页面判断与选择同帧 grid_cell。',
         '商品卡处理只有四类：1) 外层清晰 USD 且商品卡完整露出：点击详情页并按上述契约判断普通单品或家族；2) 外层清晰金币/免费/非现金标记：跳过；3) 商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情；4) 商品卡完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认，不允许 category_complete。',
-        '无下标/不确定但完整露出商品卡点击格式：arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=可见标题,price_text="",source_category=当前栏目,grid_cell=同帧格子)。详情页若显示 USD，按上一条记录规则处理；详情页仍是金币/免费/非现金再返回商店继续扫描。',
-        '商品卡 source_category 必须是当前橙色高亮栏目；推送商品只允许来自进入游戏后的弹出推送/活动/新闻商品弹窗并写 source_category=推送。如果画面已进入资源/金币/高级账号/单人优惠/下一个栏目，不属于当前目标栏目，必须 category_complete 当前栏目，禁止点击这些商品进详情。',
-        '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,target_type=product_card,product_title=...,price_text=...,source_category=...) 标记已观察，工具会跳过点击。',
+        '无下标/不确定但完整露出商品卡时，使用 arsenal_catalog_action(action=coordinate_click,grid_cell=同帧格子)；详情页语义由后端根据最新截图和扫描状态推断。详情页若显示 USD，按 recording_product 规则处理。',
+        '商品卡必须来自当前橙色高亮栏目；栏目与页面语义由后端从 canonical scan state 推断。若画面已进入非目标栏目，使用 category_complete 并提交其必要的栏目事实。',
+        '已上架商品卡不要进详情页；用 arsenal_catalog_action(action=coordinate_click,grid_cell=同帧商品卡) 标记已观察，工具会跳过点击。',
         '优惠栏目下滑到“单人优惠”标题时，单人优惠不属于优惠栏目商品；视为优惠栏目结束，调用 arsenal_catalog_action(action=category_complete,source_category=优惠,boundary_status=next_section_single_offer)，不要点击单人优惠商品。',
         '每个栏目只有在中央栏目标题已触发 category_start_verified 后，才由 QQMA 从该起点向后扫描；到边界/重复屏/下个栏目标题后调用 arsenal_catalog_action(action=category_complete,source_category=...,boundary_status=...)，再切换下个栏目。未验证起点时后端拒绝完成栏目。',
         *qqma_main_control_shop_category_rulebook_lines(tool_name='arsenal_catalog_action', source_category_field='source_category'),
-        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,target_type=page_exit,grid_json=当前工具回包中的同帧 Windows grid_json 原文,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；禁止把 Windows 路径改写成 /mnt/... 或复用旧帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
+        '四个栏目都 category_complete 后，若当前页不是车库/登录页，先用 arsenal_catalog_action(action=coordinate_click,grid_cell=当前截图左上区域可见←或X动态退出控件) 退回车库；系统自动绑定最新帧；只有车库/登录页可见后才调用 arsenal_catalog_action(action=logout_account)。',
         'terminal report => output exactly NO_REPLY。',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
         f'first_grid_image: {overlay}',
-        f'coordinate_click grid_json: {grid_json}',
+        'coordinate_click uses the latest capture grid bound by the backend; never provide a grid path.',
     ]
     known_lines = _known_catalog_lines()
     if known_lines:
@@ -719,7 +719,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         'Do not restart login, do not create a new run, and do not repeat already recorded products. '
         'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
         'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument and do not navigate again. '
-        'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and page_exit are forbidden: if 上一个/下一个 is visible, call family_next/family_previous with product_title, price_text, labels, contents, remaining_delist_time, source_category, latest grid_json, and grid_cell; otherwise call recording_product now. '
+        'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and navigation are forbidden: call recording_product with the latest detail facts now. '
         'When scan_progress.required_recovery_action is page_exit, call exactly one same-frame page_exit; every other action is blocked. '
         'When awaiting_product_recording is empty and the visible detail title/price matches recorded_run_products, this product is already complete: call page_exit once and do not navigate or record it again. '
         'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
@@ -1496,7 +1496,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'visual_grid_json', 'grid_cell', 'relative_point', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
+        if key in {'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
     }
     if action == 'back_to_shop':
         runner_action = 'return_to_shop'
@@ -1506,7 +1506,6 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         runner_action = action
     if runner_action == 'close_page':
         runner_action = 'coordinate_click'
-        decision.setdefault('target_type', 'page_exit')
     if (
         runner_action == 'coordinate_click'
         and str(decision.get('target_type') or '').strip() == 'product_card'
@@ -1520,8 +1519,6 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         decision,
         assume_shop_page=True,
     )
-    if runner_action == 'scroll_store' and str(decision.get('target_type') or '').strip() == 'category_start_reset':
-        decision['wheel_delta'] = 1800
     for grid_key in ('grid_json', 'visual_grid_json'):
         if grid_key in decision:
             decision[grid_key] = windows_native_path(decision.get(grid_key))
@@ -1531,6 +1528,61 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         'reason': str(payload.get('reason') or ''),
         'source': 'arsenal_catalog_action',
     }
+
+
+def _resolve_catalog_semantics(
+    action: str,
+    payload: dict[str, Any],
+    state: dict[str, Any],
+    capture: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve runner-only routing from scan state and the latest capture."""
+    resolved = dict(payload)
+    current_category = _category_key(str(state.get('current_category') or ''))
+    page_type = str(capture.get('page_type') or '').strip()
+    if action == 'coordinate_click':
+        if str(state.get('required_recovery_action') or '').strip() == 'page_exit':
+            resolved['target_type'] = 'page_exit'
+        else:
+            awaiting = _awaiting_product_recording(state)
+            traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+            direction = str(traversal.get('navigation_direction') or '').strip()
+            if awaiting and direction in {'family_next', 'family_previous'}:
+                resolved['target_type'] = direction
+                resolved['source_category'] = _category_key(str(awaiting.get('source_category') or current_category))
+            else:
+                observed = _category_title_observation(capture)
+                observed_category = _category_key(str(observed.get('category') or ''))
+                completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
+                next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+                if page_type in {'product_detail_page', 'task_popup', 'news_popup', 'product_popup'}:
+                    resolved['target_type'] = 'page_exit'
+                elif page_type in {'garage_page', 'lobby_page', 'login_page'}:
+                    resolved['target_type'] = 'shop_entry'
+                elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
+                    resolved['target_type'] = 'shop_entry'
+                elif current_category in completed and next_category:
+                    resolved['target_type'] = 'shop_category'
+                    resolved['source_category'] = next_category
+                elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
+                    resolved['target_type'] = 'shop_category'
+                    resolved['source_category'] = observed_category
+                else:
+                    resolved['target_type'] = 'product_card'
+                    resolved['source_category'] = _category_key(str(capture.get('product_source_category') or current_category))
+                    for key in ('product_title', 'visible_product_title', 'price_text'):
+                        if capture.get(key) not in (None, ''):
+                            resolved[key] = capture[key]
+    elif action == 'scroll_store':
+        observed = _category_title_observation(capture)
+        observed_category = _category_key(str(observed.get('category') or ''))
+        completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
+        next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+        resolved['source_category'] = current_category or observed_category or next_category
+        resolved['wheel_delta'] = -1800
+        if resolved['source_category'] in TARGET_CATEGORIES and not _category_start_verified(state, resolved['source_category']):
+            resolved['target_type'] = 'category_start_reset'
+    return resolved
 
 
 def _completion_ready(payload: dict[str, Any], paths: dict[str, Path], *, run_id: str | None = None) -> bool:
@@ -1860,6 +1912,24 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
     if action not in {'waiting', 'close_page', 'coordinate_click', 'scroll_store', 'back_to_shop', 'category_complete', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
+    # The public catalog movement contract deliberately contains no routing or
+    # frame fields.  Bind those fields here, from the active run's latest
+    # capture, before any validation or Windows command is constructed.
+    payload = dict(payload or {})
+    if action == 'coordinate_click':
+        if not str(payload.get('grid_cell') or '').strip():
+            raise ValueError('coordinate_click requires grid_cell')
+        payload.pop('target_type', None)
+        payload.pop('source_category', None)
+        payload.pop('page_type', None)
+        payload.pop('visual_grid_json', None)
+        payload.pop('relative_point', None)
+    elif action == 'scroll_store':
+        if payload.get('wheel_delta') != -1800:
+            raise ValueError('scroll_store requires wheel_delta=-1800')
+        payload = {'action': action, 'run_id': payload.get('run_id'), 'wheel_delta': -1800}
+    elif action == 'waiting':
+        payload = {'action': action, 'run_id': payload.get('run_id')}
     run_id = str(payload.get('run_id') or '').strip() or active_run_id()
     if not run_id:
         raise ValueError('missing_run_id')
@@ -1873,12 +1943,25 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
         except Exception:
             capture = {}
+    if action == 'coordinate_click':
+        visual_grid = capture.get('visual_grid') if isinstance(capture, dict) else None
+        latest_grid = str(visual_grid.get('grid_json') or '').strip() if isinstance(visual_grid, dict) else ''
+        if not latest_grid:
+            latest_grid = str(capture.get('grid_json') or '').strip()
+        if not latest_grid:
+            latest_path = _latest_capture_grid_path(paths)
+            latest_grid = str(latest_path) if latest_path else ''
+        if not latest_grid:
+            raise ValueError('coordinate_click requires latest capture grid')
+        payload['grid_json'] = latest_grid
     # Normalize after loading the latest capture: an absolute point may omit
     # window_rect in the model decision when the same-frame page fact owns it.
     # This keeps the shared safety contract strict without regressing Arsenal's
     # capture-backed command path.
     if action in COMMON_ACTIONS:
         payload = normalize_action(action, payload, capture=capture if isinstance(capture, dict) else None)
+    state = _load_scan_state(paths)
+    payload = _resolve_catalog_semantics(action, payload, state, capture)
     existing_apply_result: dict[str, Any] | None = None
     try:
         loaded_apply = json.loads(paths['final_apply'].read_text(encoding='utf-8'))
@@ -1898,15 +1981,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 terminal_result or {'status': 'catalog_applied', 'applied': True},
                 action,
             )
-    if action == 'coordinate_click' and not ((payload.get('grid_json') or payload.get('visual_grid_json')) and payload.get('grid_cell')):
-        raise ValueError('coordinate_click requires same-frame grid_json and grid_cell')
     target_type = str(payload.get('target_type') or '').strip()
-    if action == 'coordinate_click' and not target_type:
-        raise ValueError('coordinate_click requires target_type')
-    if payload.get('relative_point') is not None:
-        raise ValueError('relative_point is forbidden for arsenal_catalog_action')
 
-    state = _load_scan_state(paths)
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
     awaiting_recording = _awaiting_product_recording(state)
