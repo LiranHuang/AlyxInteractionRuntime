@@ -70,8 +70,8 @@ class MemeLearningPlugin:
             message_id = str(context.message_id or '').strip()
             if not template or not message_id:
                 return PluginResult.pass_(plugin=self.name, reason='no_meme_evidence')
-            result = meme_learning.run_action({
-                'action': 'capture_signal', '_trusted_plugin': True, 'template': template, 'group_id': group_id,
+            result = meme_learning.capture_signal_from_plugin({
+                'action': 'capture_signal', 'template': template, 'group_id': group_id,
                 'message_id': message_id, 'source_type': 'group_meme',
                 'evidence_text': text, 'auto_promote_score': int((self.config.get('feedback') or {}).get('auto_promote_score') or 3),
                 'pending_days': int((self.config.get('retention') or {}).get('pending_days') or 30),
