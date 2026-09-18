@@ -92,6 +92,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
         response = TestClient(main.app).post('/api/v1/webhooks/napcat', json={
             'post_type': 'message',
             'message_type': 'group',
+            'self_id': str(main.BRIDGE_CFG.get('trigger', {}).get('self_id') or ''),
             'group_id': '766842021',
             'user_id': '534612161',
             'message_id': 'unit-disabled-group-message',
