@@ -190,8 +190,14 @@ async def internal_leon_meme_action(request: Request):
     action = str(body.get('action') or '').strip()
     if not action:
         raise HTTPException(status_code=400, detail='missing_action')
+    # HTTP is the owner-gated management surface; private plugin trust fields
+    # are never forwarded and capture is process-internal only.
+    if action == 'capture_signal':
+        unified_audit('internal_leon_meme_action_denied', action=action, error='capture_signal_plugin_only')
+        raise HTTPException(status_code=403, detail='capture_signal_plugin_only')
+    sanitized_body = {key: value for key, value in body.items() if not str(key).startswith('_')}
     try:
-        result = meme_learning.run_action(body)
+        result = meme_learning.run_action(sanitized_body)
     except PermissionError as exc:
         unified_audit('internal_leon_meme_action_denied', action=action, error=str(exc)[:120])
         raise HTTPException(status_code=403, detail=str(exc)[:120])

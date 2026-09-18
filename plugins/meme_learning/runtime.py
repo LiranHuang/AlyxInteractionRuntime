@@ -194,12 +194,34 @@ def status_summary(state_dir: str | Path | None = None) -> dict[str, Any]:
 
 
 def run_action(payload: dict[str, Any], *, state_dir: str | Path | None = None) -> dict[str, Any]:
+    """Run the owner-gated management surface.
+
+    Signal capture is deliberately not part of this surface: only the plugin
+    process path below may invoke ``capture_signal_from_plugin``.
+    """
+    if isinstance(payload, dict) and str(payload.get('action') or '').strip() == 'capture_signal':
+        raise PermissionError('capture_signal_plugin_only')
+    return _run_action(payload, state_dir=state_dir)
+
+
+def capture_signal_from_plugin(payload: dict[str, Any], *, state_dir: str | Path | None = None) -> dict[str, Any]:
+    """Capture a signal from the in-process plugin owner, never from HTTP input."""
+    if not isinstance(payload, dict):
+        raise ValueError('invalid_payload')
+    if str(payload.get('action') or '').strip() != 'capture_signal':
+        raise ValueError('capture_signal_action_required')
+    return _run_action(payload, state_dir=state_dir, trusted_plugin=True)
+
+
+def _run_action(
+    payload: dict[str, Any], *, state_dir: str | Path | None = None, trusted_plugin: bool = False
+) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError('invalid_payload')
     action = str(payload.get('action') or '').strip()
     if not action:
         raise ValueError('missing_action')
-    if action not in {'list'} and not (action == 'capture_signal' and payload.get('_trusted_plugin') is True):
+    if action not in {'list'} and not (action == 'capture_signal' and trusted_plugin):
         _require_owner(payload)
 
     if action == 'capture_signal':

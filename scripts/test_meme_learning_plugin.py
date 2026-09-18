@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 import sys
 
+from fastapi.testclient import TestClient
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -112,6 +114,64 @@ def test_plugin_host_routes_meme_learning_through_canonical_chain() -> None:
     assert isinstance(result, dict)
     assert result.get('plugin') == 'meme_learning'
     assert result.get('meme_learning_action') == 'status'
+
+
+def test_capture_lifecycle_media_gates_idempotence_promotion_and_http_trust_boundary() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        audits: list[tuple[str, dict]] = []
+        services = PluginServices(logger=lambda event, payload: audits.append((event, payload)))
+        plugin = MemeLearningPlugin(config={'state_dir': tmp, 'scope': {'disabled_groups': ['disabled']}}, services=services)
+
+        def message(message_id: str, *, group: str = 'group', segment: dict | None = None, content: str = '观察消息', **extra: object):
+            context = _ctx(content)
+            context.update({'group_id': group, 'message_id': message_id})
+            context.update(extra)
+            if segment is not None:
+                context['message_segments'] = [segment]
+            return plugin.on_message(PluginContext.from_legacy(content, context))
+
+        # QQ image/face/sticker/emoji segments are captured; ordinary text is observed, not swallowed.
+        for index, kind in enumerate(('image', 'face', 'sticker', 'emoji')):
+            result = message(f'media-{kind}', segment={'type': kind, 'id': f'{kind}-ref'})
+            assert result.type.value == 'PASS' and result.reason == 'meme_captured'
+        observed = message('ordinary', content='普通文本，不是梗')
+        assert observed.type.value == 'PASS' and observed.reason == 'no_meme_evidence'
+        assert message('private', group='', segment={'type': 'image', 'id': 'private'}).reason == 'not_eligible'
+        assert message('bot', segment={'type': 'image', 'id': 'bot'}, is_bot=True).reason == 'not_eligible'
+        assert message('', segment={'type': 'image', 'id': 'missing-id'}).reason == 'no_meme_evidence'
+        assert message('disabled', group='disabled', segment={'type': 'image', 'id': 'disabled'}).reason == 'group_disabled'
+
+        # Same message is idempotent; a different message scores the same template and promotes it.
+        first = message('repeat-1', segment={'type': 'image', 'id': 'repeat'})
+        duplicate = message('repeat-1', segment={'type': 'image', 'id': 'repeat'})
+        second = message('repeat-2', segment={'type': 'image', 'id': 'repeat'})
+        third = message('repeat-3', segment={'type': 'image', 'id': 'repeat'})
+        assert first.reason == duplicate.reason == second.reason == third.reason == 'meme_captured'
+        candidates = meme_learning._load_candidates(tmp)
+        repeated = next(item for item in candidates if item['template'] == 'image:repeat')
+        assert repeated['score'] == 3 and repeated['status'] == 'promoted'
+        persona = (Path(tmp) / 'PERSONA_MEMES.md').read_text(encoding='utf-8')
+        assert 'image:repeat' in persona
+        assert any(event == 'meme_learning_promotion' for event, _ in audits)
+
+        # Marker injection cannot enter the trusted capture path, including through HTTP.
+        try:
+            meme_learning.run_action({'action': 'capture_signal', '_trusted_plugin': True, 'template': 'forged', 'group_id': 'g', 'message_id': 'm'}, state_dir=tmp)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('run_action accepted forged plugin trust')
+        import app.main as main_app
+        old_state_dir = meme_learning.DEFAULT_STATE_DIR
+        meme_learning.DEFAULT_STATE_DIR = Path(tmp)  # type: ignore[assignment]
+        try:
+            response = TestClient(main_app.app).post('/internal/leon-meme-action', json={
+                'action': 'capture_signal', '_trusted_plugin': True,
+                'template': 'forged-http', 'group_id': 'g', 'message_id': 'm',
+            })
+            assert response.status_code == 403
+        finally:
+            meme_learning.DEFAULT_STATE_DIR = old_state_dir
 
 
 if __name__ == '__main__':
