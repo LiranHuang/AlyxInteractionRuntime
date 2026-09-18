@@ -9,7 +9,7 @@ from plugins.meme_learning import runtime as ml
 
 def test_text_lifecycle() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        proposal = {'meme_learning': {'decision': 'LEARN', 'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '这波属于经典反转', 'usage_context': '事情出乎预期时的轻量调侃', 'safety_classification': 'safe'}]}}
+        proposal = {'canonical_safety_verdict': 'allow', 'meme_learning': {'decision': 'LEARN', 'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '这波属于经典反转', 'usage_context': '事情出乎预期时的轻量调侃', 'safety_classification': 'safe'}]}}
         for idx in range(1, 4):
             ret = ml.observe_qqma_metadata(proposal, group_id='g', user_id=f'u{idx}', message_id=f'm{idx}', text='普通群聊文本', state_dir=tmp)
             assert ret['written'] is True
@@ -23,13 +23,26 @@ def test_text_lifecycle() -> None:
 
 def test_negative_and_idempotent_inputs_do_not_write() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        assert ml.observe_qqma_metadata({'meme_learning': {'decision': 'NO_LEARN'}}, group_id='g', user_id='u', message_id='n1', text='普通文本', state_dir=tmp)['written'] is False
-        assert ml.observe_qqma_metadata({'meme_learning': {'proposals': [{'kind': 'speech_style', 'decision': 'LEARN', 'expression_rule': '危险', 'usage_context': '个人资料', 'safety_classification': 'privacy'}]}}, group_id='g', user_id='u', message_id='n2', text='普通文本', state_dir=tmp)['written'] is False
-        assert ml.observe_qqma_metadata({'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '图', 'usage_context': '图片梗', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='n3', text='[图片]', state_dir=tmp)['written'] is False
-        assert ml.observe_qqma_metadata({'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': 'x', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='', user_id='u', message_id='n4', text='text', state_dir=tmp)['written'] is False
-        assert ml.observe_qqma_metadata({'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': 'x', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='dup', text='text', state_dir=tmp)['written'] is True
-        assert ml.observe_qqma_metadata({'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': 'x', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='dup', text='text', state_dir=tmp)['duplicate'] is True
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'decision': 'NO_LEARN'}}, group_id='g', user_id='u', message_id='n1', text='普通文本', state_dir=tmp)['written'] is False
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'proposals': [{'kind': 'speech_style', 'decision': 'LEARN', 'expression_rule': '危险', 'usage_context': '个人资料', 'safety_classification': 'privacy'}]}}, group_id='g', user_id='u', message_id='n2', text='普通文本', state_dir=tmp)['written'] is False
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '图', 'usage_context': '图片梗', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='n3', text='[图片]', state_dir=tmp)['written'] is False
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '抽象表达', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='', user_id='u', message_id='n4', text='text', state_dir=tmp)['written'] is False
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '抽象表达', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='dup', text='text', state_dir=tmp)['written'] is True
+        assert ml.observe_qqma_metadata({'canonical_safety_verdict': 'allow', 'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '抽象表达', 'usage_context': 'y', 'safety_classification': 'safe'}]}}, group_id='g', user_id='u', message_id='dup', text='text', state_dir=tmp)['duplicate'] is True
+
+
+def test_canonical_safety_and_abstractness_guards() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        def proposal(rule: str, *, verdict='allow', source='普通原消息', user='u', message='m'):
+            return ml.observe_qqma_metadata({'canonical_safety_verdict': verdict, 'meme_learning': {'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': rule, 'usage_context': '抽象语气', 'safety_classification': 'safe'}]}}, group_id='g', user_id=user, message_id=message, text=source, state_dir=tmp)
+        assert proposal('普通原消息', message='equal')['written'] is False
+        assert proposal('你去死！', source='你去死', message='punct')['written'] is False
+        assert proposal('身份证 11010519491231002X', source='身份证号码 11010519491231002X', message='id')['written'] is False
+        assert proposal('抽象表达', source='攻击描述', verdict='hate', message='moderated')['written'] is False
+        assert proposal('轻量反转语气', source='天气不错', user='u1', message='safe1')['written'] is True
+        assert proposal('轻量反转语气', source='今天下雨', user='u2', message='safe2')['written'] is True
+        assert ml._candidates(tmp)[0]['status'] == 'candidate'  # distinct users do not bypass QQMA scoring
 
 
 if __name__ == '__main__':
-    test_text_lifecycle(); test_negative_and_idempotent_inputs_do_not_write(); print('OK: text meme learning verified')
+    test_text_lifecycle(); test_negative_and_idempotent_inputs_do_not_write(); test_canonical_safety_and_abstractness_guards(); print('OK: text meme learning verified')

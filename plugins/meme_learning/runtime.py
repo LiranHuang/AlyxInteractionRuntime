@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
+import re
+import string
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +18,77 @@ OWNER_USER_ID = '534612161'
 CANDIDATE_STATUSES = {'candidate', 'active', 'promoted', 'retired', 'quarantined'}
 SAFE_CLASSIFICATIONS = {'safe', 'benign', 'non_sensitive', 'expression', 'reusable_expression'}
 DANGEROUS_CLASSIFICATIONS = {'person_targeted', 'abuse', 'hate', 'privacy', 'advertising', 'command', 'fact', 'identity'}
+RISK_FIELDS = DANGEROUS_CLASSIFICATIONS | {'unsafe', 'violence', 'threat', 'self_harm', 'sexual', 'illegal'}
+
+
+def _canonical_text(value: Any) -> str:
+    """Normalize only form; deliberately make no semantic/classifier decision."""
+    value = unicodedata.normalize('NFKC', str(value or '')).casefold()
+    return ''.join(ch for ch in value if not ch.isspace() and not unicodedata.category(ch).startswith('P') and ch not in string.punctuation)
+
+
+def _ngram_set(value: str, size: int = 2) -> set[str]:
+    return {value[i:i + size] for i in range(max(0, len(value) - size + 1))}
+
+
+def _source_reuse_rejected(source: str, expression: str) -> bool:
+    source_n, expression_n = _canonical_text(source), _canonical_text(expression)
+    if not source_n or not expression_n:
+        return True
+    if source_n == expression_n or source_n in expression_n or expression_n in source_n:
+        return True
+    # Sequence and character n-gram overlap catch punctuation, case, and small
+    # deletion/rewrites without attempting to understand the meme's meaning.
+    ratio = difflib.SequenceMatcher(None, source_n, expression_n).ratio()
+    grams_a, grams_b = _ngram_set(source_n), _ngram_set(expression_n)
+    overlap = len(grams_a & grams_b) / max(1, len(grams_a | grams_b))
+    return ratio >= 0.80 or overlap >= 0.80
+
+
+def _sensitive_structure_reused(source: str, expression: str) -> bool:
+    # Preserve no raw text and do not classify semantics: reject retained long
+    # numeric/contact/ID structures only.
+    source_digits = {x for x in re.findall(r'\d{5,}', str(source or ''))}
+    expression_text = str(expression or '')
+    if any(digits in expression_text for digits in source_digits):
+        return True
+    source_contacts = {x for x in re.findall(r'(?<!\d)1\d{10}(?!\d)', str(source or ''))}
+    return any(contact in expression_text for contact in source_contacts)
+
+
+def canonical_safety_verdict(metadata: dict[str, Any]) -> Any:
+    """Return the one backend/QQMA safety result used by learning.
+
+    ``safety_classification`` is proposal text and is intentionally excluded.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    for key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation'):
+        if key in metadata:
+            return metadata[key]
+    return None
+
+
+def _verdict_rejects(verdict: Any) -> bool:
+    if verdict is None:
+        return True
+    values: list[str] = []
+    if isinstance(verdict, dict):
+        for key in ('decision', 'verdict', 'action', 'classification', 'category', 'risk', 'label'):
+            value = verdict.get(key)
+            if isinstance(value, (list, tuple, set)):
+                values.extend(str(x).strip().casefold() for x in value)
+            elif value is not None:
+                values.append(str(value).strip().casefold())
+        if verdict.get('allowed') is False or verdict.get('safe') is False or verdict.get('is_safe') is False:
+            return True
+    elif isinstance(verdict, (list, tuple, set)):
+        values = [str(x).strip().casefold() for x in verdict]
+    else:
+        values = [str(verdict).strip().casefold()]
+    if any(value in RISK_FIELDS or value in {'deny', 'reject', 'blocked', 'unsafe', 'no_learn', 'disallow'} for value in values):
+        return True
+    return not any(value in {'allow', 'allowed', 'safe', 'benign', 'clear', 'none', 'ok'} for value in values)
 
 
 def _now() -> int: return int(time.time())
@@ -99,9 +174,12 @@ def status_summary(state_dir=None) -> dict[str, Any]:
     cs = _candidates(state_dir); ps = _pending(state_dir); counts = {s: sum(1 for x in cs if x.get('status') == s) for s in sorted(CANDIDATE_STATUSES)}
     p = _paths(state_dir); return {'candidate_count': len(cs), 'pending_count': len(ps), 'status_counts': counts, 'persona_path': str(p['persona']), 'state_dir': str(p['root'])}
 
-def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str, state_dir=None, config: dict[str, Any] | None = None) -> dict[str, Any]:
+def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str, state_dir=None, config: dict[str, Any] | None = None, canonical_verdict: Any = None) -> dict[str, Any]:
     """Canonical QQMA -> plugin return point. Only explicit model proposals are learned."""
     if not group_id or not message_id or not text or not isinstance(metadata, dict): return {'written': False, 'reason': 'ineligible'}
+    verdict = canonical_verdict if canonical_verdict is not None else canonical_safety_verdict(metadata)
+    if _verdict_rejects(verdict): return {'written': False, 'reason': 'safety_verdict_rejected'}
+    if metadata.get('moderation_actions'): return {'written': False, 'reason': 'moderation_action_present'}
     if any(marker in text.lower() for marker in ('[图片]', '[表情]', '[语音]', '[文件]')): return {'written': False, 'reason': 'non_text'}
     gid, uid = str(group_id).strip(), str(user_id).strip()
     cfg = config or get_config(); scope = cfg.get('scope') or {}; retention = cfg.get('retention') or {}; feedback = cfg.get('feedback') or {}
@@ -121,7 +199,7 @@ def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: s
         expression = _clean(raw.get('expression_rule'), 120); usage = _clean(raw.get('usage_context') or raw.get('reason'), 240)
         safety = str(raw.get('safety_classification') or '').strip().lower()
         if not expression or not usage or safety not in SAFE_CLASSIFICATIONS or safety in DANGEROUS_CLASSIFICATIONS: continue
-        if ' '.join(text.strip().split()) == expression: continue
+        if _source_reuse_rejected(text, expression) or _sensitive_structure_reused(text, expression): continue
         existing = next((x for x in cs if x.get('expression') == expression and gid in (x.get('groups') or [])), None)
         if existing is None:
             existing = _normalize({'expression': expression, 'explanation': usage, 'good_contexts': [usage], 'forbidden_contexts': raw.get('avoid_contexts') or raw.get('forbidden_contexts'), 'group_id': gid})

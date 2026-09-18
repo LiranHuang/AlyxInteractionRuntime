@@ -1056,7 +1056,7 @@ def _submit_observed_non_at_to_qqma(
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
         metadata = result.get('metadata', {}) if isinstance(result, dict) and isinstance(result.get('metadata'), dict) else {}
-        learned = meme_learning.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text, config=meme_learning.get_config())
+        learned = meme_learning.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text, canonical_verdict=meme_learning.canonical_safety_verdict(metadata), config=meme_learning.get_config())
         events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **learned}})
         events.append({'event_type': 'observed_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'reply_suppressed': bool(isinstance(result, dict) and result.get('reply_suppressed', False)), 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}})
         if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
@@ -3046,7 +3046,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
         meme_learning_result = meme_learning.observe_qqma_metadata(
             metadata, group_id=str(group_id or '') if scene == 'group' else '', user_id=str(user_id or ''),
-            message_id=str(message_id or ''), text=current_text if scene == 'group' else '', config=meme_learning.get_config(),
+            message_id=str(message_id or ''), text=current_text if scene == 'group' else '', canonical_verdict=meme_learning.canonical_safety_verdict(metadata), config=meme_learning.get_config(),
         )
         audit_events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **meme_learning_result}})
         moderation_results = []
