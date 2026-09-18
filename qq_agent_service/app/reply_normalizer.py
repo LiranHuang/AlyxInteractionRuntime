@@ -308,11 +308,17 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
         if isinstance(current, dict):
             nested_metadata = current.get('metadata') if isinstance(current.get('metadata'), dict) else {}
             if nested_metadata:
+                for safety_key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation'):
+                    if safety_key in nested_metadata and 'canonical_safety_verdict' not in found:
+                        found['canonical_safety_verdict'] = nested_metadata.get(safety_key)
                 for learning_key in ('meme_learning',):
                     if learning_key in nested_metadata and learning_key not in found and isinstance(nested_metadata.get(learning_key), dict):
                         found[learning_key] = nested_metadata.get(learning_key)
             if 'reason' in current and 'reason' not in found:
                 found['reason'] = str(current.get('reason') or '').strip()[:160]
+            for safety_key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation'):
+                if safety_key in current and 'canonical_safety_verdict' not in found:
+                    found['canonical_safety_verdict'] = current.get(safety_key)
             if 'user_id' in current and not found.get('user_id'):
                 uid = _normalize_reply_user_id(current.get('user_id'))
                 if uid:
@@ -588,6 +594,22 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
     raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []
     out['moderation_actions'] = normalize_moderation_actions(raw_moderation_actions) if isinstance(raw_moderation_actions, list) else []
+    # Emit one bounded safety binding; never pass model-private safety fields.
+    safety_value = next((raw.get(key) for key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation') if key in raw), None)
+    if isinstance(safety_value, (str, int, float, bool)):
+        out['canonical_safety_verdict'] = str(safety_value).strip()[:80]
+    elif isinstance(safety_value, dict):
+        verdict: dict[str, Any] = {}
+        for name in ('decision', 'verdict', 'action', 'classification', 'category', 'risk', 'label', 'allowed', 'safe', 'is_safe'):
+            if name not in safety_value:
+                continue
+            item = safety_value[name]
+            if isinstance(item, (str, int, float, bool)):
+                verdict[name] = str(item).strip()[:80] if isinstance(item, str) else item
+            elif isinstance(item, list):
+                verdict[name] = [str(x).strip()[:80] for x in item[:8] if isinstance(x, (str, int, float, bool))]
+        if verdict:
+            out['canonical_safety_verdict'] = verdict
     memory_build_evidence = _normalize_memory_build_evidence_meta(raw.get('memory_build_evidence')) if 'memory_build_evidence' in raw else None
     if memory_build_evidence:
         out['memory_build_evidence'] = memory_build_evidence
@@ -604,10 +626,28 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
             for item in proposals[:8]:
                 if not isinstance(item, dict):
                     continue
-                row = {name: item.get(name) for name in ('expression', 'template', 'explanation', 'meaning', 'confidence', 'learn', 'contexts', 'good_contexts', 'avoid_contexts', 'forbidden_contexts') if name in item}
-                if row.get('expression') or row.get('template'):
+                row: dict[str, Any] = {}
+                for name in ('kind', 'decision', 'expression_rule', 'usage_context', 'safety_classification'):
+                    if name in item:
+                        row[name] = str(item.get(name) or '').strip()[:500]
+                if 'confidence' in item:
+                    try:
+                        row['confidence'] = max(0.0, min(1.0, float(item['confidence'])))
+                    except (TypeError, ValueError):
+                        pass
+                for name in ('evidence', 'reason'):
+                    if name in item and isinstance(item[name], str):
+                        row[name] = item[name].strip()[:500]
+                ids = item.get('evidence_message_ids')
+                if isinstance(ids, list):
+                    row['evidence_message_ids'] = [str(x).strip()[:80] for x in ids[:8] if re.fullmatch(r'\d{1,20}', str(x).strip())]
+                for name in ('avoid_contexts', 'forbidden_contexts'):
+                    values = _normalize_string_list(item.get(name), limit=8, item_limit=240)
+                    if values:
+                        row[name] = values
+                if row.get('kind') and row.get('expression_rule'):
                     clean.append(row)
-        out[key] = {'learn': value.get('learn', True), 'decision': str(value.get('decision') or '')[:24], 'proposals': clean}
+        out[key] = {'learn': bool(value.get('learn', True)), 'decision': str(value.get('decision') or '')[:24], 'proposals': clean}
     return out
 
 
