@@ -2014,8 +2014,13 @@ def _profile_item_status_tags(profile: dict[str, Any], *, limit: int = 4) -> lis
 
 def _profile_item_status_impressions(profile: dict[str, Any], *, limit: int = 3) -> list[str]:
     l3_items = profile.get('_l3_memory_items') if isinstance(profile.get('_l3_memory_items'), list) else []
-    source_items = l3_items or _ensure_profile_items(profile)
+    # L3 is the preferred source, but runtime profile_items remains the canonical
+    # supplement when L3 is partial. Keep the source priority while preventing
+    # duplicate impressions from entering ranking.
+    source_items = [*l3_items, *_ensure_profile_items(profile)]
     candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_texts: set[str] = set()
     for item in source_items:
         if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
             continue
@@ -2023,8 +2028,16 @@ def _profile_item_status_impressions(profile: dict[str, Any], *, limit: int = 3)
             continue
         if _profile_item_category(str(item.get('category') or 'general')) == 'tag_index':
             continue
-        if not _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT):
+        text = _sanitize_impression_text(item.get('text'), PROFILE_ITEM_TEXT_LIMIT)
+        norm = _profile_item_norm(text)
+        if not text or not norm:
             continue
+        item_id = str(item.get('id') or '').strip()
+        if (item_id and item_id in seen_ids) or norm in seen_texts:
+            continue
+        if item_id:
+            seen_ids.add(item_id)
+        seen_texts.add(norm)
         candidates.append(item)
     if not candidates:
         return []
