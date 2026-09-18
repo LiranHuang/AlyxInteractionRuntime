@@ -39,6 +39,10 @@ def _candidate_id(template: str, explanation: str = '') -> str:
     return f'meme_{digest}'
 
 
+def _signal_id(template: str, group_id: str, message_id: str) -> str:
+    return hashlib.sha1(f'{group_id}\n{template}\n{message_id}'.encode('utf-8')).hexdigest()[:20]
+
+
 def _state_paths(state_dir: str | Path | None = None) -> dict[str, Path]:
     root = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
     return {
@@ -103,13 +107,15 @@ def _normalize_candidate(raw: dict[str, Any], existing: dict[str, Any] | None = 
         'forbidden_contexts': _clean_list(raw.get('forbidden_contexts'), item_limit=240, max_items=12),
         'source_urls': _clean_list(raw.get('source_urls'), item_limit=500, max_items=8),
         'source_message_ids': _clean_list(raw.get('source_message_ids'), item_limit=160, max_items=12),
+        'group_id': _clean_text(raw.get('group_id') or base.get('group_id'), limit=160),
         'status': str(base.get('status') or raw.get('status') or 'candidate'),
         'updated_at': now,
     })
     if base['status'] not in CANDIDATE_STATUSES:
         base['status'] = 'candidate'
-    base.setdefault('score', 0)
-    base.setdefault('feedback_count', 0)
+    base.setdefault('score', int(raw.get('score') or 0))
+    base.setdefault('feedback_count', int(raw.get('feedback_count') or 0))
+    base.setdefault('use_count', int(raw.get('use_count') or 0))
     base.setdefault('created_at', now)
     return base
 
@@ -129,6 +135,7 @@ def _normalize_pending(raw: dict[str, Any]) -> dict[str, Any] | None:
         'source_url': _clean_text(raw.get('source_url'), limit=500),
         'message_id': _clean_text(raw.get('message_id'), limit=160),
         'source_platform': _clean_text(raw.get('source_platform'), limit=32),
+        'group_id': _clean_text(raw.get('group_id'), limit=160),
         'evidence_text': _clean_text(raw.get('evidence_text'), limit=500),
         'confidence': float(raw.get('confidence') or 0.0),
         'missing_fields': _clean_list(raw.get('missing_fields'), item_limit=80, max_items=12),
@@ -192,8 +199,75 @@ def run_action(payload: dict[str, Any], *, state_dir: str | Path | None = None) 
     action = str(payload.get('action') or '').strip()
     if not action:
         raise ValueError('missing_action')
-    if action not in {'list'}:
+    if action not in {'list'} and not (action == 'capture_signal' and payload.get('_trusted_plugin') is True):
         _require_owner(payload)
+
+    if action == 'capture_signal':
+        # Trusted plugin-side ingestion.  The public HTTP action surface remains
+        # owner-gated; this action is only called by MemeLearningPlugin.
+        template = _clean_text(payload.get('template'), limit=120)
+        group_id = _clean_text(payload.get('group_id'), limit=160)
+        message_id = _clean_text(payload.get('message_id'), limit=160)
+        if not template or not group_id or not message_id:
+            raise ValueError('incomplete_signal')
+        pending = _load_pending(state_dir)
+        retention_days = max(1, int(payload.get('pending_days') or 30))
+        cutoff = _now() - retention_days * 86400
+        pending = [item for item in pending if int(item.get('created_at') or 0) >= cutoff]
+        sid = _signal_id(template, group_id, message_id)
+        if any(str(item.get('id') or '') == sid for item in pending):
+            return {'ok': True, 'action': action, 'duplicate': True, 'promoted': False}
+        candidates = _load_candidates(state_dir)
+        existing = next((item for item in candidates if item.get('template') == template and str(item.get('group_id') or '') == group_id), None)
+        prior = next((item for item in pending if item.get('phrase') == template and str(item.get('group_id') or '') == group_id), None)
+        created = False
+        if existing is None and prior is not None:
+            candidates.append(_normalize_candidate({
+                'id': _candidate_id(f'{group_id}:{template}', 'group_meme'),
+                'template': template, 'explanation': payload.get('explanation') or '群聊中重复使用的图片/表情梗',
+                'group_id': group_id, 'source_message_ids': [prior.get('message_id'), message_id],
+                'score': 2, 'use_count': 2, 'feedback_count': 2,
+            }))
+            pending = [item for item in pending if item is not prior]
+            existing = candidates[-1]
+            created = True
+        if existing is None:
+            pending.append(_normalize_pending({
+                'id': sid, 'phrase': template, 'explanation_hint': payload.get('explanation'),
+                'source_type': payload.get('source_type') or 'group_meme', 'source_ref': payload.get('source_ref'),
+                'message_id': message_id, 'group_id': group_id, 'evidence_text': payload.get('evidence_text'),
+                'confidence': 0.7, 'missing_fields': ['meaning'],
+            }))
+            _save_pending(pending, state_dir)
+            return {'ok': True, 'action': action, 'captured': 'pending', 'duplicate': False, 'promoted': False}
+        ids = set(existing.get('source_message_ids') or [])
+        if not created and message_id in ids:
+            return {'ok': True, 'action': action, 'duplicate': True, 'promoted': False}
+        if not created:
+            existing.setdefault('source_message_ids', []).append(message_id)
+            existing['source_message_ids'] = _clean_list(existing['source_message_ids'], item_limit=160, max_items=50)
+            existing['use_count'] = int(existing.get('use_count') or 0) + 1
+            existing['score'] = int(existing.get('score') or 0) + 1
+            existing['feedback_count'] = int(existing.get('feedback_count') or 0) + 1
+            existing['updated_at'] = _now()
+        # The first repeated use supplies the missing meaning conservatively;
+        # promotion still requires the configured score threshold.
+        if not existing.get('explanation'):
+            existing['explanation'] = _clean_text(payload.get('explanation') or '群聊中重复使用的图片/表情梗', limit=240)
+        threshold = max(1, int(payload.get('auto_promote_score') or 3))
+        promoted = False
+        if existing.get('status') == 'candidate' and int(existing.get('score') or 0) >= threshold:
+            existing['status'] = 'promoted'
+            existing['status_reason'] = 'repeated_group_use'
+            promoted = True
+        max_candidates = max(1, int(payload.get('max_candidates') or 500))
+        if len(candidates) > max_candidates:
+            candidates.sort(key=lambda item: (str(item.get('status') or '') in {'promoted', 'active'}, int(item.get('updated_at') or 0)), reverse=True)
+            candidates = candidates[:max_candidates]
+        _save_candidates(candidates, state_dir)
+        _save_pending(pending, state_dir)
+        render_persona_memes(state_dir)
+        return {'ok': True, 'action': action, 'captured': 'candidate', 'duplicate': False, 'promoted': promoted, 'meme_id': existing.get('id'), 'score': existing.get('score')}
 
     if action == 'upsert_candidates':
         candidates = _load_candidates(state_dir)
@@ -275,6 +349,10 @@ def run_action(payload: dict[str, Any], *, state_dir: str | Path | None = None) 
                 item['score'] = int(item.get('score') or 0) + delta
                 item['feedback_count'] = int(item.get('feedback_count') or 0) + 1
                 item['updated_at'] = _now()
+                threshold = max(1, int(payload.get('auto_promote_score') or 3))
+                if item.get('status') == 'candidate' and int(item.get('score') or 0) >= threshold:
+                    item['status'] = 'promoted'
+                    item['status_reason'] = _clean_text(payload.get('reason') or 'feedback_threshold', limit=160)
                 changed = True
                 break
         if not changed:

@@ -18,6 +18,28 @@ def _is_owner(context: PluginContext, owner_ids: list[str]) -> bool:
     return str(context.user_id or '').strip() in {str(item) for item in owner_ids}
 
 
+def _meme_template(context: PluginContext) -> str:
+    """Return a stable template only for explicit QQ meme/media segments."""
+    for segment in context.message_segments or []:
+        if not isinstance(segment, dict):
+            continue
+        kind = str(segment.get('type') or segment.get('kind') or '').lower()
+        if kind not in {'image', 'face', 'mface', 'sticker', 'emoji'}:
+            continue
+        ref = str(segment.get('id') or segment.get('file') or segment.get('url') or segment.get('data') or '').strip()
+        if ref:
+            return f'{kind}:{ref}'[:120]
+    media = context.media if isinstance(context.media, dict) else {}
+    kind = str(media.get('type') or media.get('kind') or '').lower()
+    ref = str(media.get('id') or media.get('file') or media.get('url') or '').strip()
+    return f'{kind}:{ref}'[:120] if kind in {'image', 'face', 'mface', 'sticker', 'emoji'} and ref else ''
+
+
+def _is_bot_message(context: PluginContext) -> bool:
+    values = [context.flags.get('is_bot'), context.flags.get('bot'), context.extras.get('is_bot'), context.extras.get('bot')]
+    return any(value is True or str(value).lower() in {'1', 'true', 'yes'} for value in values) or str(context.sender_role).lower() == 'bot'
+
+
 class MemeLearningPlugin:
     name = 'meme_learning'
     priority = 46
@@ -34,9 +56,36 @@ class MemeLearningPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         text = _strip(context.content)
+        management = text in {'梗学习状态', '梗学习列表', 'meme learning status', 'meme learning list'}
+        if not management:
+            if not str(context.group_id or '').strip() or _is_bot_message(context):
+                return PluginResult.pass_(plugin=self.name, reason='not_eligible')
+            scope = self.config.get('scope') or {}
+            group_id = str(context.group_id).strip()
+            enabled = {str(item) for item in (scope.get('enabled_groups') or [])}
+            disabled = {str(item) for item in (scope.get('disabled_groups') or [])}
+            if group_id in disabled or (enabled and group_id not in enabled):
+                return PluginResult.pass_(plugin=self.name, reason='group_disabled')
+            template = _meme_template(context)
+            message_id = str(context.message_id or '').strip()
+            if not template or not message_id:
+                return PluginResult.pass_(plugin=self.name, reason='no_meme_evidence')
+            result = meme_learning.run_action({
+                'action': 'capture_signal', '_trusted_plugin': True, 'template': template, 'group_id': group_id,
+                'message_id': message_id, 'source_type': 'group_meme',
+                'evidence_text': text, 'auto_promote_score': int((self.config.get('feedback') or {}).get('auto_promote_score') or 3),
+                'pending_days': int((self.config.get('retention') or {}).get('pending_days') or 30),
+                'max_candidates': int((self.config.get('retention') or {}).get('max_candidates') or 500),
+            }, state_dir=self.state_dir)
+            self.services.audit('meme_learning_capture', message_id=message_id, group_id=group_id, user_id=context.user_id, template=template, result=result.get('captured') or ('duplicate' if result.get('duplicate') else 'ignored'))
+            if result.get('promoted'):
+                self.services.audit('meme_learning_promotion', message_id=message_id, group_id=group_id, meme_id=result.get('meme_id'), score=result.get('score'), reason='repeated_group_use')
+            elif result.get('captured') == 'candidate':
+                self.services.audit('meme_learning_feedback', message_id=message_id, group_id=group_id, meme_id=result.get('meme_id'), delta=1, reason='repeated_group_use')
+            return PluginResult.pass_(plugin=self.name, reason='meme_captured')
         if not text:
             return PluginResult.pass_(plugin=self.name, reason='empty')
-        if text not in {'梗学习状态', '梗学习列表', 'meme learning status', 'meme learning list'}:
+        if not management:
             return PluginResult.pass_(plugin=self.name, reason='not_meme_learning')
         if not _is_owner(context, self.owner_user_ids):
             return PluginResult.block(plugin=self.name, reason='owner_required', reply='只有主人可以管理梗学习喵。')
