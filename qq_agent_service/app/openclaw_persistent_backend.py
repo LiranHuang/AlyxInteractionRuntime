@@ -1326,6 +1326,9 @@ def _message_text_for_payload(payload: dict) -> str:
         plan.add('relationship', _user_profile_and_affinity_prompt_lines(payload, current_text=base), source='payload.user_profile_context.affinity', priority=65)
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
         plan.add('arsenal_tool', _arsenal_qqa_tool_context_lines(payload), source='payload.arsenal_qqa_tool', priority=72)
+        meme_context = str(payload.get('meme_learning_prompt_context') or '').strip()
+        if meme_context:
+            plan.add('meme_learning', meme_context.splitlines(), source='meme_learning.promoted_context', priority=74, selected_reason='single_thresholded_injection')
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
         plan.add('current_message', ['【当前用户消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()
@@ -1877,6 +1880,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'item_changes': metadata.get('item_changes') if isinstance(metadata.get('item_changes'), list) else None,
                 'moderation_actions': metadata.get('moderation_actions') if isinstance(metadata.get('moderation_actions'), list) else None,
                 'memory_build_evidence': metadata.get('memory_build_evidence') if metadata.get('memory_build_evidence') else None,
+                # Extended QQMA output contract: proposal only; persistence remains plugin-owned.
+                'meme_learning': metadata.get('meme_learning') if isinstance(metadata.get('meme_learning'), dict) else None,
+                'text_style_learning': metadata.get('text_style_learning') if isinstance(metadata.get('text_style_learning'), dict) else None,
             }.items() if v is not None
         },
         'safety': str(parsed.get('safety', 'ok') or 'ok'),

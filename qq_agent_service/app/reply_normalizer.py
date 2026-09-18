@@ -306,6 +306,11 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
     found: dict[str, Any] = {}
     while depth < max_depth:
         if isinstance(current, dict):
+            nested_metadata = current.get('metadata') if isinstance(current.get('metadata'), dict) else {}
+            if nested_metadata:
+                for learning_key in ('meme_learning', 'text_style_learning'):
+                    if learning_key in nested_metadata and learning_key not in found and isinstance(nested_metadata.get(learning_key), dict):
+                        found[learning_key] = nested_metadata.get(learning_key)
             if 'reason' in current and 'reason' not in found:
                 found['reason'] = str(current.get('reason') or '').strip()[:160]
             if 'user_id' in current and not found.get('user_id'):
@@ -340,6 +345,9 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 memory_build_evidence = _normalize_memory_build_evidence_meta(current.get('memory_build_evidence'))
                 if memory_build_evidence:
                     found['memory_build_evidence'] = memory_build_evidence
+            for learning_key in ('meme_learning', 'text_style_learning'):
+                if learning_key in current and learning_key not in found and isinstance(current.get(learning_key), dict):
+                    found[learning_key] = current.get(learning_key)
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -583,6 +591,23 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     memory_build_evidence = _normalize_memory_build_evidence_meta(raw.get('memory_build_evidence')) if 'memory_build_evidence' in raw else None
     if memory_build_evidence:
         out['memory_build_evidence'] = memory_build_evidence
+    # QQMA may explicitly propose reusable group speech style/meme candidates.
+    # Keep this extension bounded and structured; persistence/safety decisions
+    # remain owned by plugins.meme_learning.runtime.
+    for key in ('meme_learning', 'text_style_learning'):
+        value = _jsonish_to_value(raw.get(key)) if key in raw else None
+        if not isinstance(value, dict):
+            continue
+        proposals = value.get('proposals', value.get('candidates', []))
+        clean: list[dict[str, Any]] = []
+        if isinstance(proposals, list):
+            for item in proposals[:8]:
+                if not isinstance(item, dict):
+                    continue
+                row = {name: item.get(name) for name in ('expression', 'template', 'explanation', 'meaning', 'confidence', 'learn', 'contexts', 'good_contexts', 'avoid_contexts', 'forbidden_contexts') if name in item}
+                if row.get('expression') or row.get('template'):
+                    clean.append(row)
+        out[key] = {'learn': value.get('learn', True), 'decision': str(value.get('decision') or '')[:24], 'proposals': clean}
     return out
 
 

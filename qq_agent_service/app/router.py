@@ -43,6 +43,7 @@ from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_r
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+from plugins.meme_learning import runtime as meme_learning
 from plugins.proactive.runtime import record_inbound_activity as record_qqma_inbound_activity
 from plugins.pdf_reader.runtime import extract_pdf_context
 from qqa_core import PluginRuntime
@@ -761,6 +762,9 @@ def _build_qqma_prompt_payload(
             'must_not_contradict_source_facts': False,
             'no_external_homonym': bool(effective_task_type == 'knowledge_native'),
         },
+        # One canonical, thresholded prompt block. QQMA owns proposal semantics;
+        # the plugin only renders already-promoted reusable rules.
+        'meme_learning_prompt_context': meme_learning.prompt_context(),
     })
     if arsenal_tool_context:
         payload['arsenal_qqa_tool'] = arsenal_tool_context
@@ -1051,6 +1055,9 @@ def _submit_observed_non_at_to_qqma(
     try:
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
+        metadata = result.get('metadata', {}) if isinstance(result, dict) and isinstance(result.get('metadata'), dict) else {}
+        learned = meme_learning.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text)
+        events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **learned}})
         events.append({'event_type': 'observed_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'reply_suppressed': bool(isinstance(result, dict) and result.get('reply_suppressed', False)), 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}})
         if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
             events.append({'event_type': 'observed_non_at_qqma_immediate_reply_ignored', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'reply_chars': len(reply)}})
@@ -3037,6 +3044,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
+        meme_learning_result = meme_learning.observe_qqma_metadata(
+            metadata, group_id=str(group_id or '') if scene == 'group' else '', user_id=str(user_id or ''),
+            message_id=str(message_id or ''), text=current_text if scene == 'group' else '',
+        )
+        audit_events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **meme_learning_result}})
         moderation_results = []
         if scene == 'group':
             moderation_results = apply_qqma_moderation_actions(
