@@ -14,8 +14,8 @@ sys.path.insert(0, str(SERVICE_ROOT))
 sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient
-import yaml
 import app as qqagent_app
+from qq_agent_service.app.config_service import load_runtime_config
 
 assert str(Path(qqagent_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
 
@@ -50,14 +50,10 @@ def test_group_message_reception_gate_uses_allowed_groups_as_single_entry_list()
         main.load_runtime_config = old_load
 
 
-def test_acl_mirrors_exclude_removed_group_and_match() -> None:
-    configs = [
-        yaml.safe_load((ROOT / 'config' / 'qqagent.yaml').read_text()),
-        yaml.safe_load((SERVICE_ROOT / 'config' / 'config.yaml').read_text()),
-    ]
-    allowed_lists = [config['acl']['allowed_groups'] for config in configs]
-    assert allowed_lists[0] == allowed_lists[1]
-    assert '1138387946' not in {str(group_id) for group_id in allowed_lists[0]}
+def test_canonical_acl_excludes_removed_group() -> None:
+    config = load_runtime_config()
+    allowed_groups = config['acl']['allowed_groups']
+    assert '1138387946' not in {str(group_id) for group_id in allowed_groups}
 
 
 def test_removed_group_is_rejected_before_capture_and_allowed_group_passes() -> None:

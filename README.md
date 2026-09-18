@@ -13,7 +13,6 @@
 > - `persistent_backend.fallback_to_cli = false`
 > - `persistent_backend.fallback_to_default_session = false`
 >
-> 根目录 `config/qqagent.yaml` 不是运行时真源；如与 `qq_agent_service/config/config.yaml` 冲突，以后者为准。
 
 当前生产链路：
 
@@ -251,8 +250,7 @@ journalctl --user -u qqagent.service -n 200 --no-pager
 ## 配置真源
 
 - 运行时主配置：`qq_agent_service/config/config.yaml`
-- 根目录配置：`config/qqagent.yaml` 仅作模板/镜像/部署参考
-- 如果两者冲突，以运行时主配置为准
+- 不再维护根目录镜像或 fallback 配置；历史快照仅位于 `archive/`，不参与运行
 
 ## 推荐继续阅读
 

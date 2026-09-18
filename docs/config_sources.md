@@ -12,19 +12,13 @@
 
 ## 2. 非运行时真源
 
-以下不是运行时主真源：
+以下不是运行时配置：
 
-- `config/qqagent.yaml`
 - README 中的示例配置
 - archive 下的旧配置
 - cutover 目录中的历史配置快照
 
-这些文件只能作为：
-
-- 模板
-- 镜像
-- 部署参考
-- 历史材料
+这些内容仅作为历史材料，不参与当前运行，也不应作为镜像同步对象。
 
 不能直接当作当前运行事实。
 
@@ -38,9 +32,7 @@
 4. README
 5. old decisions / archive
 
-如果根目录配置与 runtime config 冲突：
-
-- 以 `qq_agent_service/config/config.yaml` 为准
+当前不存在第二份根目录运行配置；所有运行时读取均以 `qq_agent_service/config/config.yaml` 为准。
 
 不要自动圆冲突，必须显式指出。
 
@@ -123,7 +115,7 @@ group feature 唯一治理方式：
 
 常见误判包括：
 
-- 把 `config/qqagent.yaml` 当成运行真源
+- 把 archive 下旧配置快照当成运行真源
 - 把 README 中的 backend 描述当成当前事实
 - 把 old `backend_decisions.md` 当成当前 backend 说明
 - 把 direct_model / old HTTP backend / old gateway helper 当成当然可复用主链
@@ -148,7 +140,7 @@ safe_root source of truth:
 
 - Primary configured source: `qq_agent_service/config/config.yaml`
 - Runtime security fallback: service root derived from `qq_agent_service/app/security.py`
-- Historical `config/qqagent.yaml` is not runtime truth
+- Historical archive configuration is not runtime truth
 
 `security.py` now consumes runtime config `safe_root` when available and falls back to the service root if config is missing or invalid.
 
@@ -179,7 +171,7 @@ External roots are now read through `qq_agent_service/app/config_service.py`, wi
 - `qq_agent_service/skills/pdf_reader.py`
 - `qq_agent_service/app/openclaw_persistent_backend.py`
 
-`config/qqagent.yaml` 仅应视为 template/reference/historical material，除非部署流程明确把它接入当前运行时。
+根目录历史镜像已删除；archive 下快照仅供审计，不应接入当前运行时。
 
 本轮 scoped inventory 见：`docs/runtime_path_inventory_20260507.md`
 

@@ -3,7 +3,7 @@
 ## Runtime single source of truth
 
 - **Runtime primary config:** `QQAgent/qq_agent_service/config/config.yaml`
-- **Root config role:** `QQAgent/config/qqagent.yaml` is **template/mirror/deployment reference**, not runtime primary source.
+- **Legacy root config:** the deleted `config/qqagent.yaml` was a historical mirror; archive snapshots are not runtime configuration.
 
 Runtime code should load config via `qq_agent_service.app.config_service`.
 

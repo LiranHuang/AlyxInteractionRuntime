@@ -248,7 +248,7 @@ runtime config 可确认：
 1. `README.md` 仍把 CLI fallback 写成当前生产策略，但 runtime config 显示 `fallback_to_cli = false`。
 2. `docs/backend_decisions.md` 仍把 `production backend = cli` 写成当前状态，与 `model_backend.mode = persistent` 冲突。
 3. `docs/conversation_mode.md` 仍写 “persistent production path is usable with CLI fallback retained”，与当前 backend runtime 禁用 CLI fallback 不一致。
-4. 根目录 `config/qqagent.yaml` 不能再被描述为运行真源；当前应以 `qq_agent_service/config/config.yaml` 为准。
+4. 已删除根目录配置镜像；当前运行时只读取 `qq_agent_service/config/config.yaml`。
 
 ## 10. 结论
 

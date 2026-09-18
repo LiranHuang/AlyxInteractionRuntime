@@ -9,10 +9,8 @@ import yaml
 
 ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
 RUNTIME = ROOT / 'qq_agent_service' / 'config' / 'config.yaml'
-MIRROR = ROOT / 'config' / 'qqagent.yaml'
-
 # Every per-group QQA capability switch that must be explicit in
-# groups.registry.<group_id>.features. Keep non-runtime mirror files aligned.
+# groups.registry.<group_id>.features.
 REQUIRED_FEATURES = {
     'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'chat_gate',
     'group_card_audit', 'team_match', 'all_members_counter', 'group_level',
@@ -87,7 +85,6 @@ def scan_hardcoded_group_refs() -> dict:
 
 def main() -> None:
     runtime = load_yaml(RUNTIME)
-    mirror = load_yaml(MIRROR)
     code_features = scan_code_feature_gates()
 
     registry = (((runtime.get('groups') or {}).get('registry')) or {}) if isinstance(runtime, dict) else {}
@@ -103,27 +100,9 @@ def main() -> None:
             if miss:
                 missing_features.append({'group_id': str(gid), 'missing': miss})
 
-    mirror_registry = (((mirror.get('groups') or {}).get('registry')) or {}) if isinstance(mirror, dict) else {}
-    mirror_missing_features: list[dict] = []
-    if isinstance(mirror_registry, dict):
-        for gid, row in mirror_registry.items():
-            if not isinstance(row, dict):
-                continue
-            features = row.get('features') if isinstance(row.get('features'), dict) else {}
-            miss = sorted(list(REQUIRED_FEATURES - set(features.keys())))
-            if miss:
-                mirror_missing_features.append({'group_id': str(gid), 'missing': miss})
-
     warnings: list[str] = []
     if not runtime:
         warnings.append('runtime config empty or unreadable')
-    if not mirror:
-        warnings.append('root mirror/template config empty or unreadable')
-
-    mirror_meta = (mirror.get('meta') or {}) if isinstance(mirror.get('meta'), dict) else {}
-    if str(mirror_meta.get('role') or '').strip() not in {'template', 'mirror', 'template_or_mirror'}:
-        warnings.append('root config meta.role should mark template/mirror')
-
     scan = scan_hardcoded_group_refs()
     if scan['test_only_group_refs']:
         warnings.append('test-only group refs detected (non-blocking)')
@@ -140,7 +119,6 @@ def main() -> None:
         'code_feature_gates': sorted(code_features),
         'code_features_missing_from_required': code_features_missing_from_required,
         'missing_features': missing_features,
-        'mirror_missing_features': mirror_missing_features,
         'production_hardcoded_group_gates': scan['production_hardcoded_group_gates'],
         'test_only_group_refs': scan['test_only_group_refs'],
         'legacy_group_refs': scan['legacy_group_refs'],

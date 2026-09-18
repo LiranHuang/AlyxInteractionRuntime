@@ -169,12 +169,11 @@ OpenClaw session key 是派生值：
 - 旧 gateway helper
 - archive 下 cutover / legacy runtime 资料
 
-### 5.3 模板/镜像配置
-以下不是运行时真源：
+### 5.3 历史配置材料
+以下不参与运行时：
 
-- `config/qqagent.yaml`
 - README 中的示例配置
-- archive 下历史配置
+- archive 下历史配置快照
 
 ### 5.4 未来设计草稿
 以下不能当作已落地生产能力：
@@ -198,7 +197,7 @@ OpenClaw session key 是派生值：
 
 - README 把 CLI fallback 写成当前策略
 - `docs/backend_decisions.md` 把 `production backend = cli` 写成当前状态
-- 部分文档把 `config/qqagent.yaml` 写成接近运行真源
+- 部分旧文档把已删除的根配置镜像写成接近运行真源
 - `docs/conversation_mode.md` 仍保留 “CLI fallback retained” 叙事
 
 这些旧写法不能继续当作当前架构描述。
@@ -208,7 +207,7 @@ OpenClaw session key 是派生值：
 1. `docs/backend_decisions.md` 与 runtime config 冲突：文档写 production backend = cli，配置显示 production mode = persistent。
 2. `README.md` 与 runtime config 冲突：文档写 CLI fallback enabled，但运行时配置中 `fallback_to_cli = false`。
 3. `docs/conversation_mode.md` 与 runtime config 冲突：文档写 persistent path 可用且保留 CLI fallback，当前 backend runtime 已禁用 CLI fallback。
-4. 根目录 `config/qqagent.yaml` 与 runtime config 存在可见差异时，应以后者为准，不能把前者当运行真源。
+4. 根目录旧配置镜像已删除；archive 下快照不能作为运行真源。
 
 ## 8. 结论
 

@@ -13,7 +13,7 @@
 | `docs/conversation_mode.md` | 写有 “persistent production path is usable with CLI fallback retained”，与当前 backend runtime `fallback_to_cli = false` 冲突 | `qq_agent_service/config/config.yaml`, `qq_agent_service/app/openclaw_persistent_backend.py` | 修正 reset 边界与 hybrid 定义，移除 CLI fallback retained 当前态表述 | P0 |
 | `docs/group_registry.md` | 整体方向正确，但示例与当前实际配置细节未必完全同步 | `qq_agent_service/config/config.yaml` | 保持为当前专题文档，后续按 registry 新字段小修 | P2 |
 | `docs/wotb_permission_sync.md` | 当前内容基本与代码一致，风险较低 | `qq_agent_service/app/wotb_binding.py` | 维持现状，后续仅在权限逻辑变更时同步 | Keep |
-| `config/qqagent.yaml` | 容易被误读为运行时主配置；且与 `qq_agent_service/config/config.yaml` 存在潜在冲突风险 | `qq_agent_service/config/config.yaml`, `docs/group_registry.md` | 不一定改内容，但必须在文档中明确标注其为 template/mirror/deployment reference，不是 runtime truth | P0 |
+| `config/qqagent.yaml` | 已删除的根配置镜像；archive 快照不参与运行 | `qq_agent_service/config/config.yaml` | 保持唯一 canonical 运行配置，禁止恢复 mirror/parity 流程 | 已完成 |
 | `archive/20260429_legacy_runtime/*` | 包含 `mock_napcat.py`, `mock_openclaw.py`, `start_bridge.sh`, `test_commands.md` 等，容易让人误判当前仍依赖 mock/legacy runtime | archive 目录名 + 当前 runtime config | 保留归档，但在审计文档和后续 index 中标记为 legacy runtime only | P2 |
 | `archive/cutover_20260501_011456/*` | 包含旧 service / qqagent.yaml / bridge.yaml 快照，可能被误读为当前部署真源 | archive 目录名 + 当前 config | 标记 historical snapshot，不作为当前配置说明来源 | P2 |
 | `archive/cutover_20260501_090627/*` | 同上，属于 cutover 快照，不应参与当前架构判断 | archive 目录名 + 当前 config | 标记 historical snapshot | P2 |
@@ -61,7 +61,7 @@
 
 没有任何落地说明。
 
-### 5. 是否存在把 `config/qqagent.yaml` 误描述为运行真源的内容
+### 5. 已删除根配置镜像的历史误导
 
 存在风险。
 

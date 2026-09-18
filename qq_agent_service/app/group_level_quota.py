@@ -7,14 +7,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-import yaml
 
 from qq_agent_service.app.acl import load_acl
+from qq_agent_service.app.config_service import load_runtime_config
 
 BASE = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = BASE.parent
-RUNTIME_CONFIG_PATH = BASE / 'config/config.yaml'
-ROOT_CONFIG_PATH = QQAGENT_ROOT / 'config/qqagent.yaml'
 NAPCAT_CONFIG_PATH = QQAGENT_ROOT / 'config/adapters/napcat.yaml'
 STATE_DIR = BASE / 'state/group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
@@ -37,27 +35,9 @@ def _log(event_type: str, payload: dict[str, Any]) -> None:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        return yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-    except Exception:
-        return {}
-
-
-def load_runtime_config() -> dict[str, Any]:
-    return _load_yaml(RUNTIME_CONFIG_PATH)
-
-
-def load_root_config() -> dict[str, Any]:
-    return _load_yaml(ROOT_CONFIG_PATH)
-
-
 def _quota_cfg() -> dict[str, Any]:
-    root = load_root_config().get('group_level_quota', {}) or {}
     runtime = load_runtime_config().get('group_level_quota', {}) or {}
-    return runtime or root or {}
+    return runtime if isinstance(runtime, dict) else {}
 
 
 def _load_json(path: Path, default: Any) -> Any:

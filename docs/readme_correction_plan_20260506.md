@@ -35,7 +35,7 @@ README 仍把当前状态写成：
 README 没有清晰强调：
 
 - `qq_agent_service/config/config.yaml` 才是运行时真源
-- `config/qqagent.yaml` 只是模板/镜像/部署参考
+- 根目录 `config/qqagent.yaml` 已删除；archive 快照仅为历史材料
 
 ### 1.4 架构总览不够精确
 
@@ -68,7 +68,7 @@ README 当前虽有链路描述，但没有明确：
 ### 配置真源
 
 - 运行时主配置：`qq_agent_service/config/config.yaml`
-- 根目录 `config/qqagent.yaml` 仅为模板/镜像/部署参考
+- 根目录 `config/qqagent.yaml` 已删除，不参与运行
 - 若两者冲突，以运行时配置为准
 - 判断优先级：runtime config > current code > fresh docs > README > old decisions
 
@@ -105,11 +105,11 @@ README 当前虽有链路描述，但没有明确：
 - 当前按 conversation 隔离 session
 - 当前 reset 只保证本地清理，不保证远端 session 强制清空
 
-## 7. 建议增加“不要误用 config/qqagent.yaml”说明
+## 7. 根配置镜像清理已完成
 
 建议显式写：
 
-- `config/qqagent.yaml` 不是运行时主真源
+- `根目录配置镜像已删除，唯一运行真源是 `qq_agent_service/config/config.yaml`
 - 不要仅根据根目录配置判断当前 backend / group features / runtime behavior
 - 运行判断必须先看 `qq_agent_service/config/config.yaml`
 

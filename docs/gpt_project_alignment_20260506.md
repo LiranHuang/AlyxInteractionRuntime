@@ -199,7 +199,7 @@ README 写的是：
 
 不是以这些为准：
 
-- `QQAgent/config/qqagent.yaml`，它更像模板/镜像/部署参考
+- 已删除的 `QQAgent/config/qqagent.yaml` 根配置镜像（仅 archive 快照保留）
 - README 里的描述
 - `docs/backend_decisions.md` 里的旧描述
 
@@ -278,7 +278,7 @@ README 写的是：
 必须记住：
 
 - runtime primary source 是 `qq_agent_service/config/config.yaml`
-- 根目录 `config/qqagent.yaml` 不应被误当成运行真源
+- 已删除根目录配置镜像不应恢复为运行真源
 
 ### 3. user_profile / affinity 已经足够强，必须防越界
 特别是 `soulmate` 级别文案里有明显越界风险。GPT 项目端若继续扩展人格关系机制，必须谨慎处理：
@@ -356,7 +356,7 @@ README 写的是：
 
 不要误当真源：
 
-- `config/qqagent.yaml`
+- archive 下的历史配置快照（非运行态）
 - README
 - `docs/backend_decisions.md`
 
