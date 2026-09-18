@@ -14,6 +14,7 @@ sys.path.insert(0, str(SERVICE_ROOT))
 sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient
+import yaml
 import app as qqagent_app
 
 assert str(Path(qqagent_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
@@ -45,6 +46,27 @@ def test_group_message_reception_gate_uses_allowed_groups_as_single_entry_list()
         assert main._group_message_reception_gate('1072756612') == (True, '')
         assert main._group_message_reception_gate('766842021') == (True, '')
         assert main._group_message_reception_gate('1051881741') == (False, 'group_not_allowed')
+    finally:
+        main.load_runtime_config = old_load
+
+
+def test_acl_mirrors_exclude_removed_group_and_match() -> None:
+    configs = [
+        yaml.safe_load((ROOT / 'config' / 'qqagent.yaml').read_text()),
+        yaml.safe_load((SERVICE_ROOT / 'config' / 'config.yaml').read_text()),
+    ]
+    allowed_lists = [config['acl']['allowed_groups'] for config in configs]
+    assert allowed_lists[0] == allowed_lists[1]
+    assert '1138387946' not in {str(group_id) for group_id in allowed_lists[0]}
+
+
+def test_removed_group_is_rejected_before_capture_and_allowed_group_passes() -> None:
+    main = _load_main()
+    old_load = main.load_runtime_config
+    try:
+        main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
+        assert main._group_message_reception_gate('1138387946') == (False, 'group_not_allowed')
+        assert main._group_message_reception_gate('1072756612') == (True, '')
     finally:
         main.load_runtime_config = old_load
 
