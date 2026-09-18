@@ -308,7 +308,7 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
         if isinstance(current, dict):
             nested_metadata = current.get('metadata') if isinstance(current.get('metadata'), dict) else {}
             if nested_metadata:
-                for learning_key in ('meme_learning', 'text_style_learning'):
+                for learning_key in ('meme_learning',):
                     if learning_key in nested_metadata and learning_key not in found and isinstance(nested_metadata.get(learning_key), dict):
                         found[learning_key] = nested_metadata.get(learning_key)
             if 'reason' in current and 'reason' not in found:
@@ -345,7 +345,7 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 memory_build_evidence = _normalize_memory_build_evidence_meta(current.get('memory_build_evidence'))
                 if memory_build_evidence:
                     found['memory_build_evidence'] = memory_build_evidence
-            for learning_key in ('meme_learning', 'text_style_learning'):
+            for learning_key in ('meme_learning',):
                 if learning_key in current and learning_key not in found and isinstance(current.get(learning_key), dict):
                     found[learning_key] = current.get(learning_key)
             if isinstance(current.get('result'), (dict, str)):
@@ -594,7 +594,7 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     # QQMA may explicitly propose reusable group speech style/meme candidates.
     # Keep this extension bounded and structured; persistence/safety decisions
     # remain owned by plugins.meme_learning.runtime.
-    for key in ('meme_learning', 'text_style_learning'):
+    for key in ('meme_learning',):
         value = _jsonish_to_value(raw.get(key)) if key in raw else None
         if not isinstance(value, dict):
             continue

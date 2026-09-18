@@ -1882,7 +1882,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'memory_build_evidence': metadata.get('memory_build_evidence') if metadata.get('memory_build_evidence') else None,
                 # Extended QQMA output contract: proposal only; persistence remains plugin-owned.
                 'meme_learning': metadata.get('meme_learning') if isinstance(metadata.get('meme_learning'), dict) else None,
-                'text_style_learning': metadata.get('text_style_learning') if isinstance(metadata.get('text_style_learning'), dict) else None,
             }.items() if v is not None
         },
         'safety': str(parsed.get('safety', 'ok') or 'ok'),

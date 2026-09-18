@@ -764,7 +764,7 @@ def _build_qqma_prompt_payload(
         },
         # One canonical, thresholded prompt block. QQMA owns proposal semantics;
         # the plugin only renders already-promoted reusable rules.
-        'meme_learning_prompt_context': meme_learning.prompt_context(),
+        'meme_learning_prompt_context': meme_learning.prompt_context(group_id=str(group_id or '')),
     })
     if arsenal_tool_context:
         payload['arsenal_qqa_tool'] = arsenal_tool_context
