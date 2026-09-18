@@ -6,11 +6,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+from qqa_core import load_plugin_manifests
+
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'meme_learning'
 OWNER_USER_ID = '534612161'
 CANDIDATE_STATUSES = {'candidate', 'active', 'promoted', 'retired', 'quarantined'}
-FORBIDDEN_MARKERS = ('身份证', '手机号', '住址', '密码', 'token', 'bearer', 'api_key', '广告', '仇恨', '杀了他', '去死', '攻击', '威胁', '自杀')
+SAFE_CLASSIFICATIONS = {'safe', 'benign', 'non_sensitive', 'expression', 'reusable_expression'}
+DANGEROUS_CLASSIFICATIONS = {'person_targeted', 'abuse', 'hate', 'privacy', 'advertising', 'command', 'fact', 'identity'}
 
 
 def _now() -> int: return int(time.time())
@@ -46,6 +49,20 @@ def _pending(state_dir=None, *, pending_days: int = 30) -> list[dict[str, Any]]:
 def _id(expression: str, explanation: str = '') -> str: return 'meme_' + hashlib.sha1((expression + '\n' + explanation).encode()).hexdigest()[:12]
 def _signal_id(group: str, message: str) -> str: return hashlib.sha1((group + '\n' + message).encode()).hexdigest()[:20]
 
+def get_config() -> dict[str, Any]:
+    """Read the live meme_learning manifest; this is the sole runtime config source."""
+    config_path = SERVICE_ROOT / 'config' / 'plugins.yaml'
+    manifest = next((item for item in load_plugin_manifests(config_path) if item.name == 'meme_learning'), None)
+    raw = dict(manifest.config) if manifest is not None and isinstance(manifest.config, dict) else {}
+    scope = raw.get('scope') if isinstance(raw.get('scope'), dict) else {}
+    retention = raw.get('retention') if isinstance(raw.get('retention'), dict) else {}
+    feedback = raw.get('feedback') if isinstance(raw.get('feedback'), dict) else {}
+    return {
+        'scope': {'default': str(scope.get('default') or 'enabled'), 'enabled_groups': [str(x) for x in (scope.get('enabled_groups') or [])], 'disabled_groups': [str(x) for x in (scope.get('disabled_groups') or [])]},
+        'retention': {'pending_days': int(retention.get('pending_days') or 30), 'max_candidates': int(retention.get('max_candidates') or 500)},
+        'feedback': {'auto_promote_score': int(feedback.get('auto_promote_score') or 3)},
+    }
+
 def _normalize(raw: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any] | None:
     expression = _clean(raw.get('expression') or raw.get('template'), 120)
     explanation = _clean(raw.get('explanation') or raw.get('meaning'), 240)
@@ -66,12 +83,15 @@ def render_persona_memes(state_dir=None, *, limit: int = 12) -> str:
         lines += [f"## {x.get('expression')}", '', f"- Meaning: {x.get('explanation')}", f"- Suitable context: {'; '.join(x.get('good_contexts') or [])}", f"- Avoid: {'; '.join(x.get('forbidden_contexts') or [])}", f"- Status: {x.get('status')} | score={int(x.get('score') or 0)}", '']
     text = '\n'.join(lines).rstrip() + '\n'; p = _paths(state_dir)['persona']; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text, encoding='utf-8'); return text
 
-def prompt_context(state_dir=None, *, limit: int = 8, group_id: str = '') -> str:
+def prompt_context(state_dir=None, *, limit: int = 8, group_id: str = '', config: dict[str, Any] | None = None) -> str:
     gid = str(group_id or '').strip()
+    cfg = config or get_config(); scope = cfg.get('scope') or {}
+    enabled = {str(x) for x in (scope.get('enabled_groups') or [])}; disabled = {str(x) for x in (scope.get('disabled_groups') or [])}
+    if str(scope.get('default') or 'enabled') != 'enabled' or gid in disabled or (enabled and gid not in enabled): return ''
     visible = [x for x in _candidates(state_dir) if x.get('status') in {'active', 'promoted'} and (not gid or gid in (x.get('groups') or []))]
     visible.sort(key=lambda x: int(x.get('score') or 0), reverse=True)
     if not visible: return ''
-    lines = ['【群聊可复用表达风格与热梗】', '仅在当前/近期语境自然匹配时轻量使用；不要逐条照抄原消息，不要学习或复述事实、隐私、身份、命令、广告、辱骂、仇恨或针对个人攻击。']
+    lines = ['【群聊可复用表达风格与热梗】', 'QQMA 仅在可复用的说话方式或热梗出现时提出抽象规则；普通句、攻击、事实、隐私、身份、命令、广告、辱骂或仇恨必须 NO_LEARN。提议必须使用 kind=hot_meme|speech_style、decision=LEARN、expression_rule、usage_context/reason、safety_classification=safe，并且不得保存原文。', '仅在当前/近期语境自然匹配时轻量使用；不要逐条照抄原消息。']
     for x in visible[:limit]: lines.append(f"- 表达规则：{x.get('expression')}；含义：{x.get('explanation')}；适用：{'；'.join(x.get('good_contexts') or [])}；避免：{'；'.join(x.get('forbidden_contexts') or [])}")
     return '\n'.join(lines)
 
@@ -79,14 +99,15 @@ def status_summary(state_dir=None) -> dict[str, Any]:
     cs = _candidates(state_dir); ps = _pending(state_dir); counts = {s: sum(1 for x in cs if x.get('status') == s) for s in sorted(CANDIDATE_STATUSES)}
     p = _paths(state_dir); return {'candidate_count': len(cs), 'pending_count': len(ps), 'status_counts': counts, 'persona_path': str(p['persona']), 'state_dir': str(p['root'])}
 
-def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str, state_dir=None, threshold: int = 3, max_candidates: int = 500, pending_days: int = 30, auto_promote_score: int | None = None, enabled_groups: list[str] | None = None, disabled_groups: list[str] | None = None) -> dict[str, Any]:
+def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str, state_dir=None, config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Canonical QQMA -> plugin return point. Only explicit model proposals are learned."""
     if not group_id or not message_id or not text or not isinstance(metadata, dict): return {'written': False, 'reason': 'ineligible'}
     if any(marker in text.lower() for marker in ('[图片]', '[表情]', '[语音]', '[文件]')): return {'written': False, 'reason': 'non_text'}
     gid, uid = str(group_id).strip(), str(user_id).strip()
-    threshold = int(auto_promote_score if auto_promote_score is not None else threshold)
-    enabled = {str(x) for x in (enabled_groups or [])}; disabled = {str(x) for x in (disabled_groups or [])}
-    if gid in disabled or (enabled and gid not in enabled): return {'written': False, 'reason': 'group_disabled'}
+    cfg = config or get_config(); scope = cfg.get('scope') or {}; retention = cfg.get('retention') or {}; feedback = cfg.get('feedback') or {}
+    threshold = int(feedback.get('auto_promote_score') or 3); max_candidates = int(retention.get('max_candidates') or 500); pending_days = int(retention.get('pending_days') or 30)
+    enabled = {str(x) for x in (scope.get('enabled_groups') or [])}; disabled = {str(x) for x in (scope.get('disabled_groups') or [])}
+    if str(scope.get('default') or 'enabled') != 'enabled' or gid in disabled or (enabled and gid not in enabled): return {'written': False, 'reason': 'group_disabled'}
     root = metadata.get('meme_learning')
     if not isinstance(root, dict) or root.get('learn') is False or str(root.get('decision') or '').upper() in {'NO_LEARN', 'NONE'}: return {'written': False, 'reason': 'no_learn'}
     proposals = root.get('proposals') or root.get('candidates') or []
@@ -95,16 +116,17 @@ def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: s
     if any(str(x.get('id') or '') == signal for x in pending): return {'written': False, 'duplicate': True}
     cs = _candidates(state_dir); changed = False; promoted: list[str] = []
     for raw in proposals[:8]:
-        if not isinstance(raw, dict) or raw.get('learn') is False: continue
-        confidence = float(raw.get('confidence') or 0)
-        if confidence < 0.5: continue
-        expression = _clean(raw.get('expression') or raw.get('template'), 120); explanation = _clean(raw.get('explanation') or raw.get('meaning'), 240)
-        if not expression or not explanation or any(m in (expression + explanation).lower() for m in FORBIDDEN_MARKERS): continue
+        if not isinstance(raw, dict): continue
+        if str(raw.get('kind') or '') not in {'hot_meme', 'speech_style'} or str(raw.get('decision') or '').upper() != 'LEARN': continue
+        expression = _clean(raw.get('expression_rule'), 120); usage = _clean(raw.get('usage_context') or raw.get('reason'), 240)
+        safety = str(raw.get('safety_classification') or '').strip().lower()
+        if not expression or not usage or safety not in SAFE_CLASSIFICATIONS or safety in DANGEROUS_CLASSIFICATIONS: continue
+        if ' '.join(text.strip().split()) == expression: continue
         existing = next((x for x in cs if x.get('expression') == expression and gid in (x.get('groups') or [])), None)
         if existing is None:
-            existing = _normalize({'expression': expression, 'explanation': explanation, 'good_contexts': raw.get('contexts') or raw.get('good_contexts'), 'forbidden_contexts': raw.get('avoid_contexts') or raw.get('forbidden_contexts'), 'group_id': gid})
+            existing = _normalize({'expression': expression, 'explanation': usage, 'good_contexts': [usage], 'forbidden_contexts': raw.get('avoid_contexts') or raw.get('forbidden_contexts'), 'group_id': gid})
             if existing:
-                existing['id'] = _id(expression, explanation + '\n' + gid)
+                existing['id'] = _id(expression, usage + '\n' + gid)
                 cs.append(existing)
         if not existing: continue
         ids = set(existing.get('source_message_ids') or [])
