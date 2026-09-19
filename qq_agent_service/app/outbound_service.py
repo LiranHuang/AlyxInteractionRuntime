@@ -190,6 +190,19 @@ def _dedupe_key(target_id: str, source: str, text: str) -> str:
     return f"{str(target_id or '').strip()}:{str(source or '').strip()}:{_hash_text(text)}"
 
 
+def _dedupe_suppressed_result(source: str) -> dict[str, Any]:
+    # QQMA treats suppression as non-delivery so its run remains retryable/observable.
+    return {'success': str(source or '').strip() != 'qqma_session_mirror', 'skipped': True, 'reason': 'duplicate_suppressed'}
+
+
+def _dedupe_text_for_context(text: str, source: str, context: dict[str, Any] | None) -> str:
+    """Partition QQMA outputs by stable output id while preserving other semantics."""
+    if str(source or '').strip() != 'qqma_session_mirror':
+        return text
+    output_id = str((context or {}).get('output_id') or '').strip()
+    return f'{text}\n[qqma_output_id:{output_id}]' if output_id else text
+
+
 def _dedupe_entry_ts(entry: Any) -> float:
     if isinstance(entry, dict):
         try:
@@ -912,6 +925,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
+    dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
         ctx = context or {}
         display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
@@ -926,11 +940,11 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             stripped = True
         if stripped:
             audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(text_body, 120))
-        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths, audio_paths)
+        dedupe_value = _dedupe_text_for_context(_text_with_media_dedupe_value(text_body, media_paths, audio_paths), source, context)
         claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if not claimed:
             audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths), audio_count=len(audio_paths))
-            return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+            return _dedupe_suppressed_result(source)
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(group_id or ''), is_group=True)
         audio_paths = _filter_deliverable_media_paths(audio_paths, source=source, target_id=str(group_id or ''), is_group=True)
         segments = []
@@ -973,20 +987,20 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
         return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
+    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds)
     if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        return _dedupe_suppressed_result(source)
     segments = build_reply_segments(text_body, source=source or 'group_sticker_reply_mixed', context=context, mention_user_ids=mention_user_ids, mention_sender=mention_sender, target_id=str(group_id or ''), is_group=True)
     if not segments:
-        _dedupe_release_claim(str(group_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds)
+        _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_text_body, key, ttl_seconds=dedupe_ttl_seconds)
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_mixed_sticker_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
     result = send_group_segments(group_id, segments, source=source or 'group_sticker_reply_mixed', context=context)
     if bool(result.get('success')):
-        _dedupe_mark_sent(str(group_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     else:
-        result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), dedupe_text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return result
 
 
@@ -1134,12 +1148,13 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     prepared = _prepare_text(str(text or ''), source)
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
+    dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
-        dedupe_value = _text_with_media_dedupe_value(text_body, media_paths, audio_paths)
+        dedupe_value = _dedupe_text_for_context(_text_with_media_dedupe_value(text_body, media_paths, audio_paths), source, context)
         claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
         if not claimed:
             audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120), media_count=len(media_paths), audio_count=len(audio_paths))
-            return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+            return _dedupe_suppressed_result(source)
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(user_id or ''), is_group=False)
         audio_paths = _filter_deliverable_media_paths(audio_paths, source=source, target_id=str(user_id or ''), is_group=False)
         if not media_paths and not audio_paths and text_body:
@@ -1168,20 +1183,20 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
         return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds)
+    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds)
     if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(text_body, 120))
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        return _dedupe_suppressed_result(source)
     segments = build_reply_segments(text_body, source=source or 'private_sticker_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False)
     if not segments:
-        _dedupe_release_claim(str(user_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds)
+        _dedupe_release_claim(str(user_id or ''), str(source or ''), dedupe_text_body, key, ttl_seconds=dedupe_ttl_seconds)
         return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
     audit('outbound_private_mixed_sticker_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), segment_count=len(segments), message_preview=preview_text(text_body, 120))
     result = send_private_segments(user_id, segments, source=source or 'private_sticker_reply_mixed', context=context)
     if bool(result.get('success')):
-        _dedupe_mark_sent(str(user_id or ''), str(source or ''), text_body, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     else:
-        result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_text_body, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return result
 
 
@@ -1212,16 +1227,17 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         current_speaker.get('nickname'),
     ])
     prepared, stripped = strip_leading_plain_at_prefix(prepared, display_names=display_names)
+    dedupe_prepared = _dedupe_text_for_context(prepared, source, context)
     if stripped:
         audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(prepared, 120))
     audit('outbound_mentions_resolved', source=str(source or ''), group_id=safe_group_id(group_id), mention_user_ids=resolved_mentions[:8], mention_sender=bool(mention_sender), text_preview=preview_text(prepared, 120))
     if not str(prepared or '').strip():
         audit('outbound_empty_skipped', source=str(source or ''), group_id=safe_group_id(group_id))
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds)
     if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), group_id=safe_group_id(group_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        return _dedupe_suppressed_result(source)
     segments: list[dict[str, Any]] = []
     seen_mentions = set(resolved_mentions)
     for uid in resolved_mentions:
@@ -1255,10 +1271,10 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     ok = bool(payload.get('success'))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
-        _dedupe_mark_sent(str(group_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
+        _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
         _write_group_outbound_memory(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
     else:
-        payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload
 
 
@@ -1275,13 +1291,14 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    dedupe_prepared = _dedupe_text_for_context(prepared, source, context)
     if not str(prepared or '').strip():
         audit('outbound_empty_skipped', source=str(source or ''), user_id=safe_user_id(user_id))
         return {'success': False, 'skipped': True, 'reason': 'empty'}
-    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds)
+    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds)
     if not claimed:
         audit('outbound_duplicate_suppressed', source=str(source or ''), user_id=safe_user_id(user_id), dedupe_key=key, message_preview=preview_text(prepared, 120), recall_attempted=False)
-        return {'success': True, 'skipped': True, 'reason': 'duplicate_suppressed'}
+        return _dedupe_suppressed_result(source)
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
@@ -1305,16 +1322,16 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         temp_ok = bool(temp_payload.get('success'))
         audit('outbound_temporary_private_result' if temp_ok else 'outbound_temporary_private_failed', **temp_payload)
         if temp_ok:
-            _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(temp_body), is_group=False)
+            _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(temp_body), is_group=False)
             _write_private_outbound_context(user_id, prepared, body=temp_body, source=source, context=context)
             return temp_payload
         temp_payload['direct_private_failure'] = payload
         payload = temp_payload
     if ok:
-        _dedupe_mark_sent(str(user_id or ''), str(source or ''), prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
+        _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
         _write_private_outbound_context(user_id, prepared, body=body, source=source, context=context)
     else:
-        payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return payload
 
 

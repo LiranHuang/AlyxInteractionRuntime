@@ -24,18 +24,18 @@ class FakeNapcat:
         self.private_ok = private_ok
         self.group_ok = group_ok
 
-    def send_group_segments(self, group_id, segments):
+    def send_group_segments(self, group_id, segments, **_kwargs):
         self.group_calls.append((group_id, segments))
         return {'ok': self.group_ok, 'status_code': 200, 'body': {'retcode': 0 if self.group_ok else 200, 'status': 'ok' if self.group_ok else 'failed'}}
 
-    def send_group_msg(self, group_id, message):
+    def send_group_msg(self, group_id, message, **_kwargs):
         raise AssertionError('MEDIA replies must not be sent as plain group text')
 
-    def send_private_segments(self, user_id, segments):
+    def send_private_segments(self, user_id, segments, **_kwargs):
         self.private_calls.append((user_id, segments))
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
-    def send_private_msg(self, user_id, message):
+    def send_private_msg(self, user_id, message, **_kwargs):
         self.private_text_calls.append((user_id, message))
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed'}}
 
@@ -49,15 +49,15 @@ class FakeNapcat:
 
 
 class UnknownStatusNapcat(FakeNapcat):
-    def send_group_segments(self, group_id, segments):
+    def send_group_segments(self, group_id, segments, **_kwargs):
         self.group_calls.append((group_id, segments))
         return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
 
-    def send_private_segments(self, user_id, segments):
+    def send_private_segments(self, user_id, segments, **_kwargs):
         self.private_calls.append((user_id, segments))
         return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
 
-    def send_private_msg(self, user_id, message):
+    def send_private_msg(self, user_id, message, **_kwargs):
         self.private_text_calls.append((user_id, message))
         return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
 
@@ -65,7 +65,7 @@ class UnknownStatusNapcat(FakeNapcat):
 class SendMsgTimeoutNapcat(FakeNapcat):
     _timeout = 'Timeout: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate '
 
-    def send_group_segments(self, group_id, segments):
+    def send_group_segments(self, group_id, segments, **_kwargs):
         self.group_calls.append((group_id, segments))
         return {
             'ok': False,
@@ -73,7 +73,7 @@ class SendMsgTimeoutNapcat(FakeNapcat):
             'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
         }
 
-    def send_private_segments(self, user_id, segments):
+    def send_private_segments(self, user_id, segments, **_kwargs):
         self.private_calls.append((user_id, segments))
         return {
             'ok': False,
@@ -81,7 +81,7 @@ class SendMsgTimeoutNapcat(FakeNapcat):
             'body': {'retcode': 200, 'status': 'failed', 'message': self._timeout, 'wording': self._timeout},
         }
 
-    def send_private_msg(self, user_id, message):
+    def send_private_msg(self, user_id, message, **_kwargs):
         self.private_text_calls.append((user_id, message))
         return {
             'ok': False,
@@ -310,7 +310,7 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
 
 def test_inline_media_wording_is_sent_as_plain_text():
     class PlainTextFake(FakeNapcat):
-        def send_group_msg(self, group_id, message):
+        def send_group_msg(self, group_id, message, **_kwargs):
             self.group_calls.append((group_id, message))
             return {'ok': self.group_ok, 'status_code': 200, 'body': {'retcode': 0 if self.group_ok else 200, 'status': 'ok' if self.group_ok else 'failed'}}
 
@@ -898,6 +898,72 @@ def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
     assert '收到 ' in text
     assert ' 喵' in text
 
+def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        class OutputAwareFake(FakeNapcat):
+            def __init__(self):
+                super().__init__()
+                self.group_text_calls = []
+
+            def send_private_msg(self, user_id, message, **_kwargs):
+                return super().send_private_msg(user_id, message)
+
+            def send_group_msg(self, group_id, message, **_kwargs):
+                self.group_text_calls.append((group_id, message))
+                return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+
+        fake = OutputAwareFake()
+        old_transport = outbound._outbound_message_transport
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound._outbound_message_transport = lambda *_args, **_kwargs: ('napcat', fake)
+            first = outbound.send_private_text(
+                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'output-1'}, dedupe_ttl_seconds=3600,
+            )
+            second_output = outbound.send_private_text(
+                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'output-2'}, dedupe_ttl_seconds=3600,
+            )
+            retry = outbound.send_private_text(
+                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'output-2'}, dedupe_ttl_seconds=3600,
+            )
+            group_first = outbound.send_group_text(
+                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'group-output-1'}, dedupe_ttl_seconds=3600,
+            )
+            group_second = outbound.send_group_text(
+                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'group-output-2'}, dedupe_ttl_seconds=3600,
+            )
+            group_retry = outbound.send_group_text(
+                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
+                context={'session_id': 'session-1', 'output_id': 'group-output-2'}, dedupe_ttl_seconds=3600,
+            )
+        finally:
+            outbound._outbound_message_transport = old_transport
+            outbound.get_napcat_client = old_client
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert first['success'] is True
+    assert second_output['success'] is True
+    assert retry['success'] is False
+    assert retry['skipped'] is True and retry['reason'] == 'duplicate_suppressed'
+    assert group_first['success'] is True
+    assert group_second['success'] is True
+    assert group_retry['success'] is False
+    assert group_retry['skipped'] is True and group_retry['reason'] == 'duplicate_suppressed'
+    assert fake.private_text_calls == [
+        ('534612161', '收到，测试消息正常。'),
+        ('534612161', '收到，测试消息正常。'),
+    ]
+    assert fake.group_text_calls == [
+        ('1072756612', '收到，测试消息正常。'),
+        ('1072756612', '收到，测试消息正常。'),
+    ]
+
 
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
@@ -927,4 +993,5 @@ if __name__ == '__main__':
     test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
     test_group_reply_suppress_quote_keeps_target_at_without_reply_segment()
     test_group_plain_qqma_reply_at_digits_becomes_at_segment()
+    test_qqma_same_text_different_outputs_deliver_and_retry_suppresses()
     print('OK: outbound MEDIA directives verified')
