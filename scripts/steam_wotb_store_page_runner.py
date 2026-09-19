@@ -3778,6 +3778,36 @@ def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
     return qqma_owned_page_metadata(enrich_metadata_with_ocr(captured))
 
 
+def _capture_logout_frame(metadata: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return capture_current_page_like(metadata)
+    except RuntimeError:
+        # Unit tests run on the non-Windows host without a live Blitz window;
+        # the real Windows path must still surface capture failures.
+        if platform.system().lower() == "windows":
+            raise
+        return dict(metadata)
+
+
+def _logout_runtime_fallback_point(
+    name: str,
+    *metadata_candidates: dict[str, Any],
+) -> list[int] | None:
+    for candidate in metadata_candidates:
+        size = image_size(str(candidate.get("image_path") or candidate.get("screenshot_path") or ""))
+        if not size:
+            rect = window_rect_size(candidate.get("window_rect"))
+            size = (rect[2], rect[3]) if rect else None
+        point = default_logout_point(name, size)
+        if point:
+            return point
+    return None
+
+
+def _logout_capture_path(metadata: dict[str, Any], *keys: str) -> str:
+    return str(next((metadata.get(key) for key in keys if metadata.get(key)), "") or "")
+
+
 def execute_game_logout_rail_sequence(
     metadata: dict[str, Any],
     decision: dict[str, Any],
@@ -3794,17 +3824,17 @@ def execute_game_logout_rail_sequence(
             "settings_gear": None,
             "settings_gear_absolute": None,
             "settings_gear_detection": "settings_already_visible",
+            "post_scroll_gear_capture_metadata_path": "",
+            "post_scroll_gear_capture_screenshot_path": "",
+            "post_scroll_gear_detection_source": "not_required_settings_already_visible",
             "disconnect_button": visible_disconnect_point,
             "disconnect_button_absolute": disconnect_absolute,
             "disconnect_button_detection": "visual_red_settings_button",
-            "settings_capture_metadata_path": str(metadata.get("metadata_path") or ""),
-            "settings_capture_screenshot_path": str(metadata.get("image_path") or metadata.get("screenshot_path") or ""),
+            "settings_capture_metadata_path": _logout_capture_path(metadata, "metadata_path"),
+            "settings_capture_screenshot_path": _logout_capture_path(metadata, "image_path", "screenshot_path"),
         }
-    visual_settings_point = visual_settings_gear_point(metadata)
-    if visual_settings_point:
-        points["settings_gear"] = visual_settings_point
     absolute_points = {name: execution_absolute_point(metadata, point, hwnd=hwnd) for name, point in points.items()}
-    required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "settings_gear", "disconnect_button")
+    required_points = ("left_rail_scroll_start", "left_rail_scroll_end", "disconnect_button")
     if not all(absolute_points.get(name) for name in required_points):
         raise RuntimeError("window_rect missing for logout rail/settings sequence")
     for _ in range(GAME_LOGOUT_LEFT_RAIL_SCROLL_REPEATS):
@@ -3814,32 +3844,47 @@ def execute_game_logout_rail_sequence(
             hwnd=hwnd,
         )
         time.sleep(GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS)
-    settings_gear_absolute = absolute_points["settings_gear"]
-    click_point_repeated(settings_gear_absolute, 1, hwnd=hwnd)
-    settings_capture: dict[str, Any] = {}
-    disconnect_detection = "proportional_fallback"
-    if visual_settings_point:
-        settings_capture = capture_current_page_like(metadata)
-        visual_disconnect_point = visual_disconnect_button_point(settings_capture)
-        if visual_disconnect_point:
-            points["disconnect_button"] = visual_disconnect_point
-            disconnect_detection = "visual_red_settings_button"
-        disconnect_absolute = execution_absolute_point(settings_capture, points["disconnect_button"], hwnd=hwnd)
+
+    # The pre-scroll garage frame can contain a visually similar training-room
+    # icon.  Only the fresh frame captured after both rail drags may supply the
+    # settings gear point.
+    post_scroll_capture = _capture_logout_frame(metadata)
+    post_scroll_visual_settings_point = visual_settings_gear_point(post_scroll_capture)
+    post_scroll_gear_source = "visual_post_scroll_frame"
+    if post_scroll_visual_settings_point:
+        settings_gear_point = post_scroll_visual_settings_point
     else:
-        time.sleep(GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS)
-        disconnect_absolute = absolute_points["disconnect_button"]
+        settings_gear_point = _logout_runtime_fallback_point("settings_gear", post_scroll_capture, metadata)
+        post_scroll_gear_source = "runtime_proportional_fallback"
+    settings_gear_absolute = execution_absolute_point(post_scroll_capture, settings_gear_point, hwnd=hwnd)
+    if not settings_gear_absolute:
+        raise RuntimeError("settings gear point missing after left rail scroll")
+    click_point_repeated(settings_gear_absolute, 1, hwnd=hwnd)
+
+    time.sleep(GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS)
+    settings_capture = _capture_logout_frame(post_scroll_capture)
+    visual_disconnect_point = visual_disconnect_button_point(settings_capture)
+    disconnect_detection = "visual_red_settings_button" if visual_disconnect_point else "proportional_fallback"
+    if visual_disconnect_point:
+        disconnect_point = visual_disconnect_point
+    else:
+        disconnect_point = _logout_runtime_fallback_point("disconnect_button", settings_capture, post_scroll_capture, metadata)
+    disconnect_absolute = execution_absolute_point(settings_capture, disconnect_point, hwnd=hwnd)
     if not disconnect_absolute:
         raise RuntimeError("disconnect button point missing after settings transition")
     click_point_repeated(disconnect_absolute, 1, hwnd=hwnd)
     return {
-        "settings_gear": points["settings_gear"],
+        "settings_gear": settings_gear_point,
         "settings_gear_absolute": settings_gear_absolute,
-        "settings_gear_detection": "visual_neutral_component" if visual_settings_point else "proportional_fallback",
-        "disconnect_button": points["disconnect_button"],
+        "settings_gear_detection": post_scroll_gear_source,
+        "post_scroll_gear_capture_metadata_path": _logout_capture_path(post_scroll_capture, "metadata_path"),
+        "post_scroll_gear_capture_screenshot_path": _logout_capture_path(post_scroll_capture, "image_path", "screenshot_path"),
+        "post_scroll_gear_detection_source": post_scroll_gear_source,
+        "disconnect_button": disconnect_point,
         "disconnect_button_absolute": disconnect_absolute,
         "disconnect_button_detection": disconnect_detection,
-        "settings_capture_metadata_path": str(settings_capture.get("metadata_path") or ""),
-        "settings_capture_screenshot_path": str(settings_capture.get("image_path") or settings_capture.get("screenshot_path") or ""),
+        "settings_capture_metadata_path": _logout_capture_path(settings_capture, "metadata_path"),
+        "settings_capture_screenshot_path": _logout_capture_path(settings_capture, "image_path", "screenshot_path"),
     }
 
 

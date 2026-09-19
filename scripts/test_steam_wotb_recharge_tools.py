@@ -3661,6 +3661,115 @@ def test_store_page_runner_logout_uses_visual_gear_absolute_point_and_audits_exe
     assert top <= clicks[0][1] < top + height
 
 
+def test_store_page_runner_logout_ignores_pre_scroll_decoy_and_uses_post_scroll_frame() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        garage_path = Path(td) / "garage_decoy.png"
+        post_scroll_path = Path(td) / "post_scroll.png"
+        settings_path = Path(td) / "settings.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(garage_path)
+        Image.new("RGB", (1000, 700), (25, 28, 30)).save(post_scroll_path)
+        Image.new("RGB", (1000, 700), (25, 28, 30)).save(settings_path)
+        captures = [
+            {"image_path": str(post_scroll_path), "metadata_path": "post-scroll.json", "window_rect": [100, 200, 1200, 900]},
+            {"image_path": str(settings_path), "metadata_path": "settings.json", "window_rect": [100, 200, 1200, 900]},
+        ]
+        clicks: list[list[int]] = []
+        gear_frames: list[str] = []
+        original_gear = runner.visual_settings_gear_point
+        original_disconnect = runner.visual_disconnect_button_point
+        original_capture = runner.capture_current_page_like
+        original_drag = runner.drag_point
+        original_click = runner.click_point_repeated
+        original_sleep = runner.time.sleep
+        try:
+            def gear_point(frame: dict[str, object]) -> list[int] | None:
+                gear_frames.append(str(frame.get("image_path")))
+                assert frame.get("image_path") != str(garage_path)
+                return [50, 400] if frame.get("image_path") == str(post_scroll_path) else None
+
+            runner.visual_settings_gear_point = gear_point
+            runner.visual_disconnect_button_point = lambda _metadata: None
+            runner.capture_current_page_like = lambda _metadata: captures.pop(0)
+            runner.drag_point = lambda *_args, **_kwargs: None
+            runner.click_point_repeated = lambda point, _count, hwnd=None: clicks.append(list(point))
+            runner.time.sleep = lambda _seconds: None
+            runtime = runner.execute_game_logout_rail_sequence(
+                {"image_path": str(garage_path), "window_rect": [100, 200, 1200, 900]},
+                {},
+                hwnd=None,
+            )
+        finally:
+            runner.visual_settings_gear_point = original_gear
+            runner.visual_disconnect_button_point = original_disconnect
+            runner.capture_current_page_like = original_capture
+            runner.drag_point = original_drag
+            runner.click_point_repeated = original_click
+            runner.time.sleep = original_sleep
+
+    assert gear_frames == [str(post_scroll_path)]
+    assert clicks[0] == [160, 714]
+    assert clicks[-1] == [1090, 781]
+    assert 100 <= clicks[-1][0] < 1300
+    assert 200 <= clicks[-1][1] < 1100
+    assert runtime["settings_gear_detection"] == "visual_post_scroll_frame"
+    assert runtime["post_scroll_gear_detection_source"] == "visual_post_scroll_frame"
+    assert runtime["post_scroll_gear_capture_metadata_path"] == "post-scroll.json"
+    assert runtime["settings_capture_metadata_path"] == "settings.json"
+
+
+def test_store_page_runner_logout_detects_disconnect_from_settings_frame() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        post_scroll_path = Path(td) / "post-scroll.png"
+        settings_path = Path(td) / "settings-red.png"
+        Image.new("RGB", (1200, 900), (25, 28, 30)).save(post_scroll_path)
+        settings = Image.new("RGB", (1200, 900), (25, 28, 30))
+        ImageDraw.Draw(settings).rectangle((720, 420, 920, 470), fill=(180, 20, 20))
+        settings.save(settings_path)
+        captures = [
+            {"image_path": str(post_scroll_path), "window_rect": [100, 200, 1200, 900]},
+            {"image_path": str(settings_path), "window_rect": [100, 200, 1200, 900]},
+        ]
+        clicks: list[list[int]] = []
+        original_gear = runner.visual_settings_gear_point
+        original_capture = runner.capture_current_page_like
+        original_drag = runner.drag_point
+        original_click = runner.click_point_repeated
+        original_sleep = runner.time.sleep
+        try:
+            runner.visual_settings_gear_point = lambda _metadata: [50, 400]
+            runner.capture_current_page_like = lambda _metadata: captures.pop(0)
+            runner.drag_point = lambda *_args, **_kwargs: None
+            runner.click_point_repeated = lambda point, _count, hwnd=None: clicks.append(list(point))
+            runner.time.sleep = lambda _seconds: None
+            runtime = runner.execute_game_logout_rail_sequence(
+                {"image_path": str(post_scroll_path), "window_rect": [100, 200, 1200, 900]},
+                {},
+                hwnd=None,
+            )
+        finally:
+            runner.visual_settings_gear_point = original_gear
+            runner.capture_current_page_like = original_capture
+            runner.drag_point = original_drag
+            runner.click_point_repeated = original_click
+            runner.time.sleep = original_sleep
+
+    assert runtime["disconnect_button_detection"] == "visual_red_settings_button"
+    assert runtime["disconnect_button"] == [820, 445]
+    assert clicks[-1] == [920, 645]
+
+
 def test_store_page_runner_logout_resumes_from_visible_settings() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     try:
@@ -3884,6 +3993,8 @@ def test_store_page_runner_logout_waits_for_settings_before_disconnect() -> None
     assert sleeps == [
         runner.GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS,
         runner.GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS,
+        runner.POST_ACTION_OBSERVE_STABILIZE_SECONDS,
+        runner.GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS,
         runner.POST_ACTION_OBSERVE_STABILIZE_SECONDS,
     ]
     assert 2.0 <= sleeps[-1] <= 3.0
