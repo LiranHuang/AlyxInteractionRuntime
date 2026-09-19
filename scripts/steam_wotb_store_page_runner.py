@@ -3997,6 +3997,22 @@ def coordinate_click_triggers_post_buy_payment_reveal(metadata: dict[str, Any], 
     )
 
 
+def payment_page_backend_page_exit(command: dict[str, Any], decision: dict[str, Any]) -> bool:
+    """Return whether the catalog backend, rather than QQMA, owns this exit."""
+    if str(decision.get("target_type") or "").strip().lower() != "page_exit":
+        return False
+    routing = command.get("backend_routing")
+    return isinstance(routing, dict) and str(routing.get("target_type") or "").strip().lower() == "page_exit"
+
+
+def payment_page_exit_snap(metadata: dict[str, Any]) -> tuple[list[int] | None, str]:
+    """Choose only runner-owned Steam exit controls, never a model grid point."""
+    size = image_size(str(metadata.get("image_path") or metadata.get("screenshot_path") or ""))
+    if steam_cancel_transaction_dialog_visible(metadata):
+        return steam_cancel_transaction_button_point(size), "steam_cancel_transaction_button_point"
+    return steam_checkout_back_point(size), "steam_checkout_back_point"
+
+
 def execute_game_logout_sequence(
     metadata: dict[str, Any],
     decision: dict[str, Any],
@@ -4494,14 +4510,24 @@ def build_store_page_action(
     if action == "coordinate_click":
         if str(decision.get("target_type") or "").strip().lower() == "close_button":
             decision["target_type"] = "page_exit"
-        relative_point = decision_relative_point(decision, metadata)
-        current_page_type = _page_type_value(metadata)
         decision_screen_matches(decision, metadata, blockers)
         current_page_type = _page_type_value(metadata)
+        backend_payment_exit = current_page_type == "payment_page" and payment_page_backend_page_exit(command, decision)
+        if backend_payment_exit:
+            relative_point, snap_source = payment_page_exit_snap(metadata)
+        else:
+            relative_point = decision_relative_point(decision, metadata)
+            snap_source = "agent_decision_relative_point"
         if not relative_point:
-            blockers.append("agent decision relative_point missing")
+            blockers.append("runner-owned payment page exit point missing" if backend_payment_exit else "agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
-        if current_page_type == "payment_page":
+        if backend_payment_exit:
+            payload["payment_page_exit_snap"] = {
+                "owner": "steam_wotb_store_page_runner",
+                "source": snap_source,
+                "reason": "backend-bound page_exit ignores QQMA grid/relative point and uses the canonical Steam safety control",
+            }
+        if current_page_type == "payment_page" and not backend_payment_exit:
             if not agent_payment_authorize_click_verified(dispatch, metadata, decision, relative_point):
                 blockers.append("payment_page coordinate_click requires QQMA visual verification of target product, USD price, and final authorize button")
             else:
@@ -4514,8 +4540,9 @@ def build_store_page_action(
                     payload["authorization_result"] = "skip_click_completed"
                     payload["authorization_skip_reason"] = "validation/skip-click policy forbids executing the final Steam authorize click"
         payload["current_page_coordinate_click"] = {
-            "owner": "runner_store_page_executor",
-            "reason": "QQMA supplied a current-page point and runner executes it directly without the legacy safe_action wrapper",
+            "owner": "steam_wotb_store_page_runner" if backend_payment_exit else "runner_store_page_executor",
+            "source": snap_source,
+            "reason": "backend-bound payment exit uses a canonical Steam safety point; otherwise QQMA supplied a current-page point",
         }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)

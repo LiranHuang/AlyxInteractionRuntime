@@ -13442,6 +13442,66 @@ def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_cli
     assert plan.flow_state["authorization_button_verified"] is True
 
 
+def test_store_page_runner_backend_payment_exit_snaps_checkout_back_and_ignores_agent_point() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "checkout.png"
+        Image.new("RGB", (1600, 900), (18, 22, 28)).save(image_path)
+        command = {
+            "action": "coordinate_click",
+            "backend_routing": {"owner": "scan_state.current_category", "target_type": "page_exit"},
+            "agent_decision": {
+                "page_type": "payment_page",
+                "target_type": "page_exit",
+                "grid_cell": "R16C16",
+                "relative_point": [1500, 850],
+            },
+        }
+        metadata = {"page_type": "payment_page", "image_path": str(image_path), "window_rect": [0, 0, 1600, 900]}
+        plan = runner.build_store_page_action(
+            {"recharge_flow_mode": "qqma_intervention_recharge_flow"}, command, metadata, execute=False
+        )
+
+    assert plan.ok is True
+    assert plan.page_type == "payment_page"  # decision_screen_matches restores QQMA ownership after main-control cleanup
+    assert plan.relative_point == [248, 198]
+    assert plan.flow_state["payment_page_exit_snap"] == {
+        "owner": "steam_wotb_store_page_runner",
+        "source": "steam_checkout_back_point",
+        "reason": "backend-bound page_exit ignores QQMA grid/relative point and uses the canonical Steam safety control",
+    }
+    assert plan.flow_state["current_page_coordinate_click"]["owner"] == "steam_wotb_store_page_runner"
+
+
+def test_store_page_runner_backend_payment_exit_snaps_cancel_transaction_button() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image_path = Path(tmp) / "cancel_dialog.png"
+        Image.new("RGB", (1600, 900), (18, 22, 28)).save(image_path)
+        command = {
+            "action": "coordinate_click",
+            "backend_routing": {"owner": "scan_state.current_category", "target_type": "page_exit"},
+            "agent_decision": {"page_type": "payment_page", "target_type": "page_exit", "relative_point": [1500, 850]},
+        }
+        metadata = {
+            "page_type": "payment_page",
+            "ocr_text": "取消交易 继续交易",
+            "image_path": str(image_path),
+            "window_rect": [0, 0, 1600, 900],
+        }
+        plan = runner.build_store_page_action(
+            {"recharge_flow_mode": "qqma_intervention_recharge_flow"}, command, metadata, execute=False
+        )
+
+    assert plan.ok is True
+    assert plan.relative_point == [699, 519]
+    assert plan.flow_state["payment_page_exit_snap"]["source"] == "steam_cancel_transaction_button_point"
+
+
 def test_store_page_runner_coordinate_click_close_button_uses_current_page_executor() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
