@@ -1313,13 +1313,28 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
     except Exception as exc:
         info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
         return False, info
+    # NapCat OneBot responses are normally wrapped as ``body.data``.  The
+    # Snowluma/recorded replay path can expose the same object directly as
+    # ``body`` or ``result.data``; normalize those transport envelopes here so
+    # reply-trigger routing does not depend on the adapter's response wrapper.
     body = result.get('body') if isinstance(result, dict) else {}
-    data = body.get('data') if isinstance(body, dict) else {}
+    if not isinstance(body, dict):
+        body = result if isinstance(result, dict) else {}
+    data = body.get('data') if isinstance(body.get('data'), dict) else body.get('message')
+    if not isinstance(data, dict):
+        data = body if isinstance(body.get('user_id'), (str, int)) or isinstance(body.get('sender'), dict) else {}
     if not isinstance(data, dict):
         info.update({'ok': False, 'error': 'quoted_message_missing'})
         return False, info
     sender = data.get('sender') if isinstance(data.get('sender'), dict) else {}
-    quoted_user_id = str(data.get('user_id') or sender.get('user_id') or '').strip()
+    quoted_user_id = str(
+        data.get('user_id')
+        or data.get('sender_id')
+        or sender.get('user_id')
+        or sender.get('uin')
+        or sender.get('id')
+        or ''
+    ).strip()
     info.update({
         'ok': True,
         'quoted_user_id': quoted_user_id,
