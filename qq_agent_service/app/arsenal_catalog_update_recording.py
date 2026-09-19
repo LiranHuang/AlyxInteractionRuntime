@@ -121,7 +121,7 @@ def _price_fact(value: Any) -> dict[str, Any] | None:
 MAX_FAMILY_NAVIGATION_COUNT = 24
 
 
-def normalize_family_member(value: Any) -> tuple[dict[str, Any] | None, str]:
+def normalize_family_member(value: Any, *, allow_missing_screenshot: bool = False) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(value, dict):
         return None, 'family_member_must_be_object'
     title = str(value.get('title') or value.get('product_title') or '').strip()
@@ -133,7 +133,7 @@ def normalize_family_member(value: Any) -> tuple[dict[str, Any] | None, str]:
     screenshot_path = _recorded_screenshot_path(
         value.get('screenshot_path') or value.get('detail_screenshot_path') or value.get('image_path')
     )
-    if not screenshot_path:
+    if not screenshot_path and not allow_missing_screenshot:
         return None, 'family_member_missing_screenshot'
     return {
         'title': title,
@@ -160,13 +160,13 @@ def family_member_key(value: dict[str, Any]) -> str:
     return f'{title}|{usd:.2f}'
 
 
-def normalize_family_members(values: Any) -> tuple[list[dict[str, Any]] | None, str]:
+def normalize_family_members(values: Any, *, allow_missing_screenshot: bool = False) -> tuple[list[dict[str, Any]] | None, str]:
     if not isinstance(values, list) or not values:
         return None, 'family_members_required'
     members: list[dict[str, Any]] = []
     keys: set[str] = set()
     for value in values:
-        member, reason = normalize_family_member(value)
+        member, reason = normalize_family_member(value, allow_missing_screenshot=allow_missing_screenshot)
         if not member:
             return None, reason
         key = family_member_key(member)
@@ -299,8 +299,15 @@ def _detail_capture_matches_payload(payload: dict[str, Any], capture: dict[str, 
 
 def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[str, Any]:
     row = dict(payload if isinstance(payload, dict) else {})
-    if row.get('detail_screenshot_path') or row.get('screenshot_path') or row.get('image_path'):
+    all_visible = bool(row.get('is_family_product')) and str(row.get('family_display_mode') or '').strip() == 'all_visible'
+    if not all_visible and (row.get('detail_screenshot_path') or row.get('screenshot_path') or row.get('image_path')):
         return row
+    if all_visible:
+        # all_visible evidence is backend-authoritative: discard every caller path
+        # before resolving the current detail capture.
+        row.pop('detail_screenshot_path', None)
+        row.pop('screenshot_path', None)
+        row.pop('image_path', None)
     run_id = str(row.get('run_id') or row.get('task_id') or '').strip()
     if not run_id:
         try:
@@ -318,12 +325,19 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
     except Exception:
         page_fact = {}
     if not isinstance(page_fact, dict):
+        if all_visible:
+            row['_family_current_detail_screenshot_error'] = 'family_current_detail_screenshot_required'
         return row
     if str(page_fact.get('page_type') or '').strip() != 'product_detail_page':
+        if all_visible:
+            row['_family_current_detail_screenshot_error'] = 'family_current_detail_screenshot_required'
         page_fact = {}
-    screenshot_path = str(page_fact.get('screenshot_path') or page_fact.get('image_path') or '').strip()
+    screenshot_path = _recorded_screenshot_path(page_fact.get('screenshot_path') or page_fact.get('image_path'))
     if screenshot_path:
-        return payload_with_detail_screenshot(row, screenshot_path)
+        row['detail_screenshot_path'] = screenshot_path
+        return row
+    if all_visible:
+        row['_family_current_detail_screenshot_error'] = 'family_current_detail_screenshot_required'
     try:
         from qq_agent_service.app import arsenal_catalog_update_runner
         paths = arsenal_catalog_update_runner.artifact_paths(run_id)
@@ -370,14 +384,24 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         if str(item or '').strip()
     ]
     is_family = bool(payload.get('is_family_product'))
+    family_display_mode = str(payload.get('family_display_mode') or '').strip()
+    if is_family and family_display_mode == 'all_visible' and payload.get('_family_current_detail_screenshot_error'):
+        return None, str(payload.get('_family_current_detail_screenshot_error'))
     raw_family_members = payload.get('family_members')
     family_members: list[Any] = []
     if is_family:
-        normalized_members, family_reason = normalize_family_members(raw_family_members)
+        if family_display_mode not in {'all_visible', 'paged_next'}:
+            return None, 'family_display_mode_required'
+        normalized_members, family_reason = normalize_family_members(
+            raw_family_members,
+            allow_missing_screenshot=family_display_mode == 'all_visible',
+        )
         if normalized_members is None:
             return None, family_reason
         family_members = normalized_members
-    elif isinstance(raw_family_members, list) and raw_family_members:
+    elif 'family_display_mode' in payload:
+        return None, 'family_display_mode_for_non_family'
+    elif 'family_members' in payload:
         return None, 'family_members_for_non_family'
     run_id = _safe_id(payload.get('run_id') or payload.get('task_id') or time.strftime('manual-%Y%m%dT%H%M%SZ', time.gmtime()))
     remaining_delist_time = str(payload.get('remaining_delist_time') or '').strip()
@@ -401,11 +425,18 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         'source_price_currency': price.get('source_currency'),
         'usd_price': price.get('usd_price'),
         'is_family_product': is_family,
+        'family_display_mode': family_display_mode,
         'family_members': family_members,
         'remaining_delist_time': remaining_delist_time,
         'source_category': source_category,
         'recorded_at': datetime.now(timezone.utc).isoformat(),
     }
+    if is_family and family_display_mode == 'all_visible':
+        bound_screenshot = str(record.get('detail_screenshot_path') or '').strip()
+        if not bound_screenshot:
+            return None, 'family_missing_current_detail_screenshot'
+        for member in family_members:
+            member['screenshot_path'] = bound_screenshot
     if expires_at:
         record['expires_at'] = expires_at
     if price.get('eur_price') is not None:

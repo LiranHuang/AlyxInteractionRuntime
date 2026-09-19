@@ -32,7 +32,7 @@ export type ArsenalCatalogFamilyMember = {
     contents: string[];
     labels: string[];
     remaining_delist_time: string;
-    screenshot_path: string;
+    screenshot_path?: string;
 };
 export type ArsenalCatalogToolParams = {
     action: ArsenalCatalogAction;
@@ -46,6 +46,7 @@ export type ArsenalCatalogToolParams = {
     labels?: string[];
     contents?: string[];
     is_family_product?: boolean;
+    family_display_mode?: "all_visible" | "paged_next";
     family_members?: ArsenalCatalogFamilyMember[];
     remaining_delist_time?: string;
     boundary_status?: string;

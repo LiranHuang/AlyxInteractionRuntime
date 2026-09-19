@@ -93,6 +93,7 @@ describe("qqma recharge plugin metadata", () => {
       "contents",
       "price_text",
       "is_family_product",
+      "family_display_mode",
       "family_members",
       "remaining_delist_time",
       "source_category",
@@ -102,9 +103,13 @@ describe("qqma recharge plugin metadata", () => {
     expect(recordingProductTitle.description).toContain("outer entry-card family title");
     expect(recordingProductTitle.description).toContain("Never reuse a previous payload");
     expect(recordingPriceText.description).toContain("outer entry-card price");
-    expect(recordingPriceText.description).toContain("traverse a visible family control before recording");
+    const familyMode = RECORDING_PRODUCT_PARAMETERS.properties.family_display_mode as unknown as { anyOf?: Array<{ const?: string }>; description?: string };
+    expect(familyMode.description).toContain("all_visible");
+    expect(familyMode.description).toContain("paged_next");
+    expect(familyMode.anyOf?.map((item) => item.const)).toEqual(["all_visible", "paged_next"]);
+    expect(recordingPriceText.description).toContain("explicit 下一个/上一个 label control");
     const familyMembers = RECORDING_PRODUCT_PARAMETERS.properties.family_members as unknown as {
-      items?: { type?: string; properties?: Record<string, unknown>; additionalProperties?: boolean };
+      items?: { type?: string; properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
       description?: string;
     };
     expect(familyMembers.items?.type).toBe("object");
@@ -117,7 +122,11 @@ describe("qqma recharge plugin metadata", () => {
       "screenshot_path",
     ]);
     expect(familyMembers.items?.additionalProperties).toBe(false);
-    expect(familyMembers.description).toContain("backend-observed closed-loop child list");
+    expect(familyMembers.items?.properties?.screenshot_path).toMatchObject({ type: "string" });
+    expect(familyMembers.items?.required ?? []).not.toContain("screenshot_path");
+    expect(familyMembers.description).toContain("all_visible members are bound by backend");
+    expect(familyMembers.description).toContain("paged_next members must exactly match the backend-observed closed traversal");
+    expect(familyMembers.description).not.toContain("traverse a visible family control before recording");
   });
 
   it("exposes arsenal_catalog_action without recharge purchase fields", () => {
@@ -135,6 +144,7 @@ describe("qqma recharge plugin metadata", () => {
       "labels",
       "contents",
       "is_family_product",
+      "family_display_mode",
       "family_members",
       "remaining_delist_time",
       "boundary_status",

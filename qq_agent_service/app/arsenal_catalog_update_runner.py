@@ -551,12 +551,12 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     family = scan_progress.get('family_traversal') if isinstance(scan_progress.get('family_traversal'), dict) else {}
     if family and family.get('family_complete'):
         guidance += (
-            ' family_traversal is closed; call arsenal_catalog_action(action=recording_product) once with the outer family title/price, is_family_product=true, and family_members set to family_traversal.observed_members copied exactly unchanged.'
+            ' family_traversal is closed for paged_next; record once with family_display_mode=paged_next and family_members set to family_traversal.observed_members copied exactly. all_visible is the no-click path: record once from the current detail with family_display_mode=all_visible and do not navigate.'
         )
     elif family:
         guidance += (
-            ' family_traversal is active; continue only its recorded navigation_direction with the current child title/price/contents/labels until the backend reports family_traversal_complete. '
-            'Use the visible USD/EUR cash offer as price_text; gold/resource numbers belong in contents and are not a member price.'
+            ' family_traversal is active only for paged_next; continue its recorded direction only by clicking a current-frame independent 下一个/上一个 label control until family_traversal_complete. Never use a specification, price, or purchase button as navigation. '
+            'Use the visible USD/EUR cash offer as price_text; gold/resource numbers belong in contents and are not a member price. If all family members are already visible, do not traverse: record all_visible once.'
         )
     elif scan_progress.get('awaiting_product_recording'):
         guidance += (
@@ -623,7 +623,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         'Arsenal movement contract: every arsenal_catalog_action variant requires a non-empty reason explaining the current screenshot evidence and why QQMA chose it. waiting accepts action+page_type+reason; coordinate_click accepts action+page_type+grid_cell+reason; scroll_store accepts action+page_type+wheel_delta=-1800+reason. page_type is the actual QQMA page class classified from current_grid_source (garage/lobby/login, shop_page, product_detail_page, task/news/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent). The backend binds the latest capture/grid and resolves routing from this QQMA page fact before any generic capture page type. recording_product and category_complete retain only their genuinely required fact fields plus reason.',
         *qqma_main_control_pre_shop_rulebook_lines(),
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
-        '使用 arsenal_catalog_action(action=recording_product) 的唯一记录契约：普通单品提交最新详情可见的标题/价格/标签/内容并匹配 awaiting_product_recording；家族成员事实只保留 recording_product 所需字段，由后端闭环校验。所有记录必须带 source_category；系统自动绑定各页截图，不要手填路径；contents 只写当前详情真实奖励行。未闭环前禁止其他扫描动作。',
+        '家族商品唯一记录契约（canonical contract）：family_display_mode=all_visible 表示同一详情页已展示全部规格/成员/价格，禁止点击任何 x1/x5/x10/x20、价格或支付控件，直接一次 recording_product；family_display_mode=paged_next 仅在每页一个成员且当前帧明确有独立“下一个/上一个”标签控件时点击该控件闭环，规格/价格/支付控件永远不是导航。两类都提交外层 awaiting_product_recording 的 title/price/source_category 与非空 family_members；all_visible 成员截图由后端绑定当前详情，系统自动绑定各页截图，不要手填路径；paged_next 必须匹配后端 observed traversal。普通单品不带 mode/members；所有记录带 source_category，contents 只写当前详情真实奖励行，未记录前禁止其他扫描动作。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再关闭弹窗。',
         '关闭弹窗使用 arsenal_catalog_action(action=coordinate_click,page_type=当前页面类型,grid_cell=当前截图可见关闭/返回控件)。',
@@ -722,7 +722,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
         'The prior persistent turn was interrupted while waiting for a tool result. '
         'Do not restart login, do not create a new run, and do not repeat already recorded products. '
         'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
-        'When scan_progress.family_traversal.family_complete is true, call recording_product now with is_family_product=true and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument and do not navigate again. '
+        'When scan_progress.family_traversal.family_complete is true, call recording_product now with family_display_mode=paged_next and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument; do not navigate again. For all_visible, call recording_product once with family_display_mode=all_visible and no traversal. '
         'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and navigation are forbidden: call recording_product with the latest detail facts now. '
         'When scan_progress.required_recovery_action is page_exit, call exactly one same-frame page_exit; every other action is blocked. '
         'When awaiting_product_recording is empty and the visible detail title/price matches recorded_run_products, this product is already complete: call page_exit once and do not navigate or record it again. '
@@ -1178,7 +1178,21 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
     state = _load_scan_state(artifact_paths(requested_run_id))
     awaiting = _awaiting_product_recording(state)
     traversal = _family_traversal(state)
+    family_mode = str(payload.get('family_display_mode') or '').strip()
     if bool(payload.get('is_family_product')):
+        if family_mode == 'all_visible':
+            if not awaiting:
+                return {'ok': False, 'reason': 'family_recording_requires_awaiting_product'}
+            if traversal:
+                return {'ok': False, 'reason': 'all_visible_must_not_use_family_traversal'}
+            parent_matches = (
+                str(payload.get('product_title') or '').strip() == str(awaiting.get('product_title') or '').strip()
+                and _category_key(str(payload.get('source_category') or '')) == _category_key(str(awaiting.get('source_category') or ''))
+                and arsenal_catalog_update_recording._price_matches(payload.get('price_text'), awaiting.get('price_text'))
+            )
+            if not parent_matches:
+                return {'ok': False, 'reason': 'family_parent_does_not_match_entry_card'}
+            return {'ok': True}
         if not awaiting or not traversal or not bool(traversal.get('family_complete')):
             return {'ok': False, 'reason': 'family_traversal_not_complete'}
         parent_matches = (

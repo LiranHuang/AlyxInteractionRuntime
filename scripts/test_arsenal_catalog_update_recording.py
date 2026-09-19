@@ -262,7 +262,6 @@ def test_recording_product_rejects_gold_price() -> None:
         'labels': [],
         'price_text': '11 500 金币',
         'is_family_product': False,
-        'family_members': [],
         'remaining_delist_time': '',
         'source_category': '优惠',
     })
@@ -295,7 +294,6 @@ def test_recording_product_accepts_eur_price_and_stores_ebay_listing_price() -> 
                 'contents': ['欧元礼包'],
                 'price_text': '€23,99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '优惠',
             })
@@ -336,7 +334,6 @@ def test_popup_recording_products_enter_push_shop_front_section() -> None:
                 'contents': ['红色集装箱 x5', '木制集装箱 x1'],
                 'price_text': '$9.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': 'popup',
             })
@@ -413,7 +410,6 @@ def test_push_recording_aliases_enter_push_shop_front_section() -> None:
                     'contents': ['红色集装箱 x5', '木制集装箱 x1'],
                     'price_text': '$9.99',
                     'is_family_product': False,
-                    'family_members': [],
                     'remaining_delist_time': '',
                     'source_category': source_category,
                 })
@@ -445,7 +441,7 @@ def test_recording_product_requires_family_members() -> None:
         'source_category': '优惠',
     })
     assert result['ok'] is False
-    assert result['reason'] == 'family_members_required'
+    assert result['reason'] == 'family_display_mode_required'
 
 
 def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> None:
@@ -476,7 +472,6 @@ def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> Non
                 'contents': ['500金币', '1天高级账号'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '23h',
                 'source_category': '优惠',
             })
@@ -544,7 +539,6 @@ def test_recorded_detail_delist_timer_sets_expires_at_for_sweep() -> None:
                 'contents': ['1000金币'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '1天2时30分',
                 'source_category': '优惠',
             })['ok'] is True
@@ -602,7 +596,6 @@ def test_apply_recorded_run_does_not_invent_contents_from_labels_or_timer() -> N
                 'labels': ['-85%', '剩余1'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '3天21时',
                 'source_category': '当红爆款',
             })['ok'] is True
@@ -642,7 +635,6 @@ def test_apply_recorded_run_clears_old_generated_placeholder_contents_but_preser
                 'labels': ['-85%', '剩余1'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '3天21时',
                 'source_category': 'hot',
             })['ok'] is True
@@ -652,7 +644,6 @@ def test_apply_recorded_run_clears_old_generated_placeholder_contents_but_preser
                 'labels': ['剩余1'],
                 'price_text': '$6.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': 'discount',
             })['ok'] is True
@@ -695,7 +686,6 @@ def test_apply_recorded_run_copies_detail_screenshot_to_product_image_paths() ->
                 'detail_screenshot_path': str(detail),
                 'price_text': '$0.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': 'hot',
             })['ok'] is True
@@ -756,7 +746,6 @@ def test_recording_product_binds_current_page_fact_screenshot_at_record_layer() 
                 'contents': ['测试新车'],
                 'price_text': '$9.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '坦克',
             })['ok'] is True
@@ -803,7 +792,6 @@ def test_recording_product_binds_last_product_detail_capture_when_page_type_unkn
                 'contents': ['测试礼包'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '当红爆款',
             })['ok'] is True
@@ -845,7 +833,6 @@ def test_recording_product_does_not_bind_stale_last_detail_capture() -> None:
                 'contents': ['当前商品'],
                 'price_text': '$5.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '当红爆款',
             })['ok'] is True
@@ -989,6 +976,7 @@ def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus()
                 'labels': [],
                 'price_text': '$3.99',
                 'is_family_product': True,
+                'family_display_mode': 'paged_next',
                 'family_members': members,
                 'remaining_delist_time': '',
                 'source_category': '优惠',
@@ -1042,6 +1030,7 @@ def test_apply_recorded_run_family_members_preserve_individual_image_paths() -> 
                 'detail_screenshot_path': str(detail),
                 'price_text': '$44.99',
                 'is_family_product': True,
+                'family_display_mode': 'paged_next',
                 'family_members': members,
                 'remaining_delist_time': '',
                 'source_category': '集装箱',
@@ -1085,7 +1074,6 @@ def test_apply_recorded_run_matches_existing_product_across_source_categories() 
                 'contents': ['121B', '附件 x1'],
                 'price_text': '$34.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '坦克',
             })['ok'] is True
@@ -1135,6 +1123,7 @@ def test_apply_recorded_run_collapses_same_family_seen_in_discount_and_container
                     'contents': contents,
                     'price_text': '$119.99',
                     'is_family_product': True,
+                    'family_display_mode': 'paged_next',
                     'family_members': members,
                     'remaining_delist_time': '',
                     'source_category': category,
@@ -1183,7 +1172,6 @@ def test_apply_recorded_run_prunes_existing_cross_category_duplicates() -> None:
                 'contents': ['121B'],
                 'price_text': '$34.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '坦克',
             })['ok'] is True
@@ -1226,7 +1214,6 @@ def test_catalog_update_logout_allows_completed_category_without_usd_product() -
                     'labels': [],
                     'price_text': '$1.99',
                     'is_family_product': False,
-                    'family_members': [],
                     'remaining_delist_time': '',
                     'source_category': category,
                 })['ok'] is True
@@ -1522,7 +1509,6 @@ def test_catalog_action_requires_recording_after_new_usd_product_detail_opens() 
                 'contents': ['QA Sentinel Bundle'],
                 'price_text': '$77.77',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '优惠',
             })
@@ -1553,7 +1539,6 @@ def test_recording_product_rejects_stale_payload_and_preserves_latest_detail_gat
                 'contents': ['研发组合包'],
                 'price_text': '$24.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '优惠',
             })
@@ -1741,6 +1726,7 @@ def test_family_product_navigation_observes_members_closes_loop_and_records_pare
                 'contents': [],
                 'price_text': '＄12.99',
                 'is_family_product': True,
+                'family_display_mode': 'paged_next',
                 'family_members': members,
                 'remaining_delist_time': '',
                 'source_category': '优惠',
@@ -2014,8 +2000,9 @@ def test_family_product_recording_rejects_unclosed_or_fabricated_members() -> No
                 'labels': [],
                 'contents': [],
                 'price_text': '$12.99',
-                'is_family_product': True,
-                'family_members': [dict(observed[0], title='伪造成员')],
+                    'is_family_product': True,
+                    'family_display_mode': 'paged_next',
+                    'family_members': [dict(observed[0], title='伪造成员')],
                 'remaining_delist_time': '',
                 'source_category': '优惠',
             }
@@ -3052,7 +3039,6 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
                 'detail_screenshot_path': str(detail),
                 'price_text': '$34.99',
                 'is_family_product': False,
-                'family_members': [],
                 'remaining_delist_time': '',
                 'source_category': '坦克',
             })['ok'] is True

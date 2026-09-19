@@ -84,7 +84,7 @@ const FAMILY_MEMBER_PARAMETERS = Type.Object({
     contents: Type.Array(Type.String(), { description: "Visible contents for this child product only." }),
     labels: Type.Array(Type.String(), { description: "Visible labels for this child product only." }),
     remaining_delist_time: Type.String({ description: "Visible delist time for this child product, or empty." }),
-    screenshot_path: Type.String({ description: "Backend-bound evidence screenshot path returned by family traversal; copy it unchanged." }),
+    screenshot_path: Type.Optional(Type.String({ description: "For paged_next, backend-observed member screenshot path; for all_visible, omit and backend binds the current detail screenshot." })),
 }, { additionalProperties: false });
 export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
     run_id: Type.String({
@@ -100,13 +100,16 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
         description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
     }),
     price_text: Type.String({
-        description: "For a single product, the latest detail USD price. For a family, the outer entry-card price from awaiting_product_recording. Gold/non-USD and stale payloads are rejected; traverse a visible family control before recording.",
+        description: "For a single product, the latest detail USD price. For a family, the outer entry-card price from awaiting_product_recording. Gold/non-USD and stale payloads are rejected; use all_visible for a fully shown family, otherwise use paged_next only with an explicit 下一个/上一个 label control.",
     }),
     is_family_product: Type.Boolean({
         description: "True only when the detail page clearly shows a family/series product.",
     }),
+    family_display_mode: Type.Optional(Type.Union([Type.Literal("all_visible"), Type.Literal("paged_next")], {
+        description: "Family display contract: all_visible means every member/spec/price is already visible and no family control, price, or purchase button may be clicked; paged_next means one member per page and only an explicit 下一个/上一个 control may navigate.",
+    })),
     family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
-        description: "Exact backend-observed closed-loop child list; required when is_family_product is true. Never invent, omit, duplicate, or edit members.",
+        description: "Non-empty exact family members. all_visible members are bound by backend to the current detail screenshot; paged_next members must exactly match the backend-observed closed traversal.",
     }),
     remaining_delist_time: Type.String({
         description: "Visible remaining delist time, or empty string if none is visible.",
@@ -183,6 +186,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     labels: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.labels),
     contents: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.contents),
     is_family_product: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.is_family_product),
+    family_display_mode: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_display_mode),
     family_members: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_members),
     remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
     boundary_status: Type.Optional(Type.String({

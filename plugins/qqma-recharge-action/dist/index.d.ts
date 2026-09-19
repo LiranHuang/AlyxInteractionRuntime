@@ -39,13 +39,14 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     contents: Type.TArray<Type.TString>;
     price_text: Type.TString;
     is_family_product: Type.TBoolean;
+    family_display_mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"all_visible">, Type.TLiteral<"paged_next">]>>;
     family_members: Type.TArray<Type.TObject<{
         title: Type.TString;
         price_text: Type.TString;
         contents: Type.TArray<Type.TString>;
         labels: Type.TArray<Type.TString>;
         remaining_delist_time: Type.TString;
-        screenshot_path: Type.TString;
+        screenshot_path: Type.TOptional<Type.TString>;
     }>>;
     remaining_delist_time: Type.TString;
     source_category: Type.TString;
@@ -63,13 +64,14 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;
     is_family_product: Type.TOptional<Type.TBoolean>;
+    family_display_mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"all_visible">, Type.TLiteral<"paged_next">]>>;
     family_members: Type.TOptional<Type.TArray<Type.TObject<{
         title: Type.TString;
         price_text: Type.TString;
         contents: Type.TArray<Type.TString>;
         labels: Type.TArray<Type.TString>;
         remaining_delist_time: Type.TString;
-        screenshot_path: Type.TString;
+        screenshot_path: Type.TOptional<Type.TString>;
     }>>>;
     remaining_delist_time: Type.TOptional<Type.TString>;
     boundary_status: Type.TOptional<Type.TString>;
