@@ -41,7 +41,6 @@ def main() -> int:
             assert napcat_account_runtime.is_bot_user_id('534612161')
 
             client = NapCatClientService()
-            client.runtime = 'snowluma'
             client.snowluma_onebot_base = 'http://127.0.0.1:3001'
             client.snowluma_account_id = '534612161'
             calls: list[tuple[str, dict]] = []
@@ -52,6 +51,18 @@ def main() -> int:
 
             with patch('qq_agent_service.app.napcat_client.read_napcat_account_state', napcat_account_runtime.read_napcat_account_state), \
                  patch('qq_agent_service.app.napcat_client.httpx.post', side_effect=fake_post):
+                state_path.write_text(json.dumps({
+                    'active_self_id': '534612161',
+                    'generation': 7,
+                    'api_ready': True,
+                    'runtime': 'snowluma',
+                    'webui_base': 'http://127.0.0.1:6099/api',
+                    'webui_credential': '',
+                    'webui_credential_expires_at': 0,
+                }), encoding='utf-8')
+                assert client._effective_runtime() == 'snowluma'
+                assert client.snowluma_onebot_base == 'http://127.0.0.1:3001'
+                assert client.snowluma_access_token
                 assert client._generation_gate(7)[0]
                 assert client._generation_gate(6)[1] == 'napcat_account_generation_mismatch'
                 result = client.send_private_msg('123456789', 'generation-bound', expected_generation=7)

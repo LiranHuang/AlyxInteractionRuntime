@@ -33,14 +33,33 @@ class NapCatClientService:
     def __init__(self) -> None:
         cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
         nap = cfg.get('napcat', {}) if isinstance(cfg, dict) else {}
-        self.runtime = str(nap.get('runtime') or 'napcat').strip().lower()
+        self.runtime = str(nap.get('runtime') or '').strip().lower()
         self.webui_base = str(nap.get('webui_base', 'http://127.0.0.1:6099/api')).rstrip('/')
         snowluma = nap.get('snowluma') if isinstance(nap.get('snowluma'), dict) else {}
+        accounts = nap.get('accounts') if isinstance(nap.get('accounts'), dict) else {}
+        default_account = accounts.get('default') if isinstance(accounts.get('default'), dict) else {}
+        auth = nap.get('auth') if isinstance(nap.get('auth'), dict) else {}
         self.snowluma_webui_base = str(snowluma.get('webui_base') or self.webui_base).rstrip('/')
-        self.snowluma_onebot_base = str(snowluma.get('onebot_base') or 'http://127.0.0.1:3001').rstrip('/')
-        self.snowluma_account_id = str(snowluma.get('account_id') or '').strip()
-        self.snowluma_access_token = str(snowluma.get('access_token') or '').strip()
+        self.snowluma_onebot_base = str(
+            snowluma.get('onebot_base')
+            or default_account.get('api_base')
+            or nap.get('api_base')
+            or 'http://127.0.0.1:3001'
+        ).rstrip('/')
+        self.snowluma_account_id = str(snowluma.get('account_id') or default_account.get('self_id') or '').strip()
+        self.snowluma_access_token = str(
+            snowluma.get('access_token')
+            or default_account.get('token')
+            or auth.get('token')
+            or ''
+        ).strip()
         self._background_poll_lock = threading.Lock()
+
+    def _effective_runtime(self) -> str:
+        state_runtime = str(read_napcat_account_state().get('runtime') or '').strip().lower()
+        if state_runtime in {'napcat', 'snowluma'}:
+            return state_runtime
+        return self.runtime if self.runtime in {'napcat', 'snowluma'} else 'napcat'
 
     @staticmethod
     def _webui_headers(credential: str) -> dict[str, str]:
@@ -70,7 +89,7 @@ class NapCatClientService:
         return response.status_code, raw if isinstance(raw, dict) else {}
 
     def _debug_call(self, action: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
-        if self.runtime == 'snowluma':
+        if self._effective_runtime() == 'snowluma':
             return self._snowluma_call(action, payload, timeout)
         state_base, credential = napcat_webui_session()
         base = state_base or self.webui_base
@@ -194,7 +213,7 @@ class NapCatClientService:
             try:
                 candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
                 if candidate.exists() and candidate.is_file():
-                    if self.runtime == 'snowluma':
+                    if self._effective_runtime() == 'snowluma':
                         file_value = str(candidate)
                         audit(
                             'napcat_album_upload_local_file_path_prepared',
