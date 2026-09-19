@@ -7,13 +7,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+import yaml
 
 from qq_agent_service.app.acl import load_acl
-from qq_agent_service.app.config_service import load_runtime_config
+from qq_agent_service.app.config_service import get_napcat_adapter_config_path, load_runtime_config
 
 BASE = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = BASE.parent
-NAPCAT_CONFIG_PATH = QQAGENT_ROOT / 'config/adapters/napcat.yaml'
+NAPCAT_CONFIG_PATH = get_napcat_adapter_config_path()
 STATE_DIR = BASE / 'state/group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
 CACHE_PATH = STATE_DIR / 'member_level_cache.json'
@@ -33,6 +34,16 @@ def _log(event_type: str, payload: dict[str, Any]) -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _quota_cfg() -> dict[str, Any]:

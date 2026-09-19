@@ -48,6 +48,12 @@ def _snapshot_for(member_role: str, used: int = 0, *, is_master: bool = False):
         return group_level_quota.get_member_quota_snapshot('g1', user_id)
 
 
+def test_napcat_adapter_config_loads_for_quota_identity_lookup():
+    cfg = group_level_quota._napcat_cfg()
+    assert isinstance(cfg, dict)
+    assert str(cfg.get('api_base') or '').startswith('http')
+
+
 def test_master_unlimited_quota():
     snap = _snapshot_for('leader', is_master=True)
     assert snap['quota'] == -1
@@ -103,6 +109,7 @@ def test_rules_text_matches_current_policy():
 
 
 if __name__ == '__main__':
+    test_napcat_adapter_config_loads_for_quota_identity_lookup()
     test_master_unlimited_quota()
     test_leader_has_thirty_daily_free_quota()
     test_deputy_has_twenty_five_daily_free_quota()
