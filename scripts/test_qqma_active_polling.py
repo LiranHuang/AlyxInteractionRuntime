@@ -601,6 +601,53 @@ def test_mirror_suppresses_expired_active_run_final_output():
     assert complete_calls == [(('private:1', ['run-old']), {})]
 
 
+def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_fails():
+    old_post = mirror._post_json
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_apply_affinity = mirror._apply_output_affinity
+    old_extend = mirror.extend_route_observe_window
+    send_calls = []
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess-group',
+        'scene': 'group',
+        'group_id': '123',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-1', 'run-2'],
+        'qqma_final_delivery_by_run': {
+            'run-1': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+            'run-2': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+        },
+    }
+    outputs = [
+        {'id': 'out-1', 'timestamp_ms': 200, 'run_id': 'run-1', 'text': '{"user_id":"456","reply":"第一条","affinity":{"delta":1}}'},
+        {'id': 'out-2', 'timestamp_ms': 300, 'run_id': 'run-2', 'text': '{"user_id":"456","reply":"第二条","affinity":{"delta":1}}'},
+    ]
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [item for item in outputs if item['id'] not in route['last_seen_output_ids']]}
+        mirror.send_group_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True, 'output_id': k['context']['output_id'], 'session_id': k['context']['session_id']}
+        def fake_cursor(_route_key, *, output_id='', timestamp_ms=0):
+            if output_id and output_id not in route['last_seen_output_ids']:
+                route['last_seen_output_ids'].append(output_id)
+            route['last_seen_timestamp_ms'] = max(route['last_seen_timestamp_ms'], timestamp_ms)
+        mirror.update_route_cursor = fake_cursor
+        mirror._apply_output_affinity = lambda *_a, **_k: (_ for _ in ()).throw(OSError('[WinError 1920] profile unavailable'))
+        mirror.extend_route_observe_window = lambda *_a, **_k: None
+        assert mirror._scan_route(route, worker_url='http://worker') == 2
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror._apply_output_affinity = old_apply_affinity
+        mirror.extend_route_observe_window = old_extend
+    assert [call[0][1] for call in send_calls] == ['第一条', '第二条']
+    assert [call[1]['context']['output_id'] for call in send_calls] == ['out-1', 'out-2']
+
+
 def test_private_duplicate_signature_suppresses_before_affinity_and_send():
     old_post = mirror._post_json
     old_claim = mirror.claim_route_delivery_signature

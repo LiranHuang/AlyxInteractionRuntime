@@ -395,14 +395,26 @@ def _apply_output_profile_metadata(metadata: dict[str, Any], route: dict[str, An
     route_key = str(route.get('route_key') or '')
     session_id = str(route.get('session_id') or '')
     output_id = str(output.get('id') or '')
-    scene_ret = update_possible_scene(
-        user_id=speaker_user_id or route.get('user_id'),
-        group_id=route.get('group_id'),
-        scene=metadata.get('scene'),
-        source_message_id=output_id or output.get('run_id'),
-    )
+    # Profile/scene enrichment is best-effort. It must never abort the
+    # canonical mirror delivery after QQMA has produced a reply: a broken
+    # Windows-mounted profile (for example WinError 1920) otherwise leaves
+    # the run pending and prevents the subsequent send_group_msg call.
+    try:
+        scene_ret = update_possible_scene(
+            user_id=speaker_user_id or route.get('user_id'),
+            group_id=route.get('group_id'),
+            scene=metadata.get('scene'),
+            source_message_id=output_id or output.get('run_id'),
+        )
+    except Exception as exc:
+        scene_ret = {'updated': False, 'reason': 'scene_metadata_failed'}
+        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
     audit('qqma_mirror_possible_scene_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(scene_ret.get('updated', False)), result_reason=str(scene_ret.get('reason') or ''), number=scene_ret.get('number'))
-    affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
+    try:
+        affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
+    except Exception as exc:
+        affinity_ret = {'updated': False, 'reason': 'affinity_metadata_failed'}
+        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='affinity', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
     audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'), received_chapter_progress_delta=affinity_ret.get('received_chapter_progress_delta'), final_chapter_progress_delta=affinity_ret.get('chapter_progress_delta'), suppressed_reason=str(affinity_ret.get('suppressed_reason') or ''))
     return {'scene': scene_ret, 'affinity': affinity_ret}
 

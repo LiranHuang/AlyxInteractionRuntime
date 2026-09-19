@@ -676,7 +676,9 @@ function buildTurnRunIdMap(messages, activeRunContexts = []) {
 }
 
 function fallbackRunIdForOutput(msg, timestampMs = 0, fallbackRunIds = [], turnRunIds = new Map(), activeRunContexts = []) {
-  const explicit = String(msg?.runId || msg?.run_id || '').trim();
+  // Gateway session history stores the authoritative run id under
+  // __openclaw.runId; preserve top-level aliases for older transcripts.
+  const explicit = String(msg?.runId || msg?.run_id || msg?.__openclaw?.runId || msg?.__openclaw?.run_id || '').trim();
   if (explicit) return explicit;
   const turnId = turnIdFromMessage(msg);
   if (turnId && turnRunIds && typeof turnRunIds.get === 'function') {

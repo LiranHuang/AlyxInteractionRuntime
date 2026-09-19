@@ -253,6 +253,16 @@ const overlappingOutputs = collectAssistantOutputs(overlappingTurnTranscript, 0,
 if (overlappingOutputs.find((item) => item.id === 'out-a')?.run_id !== 'qqagent-1780673575151' || overlappingOutputs.find((item) => item.id === 'out-b')?.run_id !== 'qqagent-1780673600718') {
   throw new Error(`overlapping mirrorIdentity turns were not mapped to run ids: ${JSON.stringify(overlappingOutputs)}`);
 }
+
+const nestedRunIdOutputs = collectAssistantOutputs({
+  messages: [
+    { id: 'nested-run-a', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:00Z'), __openclaw: { runId: 'qqagent-71d038e859aef04b3537de78fd87d759' }, content: [{ type: 'text', text: '{\"reply\":\"第一条\",\"safety\":\"ok\"}' }] },
+    { id: 'nested-run-b', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:01Z'), __openclaw: { runId: 'qqagent-08ccaead30f6ca91cfb67f399dcb665a' }, content: [{ type: 'text', text: '{\"reply\":\"第二条\",\"safety\":\"ok\"}' }] },
+  ],
+}, 0, { activeRunIds: ['qqagent-71d038e859aef04b3537de78fd87d759', 'qqagent-08ccaead30f6ca91cfb67f399dcb665a'] });
+if (nestedRunIdOutputs.map((item) => item.run_id).join(',') !== 'qqagent-71d038e859aef04b3537de78fd87d759,qqagent-08ccaead30f6ca91cfb67f399dcb665a') {
+  throw new Error(`nested __openclaw.runId values were not preserved: ${JSON.stringify(nestedRunIdOutputs)}`);
+}
 if (outputs.some((item) => item.text.includes('toolCall') || item.text.includes('arguments'))) {
   throw new Error(`mirror progress output leaked tool call internals: ${JSON.stringify(outputs)}`);
 }
