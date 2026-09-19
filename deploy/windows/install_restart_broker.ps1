@@ -20,6 +20,8 @@ if (-not (Test-Path -LiteralPath $brokerScript)) {
     throw "Missing restart broker: $brokerScript"
 }
 
+$killedBrokerPids = Stop-QQAgentProcessByMatch 'qqagent_restart_broker\.py'
+
 Register-ScheduledTask `
     -TaskName $taskName `
     -Action $action `
@@ -82,6 +84,7 @@ $installResult | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $installMark
     broker_command_line = $brokerProcess[0].CommandLine
     python = $python.FilePath
     broker_script = $brokerScript
+    killed_broker_pids = $killedBrokerPids
     removed_obsolete_tasks = $removedTasks
     obsolete_task_removal_failures = $obsoleteTaskRemovalFailures
     run_level = 'limited'
