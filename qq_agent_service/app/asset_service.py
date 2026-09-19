@@ -228,6 +228,17 @@ def initialize_store(*, migrate_legacy: bool = False) -> dict[str, Any]:
         return initialize_store_unlocked(migrate_legacy=migrate_legacy)
 
 
+def _fsync_parent_directory(path: Path) -> None:
+    """Persist a rename's directory entry where directory handles support fsync."""
+    if os.name == 'nt':
+        return
+    dir_fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def save_unlocked(data: dict[str, Any]) -> None:
     _validate_assets_document(data, require_complete=True)
     ASSETS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -239,11 +250,7 @@ def save_unlocked(data: dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, ASSETS_PATH)
-        dir_fd = os.open(str(ASSETS_PATH.parent), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        _fsync_parent_directory(ASSETS_PATH.parent)
     finally:
         try:
             if os.path.exists(tmp): os.unlink(tmp)

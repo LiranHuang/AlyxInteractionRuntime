@@ -131,6 +131,20 @@ def _scenario_external_stale_replace(root: Path) -> None:
     assert path.read_bytes() == before, "read APIs must never rewrite externally replaced state"
 
 
+def _scenario_windows_directory_fsync_is_skipped(root: Path) -> None:
+    old_name = asset_service.os.name
+    old_open = asset_service.os.open
+    asset_service.os.name = "nt"
+    asset_service.os.open = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        AssertionError("Windows must not open a directory handle for fsync")
+    )
+    try:
+        asset_service._fsync_parent_directory(root)
+    finally:
+        asset_service.os.open = old_open
+        asset_service.os.name = old_name
+
+
 def _scenario_replace_error_preserves_original(root: Path) -> None:
     path = root / "assets.json"
     original = _seed(path)
@@ -202,6 +216,7 @@ def main() -> None:
             _scenario_corrupt_json(root)
             _scenario_read_oserror(root)
             _scenario_external_stale_replace(root)
+            _scenario_windows_directory_fsync_is_skipped(root)
             _scenario_replace_error_preserves_original(root)
             _scenario_cross_process_atomic_writes(root)
         finally:
