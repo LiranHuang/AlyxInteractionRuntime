@@ -74,7 +74,6 @@ GAME_LOGOUT_LEFT_RAIL_SCROLL_REPEATS = 2
 GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS = 0.20
 GAME_LOGOUT_SETTINGS_STABILIZE_SECONDS = POST_ACTION_OBSERVE_STABILIZE_SECONDS
 GAME_LOGOUT_LEFT_RAIL_MAX_WIDTH = 1298
-GAME_LOGOUT_SETTINGS_GEAR_SCREEN_POINT = [492, 899]
 PRODUCT_DETAIL_BACK_POINT_RATIO = (0.076, 0.152)
 PRICE_TOKEN_RE = re.compile(r"(?:US\$|\$|USD\s*)(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:USD|美元)", re.I)
 GOLD_AMOUNT_TOKEN_RE = re.compile(r"(?<!\d)(\d{3,6})(?!\d)")
@@ -3793,8 +3792,10 @@ def execute_game_logout_rail_sequence(
         click_point_repeated(disconnect_absolute, 1, hwnd=hwnd)
         return {
             "settings_gear": None,
+            "settings_gear_absolute": None,
             "settings_gear_detection": "settings_already_visible",
             "disconnect_button": visible_disconnect_point,
+            "disconnect_button_absolute": disconnect_absolute,
             "disconnect_button_detection": "visual_red_settings_button",
             "settings_capture_metadata_path": str(metadata.get("metadata_path") or ""),
             "settings_capture_screenshot_path": str(metadata.get("image_path") or metadata.get("screenshot_path") or ""),
@@ -3813,7 +3814,8 @@ def execute_game_logout_rail_sequence(
             hwnd=hwnd,
         )
         time.sleep(GAME_LOGOUT_LEFT_RAIL_SCROLL_DELAY_SECONDS)
-    click_point_repeated(GAME_LOGOUT_SETTINGS_GEAR_SCREEN_POINT, 1, hwnd=hwnd)
+    settings_gear_absolute = absolute_points["settings_gear"]
+    click_point_repeated(settings_gear_absolute, 1, hwnd=hwnd)
     settings_capture: dict[str, Any] = {}
     disconnect_detection = "proportional_fallback"
     if visual_settings_point:
@@ -3831,8 +3833,10 @@ def execute_game_logout_rail_sequence(
     click_point_repeated(disconnect_absolute, 1, hwnd=hwnd)
     return {
         "settings_gear": points["settings_gear"],
+        "settings_gear_absolute": settings_gear_absolute,
         "settings_gear_detection": "visual_neutral_component" if visual_settings_point else "proportional_fallback",
         "disconnect_button": points["disconnect_button"],
+        "disconnect_button_absolute": disconnect_absolute,
         "disconnect_button_detection": disconnect_detection,
         "settings_capture_metadata_path": str(settings_capture.get("metadata_path") or ""),
         "settings_capture_screenshot_path": str(settings_capture.get("image_path") or settings_capture.get("screenshot_path") or ""),
