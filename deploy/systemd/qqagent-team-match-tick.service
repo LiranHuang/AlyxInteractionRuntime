@@ -1,6 +1,6 @@
 [Unit]
 Description=QQAgent Team Match Background Tick
-After=network-online.target qqagent.service
+After=network-online.target
 
 [Service]
 Type=oneshot

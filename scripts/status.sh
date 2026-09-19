@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-printf '== services ==\n'
-printf '-- qqagent-worker --\n'
-systemctl --user --no-pager --full status qqagent-worker.service --lines=0 || true
-printf '\n-- qqagent --\n'
-systemctl --user --no-pager --full status qqagent.service --lines=0 || true
-printf '\n== rollback standby ==\n'
-systemctl --user --no-pager --full status qqmanager.service --lines=0 || true
-printf '\n== health ==\n'
-printf '18910: '
-curl -fsS http://127.0.0.1:18910/health || echo 'down'
-printf '\n18916: '
-curl -fsS http://127.0.0.1:18916/health || echo 'down'
-printf '\n18913: '
-curl -fsS http://127.0.0.1:18913/health || echo 'down'
-printf '\n\n== listening ports ==\n'
-ss -ltnp | grep -E ':(18910|18913|18914|18916)\\b' || true
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERIFY="$ROOT/deploy/windows/verify_qqagent_windows_runtime.ps1"
+
+if ! command -v powershell.exe >/dev/null 2>&1; then
+  POWERSHELL=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+else
+  POWERSHELL="$(command -v powershell.exe)"
+fi
+
+if [[ ! -x "$POWERSHELL" ]]; then
+  echo "Windows PowerShell is unavailable; cannot inspect the canonical Windows QQAgent runtime." >&2
+  exit 2
+fi
+
+if command -v wslpath >/dev/null 2>&1; then
+  VERIFY="$(wslpath -w "$VERIFY")"
+fi
+
+exec "$POWERSHELL" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$VERIFY"

@@ -53,6 +53,7 @@ def main() -> int:
     main_restart = (repo_root / "deploy/windows/restart_qqagent.ps1").read_text(encoding="utf-8")
     verifier = (repo_root / "deploy/windows/verify_qqagent_windows_runtime.ps1").read_text(encoding="utf-8")
     shell_restart = (repo_root / "scripts/restart.sh").read_text(encoding="utf-8")
+    shell_status = (repo_root / "scripts/status.sh").read_text(encoding="utf-8")
     broker_installer = (repo_root / "deploy/windows/install_restart_broker.ps1").read_text(encoding="utf-8")
     assert "app.main:app" in main_restart
     assert "qq_agent_service.app.main:app" not in main_restart
@@ -60,6 +61,11 @@ def main() -> int:
     assert "qq_agent_service\\.app\\.main:app" not in verifier
     assert "--transport broker" in shell_restart
     assert "systemctl" not in shell_restart
+    assert "verify_qqagent_windows_runtime.ps1" in shell_status
+    assert "systemctl" not in shell_status
+    assert not (repo_root / "deploy/systemd/qqagent.service").exists()
+    assert not (repo_root / "deploy/systemd/qqagent-worker.service").exists()
+    assert not (repo_root / "deploy/wsl/start_qqagent_worker.sh").exists()
     assert "Stop-QQAgentProcessByMatch 'qqagent_restart_broker\\.py'" in broker_installer
 
     with TemporaryDirectory() as temp_dir:
