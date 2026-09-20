@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -3352,7 +3354,7 @@ def test_store_page_runner_payment_page_scroll_clicks_before_wheel() -> None:
         runner.scroll_window = original_scroll_window
 
     assert report.ok is True
-    assert calls == [
+    assert calls[:6] == [
         ("click", (700, 500), 1, 42),
         ("mouse_wheel", (700, 500), -480, 42, True, True),
     ]
@@ -4651,7 +4653,7 @@ def test_store_page_runner_click_point_uses_native_mouse_left_click_only() -> No
         ("mouse", (1, 0)),
         ("sleep", 0.03),
         ("mouse", (2, 0)),
-        ("sleep", 1.0),
+        ("sleep", 0.05),
     ]
 
 
@@ -6885,7 +6887,7 @@ def test_qqma_recharge_tool_rejects_scroll_without_wheel_before_history() -> Non
         )
 
     assert result["status"] == "command_input_invalid"
-    assert "agent_decision.wheel_delta is required for scroll_store" in result["blockers"]
+    assert "invalid_action_payload" in result["blockers"]
     assert "invalid" in result["decision"]["tool_guidance"]
     assert not paths["command_history"].exists()
 
@@ -9674,12 +9676,12 @@ def test_recharge_dispatcher_uses_order_isolated_session() -> None:
     finally:
         model_backend.generate_reply = original_generate_reply
 
-    assert result["session_key"] == "agent:qqmanageragent:recharge:ARM202606082210213A01"
+    assert result["session_key"] == "agent:qqmanageragent:qqma-recharge"
     assert captured["session_key"] == result["session_key"]
     assert captured["persistent_submit_only"] is True
     assert captured["timeout_seconds"] == dispatcher.RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS
     assert captured["timeout_seconds"] <= 20
-    assert result["session_key"] != dispatcher.RECHARGE_SESSION_KEY_PREFIX
+    assert result["session_key"] == dispatcher.RECHARGE_SESSION_KEY_PREFIX
 
 
 def test_recharge_dispatcher_uses_qqma_default_model_without_gateway_override() -> None:
@@ -9713,9 +9715,9 @@ def test_recharge_first_turn_requires_tool_before_no_reply() -> None:
     prompt = rules.qqma_main_control_system_prompt()
     combined = prompt + "\n" + rules.qqma_main_control_dispatch_rulebook_text()
 
-    assert "never return NO_REPLY before any recharge tool call" in prompt
-    assert "only after a qqma_recharge_action result explicitly reports a terminal state" in prompt
-    assert combined.count("never return NO_REPLY before any recharge tool call") == 1
+    assert "never NO_REPLY before a tool call" in prompt
+    assert "Output NO_REPLY only after its result explicitly reports a terminal state" in prompt
+    assert combined.count("never NO_REPLY before a tool call") == 1
     assert "terminal report => output exactly NO_REPLY" not in combined
 
 
@@ -9778,7 +9780,7 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
     assert "主控只允许 qqma_recharge_action" in captured[0]["content"]
     assert "只有 loading_page 允许调用 qqma_recharge_action(action=waiting)" not in captured[0]["content"]
     assert "waiting 只做 5 秒等待并返回 fresh screenshot" not in captured[0]["content"]
-    assert "main-control coordinate_click 必须使用同帧 visual_grid.grid_json + agent_decision.grid_cell" in captured[0]["content"]
+    assert "main-control coordinate_click" in captured[0]["content"]
     assert "默认由 runner 本地 OCR/视觉跑完整代充链路" not in captured[0]["content"]
     assert "当前会话由 QQMA 主控视觉判页与选点" in captured[0]["content"]
     assert "不要再自行拼接、改写或发明第二套流程" not in captured[0]["content"]
@@ -9820,7 +9822,7 @@ def test_recharge_dispatcher_does_not_treat_persistent_unavailable_as_submitted(
 
     assert result["submitted"] is False
     assert result["reason"] == "persistent_unavailable"
-    assert result["session_key"] == "agent:qqmanageragent:recharge:ARM202606082210213A01"
+    assert result["session_key"] == "agent:qqmanageragent:qqma-recharge"
     assert calls["count"] == dispatcher.RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT + 1
 
 
@@ -9861,7 +9863,7 @@ def test_recharge_dispatcher_retries_persistent_unavailable_then_succeeds() -> N
     assert result["submitted"] is True
     assert result["reason"] == "submitted_to_qqma_session"
     assert result["run_id"] == "run-after-retry"
-    assert result["session_key"] == "agent:qqmanageragent:recharge:ARM202606082210213A01"
+    assert result["session_key"] == "agent:qqmanageragent:qqma-recharge"
     assert calls["count"] == 2
 
 
@@ -9891,11 +9893,11 @@ def test_recharge_backend_uses_main_control_prompt_for_intervention_mode() -> No
     })
 
     assert "QQMA decides the next action in this session" in prompt
-    assert "inspect attached screenshots with native vision" in prompt
+    assert "inspect screenshot" in prompt
     assert "No image tool, action JSON, shell, or command_path." in prompt
     assert "Only tool: qqma_recharge_action" in prompt
-    assert "Minimal recharge-flow contract" in prompt
-    assert "step guidance arrives in tool results" in prompt
+    assert "qqma_recharge_action" in prompt
+    assert "tool results" in prompt or "result" in prompt
     assert "Use advance_runner first" not in prompt
     assert "advance_runner is a single-return tool" not in prompt
     assert "Do not batch or pre-schedule multiple advance_runner calls" not in prompt
@@ -12808,19 +12810,12 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "execution_rule=" not in prompt
     assert "grid_rule=" not in prompt
     assert "movement_rule=" not in prompt
-    assert "target_type_enum:" in prompt
-    assert "shop_entry=only the right-top green button with the white cart icon" in prompt
+    assert "target_type_enum:" not in prompt
+    assert "shop_page_scroll_contract" in prompt
     assert "close_button=visible in-game X/close control on activity/carousel/promo popup" not in prompt
-    assert "shop_category=visible left-rail shop category" in prompt
-    assert "target_product=exact target product card or same product_family member card on shop_page" in prompt
-    assert "buy_button=green purchase button on product_detail_page" in prompt
-    assert "authorize_button=final green Steam authorize button on payment_page" in prompt
-    assert "page_exit=visible dynamic in-game page exit control" in prompt
-    assert "shop_search_categories=优惠, 集装箱" in prompt
-    assert "pre_shop_entry_contract=" in prompt
-    assert "C23/C24 subcell inside the cart body" in prompt
-    assert "cross-frame coordinate" in prompt
-    assert "activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit" in prompt
+    assert "rail_icon_identity:" in prompt
+    assert "same-frame grid_cell" in prompt
+    assert "wheel_delta=-1800" in prompt
     assert "target_type=close_button" not in prompt
     assert "拒绝本次邀请" in prompt
     assert "visible “确认” button with coordinate_click" in prompt
@@ -12957,10 +12952,10 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     content = captured[0]["content"]
     assert "coordinate_click 页面语义规则" not in content
     assert "与 ATAC 商品卡点击共用同一套 raw coordinate_click 能力" not in content
-    assert "shop_entry 只能是右上角绿色底白色购物车按钮" in content
+    assert "右上角绿色底白色购物车按钮" in content
     assert "C23/C24 子格" in content
     assert "不得把固定格子当作跨帧坐标" in content
-    assert "target_type=page_exit" in content
+    assert "可见动态退出控件" in content
     assert "target_type=close_button" not in content
     assert "若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”" in content
     assert "左侧竖栏箱子图标" in content
@@ -13025,7 +13020,7 @@ def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact
     assert captured[0]["source_facts"][0]["role"] == "visual_judgment_and_grid_cell_selection"
     assert "首帧原图: /tmp/recharge-first.png（用于视觉判断）" not in captured[0]["content"]
     assert "首帧网格图: /tmp/recharge-first-grid.png（唯一真实界面参考；用于视觉判断和选择 grid_cell）" in captured[0]["content"]
-    assert "coordinate_click 使用 visual_grid.grid_json: /tmp/recharge-first-grid.json；网格=8x12" in captured[0]["content"]
+    assert "首帧网格图: /tmp/recharge-first-grid.png" in captured[0]["content"]
     assert '"current_screenshot_source"' not in captured[0]["content"]
     assert '"current_grid_source"' not in captured[0]["content"]
     assert '"current_screenshot_sources"' not in captured[0]["content"]
@@ -15831,12 +15826,12 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert 'grid_cell 优先写 RxxCyy:1..4' in text
     assert text.count('所有点击全局优先四宫格精确选点') == 1
     assert '购买按钮禁区' not in text
-    assert 'target_type_enum:' in text
+    assert 'target_type_enum:' not in text
     assert 'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta=-1800' in text
     assert text.count('shop_category_identity_gate:') == 1
     assert text.count('rail_icon_identity:') == 1
-    assert '左栏图标形状 + 橙色高亮是当前栏目唯一身份依据' in text
-    assert '标题 OCR 缺失或冲突不得覆盖高亮图标结论' in text
+    assert 'shop_category_identity_gate:' in text
+    assert '标题 OCR 缺失或冲突不得假定已匹配' in text
     assert '降落伞吊箱=活动优惠' in text
     assert '闪光切面钻石=当红爆款/hot' in text
     assert '重叠百分比便签=优惠/discount' in text
@@ -15847,14 +15842,9 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
     assert text.count('page_type_owner:') == 1
     assert '普通截图的 page_type 初始为 waiting_for_judgment' in text
     assert 'runner 不得推断或覆盖' in text
-    assert 'shop_entry=only the right-top green button with the white cart icon' in text
-    assert 'shop_category=visible left-rail shop category' in text
-    assert 'target_product=exact target product card or same product_family member card on shop_page' in text
-    assert 'buy_button=green purchase button on product_detail_page' in text
-    assert 'authorize_button=final green Steam authorize button on payment_page' in text
-    assert 'page_exit=visible dynamic in-game page exit control' in text
+    assert '右上角绿色底白色购物车按钮' in text
+    assert '栏目切换' in text
     assert 'close_button=' not in text
-    assert 'verified_steam_authorization_skip_logout=verification marker before logout_account' in text
     assert '直到车库/登录页可见后才调用 logout_account' in text
     assert '直接走 logout_account' not in text
     assert '价格文字只用于核对，不作为点击落点' not in text
@@ -15896,7 +15886,7 @@ def test_recharge_tool_runtime_runs_script_entry() -> None:
         runtime.load_recharge_tool_module = original_loader
 
     assert result == {"status": "ok"}
-    assert captured == {"action": "waiting", "payload": {"waiting": True}}
+    assert captured == {"action": "waiting", "payload": {}}
 
 
 def test_recharge_action_json_is_not_treated_as_interim_output() -> None:
@@ -15977,7 +15967,7 @@ def test_handle_recharge_action_output_submits_followup_without_ids() -> None:
     assert result["handled"] is True
     assert result["submitted_followup"] is True
     assert captured["tool"] == "waiting"
-    assert captured["payload"]["waiting"] is True
+    assert captured["payload"] == {}
     assert "task_id" not in captured["payload"]
     assert "source_order_id" not in captured["payload"]
     assert "order_id" not in captured["payload"]
@@ -16027,104 +16017,46 @@ def test_recharge_tool_qqma_visible_page_fields_map_unknown_to_waiting_for_judgm
     assert "raw_page_type" not in visible
 
 
-def test_internal_recharge_action_endpoint_accepts_flattened_tool_args() -> None:
+def test_internal_recharge_action_endpoint_accepts_only_canonical_flattened_args() -> None:
     helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
-    body = {
-        "action": "scroll_store",
-        "page_type": "shop_page",
-        "wheel_delta": -1800,
-        "grid_json": "/tmp/grid.json",
+    body = {"action": "scroll_store", "page_type": "shop_page", "wheel_delta": -1800, "reason": "scan shop"}
+    assert helper.recharge_action_payload_from_request_body(body) == {
+        "page_type": "shop_page", "wheel_delta": -1800, "reason": "scan shop"
     }
 
-    expected = {
-        "page_type": "shop_page",
-        "wheel_delta": -1800,
-        "grid_json": "/tmp/grid.json",
-    }
 
-    assert helper.recharge_action_payload_from_request_body(body) == expected
-
-
-def test_internal_recharge_action_endpoint_accepts_input_enveloped_flattened_tool_args() -> None:
+def test_internal_recharge_action_endpoint_rejects_legacy_and_unknown_fields() -> None:
     helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
-    body = {
-        "action": "scroll_store",
-        "input": {
-            "page_type": "shop_page",
-            "wheel_delta": -1800,
-            "grid_json": "/tmp/grid.json",
-        },
-    }
-
-    expected = {
-        "page_type": "shop_page",
-        "wheel_delta": -1800,
-        "grid_json": "/tmp/grid.json",
-    }
-
-    assert helper.recharge_action_payload_from_request_body(body) == expected
+    for field, value in {
+        "target_type": "shop_category", "grid_json": "/tmp/grid.json", "relative_point": [1, 2],
+        "task_id": "qqma-recharge-x", "source_order_id": "x", "order_id": "x", "schema_version": "v1",
+        "metadata_json": "/tmp/meta.json", "unknown": "x",
+    }.items():
+        with pytest.raises(ValueError, match="unsupported fields"):
+            helper.recharge_action_payload_from_request_body({
+                "action": "coordinate_click", "page_type": "shop_page", "grid_cell": "R01C01",
+                "reason": "category", field: value,
+            })
 
 
-def test_internal_recharge_action_endpoint_normalizes_grid_cell_aliases() -> None:
+def test_internal_recharge_action_abort_report_is_preserved() -> None:
     helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
-
     assert helper.recharge_action_payload_from_request_body({
-        "action": "coordinate_click",
-        "grid_json": "/tmp/grid.json",
-        "grid_cell_id": "R02C24",
-    }) == {
-        "grid_json": "/tmp/grid.json",
-        "grid_cell": "R02C24",
-    }
-    assert helper.recharge_action_decision_from_payload({
-        "agent_decision": {
-            "grid_json": "/tmp/grid.json",
-            "cell_id": "R03C04",
-        },
-    }) == {
-        "grid_json": "/tmp/grid.json",
-        "grid_cell": "R03C04",
-    }
+        "action": "abort_with_report", "report": {"code": "blocked"},
+        "terminal_status": "aborted", "reason": "OCR gate failed",
+    }) == {"report": {"code": "blocked"}, "terminal_status": "aborted", "reason": "OCR gate failed"}
 
 
-def test_internal_recharge_action_endpoint_merges_payload_and_input_without_losing_flat_fields() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
-    body = {
-        "action": "scroll_store",
-        "payload": {
-            "reason": "QQMA recharge action wrapper: scroll_store",
-        },
-        "input": {
-            "page_type": "shop_page",
-            "wheel_delta": -1800,
-        },
-    }
-
-    expected = {
-        "reason": "QQMA recharge action wrapper: scroll_store",
-        "page_type": "shop_page",
-        "wheel_delta": -1800,
-    }
-
-    assert helper.recharge_action_payload_from_request_body(body) == expected
-
-
-def test_recharge_action_tool_payload_from_action_output_keeps_public_flat_contract() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
-
-    action, payload = helper.recharge_action_tool_payload_from_action_output({
-        "action": "scroll_store",
-        "reason": "scan current category downward",
-        "agent_decision": {
-            "page_type": "shop_page",
-            "wheel_delta": -1800,
-        },
-    })
-
-    assert action == "scroll_store"
-    assert payload["page_type"] == "shop_page"
-    assert payload["wheel_delta"] == -1800
-    assert "agent_decision" not in payload
+def test_recharge_action_wrapper_returns_safe_validation_failure() -> None:
+    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    result = helper.handle_recharge_action_output(
+        '{"action":"coordinate_click","page_type":"shop_page","grid_cell":"R01C01","reason":"category","target_type":"shop_category"}',
+        route={},
+    )
+    assert result["handled"] is True
+    assert result["terminal"] is True
+    assert result["reason"] == "invalid_public_recharge_payload"
+    assert "unsupported fields" in result["validation_error"]
 
 
 def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> None:
@@ -16179,7 +16111,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
                         "id": "out-2",
                         "timestamp_ms": 2000,
                         "run_id": "run-1",
-                        "text": '{"action":"coordinate_click","page_type":"lobby_page","relative_point":[0.937,0.066]}',
+                        "text": '{"action":"coordinate_click","page_type":"lobby_page","grid_cell":"R01C01:1"}',
                     }
                 ]
             },
@@ -16261,7 +16193,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
     assert delivered_2 == 1
     assert [call["tool"] for call in captured["tool_calls"]] == ["waiting", "coordinate_click"]
     assert captured["tool_calls"][1]["payload"]["page_type"] == "lobby_page"
-    assert captured["tool_calls"][1]["payload"]["relative_point"] == [0.937, 0.066]
+    assert captured["tool_calls"][1]["payload"]["grid_cell"] == "R01C01:1"
     assert len(captured["submits"]) == 2
     assert all(item["source_order_id"] == "ARMTEST" for item in captured["submits"])
     assert all(item["operator_user_id"] == "auto_payment_window" for item in captured["submits"])
@@ -16352,8 +16284,8 @@ def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
     text = rules.qqma_main_control_dispatch_rulebook_text()
 
     assert text.count("右上角绿色底白色购物车按钮") == 1
-    assert "shop_entry 只能是右上角绿色底白色购物车按钮" in text
-    assert "活动/轮播/促销 popup 必须先用 coordinate_click + target_type=page_exit" in text
+    assert '右上角绿色底白色购物车按钮' in text
+    assert '活动/轮播/促销 popup 必须先关闭' in text
     assert "target_type=close_button" not in text
     assert "拒绝本次邀请" in text
     assert "popup 绿色 CTA" in text

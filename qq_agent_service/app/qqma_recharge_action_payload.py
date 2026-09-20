@@ -2,22 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-QQMA_RECHARGE_ACTION_DECISION_FIELDS = (
-    'page_type',
-    'relative_point',
-    'grid_json',
-    'visual_grid_json',
-    'grid_cell',
-    'wheel_delta',
-    'product_name',
-    'variant_label',
-    'price_text',
-    'target_type',
-    'metadata_json',
-    'sample_metadata',
-    'precise_scroll',
-)
-GRID_CELL_ALIAS_FIELDS = ('grid_cell_id', 'cell_id')
+# This is deliberately the only public movement contract. Geometry, identity and routing
+# are backend/runner-owned and never accepted from the model.
+PUBLIC_DECISION_FIELDS = frozenset({'page_type', 'grid_cell', 'wheel_delta', 'precise_scroll', 'reason'})
+PUBLIC_ABORT_FIELDS = frozenset({'report', 'terminal_status', 'reason'})
 
 
 def _nonempty(value: Any) -> bool:
@@ -25,71 +13,38 @@ def _nonempty(value: Any) -> bool:
 
 
 def normalize_public_recharge_action_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    normalized = {
-        key: value
-        for key, value in (payload or {}).items()
-        if key != 'agent_decision' and _nonempty(value)
-    }
-    legacy_decision = payload.get('agent_decision') if isinstance(payload.get('agent_decision'), dict) else {}
-    for key in QQMA_RECHARGE_ACTION_DECISION_FIELDS:
-        if key not in normalized and _nonempty(legacy_decision.get(key)):
-            normalized[key] = legacy_decision.get(key)
-    if 'grid_cell' not in normalized:
-        for key in GRID_CELL_ALIAS_FIELDS:
-            value = normalized.get(key)
-            if _nonempty(value):
-                normalized['grid_cell'] = value
-                break
-            value = legacy_decision.get(key)
-            if _nonempty(value):
-                normalized['grid_cell'] = value
-                break
-    for key in GRID_CELL_ALIAS_FIELDS:
-        normalized.pop(key, None)
-    return normalized
+    payload = payload if isinstance(payload, dict) else {}
+    source = payload.get('payload') if isinstance(payload.get('payload'), dict) else payload
+    action = str(payload.get('action') or source.get('action') or '').strip()
+    allowed = PUBLIC_ABORT_FIELDS if action == 'abort_with_report' else PUBLIC_DECISION_FIELDS
+    unknown = sorted(str(k) for k, value in source.items() if k not in allowed and k != 'action' and _nonempty(value))
+    if unknown:
+        raise ValueError(f"invalid QQMA recharge public payload: unsupported fields: {', '.join(unknown)}")
+    return {k: source[k] for k in allowed if _nonempty(source.get(k))}
 
 
 def recharge_action_payload_from_request_body(body: dict[str, Any]) -> dict[str, Any]:
-    merged_payload = {
-        key: value
-        for key, value in body.items()
-        if key not in {'action', 'payload', 'input', 'arguments'} and _nonempty(value)
-    }
-    for envelope_key in ('payload', 'input', 'arguments'):
-        payload = body.get(envelope_key) if isinstance(body.get(envelope_key), dict) else {}
-        if payload:
-            merged_payload.update(payload)
-    return normalize_public_recharge_action_payload(merged_payload)
+    body = body if isinstance(body, dict) else {}
+    merged = {k: v for k, v in body.items() if k not in {'action', 'payload', 'input', 'arguments'}}
+    for envelope in ('payload', 'input', 'arguments'):
+        value = body.get(envelope)
+        if isinstance(value, dict):
+            merged.update(value)
+    return normalize_public_recharge_action_payload({**merged, 'action': body.get('action') or merged.get('action')})
 
 
 def recharge_action_tool_payload_from_action_output(action_payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     action = str(action_payload.get('action') or '').strip()
-    normalized = normalize_public_recharge_action_payload(action_payload)
-    payload: dict[str, Any] = {}
-    reason = str(action_payload.get('reason') or f'QQMA recharge action wrapper: {action}').strip()
-    if reason:
-        payload['reason'] = reason
+    allowed = PUBLIC_ABORT_FIELDS if action == 'abort_with_report' else PUBLIC_DECISION_FIELDS
+    unknown = sorted(str(k) for k, value in action_payload.items() if k not in allowed and k != 'action' and _nonempty(value))
+    if unknown:
+        raise ValueError(f"invalid QQMA recharge public payload: unsupported fields: {', '.join(unknown)}")
+    payload = {k: action_payload[k] for k in allowed if _nonempty(action_payload.get(k))}
     if action == 'waiting':
-        payload['waiting'] = True
-    for key in ('target_product_name', 'terminal_status'):
-        value = action_payload.get(key)
-        if _nonempty(value):
-            payload[key] = value
-    for key in ('report', 'purchase_success_evidence'):
-        value = action_payload.get(key)
-        if isinstance(value, dict) and value:
-            payload[key] = value
-    for key in QQMA_RECHARGE_ACTION_DECISION_FIELDS:
-        value = normalized.get(key)
-        if _nonempty(value):
-            payload[key] = value
+        payload.pop('grid_cell', None)
+        payload.pop('wheel_delta', None)
     return action, payload
 
 
 def recharge_action_decision_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    normalized = normalize_public_recharge_action_payload(payload)
-    return {
-        key: normalized.get(key)
-        for key in QQMA_RECHARGE_ACTION_DECISION_FIELDS
-        if _nonempty(normalized.get(key))
-    }
+    return normalize_public_recharge_action_payload(payload)

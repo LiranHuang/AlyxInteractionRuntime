@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Check } from "typebox/value";
 
-import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
+import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, ARSENAL_PAGE_TYPE_VALUES, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
 import { DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
 import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
 
@@ -31,57 +31,27 @@ describe("qqma recharge plugin metadata", () => {
     expect(metadata?.tools[1]?.optional).toBe(true);
     expect(metadata?.tools.map((tool) => tool.name)).not.toContain("recording_product");
     expect(TOOL_NAME).toBe("qqma_recharge_action");
-    expect((ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("action");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("task_id");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("source_order_id");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("order_id");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("schema_version");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("relative_point");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).toContain("grid_cell");
-    expect(Object.keys(ACTION_PARAMETERS.properties)).not.toContain("grid_cell_id");
-    const action = ACTION_PARAMETERS.properties.action as unknown as {
-      enum?: string[];
-      description?: string;
-    };
-    expect(action.enum).not.toContain("close_page");
-    expect(action.enum).toContain("coordinate_click");
-    expect(action.description).toContain("same-frame grid_cell");
-    expect(action.description).not.toContain("close_button");
-    expect(TARGET_TYPE_VALUES).toEqual([
-      "shop_entry",
-      "page_exit",
-      "shop_category",
-      "target_product",
-      "buy_button",
-      "authorize_button",
-      "verified_steam_authorization_skip_logout",
-    ]);
-    const targetType = ACTION_PARAMETERS.properties.target_type as unknown as {
-      anyOf?: Array<{ const: string }>;
-      description?: string;
-    };
-    expect(targetType.anyOf?.map((item) => item.const)).toEqual([...TARGET_TYPE_VALUES]);
-    expect(targetType.description).toContain("upper-left X/back control");
-    expect(targetType.description).not.toContain("close_button");
-    const wheelDelta = ACTION_PARAMETERS.properties.wheel_delta as unknown as {
-      description?: string;
-    };
-    expect(wheelDelta.description).toContain("shop_page use exactly -1800");
-    expect(wheelDelta.description).toContain("payment_page use default -480");
-    expect(wheelDelta.description).toContain("abs(wheel_delta)<=480");
-    expect(wheelDelta.description).not.toContain("default -360");
-    const relativePoint = ACTION_PARAMETERS.properties.relative_point as unknown as {
-      items: unknown;
-      minItems: number;
-      maxItems: number;
-    };
-    expect(Array.isArray(relativePoint.items)).toBe(false);
-    expect(relativePoint).toMatchObject({
-      items: { type: "number" },
-      minItems: 2,
-      maxItems: 2,
-    });
+    const schemaText = JSON.stringify(ACTION_PARAMETERS);
+    for (const legacy of ["task_id", "source_order_id", "order_id", "schema_version", "relative_point", "grid_json", "visual_grid_json", "target_type", "metadata_json"]) {
+      expect(schemaText).not.toContain(legacy);
+    }
+    expect(schemaText).toContain("same-frame grid_cell");
+    expect(schemaText).toContain("-1800");
+    expect(schemaText).toContain("480");
+    expect(TARGET_TYPE_VALUES).toContain("buy_button");
+  });
+
+  it("accepts only canonical movement/abort shapes and rejects legacy public fields", () => {
+    expect(Check(ACTION_PARAMETERS, { action: "waiting", page_type: "shop_page", reason: "observe category" })).toBe(true);
+    expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R02C03", reason: "shop category" })).toBe(true);
+    expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "scan shop" })).toBe(true);
+    expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "payment_page", wheel_delta: -480, precise_scroll: true, reason: "authorize reveal" })).toBe(true);
+    expect(Check(ACTION_PARAMETERS, { action: "abort_with_report", report: { code: "blocked" }, terminal_status: "aborted", reason: "OCR gate failed" })).toBe(true);
+    for (const legacy of ["target_type", "grid_json", "relative_point", "task_id", "source_order_id", "order_id", "schema_version", "product_name", "metadata_json", "waiting"]) {
+      expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R01C01", reason: "category", [legacy]: "legacy" })).toBe(false);
+    }
+    expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "payment_page", wheel_delta: -481, reason: "reveal" })).toBe(false);
+    expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta: -480, reason: "scan" })).toBe(false);
   });
 
   it("defines the fact-only recording payload for the arsenal recording_product action", () => {
@@ -100,9 +70,10 @@ describe("qqma recharge plugin metadata", () => {
     ]);
     const recordingPriceText = RECORDING_PRODUCT_PARAMETERS.properties.price_text as unknown as { description?: string };
     const recordingProductTitle = RECORDING_PRODUCT_PARAMETERS.properties.product_title as unknown as { description?: string };
-    expect(recordingProductTitle.description).toContain("outer entry-card family title");
-    expect(recordingProductTitle.description).toContain("Never reuse a previous payload");
-    expect(recordingPriceText.description).toContain("outer entry-card price");
+    expect(recordingProductTitle.description).toContain("ending in 系列");
+    expect(recordingProductTitle.description).not.toContain("awaiting entry-card");
+    expect(recordingPriceText.description).toContain("Optional/empty for all_visible");
+    expect(recordingPriceText.description).toContain("child prices belong only in family_members");
     const familyMode = RECORDING_PRODUCT_PARAMETERS.properties.family_display_mode as unknown as { anyOf?: Array<{ const?: string }>; description?: string };
     expect(familyMode.description).toContain("all_visible");
     expect(familyMode.description).toContain("paged_next");
@@ -124,7 +95,13 @@ describe("qqma recharge plugin metadata", () => {
     expect(familyMembers.items?.additionalProperties).toBe(false);
     expect(familyMembers.items?.properties?.screenshot_path).toMatchObject({ type: "string" });
     expect(familyMembers.items?.required ?? []).not.toContain("screenshot_path");
-    expect(familyMembers.description).toContain("all_visible members are bound by backend");
+    expect(familyMembers.description).toContain("all_visible requires every visible member title/price here");
+    expect(familyMembers.items?.minItems).toBeUndefined();
+    const recordingSchema = RECORDING_PRODUCT_PARAMETERS as unknown as { allOf?: Array<{ if?: unknown; then?: { required?: string[] } }> };
+    expect(recordingSchema.allOf).toHaveLength(3);
+    expect(recordingSchema.allOf?.[0].then?.required).toEqual(["product_title", "family_members"]);
+    expect(recordingSchema.allOf?.[1].then?.required).toEqual(["price_text"]);
+    expect(recordingSchema.allOf?.[2].then?.required).toEqual(["price_text", "family_members"]);
     expect(familyMembers.description).toContain("paged_next members must exactly match the backend-observed closed traversal");
     expect(familyMembers.description).not.toContain("traverse a visible family control before recording");
   });
@@ -132,6 +109,7 @@ describe("qqma recharge plugin metadata", () => {
   it("exposes arsenal_catalog_action without recharge purchase fields", () => {
     expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
     expect((ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
+    expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
     expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).toEqual([
       "action",
       "page_type",

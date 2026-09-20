@@ -310,6 +310,29 @@ def _coordinate_click_product_relative_point(
     return candidate_relative_point(preferred) if isinstance(preferred, dict) else None
 
 
+def _resolve_canonical_target_type(decision: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
+    """Resolve internal routing from page fact + same-frame cell + reason only."""
+    resolved = dict(decision)
+    page = str(resolved.get('page_type') or metadata.get('page_type') or '').strip().lower()
+    cell = str(resolved.get('grid_cell') or '').strip().upper()
+    reason = str(resolved.get('reason') or '').strip().lower()
+    if page in {'lobby_page', 'garage_page'} and any(x in reason for x in ('shop', '商店', '商城', 'entry', '入口')):
+        target = 'shop_entry'
+    elif page == 'shop_page' and cell and cell.startswith(('C01', 'C02', 'C03')):
+        target = 'shop_category'
+    elif page == 'shop_page':
+        target = 'target_product'
+    elif page == 'product_detail_page':
+        target = 'buy_button' if any(x in reason for x in ('buy', 'purchase', '购买', '购买按钮', '购买商品')) else ('page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else 'target_product')
+    elif page == 'payment_page':
+        target = 'authorize_button' if any(x in reason for x in ('authoriz', '授权', '确认付款', '支付')) else ('page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else 'page_exit')
+    else:
+        target = 'page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else ''
+    if target:
+        resolved['target_type'] = target
+    return resolved
+
+
 def _normalize_coordinate_click_decision(
     tool: str,
     decision: dict[str, Any],
@@ -332,6 +355,7 @@ def _normalize_coordinate_click_decision(
     if point is None and payload_dict.get('x') is not None and payload_dict.get('y') is not None:
         point = _coerce_relative_point([payload_dict.get('x'), payload_dict.get('y')])
     _, metadata = _flow_state_context(paths)
+    normalized = _resolve_canonical_target_type(normalized, metadata)
     if point is None:
         point = _coordinate_click_product_relative_point(normalized, dispatch, metadata)
     if point is not None:
@@ -1519,7 +1543,8 @@ def _main_control_followup_from_capture(
 def _requested_waiting_page_type(payload: dict[str, Any] | None) -> str:
     if not isinstance(payload, dict):
         return ''
-    decision = recharge_action_decision_from_payload(payload)
+    decision_source = payload.get('agent_decision') if isinstance(payload.get('agent_decision'), dict) else payload
+    decision = recharge_action_decision_from_payload(decision_source)
     return _page_type_value({
         'page_type': decision.get('page_type') or payload.get('page_type'),
     }, default='')
@@ -2369,7 +2394,17 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
             'reason': 'this tool is removed from qqma main-control flow; use coordinate_click from current screenshot targets instead',
             'removed_from_main_control': True,
         }
-    decision = recharge_action_decision_from_payload(payload)
+    # The endpoint validates the flat public payload. This internal command builder
+    # receives the route envelope too, so strip identity/envelope fields before the
+    # canonical public decision parser; route identity remains dispatch-owned.
+    decision_source = payload.get('agent_decision') if isinstance(payload.get('agent_decision'), dict) else payload
+    if isinstance(payload.get('agent_decision'), dict):
+        # Internal runner artifacts may already contain backend-owned geometry and
+        # target_type. Public wrapper input never reaches this branch with those
+        # fields because its strict payload validator rejects them.
+        decision = dict(decision_source)
+    else:
+        decision = {key: decision_source.get(key) for key in ('page_type', 'grid_cell', 'wheel_delta', 'precise_scroll', 'reason') if decision_source.get(key) not in (None, '', [], {})}
     raw_decision = payload.get('agent_decision') if isinstance(payload.get('agent_decision'), dict) else {}
     if tool == 'select_product_variant' and raw_decision:
         for key in ('variant', 'variant_label', 'target_product_name', 'price_usd', 'usd_price', 'price_text', 'relative_point'):
@@ -2388,6 +2423,22 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         _artifact_paths(str(dispatch.get('task_id') or payload.get('task_id') or '')),
         payload,
     )
+    if tool == 'scroll_store' and 'wheel_delta' not in decision:
+        raise ValueError('scroll_store requires wheel_delta')
+    if tool == 'scroll_store':
+        page = str(decision.get('page_type') or '').strip()
+        if page == 'payment_page':
+            delta = decision.get('wheel_delta', -480)
+            try:
+                delta = max(-480, min(480, int(delta))) or -480
+            except (TypeError, ValueError):
+                delta = -480
+            decision['wheel_delta'] = delta
+            decision['precise_scroll'] = True
+        else:
+            decision['page_type'] = 'shop_page'
+            decision['wheel_delta'] = -1800
+            decision.pop('precise_scroll', None)
     action = tool
     command = {
         'schema_version': 'qqma_runner_command_v1',
@@ -2484,7 +2535,22 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             'blockers': ['qqma_observe_tool_removed'],
             'decision_prompt': 'QQMA must use the dispatch-injected first screenshot and the fresh screenshots returned by action tools; runner does not expose a separate observe loop | choose the next explicit action directly from the current screenshot',
         }, dispatch, paths)
-    command = _command_for(tool, payload, dispatch) if tool in STORE_ACTIONS or tool in SAFE_ACTIONS or tool in TERMINAL_ACTIONS else {}
+    try:
+        command = _command_for(tool, payload, dispatch) if tool in STORE_ACTIONS or tool in SAFE_ACTIONS or tool in TERMINAL_ACTIONS else {}
+    except (TypeError, ValueError) as exc:
+        return _template_response(
+            tool,
+            {
+                'status': 'command_input_invalid',
+                'action': tool,
+                'reason': str(exc),
+                'blockers': ['invalid_action_payload'],
+                'decision_prompt': 'the previous action payload/decision contract is invalid; resubmit a canonical action',
+            },
+            dispatch,
+            paths,
+            terminal_override=False,
+        )
     pending_feedback_block = _pending_feedback_action_block(tool, paths)
     if pending_feedback_block:
         return _annotate(tool, pending_feedback_block, dispatch, paths)

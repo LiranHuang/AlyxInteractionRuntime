@@ -1,29 +1,20 @@
-export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "finalize_purchase_success", "abort_with_report"];
+export declare const RECHARGE_PAGE_TYPES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
+export type RechargePageType = (typeof RECHARGE_PAGE_TYPES)[number];
+export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete", "recording_product", "logout_account", "abort_scan"];
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 export declare const ARSENAL_PAGE_TYPES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
-export type ArsenalPageType = (typeof ARSENAL_PAGE_TYPES)[number];
+export type ArsenalPageType = RechargePageType;
 export type RechargeToolParams = {
     action: RechargeAction;
-    task_id?: string;
-    source_order_id?: string;
-    order_id?: string;
-    schema_version?: string;
-    page_type?: string;
-    relative_point?: number[];
-    grid_json?: string;
-    visual_grid_json?: string;
+    page_type?: RechargePageType;
     grid_cell?: string;
     wheel_delta?: number;
-    product_name?: string;
-    variant_label?: string;
-    price_text?: string;
-    target_type?: string;
-    metadata_json?: string;
     precise_scroll?: boolean;
     reason?: string;
-    waiting?: boolean;
+    report?: Record<string, unknown>;
+    terminal_status?: string;
 };
 export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
 export type ArsenalCatalogFamilyMember = {

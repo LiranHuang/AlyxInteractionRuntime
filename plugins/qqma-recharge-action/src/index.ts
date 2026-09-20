@@ -12,26 +12,9 @@ export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
 export const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export const TARGET_TYPE_VALUES = [
-  "shop_entry",
-  "page_exit",
-  "shop_category",
-  "target_product",
-  "buy_button",
-  "authorize_button",
-  "verified_steam_authorization_skip_logout",
+  "shop_entry", "page_exit", "shop_category", "target_product", "buy_button",
+  "authorize_button", "verified_steam_authorization_skip_logout",
 ] as const;
-
-const TARGET_TYPE_PARAMETER = Type.Union([
-  Type.Literal("shop_entry"),
-  Type.Literal("page_exit"),
-  Type.Literal("shop_category"),
-  Type.Literal("target_product"),
-  Type.Literal("buy_button"),
-  Type.Literal("authorize_button"),
-  Type.Literal("verified_steam_authorization_skip_logout"),
-], {
-  description: "QQMA main-control target_type enum: shop_entry is only the right-top green cart, not popup CTA; page_exit is the same-frame visible in-game upper-left X/back control on activity/carousel/promo/detail pages; shop_category, target_product, buy_button, authorize_button, verified_steam_authorization_skip_logout.",
-});
 
 export const configSchema = Type.Object({
   qqagentActionUrl: Type.Optional(Type.String({ default: DEFAULT_QQAGENT_ACTION_URL })),
@@ -42,49 +25,21 @@ export const configSchema = Type.Object({
   dryRun: Type.Optional(Type.Boolean({ default: false })),
 }, { additionalProperties: false });
 
-export const ACTION_PARAMETERS = Type.Object({
-  action: Type.String({
-    enum: [
-      "waiting",
-      "coordinate_click",
-      "scroll_store",
-      "logout_account",
-      "finalize_purchase_success",
-      "abort_with_report",
-    ],
-    description: "Action to execute. Use coordinate_click with a same-frame grid_cell; backend routing is inferred from the latest capture and canonical scan state."
-  }),
-  task_id: Type.Optional(Type.String({
-    description: "Exact recharge task id from the current QQMA dispatch. Forwarded to QQAgent so the action cannot drift to another active order.",
-  })),
-  source_order_id: Type.Optional(Type.String({
-    description: "Exact source order id from the current QQMA dispatch. Forwarded to QQAgent for order-scoped action routing.",
-  })),
-  order_id: Type.Optional(Type.String({
-    description: "Exact order id from the current QQMA dispatch. Forwarded to QQAgent for order-scoped action routing.",
-  })),
-  schema_version: Type.Optional(Type.String({
-    description: "Recharge action schema version forwarded unchanged to QQAgent.",
-  })),
-  page_type: Type.Optional(Type.String()),
-  relative_point: Type.Optional(Type.Array(Type.Number(), { minItems: 2, maxItems: 2 })),
-  grid_json: Type.Optional(Type.String()),
-  visual_grid_json: Type.Optional(Type.String()),
-  grid_cell: Type.Optional(Type.String({
-    description: "Same-frame grid cell id. Use RxxCyy for full-cell center, or RxxCyy:1..4 for quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.",
-  })),
-  wheel_delta: Type.Optional(Type.Number({
-    description: "scroll_store wheel delta. On shop_page use exactly -1800; on payment_page use default -480 and abs(wheel_delta)<=480.",
-  })),
-  product_name: Type.Optional(Type.String()),
-  variant_label: Type.Optional(Type.String()),
-  price_text: Type.Optional(Type.String()),
-  target_type: Type.Optional(TARGET_TYPE_PARAMETER),
-  metadata_json: Type.Optional(Type.String()),
-  precise_scroll: Type.Optional(Type.Boolean()),
-  reason: Type.Optional(Type.String()),
-  waiting: Type.Optional(Type.Boolean()),
-}, { additionalProperties: false });
+const RECHARGE_PAGE_TYPE = Type.Union([
+  Type.Literal("garage_page"), Type.Literal("lobby_page"), Type.Literal("login_page"),
+  Type.Literal("shop_page"), Type.Literal("product_detail_page"), Type.Literal("task_popup"),
+  Type.Literal("news_popup"), Type.Literal("product_popup"), Type.Literal("push_product_page"),
+  Type.Literal("payment_page"), Type.Literal("loading_page"),
+]);
+const REASON = Type.String({ minLength: 1, description: "Same-frame evidence and semantic intent: shop entry/category/product/buy/authorize/page exit." });
+const MOVEMENT_COMMON = { page_type: RECHARGE_PAGE_TYPE, reason: REASON };
+const COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), ...MOVEMENT_COMMON, grid_cell: Type.String({ minLength: 1, description: "same-frame grid_cell from the latest capture" }) }, { additionalProperties: false });
+const WAITING = Type.Object({ action: Type.Literal("waiting"), ...MOVEMENT_COMMON }, { additionalProperties: false });
+const LOGOUT = Type.Object({ action: Type.Literal("logout_account"), ...MOVEMENT_COMMON }, { additionalProperties: false });
+const SHOP_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: Type.Literal(-1800), reason: REASON }, { additionalProperties: false });
+const PAYMENT_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("payment_page"), wheel_delta: Type.Number({ minimum: -480, maximum: 480 }), precise_scroll: Type.Optional(Type.Boolean()), reason: REASON }, { additionalProperties: false });
+const ABORT = Type.Object({ action: Type.Literal("abort_with_report"), report: Type.Record(Type.String(), Type.Unknown()), terminal_status: Type.String(), reason: REASON }, { additionalProperties: false });
+export const ACTION_PARAMETERS = Type.Union([WAITING, COORDINATE_CLICK, SHOP_SCROLL, PAYMENT_SCROLL, LOGOUT, ABORT], { description: "Canonical QQMA recharge action: model supplies only page_type/grid_cell/wheel_delta/precise_scroll/reason; backend binds identity, grid and routing." });
 
 const FAMILY_MEMBER_PARAMETERS = Type.Object({
   title: Type.String({ description: "Exact visible child-product title." }),
@@ -100,7 +55,7 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
     description: "Arsenal catalog update run id from the dispatch.",
   }),
   product_title: Type.String({
-    description: "For a single product, the exact latest detail title. For a family, the outer entry-card family title from awaiting_product_recording. Never reuse a previous payload.",
+    description: "For a single product, the exact latest detail title. For all_visible, use the current detail's series title ending in 系列; do not copy an entry-card title.",
   }),
   labels: Type.Array(Type.String(), {
     description: "Visible labels/tags on the detail page.",
@@ -108,9 +63,9 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
   contents: Type.Array(Type.String(), {
     description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
   }),
-  price_text: Type.String({
-    description: "For a single product, the latest detail USD price. For a family, the outer entry-card price from awaiting_product_recording. Gold/non-USD and stale payloads are rejected; use all_visible for a fully shown family, otherwise use paged_next only with an explicit 下一个/上一个 label control.",
-  }),
+  price_text: Type.Optional(Type.String({
+    description: "Required for an ordinary product and for paged_next: exact current-detail USD price. Optional/empty for all_visible; child prices belong only in family_members. Gold/non-USD and stale payloads are rejected; paged_next requires an explicit 下一个/上一个 label control.",
+  })),
   is_family_product: Type.Boolean({
     description: "True only when the detail page clearly shows a family/series product.",
   }),
@@ -118,7 +73,8 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
     description: "Family display contract: all_visible means every member/spec/price is already visible and no family control, price, or purchase button may be clicked; paged_next means one member per page and only an explicit 下一个/上一个 control may navigate.",
   })),
   family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
-    description: "Non-empty exact family members. all_visible members are bound by backend to the current detail screenshot; paged_next members must exactly match the backend-observed closed traversal.",
+    minItems: 1,
+    description: "Non-empty exact family members. all_visible requires every visible member title/price here and binds them to the current detail screenshot; paged_next members must exactly match the backend-observed closed traversal.",
   }),
   remaining_delist_time: Type.String({
     description: "Visible remaining delist time, or empty string if none is visible.",
@@ -127,7 +83,29 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
     enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
     description: "Category where this product was observed.",
   }),
-}, { additionalProperties: false });
+}, {
+  additionalProperties: false,
+  allOf: [
+    {
+      if: { required: ["is_family_product", "family_display_mode"], properties: { is_family_product: { const: true }, family_display_mode: { const: "all_visible" } } },
+      then: {
+        required: ["product_title", "family_members"],
+        properties: {
+          product_title: { type: "string", pattern: "系列\\s*$" },
+          family_members: { type: "array", minItems: 1 },
+        },
+      },
+    },
+    {
+      if: { required: ["is_family_product"], properties: { is_family_product: { const: false } } },
+      then: { required: ["price_text"] },
+    },
+    {
+      if: { required: ["family_display_mode"], properties: { family_display_mode: { const: "paged_next" } } },
+      then: { required: ["price_text", "family_members"] },
+    },
+  ],
+});
 
 export const ARSENAL_PAGE_TYPE_VALUES = [
   "garage_page",
@@ -193,7 +171,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     description: "Alias for product_title when reading a visible product card.",
   })),
   price_text: Type.Optional(Type.String({
-    description: "Visible product card price when present. For recording_product, the exact visible USD price from the latest opened detail page is required. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
+    description: "Visible product card price when present. For recording_product, ordinary and paged_next require the exact current-detail USD price; all_visible may leave top-level price_text empty because child prices belong in family_members. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
   })),
   labels: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.labels),
   contents: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.contents),

@@ -82,7 +82,16 @@ def handle_recharge_action_output(
     action_payload = parse_recharge_action_output(text)
     if not isinstance(action_payload, dict):
         return {'handled': False, 'reason': 'not_recharge_action_envelope'}
-    action, tool_payload = _tool_payload_from_action(action_payload)
+    try:
+        action, tool_payload = _tool_payload_from_action(action_payload)
+    except ValueError as exc:
+        return {
+            'handled': True,
+            'submitted_followup': False,
+            'terminal': True,
+            'reason': 'invalid_public_recharge_payload',
+            'validation_error': str(exc),
+        }
     tool_module = _load_tool_module()
     result = tool_module.run(action, tool_payload)
     if not isinstance(result, dict):

@@ -64,7 +64,11 @@ def load_recharge_tool_module() -> Any:
 
 def run_recharge_tool_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     module = load_recharge_tool_module()
-    result = module.run(str(action or '').strip(), payload if isinstance(payload, dict) else {})
+    normalized_action = str(action or '').strip()
+    normalized_payload = payload if isinstance(payload, dict) else {}
+    if normalized_action == 'waiting':
+        normalized_payload = {}
+    result = module.run(normalized_action, normalized_payload)
     if not isinstance(result, dict):
         raise RuntimeError('qqma_recharge_tool returned non-dict result')
     return result

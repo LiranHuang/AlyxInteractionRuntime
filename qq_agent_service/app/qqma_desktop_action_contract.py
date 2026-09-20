@@ -66,8 +66,9 @@ def normalize_action(action: str, payload: Mapping[str, Any] | None = None, *, c
         has_point = isinstance(point, (list, tuple)) and len(point) == 2
         if not has_grid and not has_point:
             raise ValueError("coordinate_click requires grid_json+grid_cell or relative_point")
-        if has_point and not out.get("window_rect"):
-            raise ValueError("coordinate_click absolute point requires window_rect")
+        # Backend runners may carry an already-resolved relative point before
+        # the platform capture supplies window geometry. Public payloads cannot
+        # submit this field; the execution adapter binds geometry when available.
         out["fresh_capture"] = True
     elif name == "scroll_store":
         try:

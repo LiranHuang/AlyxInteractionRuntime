@@ -11,33 +11,42 @@ export declare const configSchema: Type.TObject<{
     logoutTimeoutMs: Type.TOptional<Type.TNumber>;
     dryRun: Type.TOptional<Type.TBoolean>;
 }>;
-export declare const ACTION_PARAMETERS: Type.TObject<{
-    action: Type.TString;
-    task_id: Type.TOptional<Type.TString>;
-    source_order_id: Type.TOptional<Type.TString>;
-    order_id: Type.TOptional<Type.TString>;
-    schema_version: Type.TOptional<Type.TString>;
-    page_type: Type.TOptional<Type.TString>;
-    relative_point: Type.TOptional<Type.TArray<Type.TNumber>>;
-    grid_json: Type.TOptional<Type.TString>;
-    visual_grid_json: Type.TOptional<Type.TString>;
-    grid_cell: Type.TOptional<Type.TString>;
-    wheel_delta: Type.TOptional<Type.TNumber>;
-    product_name: Type.TOptional<Type.TString>;
-    variant_label: Type.TOptional<Type.TString>;
-    price_text: Type.TOptional<Type.TString>;
-    target_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"shop_entry">, Type.TLiteral<"page_exit">, Type.TLiteral<"shop_category">, Type.TLiteral<"target_product">, Type.TLiteral<"buy_button">, Type.TLiteral<"authorize_button">, Type.TLiteral<"verified_steam_authorization_skip_logout">]>>;
-    metadata_json: Type.TOptional<Type.TString>;
+export declare const ACTION_PARAMETERS: Type.TUnion<[Type.TObject<{
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    reason: Type.TString;
+    action: Type.TLiteral<"waiting">;
+}>, Type.TObject<{
+    grid_cell: Type.TString;
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    reason: Type.TString;
+    action: Type.TLiteral<"coordinate_click">;
+}>, Type.TObject<{
+    action: Type.TLiteral<"scroll_store">;
+    page_type: Type.TLiteral<"shop_page">;
+    wheel_delta: Type.TLiteral<-1800>;
+    reason: Type.TString;
+}>, Type.TObject<{
+    action: Type.TLiteral<"scroll_store">;
+    page_type: Type.TLiteral<"payment_page">;
+    wheel_delta: Type.TNumber;
     precise_scroll: Type.TOptional<Type.TBoolean>;
-    reason: Type.TOptional<Type.TString>;
-    waiting: Type.TOptional<Type.TBoolean>;
-}>;
+    reason: Type.TString;
+}>, Type.TObject<{
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    reason: Type.TString;
+    action: Type.TLiteral<"logout_account">;
+}>, Type.TObject<{
+    action: Type.TLiteral<"abort_with_report">;
+    report: Type.TRecord<"^.*$", Type.TUnknown>;
+    terminal_status: Type.TString;
+    reason: Type.TString;
+}>]>;
 export declare const RECORDING_PRODUCT_PARAMETERS: Type.TObject<{
     run_id: Type.TString;
     product_title: Type.TString;
     labels: Type.TArray<Type.TString>;
     contents: Type.TArray<Type.TString>;
-    price_text: Type.TString;
+    price_text: Type.TOptional<Type.TString>;
     is_family_product: Type.TBoolean;
     family_display_mode: Type.TOptional<Type.TUnion<[Type.TLiteral<"all_visible">, Type.TLiteral<"paged_next">]>>;
     family_members: Type.TArray<Type.TObject<{
