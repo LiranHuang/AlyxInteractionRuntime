@@ -2,7 +2,7 @@
 
 > 注意：本文档仅作项目入口说明。当前运行真源优先级是：`qq_agent_service/config/config.yaml` > 当前代码 > 专题文档 > README > 历史决策文档。
 >
-> 当前生产主链：NapCat -> Bridge `:18910` -> QQAgent `:18913` -> `openclaw_persistent_backend.py` -> persistent node worker server `http://127.0.0.1:18916` -> OpenClaw / QQManagerAgent
+> 当前生产主链：NapCat -> QQAgent unified runtime `:18910` (`app/main.py`) -> `openclaw_persistent_backend.py` -> persistent node worker server `http://127.0.0.1:18916` -> OpenClaw / QQManagerAgent
 >
 > 当前 backend 真实状态：
 > - `model_backend.mode = persistent`
@@ -16,7 +16,7 @@
 
 当前生产链路：
 
-- NapCat -> Message Bridge `:18910` -> QQAgent `:18913` -> OpenClaw persistent backend -> QQManagerAgent
+- NapCat -> QQAgent unified runtime `:18910` (`app/main.py`) -> OpenClaw persistent backend -> QQManagerAgent
 - conversation mode: `hybrid`
 
 ## 当前架构
@@ -29,7 +29,7 @@
 - outbound 回发 QQ
 
 关键入口：
-- `app/server.py`
+- `app/main.py`
 - `app/adapters/napcat_adapter.py`
 
 ### QQAgent
@@ -45,7 +45,7 @@
 - persistent backend 调用
 
 关键入口：
-- `qq_agent_service/app/server.py`
+- `app/main.py`
 - `qq_agent_service/app/router.py`
 - `qq_agent_service/app/manager_core.py`
 - `qq_agent_service/app/openclaw_persistent_backend.py`
@@ -65,8 +65,7 @@
 
 ## 服务与端口
 
-- Message Bridge: `127.0.0.1:18910`
-- QQAgent: `127.0.0.1:18913`
+- QQAgent unified runtime: `127.0.0.1:18910` (`app/main.py`)
 - OpenClaw Gateway: `127.0.0.1:18789`
 
 ## 运维命令
@@ -80,7 +79,6 @@ Historical `message_bridge` paths may still appear in migration/archive material
 cd /home/leon/OpenClawWorkspaces/QQAgent
 ./scripts/status.sh
 curl http://127.0.0.1:18910/health
-curl http://127.0.0.1:18913/health
 ```
 
 ### 重启

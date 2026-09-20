@@ -167,7 +167,7 @@ External roots are now read through `qq_agent_service/app/config_service.py`, wi
 
 当前已按这个方向对齐的模块包括：
 
-- `qq_agent_service/app/server.py`
+- `app/main.py`
 - `qq_agent_service/skills/pdf_reader.py`
 - `qq_agent_service/app/openclaw_persistent_backend.py`
 

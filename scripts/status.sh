@@ -12,7 +12,5 @@ printf '18910: '
 curl -fsS http://127.0.0.1:18910/health || echo 'down'
 printf '\n18916: '
 curl -fsS http://127.0.0.1:18916/health || echo 'down'
-printf '\n18913: '
-curl -fsS http://127.0.0.1:18913/health || echo 'down'
 printf '\n\n== listening ports ==\n'
-ss -ltnp | grep -E ':(18910|18913|18914|18916)\\b' || true
+ss -ltnp | grep -E ':(18910|18914|18916)\\b' || true

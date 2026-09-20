@@ -28,29 +28,28 @@ NapCat -> Bridge -> QQAgent -> `router.py` -> `openclaw_persistent_backend.py` -
 
 这些部分应后续以 Bridge 当前代码和运行日志补齐，不应编造。
 
-## 3. Bridge 到 QQAgent
+## 3. NapCat 到 QQAgent unified runtime
 
 ### 当前真实状态
 
 QQAgent Web 服务入口在：
 
-- `qq_agent_service/app/server.py`
+- `app/main.py`（`qqagent.service` → `uvicorn app.main:app --port 18910`）
 
 可确认接口：
 
-- `POST /plugins/webhooks/bridge-inbound`
+- `POST /api/v1/webhooks/napcat`（统一 runtime 的 NapCat webhook）
 
 当前可确认行为：
 
-- 接收 Bridge 转发的 body
+- 接收 NapCat webhook body
 - 提取 `content / user_id / group_id / media / message_segments / timestamp` 等字段
 - 调用 `handle_message(...)`
 - 生成 `reply / segments / task_type`
 
-### 待确认
+### 边界
 
-- Bridge 当前是否只调用这一个入口，还是还保留旧兼容入口
-- Bridge envelope 在进入 QQAgent 前是否还做额外字段裁剪
+- Bridge/NapCat envelope 在进入 QQAgent 前的额外字段裁剪，以当前 adapter 和运行日志为准。
 
 ## 4. QQAgent router 当前处理路径
 
