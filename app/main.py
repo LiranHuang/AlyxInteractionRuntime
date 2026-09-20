@@ -69,6 +69,7 @@ from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignor
 # Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
 from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
+from qq_agent_service.app.arsenal_launch_notice_gate import handle_message as handle_arsenal_launch_notice_gate  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
@@ -257,7 +258,11 @@ async def internal_recording_product(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        result = arsenal_catalog_update_recording.record_product(body if isinstance(body, dict) else {})
+        payload = arsenal_catalog_update_recording.bind_catalog_run(
+            body if isinstance(body, dict) else {},
+            active_run_id=arsenal_catalog_update_runner.active_run_id(),
+        )
+        result = arsenal_catalog_update_recording.record_product(payload)
     except Exception as exc:
         unified_audit(
             'internal_recording_product_failed',
@@ -2573,6 +2578,10 @@ async def napcat_webhook(request: Request):
                 'message_id': str(body.get('message_id') or ''),
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
+
+        gate_result = handle_arsenal_launch_notice_gate(body)
+        if bool(gate_result.get('handled')):
+            return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
 
     route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
     envelope = normalize_napcat_event(body, route_key)

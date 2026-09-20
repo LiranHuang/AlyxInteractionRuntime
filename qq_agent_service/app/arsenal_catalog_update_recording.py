@@ -70,6 +70,18 @@ def _source_category(value: Any) -> str:
     return SOURCE_CATEGORY_ALIASES.get(str(value or '').strip(), '')
 
 
+def bind_catalog_run(payload: dict[str, Any], *, active_run_id: str) -> dict[str, Any]:
+    """Bind scan-time recordings to the catalog run that owns apply/publish."""
+    bound = dict(payload)
+    canonical_run_id = str(active_run_id or '').strip()
+    if canonical_run_id:
+        # The public tool deliberately does not expose run_id. An active scan
+        # therefore owns the recording even if a stale internal caller value is
+        # present; without an active scan, validate_record keeps manual fallback.
+        bound['run_id'] = canonical_run_id
+    return bound
+
+
 def _parse_price_amount(value: Any) -> float | None:
     try:
         amount = float(str(value or '').strip().replace(',', '.'))
@@ -320,8 +332,20 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
     try:
         from qq_agent_service.app import arsenal_catalog_update_runner
         paths = arsenal_catalog_update_runner.artifact_paths(run_id)
+        # The product-detail capture is usable only when the current page fact
+        # proves it is the same frame. A stale last capture is never a fallback.
+        detail_capture = _read_json(paths.get('last_product_detail_capture'), {}) if paths.get('last_product_detail_capture') else {}
         page_fact_path = paths.get('page_fact')
-        page_fact = _read_json(page_fact_path, {}) if page_fact_path else {}
+        current_fact = _read_json(page_fact_path, {}) if page_fact_path else {}
+        detail_path = str(detail_capture.get('screenshot_path') or detail_capture.get('image_path') or '').strip() if isinstance(detail_capture, dict) else ''
+        current_path = str(current_fact.get('screenshot_path') or current_fact.get('image_path') or '').strip() if isinstance(current_fact, dict) else ''
+        page_fact = detail_capture if (
+            isinstance(detail_capture, dict)
+            and isinstance(current_fact, dict)
+            and detail_path
+            and current_path
+            and detail_path == current_path
+        ) else current_fact
     except Exception:
         page_fact = {}
     if not isinstance(page_fact, dict):
@@ -338,14 +362,8 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
         return row
     if all_visible:
         row['_family_current_detail_screenshot_error'] = 'family_current_detail_screenshot_required'
-    try:
-        from qq_agent_service.app import arsenal_catalog_update_runner
-        paths = arsenal_catalog_update_runner.artifact_paths(run_id)
-        last_detail_capture = _read_json(paths.get('last_product_detail_capture'), {}) if paths.get('last_product_detail_capture') else {}
-    except Exception:
-        last_detail_capture = {}
-    if isinstance(last_detail_capture, dict) and _detail_capture_matches_payload(row, last_detail_capture):
-        return payload_with_detail_screenshot(row, last_detail_capture.get('screenshot_path') or last_detail_capture.get('image_path'))
+    # No independent last-capture fallback: without a current-frame proof the
+    # caller must be rejected rather than bound to a historical screenshot.
     return row
 
 
@@ -366,10 +384,17 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     title = str(payload.get('product_title') or payload.get('title') or '').strip()
     if not title:
         return None, 'missing_product_title'
+    is_family = bool(payload.get('is_family_product'))
+    family_display_mode = str(payload.get('family_display_mode') or '').strip()
+    all_visible = is_family and family_display_mode == 'all_visible'
+    if all_visible and not re.search(r'系列\s*$', title):
+        return None, 'all_visible_product_title_must_be_series'
     price_text = str(payload.get('price_text') or payload.get('price') or '').strip()
-    price = _price_fact(price_text)
-    if price is None:
+    price = (_price_fact(price_text) if price_text else None) or {}
+    if not all_visible and not price:
         return None, 'non_usd_or_eur_or_gold_price'
+    if not all_visible and str(price.get('source_currency') or '') != 'USD':
+        return None, 'ordinary_product_requires_usd_price'
     source_category = _source_category(payload.get('source_category'))
     if not source_category:
         return None, 'invalid_source_category'
@@ -383,8 +408,6 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         for item in (payload.get('contents') if isinstance(payload.get('contents'), list) else [])
         if str(item or '').strip()
     ]
-    is_family = bool(payload.get('is_family_product'))
-    family_display_mode = str(payload.get('family_display_mode') or '').strip()
     if is_family and family_display_mode == 'all_visible' and payload.get('_family_current_detail_screenshot_error'):
         return None, str(payload.get('_family_current_detail_screenshot_error'))
     raw_family_members = payload.get('family_members')
