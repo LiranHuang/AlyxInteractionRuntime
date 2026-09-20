@@ -571,6 +571,19 @@ def _logout_capture_verified(capture: dict[str, Any]) -> bool:
     return str(capture.get('page_type') or '').strip() == 'login_page'
 
 
+def _capture_after_runner_action(
+    paths: dict[str, Path],
+    *,
+    action: str,
+    enrich_with_ocr: bool,
+) -> dict[str, Any]:
+    """Wait for the completed action to settle, then capture its tool-result frame."""
+    capture = _observe_current_page(paths, enrich_with_ocr=enrich_with_ocr)
+    capture['capture_source'] = 'runner_post_action'
+    capture['source_action'] = str(action or '')
+    return capture
+
+
 def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None = None, last_action: str = '', source_category: str = '') -> dict[str, Any]:
     facts, visual_grid = source_facts_for_capture(capture)
     scan_progress = _scan_progress_payload(state, last_action=last_action, source_category=source_category)
@@ -618,7 +631,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     lines = [
         '【QQMA arsenal catalog update task v2】',
-        '唯一会话：独立军火库更新 runner 已按 QQMA 主控 runner 形态完成登录后首帧观察；QQMA 主控进商店与扫描决策，runner 只负责观察、执行与落盘。',
+        '唯一会话、单一 turn：QQMA 在当前 turn 内连续使用 arsenal_catalog_action，直到工具返回 terminal=true；不得等待外层 owner，也不得另开 turn 续跑。runner 对每次工具调用同步执行动作，等待界面稳定，重新截图，并把该截图直接作为本次工具结果返回。',
         'tool_names: arsenal_catalog_action',
         'Arsenal movement contract: every arsenal_catalog_action variant requires a non-empty reason explaining the current screenshot evidence and why QQMA chose it. waiting accepts action+page_type+reason; coordinate_click accepts action+page_type+grid_cell+reason; scroll_store accepts action+page_type+wheel_delta=-1800+reason. page_type is the actual QQMA page class classified from current_grid_source (garage/lobby/login, shop_page, product_detail_page, task/news/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent). The backend binds the latest capture/grid and resolves routing from this QQMA page fact before any generic capture page type. recording_product and category_complete retain only their genuinely required fact fields plus reason.',
         *qqma_main_control_pre_shop_rulebook_lines(),
@@ -671,18 +684,11 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
         'user': {'user_id': str(dispatch.get('operator_user_id') or '')},
         'current_speaker': {'user_id': str(dispatch.get('operator_user_id') or '')},
     }
-    result: dict[str, Any] = {}
-    attempts_remaining = max(0, int(CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT))
-    while True:
-        result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-        reason = str(result.get('reason') or '')
-        run_id_for_turn = str(result.get('run_id') or '')
-        submitted = bool(run_id_for_turn or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
-        if reason != 'persistent_unavailable' or submitted or attempts_remaining <= 0:
-            break
-        attempts_remaining -= 1
-        time.sleep(CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS)
-    if str(result.get('reason') or '') == 'persistent_unavailable':
+    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
+    reason = str(result.get('reason') or '')
+    run_id_for_turn = str(result.get('run_id') or '')
+    submitted = bool(run_id_for_turn or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
+    if reason == 'persistent_unavailable':
         submitted = False
     if submitted:
         _pin_recharge_session_direct_image_model(str(result.get('session_key') or session_key))
@@ -695,81 +701,15 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
 
 
 def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[str, Any]:
-    """Resume the canonical persistent catalog session after an interrupted tool turn."""
+    """Reject second-turn continuation; a catalog run lives in one QQMA turn."""
     requested_run_id = str(run_id or '').strip()
     if not requested_run_id:
         raise ValueError('missing_run_id')
-    paths = artifact_paths(requested_run_id)
-    if paths['final_apply'].exists():
-        return {'submitted': False, 'run_id': requested_run_id, 'reason': 'catalog_run_already_finalized'}
-    try:
-        dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
-        capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
-    except FileNotFoundError as exc:
-        raise ValueError('catalog_run_artifacts_missing') from exc
-    if not isinstance(dispatch, dict) or str(dispatch.get('run_id') or '').strip() != requested_run_id:
-        raise ValueError('catalog_run_dispatch_mismatch')
-    if not isinstance(capture, dict) or not str(capture.get('screenshot_path') or capture.get('image_path') or '').strip():
-        raise ValueError('catalog_run_capture_missing')
-
-    state = _load_scan_state(paths)
-    base_content, facts = dispatch_message(dispatch, capture)
-    progress = _scan_progress_payload(state, last_action='resume_after_interrupted_tool_turn')
-    recorded_run_products = arsenal_catalog_update_recording.recorded_run_product_summaries(requested_run_id)
-    content = (
-        '【Continue the existing canonical arsenal catalog run】\n'
-        f'run_id: {requested_run_id}\n'
-        'The prior persistent turn was interrupted while waiting for a tool result. '
-        'Do not restart login, do not create a new run, and do not repeat already recorded products. '
-        'This run is nonterminal: your next response must contain exactly one arsenal_catalog_action tool call based on the attached current screenshot and scan_progress; do not answer with prose or NO_REPLY. '
-        'When scan_progress.family_traversal.family_complete is true, call recording_product now with family_display_mode=paged_next and family_members set to scan_progress.family_traversal.observed_members copied exactly; do not send an observed_members argument; do not navigate again. For all_visible, call recording_product once with family_display_mode=all_visible and no traversal. '
-        'Otherwise, when scan_progress.awaiting_product_recording is non-empty, waiting and navigation are forbidden: call recording_product with the latest detail facts now. '
-        'When scan_progress.required_recovery_action is page_exit, call exactly one same-frame page_exit; every other action is blocked. '
-        'When awaiting_product_recording is empty and the visible detail title/price matches recorded_run_products, this product is already complete: call page_exit once and do not navigate or record it again. '
-        'Continue with one tool call per turn until final_apply; only after a terminal=true tool result output exactly NO_REPLY.\n'
-        f'recorded_run_products: {json.dumps(recorded_run_products, ensure_ascii=False, sort_keys=True)}\n'
-        f'scan_progress: {json.dumps(progress, ensure_ascii=False, sort_keys=True)}\n\n'
-        + base_content
-    )
-    session_key = CATALOG_SESSION_KEY_PREFIX
-    payload = {
-        'task_type': TASK_TYPE,
-        'run_id': requested_run_id,
-        'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
-        'content': content,
-        'raw_content': content,
-        'current_user_message': content,
-        'persistent_submit_only': True,
-        'persistent_session_key': session_key,
-        'disable_route_polling': True,
-        'source_facts': facts,
-        'user': {'user_id': str(dispatch.get('operator_user_id') or '')},
-        'current_speaker': {'user_id': str(dispatch.get('operator_user_id') or '')},
-    }
-    from qq_agent_service.app import model_backend
-
-    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-    reason = str(result.get('reason') or '')
-    turn_run_id = str(result.get('run_id') or '')
-    submitted = bool(turn_run_id or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
-    if submitted:
-        set_active_run(requested_run_id, paths)
-        _pin_recharge_session_direct_image_model(str(result.get('session_key') or session_key))
-    audit(
-        'arsenal_catalog_update_session_resumed',
-        run_id=requested_run_id,
-        submitted=submitted,
-        reason=reason,
-        session_key=session_key,
-    )
     return {
-        'submitted': submitted,
-        'session_key': str(result.get('session_key') or session_key),
+        'submitted': False,
         'run_id': requested_run_id,
-        'turn_run_id': turn_run_id,
-        'reason': reason,
+        'reason': 'catalog_single_turn_only',
     }
-
 
 def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
     run_id = str(dispatch.get('run_id') or '').strip()
@@ -2600,17 +2540,17 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         action_result = json.loads(paths['store_action_result'].read_text(encoding='utf-8'))
     except Exception:
         action_result = {}
-    if action == 'logout_account':
-        capture = _observe_current_page(paths, enrich_with_ocr=True) if proc.returncode == 0 else {}
-        if capture:
-            _write_json(paths['page_fact'], capture)
-    else:
-        needs_start_ocr = proc.returncode == 0 and (
-            is_category_start_reset
-            or (action == 'coordinate_click' and target_type == 'shop_category')
-        )
-        capture = _observe_current_page(paths, enrich_with_ocr=needs_start_ocr)
-        _write_json(paths['page_fact'], capture)
+    needs_start_ocr = (
+        action == 'logout_account'
+        or is_category_start_reset
+        or (action == 'coordinate_click' and target_type == 'shop_category')
+    )
+    capture = _capture_after_runner_action(
+        paths,
+        action=action,
+        enrich_with_ocr=needs_start_ocr,
+    )
+    _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)
         _save_scan_state(paths, state)

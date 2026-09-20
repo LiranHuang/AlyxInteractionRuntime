@@ -3266,6 +3266,50 @@ def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabiliza
             assert events == ['action', 'stable_capture']
 
 
+def test_catalog_action_returns_its_post_action_capture_in_same_tool_result() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        events: list[str] = []
+        fresh_capture = {
+            'page_type': 'shop_page',
+            'screenshot_path': str(root / 'fresh-post-action.png'),
+            'capture_source': 'runner_post_action',
+            'source_action': 'coordinate_click',
+        }
+
+        def fake_bridge(capture, **_kwargs):
+            assert capture is fresh_capture
+            events.append('tool_result')
+            return {'images': [{'path': capture['screenshot_path']}]}
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(
+                runner,
+                '_run_windows_store_page_action',
+                lambda _paths, _command_path: events.append('action') or SimpleNamespace(returncode=0, stdout='', stderr=''),
+            ),
+            patch.object(
+                runner,
+                '_capture_after_runner_action',
+                lambda _paths, action, enrich_with_ocr: events.append('stable_capture') or fresh_capture,
+            ),
+            patch.object(runner, 'bridge_for_capture', fake_bridge),
+        ):
+            paths = runner.artifact_paths('same-turn-capture')
+            grid_path = _prime_current_grid(paths)
+            result = _run_catalog_action('coordinate_click', {
+                'run_id': 'same-turn-capture',
+                'target_type': 'shop_entry',
+                'source_category': '当红爆款',
+                'grid_json': str(grid_path),
+                'grid_cell': 'R01C23:3',
+            })
+
+        assert result['_openclaw_tool_result_bridge']['images'][0]['path'] == fresh_capture['screenshot_path']
+        assert events == ['action', 'stable_capture', 'tool_result']
+
+
 def test_catalog_coordinate_click_carries_page_fact_window_rect_to_mocked_runner() -> None:
     """The Arsenal path must preserve capture geometry before Windows execution."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3351,33 +3395,23 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 
-def test_catalog_update_submit_retries_persistent_unavailable() -> None:
+def test_catalog_update_submit_uses_one_qqma_turn_without_retry() -> None:
     calls = []
 
     def fake_generate_reply(payload, *, timeout_seconds):
         calls.append((payload, timeout_seconds))
-        if len(calls) == 1:
-            return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
-        return {
-            'reason': 'submitted_to_qqma_session',
-            'run_id': 'qqagent-test-run',
-            'session_key': 'agent:qqmanageragent:arsenal-catalog-update:test',
-        }
+        return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
 
-    with (
-        patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply),
-        patch.object(runner, '_pin_recharge_session_direct_image_model', lambda session_key: None),
-        patch.object(runner, 'CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS', 0),
-    ):
+    with patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
         )
 
-    assert result['submitted'] is True
-    assert result['run_id'] == 'qqagent-test-run'
-    assert len(calls) == 2
-    assert all(call[0]['disable_route_polling'] is True for call in calls)
+    assert result['submitted'] is False
+    assert result['reason'] == 'persistent_unavailable'
+    assert len(calls) == 1
+    assert calls[0][0]['disable_route_polling'] is True
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:
@@ -3552,47 +3586,15 @@ def test_catalog_forced_start_request_is_single_use() -> None:
                 raise AssertionError('forced start request must be single-use')
 
 
-def test_catalog_resume_reuses_same_run_and_persistent_session() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        run_id = 'arsenal-catalog-update-resume-test'
-        paths = runner.artifact_paths(run_id)
-        remapped = {key: root / value.name for key, value in paths.items()}
-        remapped['task_root'] = root
-        dispatch = runner.build_dispatch(run_id=run_id, email='a@example.com', password='dummy')
-        capture = {'screenshot_path': 'D:\\OpenClawWorkspaces\\QQAgent\\capture.png', 'metadata_path': 'D:\\OpenClawWorkspaces\\QQAgent\\capture.json'}
-        remapped['dispatch'].write_text(json.dumps(dispatch), encoding='utf-8')
-        remapped['page_fact'].write_text(json.dumps(capture), encoding='utf-8')
-        remapped['scan_state'].write_text(json.dumps({'current_category': 'hot', 'completed_categories': []}), encoding='utf-8')
-        calls: list[dict] = []
-        with (
-            patch.object(runner, 'artifact_paths', lambda _run_id: remapped),
-            patch.object(runner, 'source_facts_for_capture', lambda _capture: ([{'path': '/mnt/d/capture.png', 'mimeType': 'image/png', 'role': 'visual_judgment'}], {})),
-            patch.object(runner, '_known_catalog_lines', lambda: []),
-            patch.object(runner.arsenal_catalog_update_recording, 'recorded_run_product_summaries', lambda _run_id: [{'product_title': 'WZ-111 model 5A', 'price_text': '$34.99'}]),
-            patch.object(runner, 'set_active_run', lambda _run_id, _paths: calls.append({'active': _run_id})),
-            patch.object(runner, '_pin_recharge_session_direct_image_model', lambda _key: None),
-            patch('qq_agent_service.app.model_backend.generate_reply', lambda payload, timeout_seconds: calls.append(payload) or {'reply_suppressed': True, 'reason': 'submitted_to_qqma_session', 'session_key': payload['persistent_session_key'], 'run_id': 'turn-1'}),
-        ):
-            result = runner.resume_catalog_session(run_id)
-        assert result['submitted'] is True
-        payload = next(item for item in calls if 'persistent_session_key' in item)
-        assert payload['persistent_session_key'] == runner.CATALOG_SESSION_KEY_PREFIX
-        assert payload['persistent_session_key'] == 'agent:qqmanageragent:arsenal-catalog-update'
-        assert ':subagent:' not in payload['persistent_session_key']
-        assert payload['disable_route_polling'] is True
-        assert 'Do not restart login' in payload['content']
-        assert 'next response must contain exactly one arsenal_catalog_action tool call' in payload['content']
-        assert 'do not answer with prose or NO_REPLY' in payload['content']
-        assert 'family_traversal.family_complete is true, call recording_product now' in payload['content']
-        assert 'family_members set to scan_progress.family_traversal.observed_members' in payload['content']
-        assert 'do not send an observed_members argument' in payload['content']
-        assert 'awaiting_product_recording is non-empty' in payload['content']
-        assert 'recording_product' in payload['content']
-        assert 'matches recorded_run_products' in payload['content']
-        assert 'WZ-111 model 5A' in payload['content']
-        assert f'run_id: {run_id}' in payload['content']
-        assert run_id not in payload['persistent_session_key']
+def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
+    with patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not submit')):
+        result = runner.resume_catalog_session('arsenal-catalog-update-resume-test')
+
+    assert result == {
+        'submitted': False,
+        'run_id': 'arsenal-catalog-update-resume-test',
+        'reason': 'catalog_single_turn_only',
+    }
 
 
 def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None:
