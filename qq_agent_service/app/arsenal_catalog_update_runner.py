@@ -19,7 +19,7 @@ from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recordi
 from qq_agent_service.app.arsenal_launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
-from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _pin_recharge_session_direct_image_model
+from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session, pin_memory_session_model
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     canonicalize_shop_scroll_decision,
@@ -688,8 +688,6 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     submitted = bool(run_id_for_turn or reason == 'submitted_to_qqma_session' or (result.get('reply_suppressed') and reason != 'persistent_unavailable'))
     if reason == 'persistent_unavailable':
         submitted = False
-    if submitted:
-        _pin_recharge_session_direct_image_model(str(result.get('session_key') or session_key))
     return {
         'submitted': submitted,
         'session_key': str(result.get('session_key') or session_key),

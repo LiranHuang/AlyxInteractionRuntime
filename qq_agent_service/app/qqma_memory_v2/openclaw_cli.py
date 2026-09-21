@@ -45,6 +45,12 @@ def reset_session(session_key: str, *, agent_id: str, timeout_seconds: int = 15)
     if proc.returncode != 0 or response.get('ok') is not True:
         detail = str((response.get('error') or {}).get('message') or proc.stderr or proc.stdout or 'gateway_sessions_reset_failed')
         raise RuntimeError(f'gateway_sessions_reset_failed:{detail[:300]}')
+    returned_key = response.get('key')
+    if returned_key is None and isinstance(response.get('result'), dict):
+        returned_key = response['result'].get('key')
+    if returned_key is not None and str(returned_key) != key:
+        raise RuntimeError('gateway_sessions_reset_key_mismatch')
+    return response
 
 
 def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds: int = 15) -> None:

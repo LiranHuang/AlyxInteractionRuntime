@@ -16,6 +16,7 @@ from qq_agent_service.app import arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
 from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispatcher
 from qq_agent_service.app import openclaw_persistent_backend
+from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -3516,6 +3517,17 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
     assert calls[0][0]['persistent_session_key'] == key
     assert calls[0][0]['model'] == 'openai/gpt-5.6-luna'
     assert result['session_key'] == key
+
+
+def test_gateway_reset_rejects_wrong_returned_key() -> None:
+    response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': 'wrong'}), stderr='')
+    with patch.object(openclaw_cli.subprocess, 'run', return_value=response):
+        try:
+            openclaw_cli.reset_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')
+        except RuntimeError as exc:
+            assert str(exc) == 'gateway_sessions_reset_key_mismatch'
+        else:
+            raise AssertionError('wrong reset key must fail closed')
 
 
 def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
