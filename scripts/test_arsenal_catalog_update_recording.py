@@ -3728,10 +3728,47 @@ def test_family_members_from_current_detail_requires_all_visible_pairs() -> None
     evidence = runner._family_visual_evidence(capture)
     assert evidence is not None
     assert runner._family_members_from_visual_evidence(capture, evidence) == [
-        {'title': 'Brennos集装箱x20', 'price_text': '$49.99'},
-        {'title': 'Brennos集装箱x15', 'price_text': '$39.99'},
-        {'title': 'Brennos集装箱x10', 'price_text': '$27.99'},
+        {'title': 'Brennos集装箱 x20', 'price_text': '$49.99'},
+        {'title': 'Brennos集装箱 x15', 'price_text': '$39.99'},
+        {'title': 'Brennos集装箱 x10', 'price_text': '$27.99'},
     ]
+
+
+def test_family_visual_evidence_matches_real_seven_column_detail_layout() -> None:
+    prices = ('$49.99', '$39.99', '$27.99', '$19.99', '$8.99', '$5.99', '$2.99')
+    quantities = ('X20', 'X15', 'X10', 'X7', 'X3', 'X2', 'X1')
+    words = [{'text': 'Brennos集装箱x20', 'left': 668, 'top': 229, 'width': 375, 'height': 39, 'confidence': 99}]
+    for index, (price, quantity) in enumerate(zip(prices, quantities)):
+        x = 340 + index * 193
+        words.extend([
+            {'text': price, 'left': x, 'top': 1081, 'width': 105 if index < 4 else 88, 'height': 36, 'confidence': 99},
+            {'text': quantity, 'left': x + 7, 'top': 1178, 'width': 62 if index < 3 else 43, 'height': 33, 'confidence': 99},
+        ])
+    capture = {'page_type': 'product_detail_page', 'image_size': [1800, 1300], 'ocr_words': words}
+    evidence = runner._family_visual_evidence(capture)
+    assert evidence is not None
+    assert evidence['pair_count'] == 7
+    assert runner._family_members_from_visual_evidence(capture, evidence) == [
+        {'title': f'Brennos集装箱 x{quantity[1:]}', 'price_text': price}
+        for price, quantity in zip(prices, quantities)
+    ]
+
+
+def test_detail_title_replay_rejects_button_content_and_currency_rows() -> None:
+    for title, polluted in (
+        ('Brennos集装箱x5', '打开x5'),
+        ('黄金选择', 'Brennos与战友集装箱超大集装箱'),
+        ('WZ-114', '114金币'),
+    ):
+        capture = {
+            'image_size': [1800, 1300],
+            'ocr_words': [
+                {'text': title, 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99},
+                {'text': polluted, 'left': 900, 'top': 1180, 'width': 200, 'height': 40, 'confidence': 99},
+            ],
+            'products': [{'product_name': polluted, 'price_text': '$9.99'}],
+        }
+        assert runner._detail_outer_facts(capture)[0] == title
 
 
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:

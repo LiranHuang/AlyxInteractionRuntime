@@ -1199,16 +1199,27 @@ def _family_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     bottom_y = height * .55 if height > 0 else min(rect[1] for _, rect, _ in parsed) + (max_bottom - min(rect[1] for _, rect, _ in parsed)) * .45
     prices = [(text, rect, word) for text, rect, word in parsed if _USD_DETAIL_PRICE_RE.fullmatch(text) and rect[1] >= bottom_y]
     quantities = [(text, rect, word) for text, rect, word in parsed if _DETAIL_QUANTITY_RE.fullmatch(text) and rect[1] >= bottom_y]
+    # Pair by the same visual column, not merely by a small absolute y
+    # distance.  The real detail frame places prices around y=1099 and
+    # quantities around y=1195 (a 96px gap), while reward ranges are above and
+    # intentionally excluded by the exact xN quantity grammar.
     pairs: list[dict[str, Any]] = []
-    for price, pr, _ in prices:
+    used_quantities: set[int] = set()
+    for price, pr, _ in sorted(prices, key=lambda item: (item[1][0], item[1][1])):
         pcx, pcy = (pr[0] + pr[2]) / 2, (pr[1] + pr[3]) / 2
         candidates = []
-        for quantity, qr, _ in quantities:
+        for quantity_index, (quantity, qr, _) in enumerate(quantities):
+            if quantity_index in used_quantities:
+                continue
             qcx, qcy = (qr[0] + qr[2]) / 2, (qr[1] + qr[3]) / 2
-            if abs(qcy - pcy) <= max(pr[3] - pr[1], qr[3] - qr[1]) * 2.5 and abs(qcx - pcx) <= 500:
-                candidates.append((abs(qcx - pcx) + abs(qcy - pcy), quantity, qr))
+            vertical_gap = qcy - pcy
+            horizontal_gap = abs(qcx - pcx)
+            max_height = max(pr[3] - pr[1], qr[3] - qr[1])
+            if 0 < vertical_gap <= max(140.0, max_height * 4.0) and horizontal_gap <= max(100.0, max_height * 2.0):
+                candidates.append((horizontal_gap, vertical_gap, quantity_index, quantity, qr))
         if candidates:
-            _, quantity, qr = min(candidates)
+            _, _, quantity_index, quantity, qr = min(candidates)
+            used_quantities.add(quantity_index)
             pairs.append({'price': price, 'quantity': quantity, 'price_box': list(pr), 'quantity_box': list(qr), 'column': round(((pr[0] + pr[2]) / 2) / 100)})
     columns = {item['column'] for item in pairs}
     if len(pairs) < 2 or len(columns) < 2:
@@ -1224,7 +1235,7 @@ def _family_members_from_visual_evidence(capture: dict[str, Any], evidence: dict
     if not base:
         return []
     return [
-        {'title': f"{base}{str(pair['quantity']).lower()}", 'price_text': pair['price']}
+        {'title': f"{base} {str(pair['quantity']).lower()}", 'price_text': pair['price']}
         for pair in evidence.get('pairs') or []
     ]
 
@@ -1314,7 +1325,10 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             expected_members = _family_members_from_visual_evidence(enriched, evidence)
             received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
             normalized_received = [
-                {'title': str(item.get('title') or item.get('product_title') or '').strip(), 'price_text': str(item.get('price_text') or item.get('price') or '').strip()}
+                {
+                    'title': re.sub(r'\s*[x×]\s*(\d+)\s*$', r' x\1', str(item.get('title') or item.get('product_title') or '').strip(), flags=re.I),
+                    'price_text': str(item.get('price_text') or item.get('price') or '').strip(),
+                }
                 for item in received_members if isinstance(item, dict)
             ]
             if expected_members and normalized_received != expected_members:
