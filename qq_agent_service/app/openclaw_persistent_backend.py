@@ -1725,8 +1725,16 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 return parsed, False
             except Exception as exc:
                 original_transient, _ = _is_transient_connection_error(exc)
-                health = _probe_worker_health(worker_url, timeout_seconds=5)
                 explicit_error_type = _explicit_error_type(exc)
+                # A server-declared non-transport error is already terminal;
+                # do not even probe health before returning it to the model
+                # backend. Transport/upstream errors retain health-based
+                # classification and recovery below.
+                health = (
+                    {}
+                    if explicit_error_type and explicit_error_type not in _TRANSIENT_ERROR_TYPES
+                    else _probe_worker_health(worker_url, timeout_seconds=5)
+                )
                 if explicit_error_type:
                     error_type = explicit_error_type
                 elif not bool(health.get('reachable')):
@@ -1748,6 +1756,15 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                     'worker_health': health,
                     'fallback_to_subprocess_worker_enabled': allow_server_fallback,
                 })
+                if explicit_error_type and explicit_error_type not in _TRANSIENT_ERROR_TYPES:
+                    # Server-declared contract/business/validation failures are
+                    # terminal model-backend results, even when their message
+                    # happens to contain transport-looking text such as
+                    # ECONNREFUSED. Never hide them behind subprocess fallback
+                    # or any of the connection-recovery paths below.
+                    setattr(exc, 'error_type', explicit_error_type)
+                    setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
+                    raise
                 if not allow_server_fallback:
                     if not explicit_error_type:
                         setattr(exc, '_qqagent_derived_error_type', True)
@@ -1768,6 +1785,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             parsed_result, fell_back = _run(request_payload)
             return parsed_result, fell_back, request_payload
         except Exception as first_exc:
+            explicit_error_type = _explicit_error_type(first_exc)
+            if explicit_error_type and explicit_error_type not in _TRANSIENT_ERROR_TYPES:
+                raise
             unavailable, unavailable_reason = _is_unavailable_bound_session_error(first_exc)
             # A failed health probe can annotate an archived/missing bound
             # session as transport_error. Prefer the explicit session text in

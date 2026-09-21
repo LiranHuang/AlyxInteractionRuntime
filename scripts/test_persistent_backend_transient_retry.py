@@ -200,6 +200,50 @@ def test_typed_non_transport_error_with_refused_text_is_not_retried(monkeypatch,
     assert 'ECONNREFUSED' in result['error_message']
 
 
+@pytest.mark.parametrize('error_type', ['contract_error', 'business_error'])
+def test_typed_non_transport_error_with_fallback_enabled_is_not_subprocessed(monkeypatch, error_type):
+    server_calls = []
+    subprocess_calls = []
+
+    def worker(request_payload, worker_url):
+        server_calls.append(request_payload)
+        error = RuntimeError(f'{error_type} rejected request: ECONNREFUSED is not a retryable transport failure')
+        error.error_type = error_type
+        raise error
+
+    _patch_backend(monkeypatch, worker)
+    cfg = _cfg()
+    cfg['fallback_to_subprocess_worker'] = True
+    cfg['per_conversation_session'] = True
+    monkeypatch.setattr(persistent, '_cfg', lambda: cfg)
+    monkeypatch.setattr(persistent, '_session_key_for_conversation', lambda *args, **kwargs: 'custom-session-for-contract-test')
+    monkeypatch.setattr(persistent, '_is_unavailable_bound_session_error', lambda *args, **kwargs: (True, 'missing'))
+    rebind_calls = []
+    monkeypatch.setattr(
+        persistent,
+        '_replace_unavailable_conversation_session',
+        lambda *args, **kwargs: (rebind_calls.append(args) or ('rebound-session', True)),
+    )
+    monkeypatch.setattr(
+        persistent,
+        '_run_subprocess_worker',
+        lambda request_payload: subprocess_calls.append(request_payload) or {
+            'ok': True,
+            'reply_suppressed': True,
+            'run_id': 'unexpected-subprocess-fallback',
+        },
+    )
+
+    result = model_backend.generate_reply(_payload(), 1)
+
+    assert len(server_calls) == 1
+    assert subprocess_calls == []
+    assert rebind_calls == []
+    assert result['reply_suppressed'] is True
+    assert result['error_type'] == error_type
+    assert 'ECONNREFUSED' in result['error_message']
+
+
 def test_transient_classifier_does_not_promote_business_contract_text():
     assert persistent._is_transient_connection_error(
         RuntimeError('weekly contract validation failed: connection refused by policy')
