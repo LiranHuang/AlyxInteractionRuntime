@@ -1465,7 +1465,7 @@ def test_catalog_action_requires_recording_after_new_usd_product_detail_opens() 
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(recording, 'RUNS_ROOT', root / 'recording_runs'),
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'waiting_for_judgment', 'screenshot_path': str(paths['store_scans'] / 'current.png'), 'metadata_path': str(paths['store_scans'] / 'current.json')}),
-            patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: {**bound, 'products': [{'product_name': 'QA Sentinel Bundle', 'price_text': '$77.77'}]}),
+            patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: {**bound, 'ocr_words': [{'text': 'QA Sentinel Bundle', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99}], 'image_size': [1800, 1300], 'products': [{'product_name': 'QA Sentinel Bundle', 'price_text': '$77.77'}]}),
             patch.object(runner, '_visual_grid_for_screenshot', lambda screenshot: {'ok': True, 'grid_json': f'{screenshot}_qqma_grid.json'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(recording, 'find_existing_product', lambda **kwargs: None),
@@ -1596,7 +1596,7 @@ def test_family_entry_run_catalog_action_accepts_minimal_production_payload() ->
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: action_calls.append(json.loads(command_path.read_text(encoding='utf-8'))) or SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(runner, '_persist_capture_metadata_enrichment', lambda payload: {
                 'metadata_path': payload['metadata_path'], 'image_path': payload['image_path'],
-                'ocr_words': [{'text': ocr_direction[0], 'left': 220, 'top': 220, 'width': 40, 'height': 20}],
+                'ocr_words': [{'text': '礼包 x5', 'left': 700, 'top': 220, 'width': 200, 'height': 40, 'confidence': 99}, {'text': ocr_direction[0], 'left': 220, 'top': 220, 'width': 40, 'height': 20}], 'image_size': [1800, 1300],
                 'products': [{'product_name': '礼包 x5', 'price_text': '$9.99', 'relative_center': [250, 250]}],
             }),
             patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {
@@ -1665,7 +1665,7 @@ def test_family_product_navigation_observes_members_closes_loop_and_records_pare
                 'page_type': 'product_detail_page',
                 'screenshot_path': str(paths['store_scans'] / 'current.png'),
             }),
-            patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: {**bound, 'products': [{'product_name': '博格科技', 'price_text': '＄12.99'}]}),
+            patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: {**bound, 'ocr_words': [{'text': '博格科技', 'left': 700, 'top': 220, 'width': 200, 'height': 40, 'confidence': 99}], 'image_size': [1800, 1300], 'products': [{'product_name': '博格科技', 'price_text': '＄12.99'}]}),
             patch.object(runner, '_visual_grid_for_screenshot', lambda screenshot: {'ok': True, 'grid_json': f'{screenshot}_qqma_grid.json'}),
             patch.object(runner, '_run_windows_store_page_action', fake_action),
             patch.object(recording, 'find_existing_product', lambda **kwargs: None),
@@ -3771,6 +3771,27 @@ def test_detail_title_replay_rejects_button_content_and_currency_rows() -> None:
         assert runner._detail_outer_facts(capture)[0] == expected
 
 
+def test_all_visible_rejects_missing_header_even_with_incomplete_members() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-missing-family-header')
+            capture = _synthetic_family_ocr_capture()
+            capture.update({'screenshot_path': str(root / 'current.png'), 'source_category': 'discount'})
+            runner._save_scan_state(paths, {'awaiting_product_recording': runner._pending_product_from_payload({
+                'source_category': 'discount', 'product_title': '单品 x20', 'price_text': '$49.99',
+            }, reason='detail')})
+            runner._write_json(paths['page_fact'], capture)
+            runner._write_json(paths['last_product_detail_capture'], {**capture, 'page_type': 'product_detail_page'})
+            with patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: bound):
+                result = runner.validate_recording_product_against_awaiting('run-missing-family-header', {
+                    'product_title': '任意系列', 'price_text': '', 'source_category': 'discount',
+                    'is_family_product': True, 'family_display_mode': 'all_visible',
+                    'family_members': [{'title': '任意 x20', 'price_text': '$49.99'}],
+                })
+            assert result == {'ok': False, 'reason': 'family_title_required_from_current_detail'}
+
+
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:
     evidence = runner._family_visual_evidence(_synthetic_family_ocr_capture())
     assert evidence is not None
@@ -3850,6 +3871,7 @@ def test_all_visible_series_uses_bound_evidence_not_entry_card_parent_and_clears
             }, reason='detail')
             assert awaiting is not None
             capture = _synthetic_family_ocr_capture()
+            capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x20', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
             capture.update({'screenshot_path': str(root / 'current.png'), 'source_category': 'discount'})
             runner._save_scan_state(paths, {
                 'awaiting_product_recording': awaiting,
@@ -3859,13 +3881,13 @@ def test_all_visible_series_uses_bound_evidence_not_entry_card_parent_and_clears
             runner._write_json(paths['last_product_detail_capture'], {**capture, 'page_type': 'product_detail_page'})
             with patch.object(runner, '_enrich_bound_detail_capture', lambda _paths, bound: bound):
                 result = runner.validate_recording_product_against_awaiting('run-all-visible-series', {
-                    'product_title': '阿尔法系列', 'price_text': '', 'source_category': 'discount',
+                    'product_title': 'Brennos集装箱系列', 'price_text': '', 'source_category': 'discount',
                     'is_family_product': True, 'family_display_mode': 'all_visible',
-                    'family_members': [{'title': '阿尔法 x20', 'price_text': '$49.99'}],
+                    'family_members': [{'title': 'Brennos集装箱 x20', 'price_text': '$49.99'}, {'title': 'Brennos集装箱 x15', 'price_text': '$39.99'}, {'title': 'Brennos集装箱 x10', 'price_text': '$27.99'}],
                 })
             assert result['ok'] is True
             runner.clear_awaiting_product_recording('run-all-visible-series', {
-                'product_title': '阿尔法系列', 'price_text': '', 'source_category': 'discount',
+                'product_title': 'Brennos集装箱系列', 'price_text': '', 'source_category': 'discount',
                 'is_family_product': True, 'family_display_mode': 'all_visible',
             })
             state = runner._load_scan_state(paths)

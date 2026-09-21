@@ -1323,6 +1323,8 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             if not evidence or evidence.get('display_mode') != 'all_visible':
                 return {'ok': False, 'reason': 'family_high_confidence_all_visible_evidence_required'}
             expected_members = _family_members_from_visual_evidence(enriched, evidence)
+            if not expected_members:
+                return {'ok': False, 'reason': 'family_title_required_from_current_detail'}
             received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
             normalized_received = [
                 {
@@ -2139,30 +2141,38 @@ def _detail_outer_facts(capture: dict[str, Any]) -> tuple[str, str]:
     image_size = capture.get('image_size') if isinstance(capture.get('image_size'), (list, tuple)) else []
     height = float(capture.get('image_height') or (image_size[1] if len(image_size) >= 2 else 0) or 0)
     header_candidates = []
+    width = float(image_size[0] if len(image_size) >= 1 else 0)
     for word in words:
         if not isinstance(word, dict):
             continue
-        text = re.sub(r'\s+', '', str(word.get('text') or '')).strip()
+        text = re.sub(r'\s+', ' ', str(word.get('text') or '')).strip()
         rect = _ocr_word_rect(word)
         try:
             confidence = float(word.get('confidence') or 0)
         except (TypeError, ValueError):
             confidence = 0
+        center_x = (rect[0] + rect[2]) / 2 if rect else 0
+        box_height = rect[3] - rect[1] if rect else 0
         if not text or not rect or confidence < 80 or rect[1] < 80:
             continue
-        if height and rect[1] > height * .32:
+        if height and not height * .12 <= rect[1] <= height * .27:
             continue
-        if text in {'保底奖励', '最实惠', '传奇', '最新', '热门', '礼物', '打开'}:
+        if width and not width * .35 <= center_x <= width * .65:
             continue
-        header_candidates.append((rect[1], rect[0], text))
-    title = min(header_candidates)[2] if header_candidates else ''
+        if box_height < 34:
+            continue
+        if (text in {'保底奖励', '最实惠', '传奇', '最新', '热门', '礼物', '打开'}
+                or re.search(r'(?:金币|银币|金幣|銀幣|折扣|剩余|剩餘)', text, re.I)
+                or re.fullmatch(r'[x×]?\d+(?:\.\d+)?%?', text, re.I)
+                or re.fullmatch(r'[$＄€]?\d+(?:[.,]\d+)?', text)):
+            continue
+        header_candidates.append((rect[1], -box_height, abs(center_x - width / 2 if width else 0), rect[0], text))
+    title = min(header_candidates)[4] if header_candidates else ''
     products = capture.get('products') if isinstance(capture.get('products'), list) else []
     prices = [str(item.get('price_text') or '').strip() for item in products if isinstance(item, dict) and str(item.get('price_text') or '').strip()]
     price = prices[0] if len(set(prices)) == 1 else ''
-    if not title:
-        candidates = [item for item in products if isinstance(item, dict) and str(item.get('product_name') or '').strip() and str(item.get('price_text') or '').strip()]
-        if len(candidates) == 1:
-            title, price = str(candidates[0]['product_name']).strip(), str(candidates[0]['price_text']).strip()
+    # Never fall back to shop-card rows: buttons, currency and reward content
+    # are commonly represented there as product_name.
     return _normalize_detail_title(title), price
 
 
