@@ -7,7 +7,7 @@
 - **Allowed support surface:** Task-scoped regression tests under `scripts/` and this anchor under `AI/`; no credentials, runtime service state, or generated production artifacts.
 - **Protection boundary:** Work only in isolated worktree `fix/weekly-2026w39-errors`; no merge, push, deploy, restart, Gateway/config changes, or edits outside the task-owned source/test paths and this anchor.
 - **Owner:** b22 executor; parent/requester agent retains integration and acceptance ownership.
-- **Progress:** Follow-up implementation adds explicit ECONNREFUSED/ConnectionRefusedError/errno-111 transport recognition, one-shot persistent-server retry coverage, and one-shot weekly preflight reuse with upstream short-circuit status writes; targeted verification is in progress.
-- **Status:** In progress; follow-up changes are implemented in this worktree and pending parent review/acceptance.
+- **Progress:** Third follow-up tightens the persistent-server retry boundary: exhausted transport retries fail closed after two worker calls, bypassing presence/session recovery, while explicit contract/business error types override ECONNREFUSED text; regression coverage and full related checks are in progress.
+- **Status:** In progress; the third follow-up is implemented in this worktree and pending parent review/acceptance.
 - **Cleanup:** Remove this stage anchor and task-only changes if the parent rejects or abandons the stage; otherwise retain it with the final commit reference until integration is complete, then archive/remove per parent direction.
 - **Reference:** Requester-provided canonical baseline and read-only baseline note on 2026-09-21; branch `fix/weekly-2026w39-errors`.

@@ -546,6 +546,42 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
         })
 
 
+_TRANSIENT_ERROR_TYPES = {'transport_error', 'upstream_unavailable'}
+_ERROR_TYPE_ALIASES = {
+    'transport': 'transport_error',
+    'connection': 'transport_error',
+    'connection_error': 'transport_error',
+    'connection_refused': 'transport_error',
+    'econnrefused': 'transport_error',
+    'network_error': 'transport_error',
+    'upstream': 'upstream_unavailable',
+    'upstream_error': 'upstream_unavailable',
+}
+
+
+def _explicit_error_type(exc: Exception) -> str:
+    """Return a server-provided error type, normalized for retry policy."""
+    pending: list[Any] = [exc]
+    seen: set[int] = set()
+    while pending:
+        candidate = pending.pop(0)
+        if not isinstance(candidate, Exception) or id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        raw_type = str(getattr(candidate, 'error_type', '') or '').strip().lower()
+        if raw_type:
+            normalized = re.sub(r'[^a-z0-9]+', '_', raw_type).strip('_')
+            return _ERROR_TYPE_ALIASES.get(normalized, normalized)
+        for related in (
+            getattr(candidate, '__cause__', None),
+            getattr(candidate, '__context__', None),
+            getattr(candidate, 'reason', None),
+        ):
+            if isinstance(related, Exception) and id(related) not in seen:
+                pending.append(related)
+    return ''
+
+
 def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
     """Recognize transport failures without treating business text as transport.
 
@@ -555,6 +591,13 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
     and errno first; only accept textual refusal markers when they carry a
     transport-shaped endpoint/class marker.
     """
+    explicit_error_type = _explicit_error_type(exc)
+    if explicit_error_type:
+        return (
+            explicit_error_type in _TRANSIENT_ERROR_TYPES,
+            explicit_error_type if explicit_error_type in _TRANSIENT_ERROR_TYPES else '',
+        )
+
     candidates: list[Exception] = []
     pending: list[Any] = [exc]
     seen: set[int] = set()
@@ -1680,12 +1723,15 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 return parsed, False
             except Exception as exc:
                 health = _probe_worker_health(worker_url, timeout_seconds=5)
-                if not bool(health.get('reachable')):
+                explicit_error_type = _explicit_error_type(exc)
+                if explicit_error_type:
+                    error_type = explicit_error_type
+                elif not bool(health.get('reachable')):
                     error_type = 'transport_error'
                 elif not bool(health.get('gateway_client_ready')):
                     error_type = 'upstream_unavailable'
                 else:
-                    error_type = str(getattr(exc, 'error_type', '') or '').strip() or _classify_persistent_error(exc)
+                    error_type = _classify_persistent_error(exc)
                 if error_type in {'transport', 'connection'}:
                     error_type = 'transport_error'
                 _log('worker_server_failed', {
@@ -1700,6 +1746,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                     'fallback_to_subprocess_worker_enabled': allow_server_fallback,
                 })
                 if not allow_server_fallback:
+                    if not explicit_error_type:
+                        setattr(exc, '_qqagent_derived_error_type', True)
                     setattr(exc, 'error_type', error_type)
                     setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
                     raise
@@ -1715,6 +1763,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             parsed_result, fell_back = _run(request_payload)
             return parsed_result, fell_back, request_payload
         except Exception as first_exc:
+            first_transient, _ = _is_transient_connection_error(first_exc)
+            if first_transient:
+                raise
             unavailable, unavailable_reason = _is_unavailable_bound_session_error(first_exc)
             if not unavailable or not used_custom or bool(session_key_override):
                 raise
@@ -1779,6 +1830,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'fallback_to_cli': False,
             })
         retried_transient = False
+        transient_failure = transient
         if transient and retry_on_transient and worker_mode == 'server' and transient_retry_count > 0:
             _log('persistent_retry_started', {
                 'request_id': str(req.get('request_id', '') or ''),
@@ -1810,6 +1862,26 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 })
                 _log('transient_error_retry_failed', {'request_id': str(req.get('request_id', '') or ''), 'backend_used': 'persistent_worker_server'})
                 exc = retry_exc
+
+        if transient_failure and not retried_transient:
+            _CONSECUTIVE_WORKER_FAILURES += 1
+            error_type = (
+                '' if bool(getattr(exc, '_qqagent_derived_error_type', False)) else _explicit_error_type(exc)
+            ) or 'transport_error'
+            setattr(exc, 'error_type', error_type)
+            setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
+            raise
+
+        explicit_error_type = _explicit_error_type(exc)
+        if (
+            explicit_error_type
+            and not bool(getattr(exc, '_qqagent_derived_error_type', False))
+            and explicit_error_type not in _TRANSIENT_ERROR_TYPES
+        ):
+            _CONSECUTIVE_WORKER_FAILURES += 1
+            setattr(exc, 'error_type', explicit_error_type)
+            setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
+            raise
 
         if not retried_transient:
             _CONSECUTIVE_WORKER_FAILURES += 1

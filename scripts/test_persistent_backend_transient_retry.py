@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from qq_agent_service.app import model_backend
 from qq_agent_service.app import openclaw_persistent_backend as persistent
 
@@ -16,9 +18,10 @@ def _cfg() -> dict:
         'timeout_seconds': 1,
         'system_presence': {
             'enabled': False,
-            'check_on_failure': False,
+            'check_on_failure': True,
             'failure_threshold': 2,
         },
+        'fallback_to_default_session': True,
     }
 
 
@@ -82,11 +85,49 @@ def test_persistent_retry_failure_returns_structured_transport_error(monkeypatch
         raise ConnectionRefusedError(111, 'connect ECONNREFUSED 127.0.0.1:18789')
 
     _patch_backend(monkeypatch, worker)
+
+    def cfg_with_custom_session():
+        cfg = _cfg()
+        cfg['per_conversation_session'] = True
+        return cfg
+
+    monkeypatch.setattr(persistent, '_cfg', cfg_with_custom_session)
+    monkeypatch.setattr(persistent, '_session_key_for_conversation', lambda *args, **kwargs: 'custom-session-for-retry-test')
+    monkeypatch.setattr(persistent, '_is_unavailable_bound_session_error', lambda *args, **kwargs: (True, 'missing'))
+    rebind_calls = []
+    monkeypatch.setattr(
+        persistent,
+        '_replace_unavailable_conversation_session',
+        lambda *args, **kwargs: (rebind_calls.append(args) or ('rebound-session', True)),
+    )
     result = model_backend.generate_reply(_payload(), 1)
 
     assert len(calls) == 2
+    assert rebind_calls == []
+    assert all(request['system_presence_enabled'] is False for request in calls)
+    assert all(request['session_key'] == 'custom-session-for-retry-test' for request in calls)
     assert result['reply_suppressed'] is True
     assert result['error_type'] == 'transport_error'
+    assert 'ECONNREFUSED' in result['error_message']
+
+
+@pytest.mark.parametrize('error_type', ['contract_error', 'business_error'])
+def test_typed_non_transport_error_with_refused_text_is_not_retried(monkeypatch, error_type):
+    calls = []
+
+    def worker(request_payload, worker_url):
+        calls.append(request_payload)
+        error = RuntimeError(f'{error_type} rejected request: ECONNREFUSED is not a retryable transport failure')
+        error.error_type = error_type
+        raise error
+
+    _patch_backend(monkeypatch, worker)
+    result = model_backend.generate_reply(_payload(), 1)
+
+    assert len(calls) == 1
+    assert calls[0]['system_presence_enabled'] is False
+    assert result['reply_suppressed'] is True
+    assert result['error_type'] == error_type
     assert 'ECONNREFUSED' in result['error_message']
 
 
@@ -103,3 +144,6 @@ def test_transient_classifier_does_not_promote_business_contract_text():
     assert persistent._is_transient_connection_error(
         ConnectionRefusedError(111, 'connection refused')
     )[0] is True
+    typed_contract = RuntimeError('contract validation failed: ECONNREFUSED appears in business text')
+    typed_contract.error_type = 'contract_error'
+    assert persistent._is_transient_connection_error(typed_contract) == (False, '')
