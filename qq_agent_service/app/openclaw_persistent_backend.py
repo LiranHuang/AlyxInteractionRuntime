@@ -1167,7 +1167,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             'For catalog-listed products already represented in canonical scan state, the backend skips opening detail. '
             'Every action reason must state the visible evidence and intended outcome; a reason is audit metadata, not a substitute for recording_product. Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
             f'{shop_category_contract} '
-            'For each of 当红爆款/优惠/坦克/集装箱, QQMA visually confirms the selected category, then scans forward with scroll_store wheel_delta=-1800 and calls category_complete only at the boundary or repeated screen. '
+            'For each of 当红爆款/优惠/坦克/集装箱, QQMA visually confirms the selected category, then scans forward with scroll_store wheel_delta=-1800. Seeing a clearly non-target title or section means the current category has reached end_of_results; do not click that non-target area, and call category_complete with boundary_status=end_of_results and the visible title/section as reason. Otherwise call category_complete at the boundary or repeated screen. '
             'After all four target categories are complete, return to garage/login first with coordinate_click on the visible upper-left X or back arrow; only call logout_account after lobby/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )

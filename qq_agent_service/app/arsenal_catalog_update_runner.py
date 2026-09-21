@@ -469,7 +469,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
         + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE + ' '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
-        'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details. '
+        'When a clearly non-target title or section is visible, category_complete the prior target category with boundary_status=end_of_results; do not click the non-target area; do not open product details. '
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click using only its grid_cell; every other action is blocked.'
@@ -559,7 +559,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
         '3) Classify the newest frame first. A task/news/product/push popup must be resolved before any shop action: if its offer price visibly contains the literal $ character, open/record that USD offer and then use coordinate_click on the newest-frame visible X; otherwise use coordinate_click on that visible X immediately. Until the popup is closed, never click or scroll the page behind it. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
-        '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment. Scan forward with scroll_store wheel_delta=-1800 to the boundary; 单人优惠 ends discount. Call category_complete only after the visible boundary.',
+        '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment. Scan forward with scroll_store wheel_delta=-1800. A non-target title/section is a boundary and means end_of_results: do not click it; call category_complete with the visible title/section as reason.',
         '5) Before each scroll, inspect every visible card. USD means the visible price text contains the literal $ character; no $ means it is not USD. A gold icon, gold amount, or any numeric price without $ is non-USD and must never be opened or recorded. Title-only means a complete title with no visible price marker at all; a title paired with gold or a number without $ is not title-only. Then decide: title+$ not recorded this run and not an exact ordinary catalog match => open detail; complete title-only card => open detail to confirm; recorded this run or exact ordinary catalog match => skip; family or ambiguous card without a clear non-USD marker => open detail; free/other non-cash => skip; only an incomplete or occluded title may be revealed by scrolling.',
         '6) QQMA submits one complete recording schema from the detail page: ordinary uses title+USD with optional contents/labels/time; all_visible uses product_title="xx系列", empty parent price, and complete family_members; paged_next uses complete family_members. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY.',
@@ -1536,17 +1536,6 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
 
 
 def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run_id: str, completed_category: str, boundary_status: str, command: dict[str, Any]) -> dict[str, Any]:
-    if boundary_status == 'next_section_single_offer' and completed_category != 'discount':
-        result = {
-            'ok': False, 'status': 'next_section_single_offer_only_discount',
-            'run_id': run_id, 'source_category': completed_category,
-            'boundary_status': boundary_status, 'terminal': False,
-            'reason': 'next_section_single_offer is a discount-only boundary',
-            '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=state, last_action='category_complete_rejected', source_category=completed_category),
-        }
-        _append_command_history(paths, command, result)
-        write_runner_status(paths['status'], result)
-        return result
     _mark_category_visited(state, completed_category)
     completed = set(state.get('completed_categories') or [])
     completed.add(completed_category)
@@ -1790,7 +1779,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if source_category not in TARGET_CATEGORIES:
             raise ValueError('category_complete requires source_category')
         boundary_status = str(payload.get('boundary_status') or '').strip()
-        if boundary_status not in {'bottom', 'end_of_results', 'duplicate_page', 'next_category_visible', 'bottom_or_repeated_screen', 'repeated_screen', 'no_new_products', 'next_section_single_offer'}:
+        if boundary_status not in {'bottom', 'end_of_results', 'duplicate_page', 'next_category_visible', 'bottom_or_repeated_screen', 'repeated_screen', 'no_new_products'}:
             raise ValueError('category_complete requires valid boundary_status')
         if not reason:
             raise ValueError('category_complete requires reason')

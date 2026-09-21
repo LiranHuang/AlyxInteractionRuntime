@@ -2257,7 +2257,7 @@ def test_catalog_unexpected_action_after_existing_apply_is_nonterminal_rejection
             assert result['applied'] is True
 
 
-def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None:
+def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
@@ -2274,7 +2274,7 @@ def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None
             complete_result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
                 'source_category': '优惠',
-                'boundary_status': 'next_section_single_offer',
+                'boundary_status': 'end_of_results',
             })
             assert complete_result['status'] == 'category_completed'
             assert runner._load_scan_state(paths)['completed_categories'] == ['discount', 'hot']
@@ -2475,7 +2475,8 @@ def test_catalog_bridge_guidance_blocks_non_target_product_details() -> None:
     guidance = bridge['text_payload']['decision']['tool_guidance']
     assert 'Only scan product cards inside the current target category' in guidance
     assert 'provide only a same-frame grid_cell' in guidance
-    assert '资源/金币/高级账号/单人优惠' in guidance
+    assert 'boundary_status=end_of_results' in guidance
+    assert 'non-target area' in guidance
     assert 'do not open product details' in guidance
     assert '降落伞吊箱=活动优惠（非四个商店扫描目标）' in guidance
     assert '禁止把降落伞吊箱当作当红爆款' in guidance
@@ -3218,7 +3219,7 @@ def test_catalog_final_category_complete_also_clears_stale_category() -> None:
     assert 'current_category' not in saved
 
 
-def test_catalog_rejects_discount_only_boundary_for_hot_without_recapture() -> None:
+def test_catalog_rejects_removed_boundary_value() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
@@ -3227,8 +3228,15 @@ def test_catalog_rejects_discount_only_boundary_for_hot_without_recapture() -> N
         runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png'})
         state = {'current_category': 'hot', 'completed_categories': []}
         with patch.object(runner, '_observe_current_page', side_effect=AssertionError('rejection must not recapture')):
-            result = runner._category_boundary_result(paths, state, 'run-boundary', 'hot', 'next_section_single_offer', {'action': 'category_complete'})
-    assert result['status'] == 'next_section_single_offer_only_discount'
+            try:
+                runner.run_catalog_action('category_complete', {
+                    'run_id': 'run-boundary', 'source_category': 'hot',
+                    'boundary_status': 'next_section_' + 'single_offer', 'reason': 'removed value',
+                })
+            except ValueError as exc:
+                assert str(exc) == 'category_complete requires valid boundary_status'
+            else:
+                raise AssertionError('removed boundary value must be rejected')
     assert state['completed_categories'] == []
 
 

@@ -179,8 +179,8 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
   family_members: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_members),
   remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
   boundary_status: Type.Optional(Type.String({
-    enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
-    description: "Optional QQMA boundary evidence for action=category_complete after QQMA visually confirmed the category and scanned forward to bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
+    enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products"],
+    description: "Optional QQMA boundary evidence for action=category_complete after QQMA visually confirmed the category and scanned forward. Seeing a clearly non-target title or section means end_of_results; do not click that non-target area.",
   })),
   reason: Type.String({
     minLength: 1,
@@ -228,7 +228,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
       then: Type.Object({
         action: Type.Literal("category_complete"),
         source_category: Type.String({ minLength: 1 }),
-        boundary_status: Type.String({ enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"] }),
+        boundary_status: Type.String({ enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products"] }),
         reason: Type.String({ minLength: 1 }),
       }, { additionalProperties: false }),
     },

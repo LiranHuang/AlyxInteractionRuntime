@@ -136,8 +136,9 @@ describe("qqma recharge plugin metadata", () => {
     expect(action.enum).not.toContain("back_to_shop");
     expect(action.description).not.toContain("purchase");
     const boundaryStatus = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.boundary_status as unknown as { enum?: string[]; description?: string };
-    expect(boundaryStatus.enum).toContain("next_section_single_offer");
-    expect(boundaryStatus.description).toContain("单人优惠");
+    expect(boundaryStatus.enum).toContain("end_of_results");
+    expect(boundaryStatus.enum).not.toContain(["next_section", "single_offer"].join("_"));
+    expect(boundaryStatus.description).toContain("non-target");
     const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
     expect(gridCell.description).toContain("latest capture");
     expect(gridCell.description).toContain("infers catalog routing");
