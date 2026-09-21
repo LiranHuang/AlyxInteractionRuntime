@@ -189,6 +189,24 @@ def test_required_page_exit_precedes_completed_scan_routing() -> None:
     assert resolved['target_type'] == 'page_exit'
 
 
+def test_completed_lobby_coordinate_click_routes_to_page_exit() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C01'},
+        {'completed_categories': list(runner.TARGET_CATEGORIES)},
+        {'page_type': 'lobby_page'},
+    )
+    assert resolved['target_type'] == 'page_exit'
+
+
+def test_incomplete_lobby_coordinate_click_remains_shop_entry() -> None:
+    resolved = runner._resolve_catalog_semantics(
+        'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C01'},
+        {'completed_categories': ['hot']},
+        {'page_type': 'lobby_page'},
+    )
+    assert resolved['target_type'] == 'shop_entry'
+
+
 def test_product_area_cell_remains_product_card() -> None:
     resolved = runner._resolve_catalog_semantics(
         'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R10C07'},
@@ -2882,8 +2900,9 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
             })
 
             guidance = result['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
-            assert 'coordinate_click' in guidance and 'upper-left X/back-arrow' in guidance
-            assert 'only call logout_account after lobby/login is visible' in guidance
+            assert 'lobby/room with a visible back arrow' in guidance
+            assert 'coordinate_click' in guidance and 'if it is garage, call logout_account' in guidance
+            assert 'only verified login_page is terminal' in guidance
             assert 'next action: logout_account' not in guidance
 
 
@@ -3022,6 +3041,36 @@ def test_catalog_page_exit_is_allowed_after_existing_apply() -> None:
             assert result['ok'] is True
             assert result['terminal'] is False
             assert result['action'] == 'coordinate_click'
+
+
+def test_completed_lobby_page_exit_is_accepted_after_existing_apply() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        captured: dict[str, object] = {}
+
+        def fake_store_action(paths, command_path):
+            captured['command'] = json.loads(command_path.read_text(encoding='utf-8'))
+            runner._write_json(paths['store_action_result'], {'ok': True, 'action': 'coordinate_click'})
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'lobby_page'}),
+            patch.object(runner, '_run_windows_store_page_action', fake_store_action),
+        ):
+            paths = runner.artifact_paths('run-applied-lobby')
+            runner._save_scan_state(paths, {'completed_categories': list(runner.TARGET_CATEGORIES)})
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-lobby'})
+            grid = _prime_current_grid(paths)
+            result = runner.run_catalog_action('coordinate_click', {
+                'run_id': 'run-applied-lobby', 'page_type': 'lobby_page',
+                'grid_cell': 'R01C01:1', 'reason': 'visible room back arrow',
+            })
+
+    assert result['ok'] is True
+    assert result['status'] == 'store_page_action_executed'
+    assert result['terminal'] is False
+    assert captured['command']['agent_decision']['target_type'] == 'page_exit'
 
 
 def test_catalog_waiting_after_existing_apply_is_nonterminal() -> None:
@@ -3319,6 +3368,18 @@ def test_catalog_bridge_guidance_blocks_non_target_product_details() -> None:
     assert 'never scroll while the wrong/non-target rail is selected' in guidance
     assert 'otherwise use scroll_store with wheel_delta=-1800' not in guidance
     assert guidance.index('first identify the orange-selected rail shape') < guidance.index('never scroll while the wrong/non-target rail is selected') < guidance.index('central title match verifies category_start')
+
+
+def test_catalog_post_apply_guidance_distinguishes_lobby_exit_from_garage_logout() -> None:
+    guidance = runner._bridge_tool_guidance({
+        'last_action': 'category_complete',
+        'last_completed_category_label': '集装箱',
+        'next_target_category_label': '',
+    })
+    assert 'lobby/room with a visible back arrow' in guidance
+    assert 'coordinate_click' in guidance
+    assert 'if it is garage, call logout_account' in guidance
+    assert 'only verified login_page is terminal' in guidance
 
 
 def test_catalog_update_legacy_close_page_maps_to_coordinate_page_exit() -> None:

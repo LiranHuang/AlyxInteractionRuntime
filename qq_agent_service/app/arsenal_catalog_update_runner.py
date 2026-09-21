@@ -532,8 +532,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         else:
             guidance += (
                 f' Last result already marked {completed_label} complete and all target categories are complete; '
-                'next action: if lobby/login is not visible, use coordinate_click with the grid_cell of the visible upper-left X/back-arrow control to return to garage; '
-                'only call logout_account after lobby/login is visible.'
+                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); if it is garage, call logout_account; only verified login_page is terminal.'
             )
     if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
         guidance += (
@@ -1792,6 +1791,10 @@ def _resolve_catalog_semantics(
                 next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
                 if page_type in {'product_detail_page', 'task_popup', 'news_popup', 'product_popup', 'push_product_page', 'payment_page'}:
                     resolved['target_type'] = 'page_exit'
+                elif page_type == 'lobby_page' and set(TARGET_CATEGORIES).issubset(completed):
+                    # After apply, a room/invite lobby may expose only a visible
+                    # back arrow; let QQMA leave it before verified logout.
+                    resolved['target_type'] = 'page_exit'
                 elif page_type in {'garage_page', 'lobby_page', 'login_page'}:
                     resolved['target_type'] = 'shop_entry'
                 elif page_type == 'shop_page':
@@ -2419,7 +2422,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'rejected_action': str(action or ''),
             'reason': 'catalog already applied; verify the current page and logout_account before ending the run',
             'next_action': 'waiting or logout_account',
-            'tool_guidance': 'Do not reapply. Use waiting for a current-frame observation, page_exit if needed, then logout_account; only verified logout is terminal.',
+            'tool_guidance': 'Do not reapply. If the current frame is a lobby/room with a visible back arrow, use coordinate_click page exit; if it is garage, call logout_account. Only verified logout is terminal.',
         }
         _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
         write_runner_status(paths['status'], result)
