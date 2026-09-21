@@ -559,7 +559,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         if mode == 'all_visible':
             guidance += (
                 ' Backend verified multiple visible USD-price/xN pairs on this same detail frame. '
-                'The rejected normal-product recording must be retried now as is_family_product=true with family_display_mode=all_visible; QQMA must choose and submit every visible member title/price once in screen order. OCR only validates suffix/price layout and never supplies titles; do not click a specification or payment control.'
+                'The rejected normal-product recording must be retried now as is_family_product=true with family_display_mode=all_visible; QQMA must submit the complete semantic family_members payload. OCR only audits all_visible versus paged_next and never defines or compares product fields; do not click a specification or payment control.'
             )
         elif mode == 'paged_next':
             guidance += (
@@ -568,7 +568,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
             )
     elif family and family.get('family_complete'):
         guidance += (
-            ' family_traversal is closed for paged_next; record once with family_display_mode=paged_next and family_members set to family_traversal.observed_members copied exactly. all_visible is the no-click path: record once from the current detail with family_display_mode=all_visible and do not navigate.'
+            ' family_traversal is closed for paged_next; record once with family_display_mode=paged_next and QQMA complete semantic family_members (family_members set to family_traversal.observed_members only when QQMA has copied those semantic members). all_visible is the no-click path: record once from the current detail with family_display_mode=all_visible and do not navigate.'
         )
     elif family:
         guidance += (
@@ -653,7 +653,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         'Arsenal movement contract: every arsenal_catalog_action variant requires a non-empty reason explaining the current screenshot evidence and why QQMA chose it. waiting accepts action+page_type+reason; coordinate_click accepts action+page_type+grid_cell+reason; scroll_store accepts action+page_type+wheel_delta=-1800+reason. page_type is the actual QQMA page class classified from current_grid_source (garage/lobby/login, shop_page, product_detail_page, task/news/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent). The backend binds the latest capture/grid and resolves routing from this QQMA page fact before any generic capture page type. recording_product and category_complete retain only their genuinely required fact fields plus reason.',
         *qqma_main_control_pre_shop_rulebook_lines(),
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
-        '家族商品唯一记录契约（canonical contract）：QQMA 必须直接读取当前详情 header 并决定 product_title/price_text/contents/labels/family_members；OCR 只校验当前帧安全性与客观 price/quantity layout，绝不覆盖语义字段。all_visible 仅在当前详情帧有完整高置信成员规格/价格布局时使用；product_title 必须是“xxx系列”，顶层 price_text 可为空，family_members 非空且由 QQMA 逐项填写可见 title/price，后端只校验数量、xN suffix 与价格，不生成成员标题。普通单品不带 mode/members 且提交 QQMA 读取的当前详情 USD price；contents 只写当前详情真实奖励行；系统自动绑定各页截图，不要手填路径；禁止使用打开/金币/奖励内容作为标题。',
+        '家族商品唯一记录契约（canonical contract）：QQMA 必须直接读取当前详情截图并决定 product_title/price_text/contents/labels/family_members；OCR 只审核当前详情属于 all_visible 还是 paged_next，绝不定义或比较任何商品字段。all_visible 必须提交“xxx系列”、顶层空 price_text、完整非空 family_members；每项必须由 QQMA 提供 title/price_text/contents/labels/remaining_delist_time，后端只做 mode、字段形状与非空 schema 校验，并原样交给 recording/apply 展开。paged_next 只需 OCR 确认明确 next/previous 控件，成员语义由 QQMA 逐页提供。普通单品同样完全采用 QQMA payload；contents 只写当前详情真实奖励行；系统自动绑定各页截图，不要手填路径。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再关闭弹窗。',
         '关闭弹窗使用 arsenal_catalog_action(action=coordinate_click,page_type=当前页面类型,grid_cell=当前截图可见关闭/返回控件)。',
@@ -1227,14 +1227,6 @@ def _family_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     return {'display_mode': 'all_visible', 'pairs': pairs, 'pair_count': len(pairs), 'distinct_columns': len(columns), 'source': 'bound_detail_ocr'}
 
 
-def _family_layout_from_visual_evidence(evidence: dict[str, Any]) -> list[dict[str, str]]:
-    """Return objective layout facts; QQMA owns member titles and contents."""
-    return [
-        {'quantity': str(pair.get('quantity') or '').lower(), 'price_text': str(pair.get('price') or '').strip()}
-        for pair in evidence.get('pairs') or []
-    ]
-
-
 def _family_paged_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     """Accept navigation only when an exact label is a separately boxed control."""
     controls = capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []
@@ -1317,27 +1309,17 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             evidence = _family_visual_evidence(enriched)
             if not evidence or evidence.get('display_mode') != 'all_visible':
                 return {'ok': False, 'reason': 'family_high_confidence_all_visible_evidence_required'}
-            expected_layout = _family_layout_from_visual_evidence(evidence)
-            if not expected_layout:
-                return {'ok': False, 'reason': 'family_visible_price_quantity_layout_required'}
+            if str(payload.get('product_title') or '').strip()[-2:] != '系列':
+                return {'ok': False, 'reason': 'all_visible_product_title_must_be_series'}
+            if str(payload.get('price_text') or '').strip():
+                return {'ok': False, 'reason': 'all_visible_top_level_price_must_be_empty'}
             received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
-            normalized_received = []
-            for item in received_members:
-                if not isinstance(item, dict):
-                    continue
-                title = str(item.get('title') or item.get('product_title') or '').strip()
-                suffix = re.search(r'[x×]\s*(\d+)\s*$', title, re.I)
-                normalized_received.append({
-                    'quantity': f"x{suffix.group(1)}" if suffix else '',
-                    'price_text': str(item.get('price_text') or item.get('price') or '').strip(),
-                })
-            if normalized_received != expected_layout:
-                return {
-                    'ok': False,
-                    'reason': 'family_members_do_not_match_current_detail',
-                    'expected_family_layout': expected_layout,
-                }
-            return {'ok': True, 'family_evidence': evidence}
+            if not received_members:
+                return {'ok': False, 'reason': 'family_members_required'}
+            required_member_fields = {'title', 'price_text', 'contents', 'labels', 'remaining_delist_time'}
+            if any(not isinstance(item, dict) or not required_member_fields.issubset(item) for item in received_members):
+                return {'ok': False, 'reason': 'family_member_required_fields_missing'}
+            return {'ok': True, 'family_evidence': {'display_mode': 'all_visible', 'source': evidence.get('source')}}
         if not awaiting or not traversal or not bool(traversal.get('family_complete')):
             return {'ok': False, 'reason': 'family_traversal_not_complete'}
         parent_matches = (
@@ -2109,53 +2091,6 @@ def _normalize_detail_title(title: str) -> str:
     # product names.  Require a model-like alpha-hyphen-digit suffix so titles
     # such as ``Brennos`` and ``黄金选择`` remain untouched.
     return re.sub(r'^(?:X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?=[A-Z]{1,6}-\d)', '', title.strip(), count=1)
-
-
-def _detail_outer_facts(capture: dict[str, Any]) -> tuple[str, str]:
-    """Return the detail header, never a button/content OCR row.
-
-    ``products`` is a shop-card heuristic and can contain reward text or the
-    ``打开`` button when a detail page is visible.  The detail header is the
-    first high-confidence OCR line below the window chrome; its USD price is
-    taken only from a card heuristic when it is unambiguous.
-    """
-    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
-    image_size = capture.get('image_size') if isinstance(capture.get('image_size'), (list, tuple)) else []
-    height = float(capture.get('image_height') or (image_size[1] if len(image_size) >= 2 else 0) or 0)
-    header_candidates = []
-    width = float(image_size[0] if len(image_size) >= 1 else 0)
-    for word in words:
-        if not isinstance(word, dict):
-            continue
-        text = re.sub(r'\s+', ' ', str(word.get('text') or '')).strip()
-        rect = _ocr_word_rect(word)
-        try:
-            confidence = float(word.get('confidence') or 0)
-        except (TypeError, ValueError):
-            confidence = 0
-        center_x = (rect[0] + rect[2]) / 2 if rect else 0
-        box_height = rect[3] - rect[1] if rect else 0
-        if not text or not rect or confidence < 80 or rect[1] < 80:
-            continue
-        if height and not height * .12 <= rect[1] <= height * .27:
-            continue
-        if width and not width * .35 <= center_x <= width * .65:
-            continue
-        if box_height < 34:
-            continue
-        if (text in {'保底奖励', '最实惠', '传奇', '最新', '热门', '礼物', '打开'}
-                or re.search(r'(?:金币|银币|金幣|銀幣|折扣|剩余|剩餘)', text, re.I)
-                or re.fullmatch(r'[x×]?\d+(?:\.\d+)?%?', text, re.I)
-                or re.fullmatch(r'[$＄€]?\d+(?:[.,]\d+)?', text)):
-            continue
-        header_candidates.append((rect[1], -box_height, abs(center_x - width / 2 if width else 0), rect[0], text))
-    title = min(header_candidates)[4] if header_candidates else ''
-    products = capture.get('products') if isinstance(capture.get('products'), list) else []
-    prices = [str(item.get('price_text') or '').strip() for item in products if isinstance(item, dict) and str(item.get('price_text') or '').strip()]
-    price = prices[0] if len(set(prices)) == 1 else ''
-    # Never fall back to shop-card rows: buttons, currency and reward content
-    # are commonly represented there as product_name.
-    return _normalize_detail_title(title), price
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any]) -> str:

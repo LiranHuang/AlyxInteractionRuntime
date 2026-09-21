@@ -136,6 +136,8 @@ MAX_FAMILY_NAVIGATION_COUNT = 24
 def normalize_family_member(value: Any, *, allow_missing_screenshot: bool = False) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(value, dict):
         return None, 'family_member_must_be_object'
+    if allow_missing_screenshot and not {'title', 'price_text', 'contents', 'labels', 'remaining_delist_time'}.issubset(value):
+        return None, 'family_member_required_fields_missing'
     title = str(value.get('title') or value.get('product_title') or '').strip()
     if not title:
         return None, 'family_member_missing_title'

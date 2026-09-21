@@ -1546,12 +1546,6 @@ def test_family_entry_uses_explicit_intent_and_preserves_page_exit_precedence() 
     assert runner._family_intent_direction('当前同帧 R01C01 是 page_exit 返回箭头；OCR 另有下一个') == ''
 
 
-def test_family_entry_detail_facts_block_missing_or_ambiguous_products() -> None:
-    assert runner._detail_outer_facts({'products': []}) == ('', '')
-    assert runner._detail_outer_facts({'products': [{'product_name': 'A', 'price_text': '$1'}, {'product_name': 'B', 'price_text': '$2'}]}) == ('', '')
-    assert runner._detail_outer_facts({'products': [{'product_name': 'A'}], 'product_variants': [{'price_text': '$1'}]}) == ('', '')
-
-
 def test_family_enrichment_rejects_stale_metadata_identity() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3707,62 +3701,6 @@ def _synthetic_family_ocr_capture() -> dict:
     return {'page_type': 'product_detail_page', 'image_size': [2000, 1600], 'ocr_words': words}
 
 
-def test_detail_outer_facts_uses_header_not_open_button_or_reward_line() -> None:
-    capture = _synthetic_family_ocr_capture()
-    capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x5', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
-    capture['products'] = [{'product_name': '打开x5', 'price_text': '$9.99'}]
-    assert runner._detail_outer_facts(capture) == ('Brennos集装箱x5', '$9.99')
-
-
-def test_family_members_from_current_detail_requires_all_visible_pairs() -> None:
-    capture = _synthetic_family_ocr_capture()
-    capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x20', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
-    evidence = runner._family_visual_evidence(capture)
-    assert evidence is not None
-    assert runner._family_layout_from_visual_evidence(evidence) == [
-        {'quantity': 'x20', 'price_text': '$49.99'},
-        {'quantity': 'x15', 'price_text': '$39.99'},
-        {'quantity': 'x10', 'price_text': '$27.99'},
-    ]
-
-
-def test_family_visual_evidence_matches_real_seven_column_detail_layout() -> None:
-    prices = ('$49.99', '$39.99', '$27.99', '$19.99', '$8.99', '$5.99', '$2.99')
-    quantities = ('X20', 'X15', 'X10', 'X7', 'X3', 'X2', 'X1')
-    words = [{'text': 'Brennos集装箱x20', 'left': 668, 'top': 229, 'width': 375, 'height': 39, 'confidence': 99}]
-    for index, (price, quantity) in enumerate(zip(prices, quantities)):
-        x = 340 + index * 193
-        words.extend([
-            {'text': price, 'left': x, 'top': 1081, 'width': 105 if index < 4 else 88, 'height': 36, 'confidence': 99},
-            {'text': quantity, 'left': x + 7, 'top': 1178, 'width': 62 if index < 3 else 43, 'height': 33, 'confidence': 99},
-        ])
-    capture = {'page_type': 'product_detail_page', 'image_size': [1800, 1300], 'ocr_words': words}
-    evidence = runner._family_visual_evidence(capture)
-    assert evidence is not None
-    assert evidence['pair_count'] == 7
-    assert runner._family_layout_from_visual_evidence(evidence) == [
-        {'quantity': quantity.lower(), 'price_text': price}
-        for price, quantity in zip(prices, quantities)
-    ]
-
-
-def test_detail_title_replay_rejects_button_content_and_currency_rows() -> None:
-    for title, polluted, expected in (
-        ('Brennos集装箱x5', '打开x5', 'Brennos集装箱x5'),
-        ('黄金选择', 'Brennos与战友集装箱超大集装箱', '黄金选择'),
-        ('IXWZ-114', '114金币', 'WZ-114'),
-    ):
-        capture = {
-            'image_size': [1800, 1300],
-            'ocr_words': [
-                {'text': title, 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99},
-                {'text': polluted, 'left': 900, 'top': 1180, 'width': 200, 'height': 40, 'confidence': 99},
-            ],
-            'products': [{'product_name': polluted, 'price_text': '$9.99'}],
-        }
-        assert runner._detail_outer_facts(capture)[0] == expected
-
-
 def test_all_visible_rejects_missing_header_even_with_incomplete_members() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3782,8 +3720,7 @@ def test_all_visible_rejects_missing_header_even_with_incomplete_members() -> No
                     'family_members': [{'title': '任意 x20', 'price_text': '$49.99'}],
                 })
             assert result['ok'] is False
-            assert result['reason'] == 'family_members_do_not_match_current_detail'
-            assert len(result['expected_family_layout']) == 3
+            assert result['reason'] == 'family_member_required_fields_missing'
 
 
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:
@@ -3877,7 +3814,7 @@ def test_all_visible_series_uses_bound_evidence_not_entry_card_parent_and_clears
                 result = runner.validate_recording_product_against_awaiting('run-all-visible-series', {
                     'product_title': 'Brennos集装箱系列', 'price_text': '', 'source_category': 'discount',
                     'is_family_product': True, 'family_display_mode': 'all_visible',
-                    'family_members': [{'title': 'Brennos集装箱 x20', 'price_text': '$49.99'}, {'title': 'Brennos集装箱 x15', 'price_text': '$39.99'}, {'title': 'Brennos集装箱 x10', 'price_text': '$27.99'}],
+                    'family_members': [{'title': 'Brennos集装箱 x20', 'price_text': '$49.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''}, {'title': 'Brennos集装箱 x15', 'price_text': '$39.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''}, {'title': 'Brennos集装箱 x10', 'price_text': '$27.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''}],
                 })
             assert result['ok'] is True
             runner.clear_awaiting_product_recording('run-all-visible-series', {
