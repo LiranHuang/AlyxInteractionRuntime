@@ -29,6 +29,7 @@ export type ArsenalCatalogToolParams = {
     action: ArsenalCatalogAction;
     page_type?: ArsenalPageType;
     grid_cell?: string;
+    family_navigation_direction?: "family_next" | "family_previous";
     wheel_delta?: number;
     source_category?: string;
     product_title?: string;
