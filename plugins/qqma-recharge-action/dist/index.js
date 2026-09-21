@@ -169,7 +169,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
     boundary_status: Type.Optional(Type.String({
         enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products"],
-        description: "Optional QQMA boundary evidence for action=category_complete after QQMA visually confirmed the category and scanned forward. Seeing a clearly non-target title or section means end_of_results; do not click that non-target area.",
+        description: "Boundary evidence for category_complete after scanning forward. Completion is valid only when the newest frame visibly shows the next canonical centered large section heading: 当红爆款→优惠→坦克→集装箱→涂装. Product-card titles never count as section boundaries.",
     })),
     reason: Type.String({
         minLength: 1,
