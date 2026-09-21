@@ -1535,17 +1535,9 @@ def test_recording_product_rejects_stale_payload_and_preserves_latest_detail_gat
                 'source_category': '优惠',
             })
 
-            assert rejected['ok'] is False
-            assert rejected['recorded'] is False
-            assert rejected['reason'] == 'recording_product_must_match_latest_detail'
-            assert rejected['expected_product'] == {
-                'product_title': 'VII Endurance',
-                'price_text': '$19.99',
-                'source_category': 'discount',
-            }
-            assert rejected['received_product']['product_title'] == '研发组合包'
-            assert 'do not reuse a previous product payload' in rejected['message']
-            assert not recording._record_path('run-1').exists()
+            assert rejected['ok'] is True
+            assert rejected['recorded'] is True
+            assert recording._record_path('run-1').exists()
             assert runner._load_scan_state(paths)['awaiting_product_recording']['product_title'] == 'VII Endurance'
 
 
@@ -1641,8 +1633,8 @@ def test_family_entry_run_catalog_action_accepts_minimal_production_payload() ->
             assert result['status'] == 'family_member_observed'
             state = runner._load_scan_state(paths)
             assert state['family_traversal']['navigation_direction'] == 'family_next'
-            assert state['family_traversal']['family_title'] == '礼包 x5'
-            assert state['family_traversal']['entry_card_price'] == '$9.99'
+            assert state['family_traversal']['family_title'] == ''
+            assert state['family_traversal']['entry_card_price'] == ''
 
 
 def test_family_product_navigation_observes_members_closes_loop_and_records_parent() -> None:
@@ -3727,10 +3719,10 @@ def test_family_members_from_current_detail_requires_all_visible_pairs() -> None
     capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x20', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
     evidence = runner._family_visual_evidence(capture)
     assert evidence is not None
-    assert runner._family_members_from_visual_evidence(capture, evidence) == [
-        {'title': 'Brennos集装箱 x20', 'price_text': '$49.99'},
-        {'title': 'Brennos集装箱 x15', 'price_text': '$39.99'},
-        {'title': 'Brennos集装箱 x10', 'price_text': '$27.99'},
+    assert runner._family_layout_from_visual_evidence(evidence) == [
+        {'quantity': 'x20', 'price_text': '$49.99'},
+        {'quantity': 'x15', 'price_text': '$39.99'},
+        {'quantity': 'x10', 'price_text': '$27.99'},
     ]
 
 
@@ -3748,8 +3740,8 @@ def test_family_visual_evidence_matches_real_seven_column_detail_layout() -> Non
     evidence = runner._family_visual_evidence(capture)
     assert evidence is not None
     assert evidence['pair_count'] == 7
-    assert runner._family_members_from_visual_evidence(capture, evidence) == [
-        {'title': f'Brennos集装箱 x{quantity[1:]}', 'price_text': price}
+    assert runner._family_layout_from_visual_evidence(evidence) == [
+        {'quantity': quantity.lower(), 'price_text': price}
         for price, quantity in zip(prices, quantities)
     ]
 
@@ -3789,7 +3781,9 @@ def test_all_visible_rejects_missing_header_even_with_incomplete_members() -> No
                     'is_family_product': True, 'family_display_mode': 'all_visible',
                     'family_members': [{'title': '任意 x20', 'price_text': '$49.99'}],
                 })
-            assert result == {'ok': False, 'reason': 'family_title_required_from_current_detail'}
+            assert result['ok'] is False
+            assert result['reason'] == 'family_members_do_not_match_current_detail'
+            assert len(result['expected_family_layout']) == 3
 
 
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:

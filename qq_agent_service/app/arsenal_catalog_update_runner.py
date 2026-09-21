@@ -558,8 +558,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         mode = str(required_family.get('display_mode') or '').strip()
         if mode == 'all_visible':
             guidance += (
-                ' Backend OCR found multiple visible USD-price/xN specification pairs on this same detail frame. '
-                'The rejected normal-product recording must be retried now as is_family_product=true with family_display_mode=all_visible and every visible member copied once in screen order; do not click a specification or payment control.'
+                ' Backend verified multiple visible USD-price/xN pairs on this same detail frame. '
+                'The rejected normal-product recording must be retried now as is_family_product=true with family_display_mode=all_visible; QQMA must choose and submit every visible member title/price once in screen order. OCR only validates suffix/price layout and never supplies titles; do not click a specification or payment control.'
             )
         elif mode == 'paged_next':
             guidance += (
@@ -577,7 +577,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         )
     elif scan_progress.get('awaiting_product_recording'):
         guidance += (
-            ' awaiting_product_recording means a new USD detail is open: submit recording_product with the current detail facts; do not navigate or scan until the backend closes the recording gate.'
+            ' awaiting_product_recording means a new USD detail is open: read the exact visible detail header and submit QQMA-chosen title/price/contents/labels; OCR never overrides semantic fields. Do not navigate or scan until the backend closes the recording gate.'
         )
     return guidance
 
@@ -653,7 +653,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         'Arsenal movement contract: every arsenal_catalog_action variant requires a non-empty reason explaining the current screenshot evidence and why QQMA chose it. waiting accepts action+page_type+reason; coordinate_click accepts action+page_type+grid_cell+reason; scroll_store accepts action+page_type+wheel_delta=-1800+reason. page_type is the actual QQMA page class classified from current_grid_source (garage/lobby/login, shop_page, product_detail_page, task/news/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent). The backend binds the latest capture/grid and resolves routing from this QQMA page fact before any generic capture page type. recording_product and category_complete retain only their genuinely required fact fields plus reason.',
         *qqma_main_control_pre_shop_rulebook_lines(),
         '军火库入店补充：车库/大厅可见时不要 waiting；shop_entry 只点当前帧右上绿色购物车主体内的 C23/C24 子格，避开右上红色礼物角标，禁止跨帧复用固定格子；若进入“经验/金币/资源兑换”页，page_exit 回车库并等待稳定帧后重新识别购物车主体，不要滚动资源页。',
-        '家族商品唯一记录契约（canonical contract）：all_visible 仅在当前详情帧高置信识别出全部成员/规格/价格时使用；product_title 必须是“xxx系列”，顶层 price_text 可为空，family_members 非空且逐项填写可见 title/price，禁止点击任何规格、价格或支付控件，直接一次 recording_product。paged_next 仅在每页一个成员且当前帧明确有独立“下一个/上一个”标签控件时点击该控件闭环，规格/价格/支付控件永远不是导航，并按后端 observed traversal 提交 family_members。普通单品不带 mode/members 且必须提交当前详情 USD price；all_visible 成员截图由后端绑定当前详情，系统自动绑定各页截图，不要手填路径。所有记录带 source_category，contents 只写当前详情真实奖励行，未记录前禁止其他扫描动作。',
+        '家族商品唯一记录契约（canonical contract）：QQMA 必须直接读取当前详情 header 并决定 product_title/price_text/contents/labels/family_members；OCR 只校验当前帧安全性与客观 price/quantity layout，绝不覆盖语义字段。all_visible 仅在当前详情帧有完整高置信成员规格/价格布局时使用；product_title 必须是“xxx系列”，顶层 price_text 可为空，family_members 非空且由 QQMA 逐项填写可见 title/price，后端只校验数量、xN suffix 与价格，不生成成员标题。普通单品不带 mode/members 且提交 QQMA 读取的当前详情 USD price；contents 只写当前详情真实奖励行；系统自动绑定各页截图，不要手填路径；禁止使用打开/金币/奖励内容作为标题。',
         '只做扫描记录；不要进入支付页；不要按单品目标检索。',
         '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗，且能确认 USD，则先调用 arsenal_catalog_action(action=recording_product,source_category=推送) 记录；记录完成后再关闭弹窗。',
         '关闭弹窗使用 arsenal_catalog_action(action=coordinate_click,page_type=当前页面类型,grid_cell=当前截图可见关闭/返回控件)。',
@@ -1227,15 +1227,10 @@ def _family_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     return {'display_mode': 'all_visible', 'pairs': pairs, 'pair_count': len(pairs), 'distinct_columns': len(columns), 'source': 'bound_detail_ocr'}
 
 
-def _family_members_from_visual_evidence(capture: dict[str, Any], evidence: dict[str, Any]) -> list[dict[str, str]]:
-    title, _ = _detail_outer_facts(capture)
-    base = re.sub(r'\s*(?:x|×)\s*\d+.*$', '', title, flags=re.I).strip()
-    if not base:
-        base = title
-    if not base:
-        return []
+def _family_layout_from_visual_evidence(evidence: dict[str, Any]) -> list[dict[str, str]]:
+    """Return objective layout facts; QQMA owns member titles and contents."""
     return [
-        {'title': f"{base} {str(pair['quantity']).lower()}", 'price_text': pair['price']}
+        {'quantity': str(pair.get('quantity') or '').lower(), 'price_text': str(pair.get('price') or '').strip()}
         for pair in evidence.get('pairs') or []
     ]
 
@@ -1322,22 +1317,25 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             evidence = _family_visual_evidence(enriched)
             if not evidence or evidence.get('display_mode') != 'all_visible':
                 return {'ok': False, 'reason': 'family_high_confidence_all_visible_evidence_required'}
-            expected_members = _family_members_from_visual_evidence(enriched, evidence)
-            if not expected_members:
-                return {'ok': False, 'reason': 'family_title_required_from_current_detail'}
+            expected_layout = _family_layout_from_visual_evidence(evidence)
+            if not expected_layout:
+                return {'ok': False, 'reason': 'family_visible_price_quantity_layout_required'}
             received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
-            normalized_received = [
-                {
-                    'title': re.sub(r'\s*[x×]\s*(\d+)\s*$', r' x\1', str(item.get('title') or item.get('product_title') or '').strip(), flags=re.I),
+            normalized_received = []
+            for item in received_members:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get('title') or item.get('product_title') or '').strip()
+                suffix = re.search(r'[x×]\s*(\d+)\s*$', title, re.I)
+                normalized_received.append({
+                    'quantity': f"x{suffix.group(1)}" if suffix else '',
                     'price_text': str(item.get('price_text') or item.get('price') or '').strip(),
-                }
-                for item in received_members if isinstance(item, dict)
-            ]
-            if expected_members and normalized_received != expected_members:
+                })
+            if normalized_received != expected_layout:
                 return {
                     'ok': False,
                     'reason': 'family_members_do_not_match_current_detail',
-                    'expected_family_members': expected_members,
+                    'expected_family_layout': expected_layout,
                 }
             return {'ok': True, 'family_evidence': evidence}
         if not awaiting or not traversal or not bool(traversal.get('family_complete')):
@@ -1382,30 +1380,16 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
         return {'ok': True}
     if traversal:
         return {'ok': False, 'reason': 'family_recording_required'}
-    recorded = _pending_product_from_payload(payload, reason='')
-    if recorded and str(awaiting.get('key') or '') == str(recorded.get('key') or ''):
-        return {'ok': True}
-    expected = {
-        'product_title': str(awaiting.get('product_title') or '').strip(),
-        'price_text': str(awaiting.get('price_text') or '').strip(),
-        'source_category': _category_key(str(awaiting.get('source_category') or '')),
-    }
-    received = {
-        'product_title': str(payload.get('product_title') or payload.get('visible_product_title') or '').strip(),
-        'price_text': str(payload.get('price_text') or '').strip(),
-        'source_category': _category_key(str(payload.get('source_category') or '')),
-    }
-    return {
-        'ok': False,
-        'reason': 'recording_product_must_match_latest_detail',
-        'message': (
-            'recording_product must use the latest opened detail page facts; '
-            f"expected product_title={expected['product_title']!r}, price_text={expected['price_text']!r}, "
-            f"source_category={expected['source_category']!r}; do not reuse a previous product payload"
-        ),
-        'expected_product': expected,
-        'received_product': received,
-    }
+    expected_category = _category_key(str(awaiting.get('source_category') or ''))
+    received_category = _category_key(str(payload.get('source_category') or ''))
+    price_text = str(payload.get('price_text') or '').strip()
+    if received_category != expected_category:
+        return {'ok': False, 'reason': 'recording_product_source_category_mismatch'}
+    if arsenal_catalog_update_recording.usd_price_from_text(price_text) is None:
+        return {'ok': False, 'reason': 'ordinary_product_requires_usd_price'}
+    # Title and price semantics belong to QQMA. This gate only binds the
+    # current detail frame/category and checks the required USD format.
+    return {'ok': True}
 
 
 def _clear_awaiting_product_recording(state: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -1813,23 +1797,19 @@ def _resolve_catalog_semantics(
                 resolved['target_type'] = direction
                 resolved['source_category'] = _category_key(str(awaiting.get('source_category') or current_category))
             elif family_direction:
-                title, price = _detail_outer_facts(capture)
-                if not title or not price:
-                    resolved['_family_entry_blocker'] = 'family_entry_detail_facts_unavailable'
-                else:
-                    resolved['target_type'] = family_direction
-                    resolved['source_category'] = _category_key(
-                        str(capture.get('source_category') or capture.get('product_source_category') or current_category)
-                    )
-                    if not awaiting:
-                        state['awaiting_product_recording'] = {
-                            'key': _pending_product_key(
-                                source_category=resolved['source_category'], title=title, price_text=price,
-                            ),
-                            'source_category': resolved['source_category'],
-                            'product_title': title,
-                            'price_text': price,
-                        }
+                resolved['target_type'] = family_direction
+                resolved['source_category'] = _category_key(
+                    str(capture.get('source_category') or capture.get('product_source_category') or current_category)
+                )
+                # Family navigation is visual-only; semantic parent/member
+                # fields remain owned by QQMA's eventual recording payload.
+                if not awaiting:
+                    state['awaiting_product_recording'] = {
+                        'detail_frame_key': _detail_frame_key(capture),
+                        'source_category': resolved['source_category'],
+                        'product_title': '',
+                        'price_text': '',
+                    }
             else:
                 observed = _category_title_observation(capture)
                 observed_category = _category_key(str(observed.get('category') or ''))
@@ -2806,7 +2786,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         candidate = _bind_product_detail_candidate(paths, capture, payload)
         if candidate:
             _save_last_product_detail_capture(paths, payload, candidate)
-            detail_title, detail_price = _detail_outer_facts(candidate)
             evidence = _family_visual_evidence(candidate)
             if evidence and evidence.get('display_mode') == 'all_visible':
                 state['awaiting_product_recording'] = {
@@ -2815,10 +2794,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                     'product_title': '', 'price_text': '',
                     'reason': 'recording_product_required_after_family_detail_open',
                 }
-            elif detail_title and arsenal_catalog_update_recording.usd_price_from_text(detail_price) is not None:
+            else:
+                # QQMA owns semantic title/price; OCR cannot replace them with
+                # button or reward-content heuristics.
                 _set_awaiting_product_recording(state, {
-                    'product_title': detail_title,
-                    'price_text': detail_price,
+                    'product_title': str(payload.get('product_title') or payload.get('visible_product_title') or '').strip(),
+                    'price_text': str(payload.get('price_text') or '').strip(),
                     'source_category': source_category,
                 })
         _save_scan_state(paths, state)
