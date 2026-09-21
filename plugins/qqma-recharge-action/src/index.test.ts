@@ -138,7 +138,8 @@ describe("qqma recharge plugin metadata", () => {
     const boundaryStatus = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.boundary_status as unknown as { enum?: string[]; description?: string };
     expect(boundaryStatus.enum).toContain("end_of_results");
     expect(boundaryStatus.enum).not.toContain(["next_section", "single_offer"].join("_"));
-    expect(boundaryStatus.description).toContain("non-target");
+    expect(boundaryStatus.description).toContain("centered large section heading");
+    expect(boundaryStatus.description).toContain("Product-card titles never count");
     const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
     expect(gridCell.description).toContain("latest capture");
     expect(gridCell.description).toContain("infers catalog routing");
