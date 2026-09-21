@@ -14,6 +14,7 @@ TOP_K = 4
 MAX_TEXT_CHARS = 220
 MAX_PROMPT_CHARS = 900
 MIN_NOMIC_SIMILARITY = 0.55
+L1_NOMIC_TIMEOUT_SECONDS = 1.2
 
 
 def recall_today_group_memory(
@@ -26,7 +27,7 @@ def recall_today_group_memory(
     local_now = (now or datetime.now(BEIJING_TZ)).astimezone(BEIJING_TZ)
     day = local_now.strftime('%Y-%m-%d')
     path = group_memory_path(gid, day) if gid else None
-    audit = {'source': SOURCE, 'group_id': gid, 'day': day, 'path': str(path or ''), 'candidate_count': 0, 'top_k': max(0, int(top_k or TOP_K)), 'prompt_budget_chars': max(0, int(prompt_budget_chars or MAX_PROMPT_CHARS)), 'min_similarity': MIN_NOMIC_SIMILARITY, 'below_threshold_count': 0, 'status': 'disabled'}
+    audit = {'source': SOURCE, 'group_id': gid, 'day': day, 'path': str(path or ''), 'candidate_count': 0, 'top_k': max(0, int(top_k or TOP_K)), 'prompt_budget_chars': max(0, int(prompt_budget_chars or MAX_PROMPT_CHARS)), 'min_similarity': MIN_NOMIC_SIMILARITY, 'nomic_timeout_seconds': L1_NOMIC_TIMEOUT_SECONDS, 'below_threshold_count': 0, 'status': 'disabled'}
     if not gid or not str(current_text or '').strip() or path is None or not path.exists():
         audit['status'] = 'missing_or_disabled'
         return {'items': [], 'audit': audit}
@@ -56,7 +57,7 @@ def recall_today_group_memory(
         audit['status'] = 'no_candidates'
         return {'items': [], 'audit': audit}
     try:
-        vectors = embed_texts([str(current_text)] + [entry.text[:MAX_TEXT_CHARS] for entry in candidates])
+        vectors = embed_texts([str(current_text)] + [entry.text[:MAX_TEXT_CHARS] for entry in candidates], timeout_seconds=L1_NOMIC_TIMEOUT_SECONDS)
         query = vectors[0]
         scored = [(entry, _dot(query, vector)) for entry, vector in zip(candidates, vectors[1:])]
     except Exception as exc:

@@ -102,6 +102,7 @@ SENSITIVE_MARKERS = (
 PROMPT_MARKERS = (
     '【记忆包】',
     '【短期记忆】',
+    '【临时记忆】',
     '【稳定记忆】',
     '【长期记忆】',
     '【用户画像】',
@@ -504,23 +505,23 @@ def embed_text(text: str, *, dimensions: int = VECTOR_DIMENSIONS) -> list[float]
     return _nomic_embed_text(value)
 
 
-def embed_texts(texts: Iterable[str]) -> list[list[float]]:
+def embed_texts(texts: Iterable[str], *, timeout_seconds: float = NOMIC_EMBED_TIMEOUT_SECONDS) -> list[list[float]]:
     """Batch Nomic embeddings without a MiniLM or lexical fallback path."""
     values = [' '.join(str(text or '').split()) for text in texts]
     nonempty = [value for value in values if value]
     if not nonempty:
         return [[] for _ in values]
-    vectors = _nomic_embed_many(nonempty)
+    vectors = _nomic_embed_many(nonempty, timeout_seconds=timeout_seconds)
     iterator = iter(vectors)
     return [next(iterator) if value else [] for value in values]
 
 
 @lru_cache(maxsize=4096)
 def _nomic_embed_text(value: str) -> list[float]:
-    return _nomic_embed_many([value])[0]
+    return _nomic_embed_many([value], timeout_seconds=NOMIC_EMBED_TIMEOUT_SECONDS)[0]
 
 
-def _nomic_embed_many(values: list[str]) -> list[list[float]]:
+def _nomic_embed_many(values: list[str], *, timeout_seconds: float = NOMIC_EMBED_TIMEOUT_SECONDS) -> list[list[float]]:
     url = os.environ.get(NOMIC_OLLAMA_URL_ENV, DEFAULT_NOMIC_OLLAMA_URL).rstrip('/') + '/api/embed'
     request = urllib.request.Request(
         url,
@@ -529,7 +530,7 @@ def _nomic_embed_many(values: list[str]) -> list[list[float]]:
         method='POST',
     )
     try:
-        with urllib.request.urlopen(request, timeout=NOMIC_EMBED_TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
             payload = json.loads(response.read().decode('utf-8'))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise RuntimeError(f'nomic_embedding_unavailable:{exc.__class__.__name__}') from exc
