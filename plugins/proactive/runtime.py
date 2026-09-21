@@ -856,15 +856,22 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
     return {'recorded': True, 'group_id': gid, 'message_id': mid, 'sealed_batch_ids': [b['batch_id'] for b in sealed]}
 
 def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
-    gid = str(batch.get('group_id') or ''); ids = [prompt_message_id(x) for x in (batch.get('message_ids') or []) if prompt_message_id(x)]; wanted = set(ids)
-    source = get_group_recent_context(gid, limit=120)
-    available = {prompt_message_id(row.get('message_id')): row for row in (source.get('entries') if isinstance(source, dict) else []) if isinstance(row, dict) and prompt_message_id(row.get('message_id')) in wanted}
+    gid = str(batch.get('group_id') or '')
+    ids = [prompt_message_id(x) for x in (batch.get('message_ids') or []) if prompt_message_id(x)]
     entries = []
     for row in batch.get('messages') or []:
         mid = prompt_message_id(row.get('message_id')) if isinstance(row, dict) else ''
         if not mid:
             continue
-        entries.append(available.get(mid) or {'message_id': mid, 'user_id': str(row.get('user_id') or ''), 'role': 'user', 'text': str(row.get('text') or ''), 'source_facts': list(row.get('source_facts') or [])[:4], 'ts': str(row.get('recorded_at') or '')})
+        entries.append({
+            'message_id': mid,
+            'user_id': str(row.get('user_id') or ''),
+            'group_id': gid,
+            'role': 'user',
+            'text': str(row.get('text') or ''),
+            'source_facts': list(row.get('source_facts') or [])[:4],
+            'ts': str(row.get('recorded_at') or ''),
+        })
     return {
         'enabled': True,
         'group_id': gid,

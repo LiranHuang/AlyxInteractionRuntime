@@ -353,10 +353,14 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
             'batch_id': f'b-{size}', 'group_id': 'g1', 'message_ids': ids, 'messages': messages,
             'seal_reason': reason, 'window_started_at': 100, 'window_deadline_at': 1900, 'sealed_at': 1900,
         }
-        context = scheduler._batch_recent_context(batch)
+        with patch.object(scheduler, 'get_group_recent_context', return_value={
+            'entries': [{'message_id': mid, 'user_id': '1001', 'text': f'changed-live-{mid}'} for mid in ids],
+        }):
+            context = scheduler._batch_recent_context(batch)
         payload = scheduler._topic_payload('g1', context)
         assert payload['batch_message_ids'] == ids
         assert [row['message_id'] for row in context['entries']] == ids
+        assert [row['text'] for row in context['entries']] == [f'turn {mid}' for mid in ids]
         assert payload['batch_seal']['seal_reason'] == reason
         assert payload['batch_seal']['window_deadline_at'] == 1900
         captured = {}
@@ -366,6 +370,7 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
             scheduler._run_group_batch_l2(batch)
         assert captured['source_message_ids'] == ids
         assert [row['message_id'] for row in captured['source_records']] == ids
+        assert [row['text'] for row in captured['source_records']] == [f'turn {mid}' for mid in ids]
 
         ctx = {'entries': [{**row, 'role': 'user', 'qqma_prompt_injected_at': 'old'} for row in messages]}
         with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
