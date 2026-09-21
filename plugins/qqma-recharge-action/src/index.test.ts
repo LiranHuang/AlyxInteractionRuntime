@@ -127,7 +127,6 @@ describe("qqma recharge plugin metadata", () => {
       "family_members",
       "remaining_delist_time",
       "boundary_status",
-      "completed_categories",
       "reason",
       "waiting",
     ]);

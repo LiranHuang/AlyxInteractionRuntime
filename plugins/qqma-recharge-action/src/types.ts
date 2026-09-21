@@ -33,7 +33,7 @@ export type ArsenalCatalogToolParams = {
   source_category?: string; product_title?: string; visible_product_title?: string; price_text?: string;
   labels?: string[]; contents?: string[]; is_family_product?: boolean;
   family_display_mode?: "all_visible" | "paged_next"; family_members?: ArsenalCatalogFamilyMember[];
-  remaining_delist_time?: string; boundary_status?: string; completed_categories?: string[]; reason: string; waiting?: boolean;
+  remaining_delist_time?: string; boundary_status?: string; reason: string; waiting?: boolean;
 };
 export type ArsenalCatalogToolPayload = Omit<ArsenalCatalogToolParams, "action">;
 export type RechargePluginConfig = { qqagentActionUrl?: string; arsenalCatalogActionUrl?: string; recordingProductUrl?: string; timeoutMs?: number; logoutTimeoutMs?: number; dryRun?: boolean };

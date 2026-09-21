@@ -42,7 +42,6 @@ export type ArsenalCatalogToolParams = {
     family_members?: ArsenalCatalogFamilyMember[];
     remaining_delist_time?: string;
     boundary_status?: string;
-    completed_categories?: string[];
     reason: string;
     waiting?: boolean;
 };

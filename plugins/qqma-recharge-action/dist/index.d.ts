@@ -85,7 +85,6 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     }>>>;
     remaining_delist_time: Type.TOptional<Type.TString>;
     boundary_status: Type.TOptional<Type.TString>;
-    completed_categories: Type.TOptional<Type.TArray<Type.TString>>;
     reason: Type.TString;
     waiting: Type.TOptional<Type.TBoolean>;
 }>;

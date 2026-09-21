@@ -182,9 +182,6 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
     description: "Optional QQMA boundary evidence for action=category_complete after QQMA visually confirmed the category and scanned forward to bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
   })),
-  completed_categories: Type.Optional(Type.Array(Type.String({
-    enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],
-  }))),
   reason: Type.String({
     minLength: 1,
     description: "Required concise explanation of the current screenshot evidence and why QQMA chose this action. Never leave blank.",
