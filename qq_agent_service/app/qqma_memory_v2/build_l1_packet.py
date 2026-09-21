@@ -11,6 +11,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.group_today_nomic import recall_today_group_memory
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 
@@ -92,13 +93,24 @@ def build_l1_packet_from_contexts(
         current_group_id=gid,
         source='user_recent_context',
     )
+    group_recent_raw = group_ctx.get('entries') if isinstance(group_ctx, dict) else []
+    today_recall = recall_today_group_memory(
+        group_id=gid,
+        current_text=current_text,
+        existing_entries=[item for item in group_recent_raw if isinstance(item, dict)],
+    ) if gid else {'items': [], 'audit': {'source': 'group_memory_today_nomic', 'status': 'disabled', 'group_id': gid}}
     group_entries = _normalize_entries(
-        group_ctx.get('entries') if isinstance(group_ctx, dict) else [],
+        [*group_recent_raw, *(today_recall.get('items') if isinstance(today_recall, dict) else [])],
         current_text_norm=current_norm,
         current_user_id=uid,
         current_group_id=gid,
         source='group_recent_context',
     )
+    # Nomic raw-group candidates are L1 only and must remain distinguishable
+    # from the recent-context consumption stream.
+    for entry in group_entries:
+        if str(entry.get('candidate_source') or '') == 'group_memory_today_nomic':
+            entry['source'] = 'group_memory_today_nomic'
     all_entries = _sorted_entries([*user_entries, *group_entries])
     l1_segments = build_l1_segments(all_entries)
     prompt_messages = select_l1_prompt_messages(
@@ -118,11 +130,13 @@ def build_l1_packet_from_contexts(
             },
             'group_recent_context': {
                 'path': str(group_ctx.get('path') or '') if isinstance(group_ctx, dict) else '',
-                'entries': len(group_entries),
+                'entries': len([item for item in group_entries if str(item.get('source') or '') == 'group_recent_context']),
             },
+            'group_memory_today_nomic': today_recall.get('audit', {}) if isinstance(today_recall, dict) else {},
         },
         'user_recent_context': user_entries,
-        'group_recent_context': group_entries,
+        'group_recent_context': [item for item in group_entries if str(item.get('source') or '') == 'group_recent_context'],
+        'group_memory_today_nomic': [item for item in group_entries if str(item.get('source') or '') == 'group_memory_today_nomic'],
         'l1_segments': l1_segments,
         'prompt_messages': prompt_messages,
         'possible_scene': _normalize_possible_scene_list(possible_scene),
@@ -382,9 +396,18 @@ def select_l1_prompt_messages(
     reference_time = _reference_time(rows)
     selected_user: list[dict[str, Any]] = []
     group_recent: list[dict[str, Any]] = []
+    today_group: list[dict[str, Any]] = []
     for entry in rows:
         source = str(entry.get('source') or '')
         entry_group_id = str(entry.get('group_id') or '')
+        if source == 'group_memory_today_nomic':
+            if not current_group_id or entry_group_id != current_group_id:
+                continue
+            item = dict(entry)
+            item['l1_score'] = max(0.40, min(0.99, float(item.get('nomic_score') or item.get('score') or 0.0)))
+            item['l1_bucket'] = 'group_memory_today_nomic'
+            today_group.append(item)
+            continue
         if source == 'group_recent_context':
             if current_group_id and entry_group_id and entry_group_id != current_group_id:
                 continue
@@ -409,10 +432,11 @@ def select_l1_prompt_messages(
         if scored:
             selected_user.append(scored)
     group_recent = group_recent[-DEFAULT_L1_GROUP_PROMPT_LIMIT:]
-    group_keys = {_l1_entry_key(item) for item in group_recent}
+    today_group = sorted(today_group, key=lambda item: (float(item.get('l1_score') or 0.0), str(item.get('ts') or '')), reverse=True)[:4]
+    group_keys = {_l1_entry_key(item) for item in [*group_recent, *today_group]}
     selected_user = [item for item in selected_user if _l1_entry_key(item) not in group_keys]
     selected_user.sort(key=lambda item: (float(item.get('l1_score') or 0.0), str(item.get('ts') or '')), reverse=True)
-    merged = [*selected_user[:DEFAULT_L1_USER_PROMPT_LIMIT], *group_recent]
+    merged = [*selected_user[:DEFAULT_L1_USER_PROMPT_LIMIT], *group_recent, *today_group]
     merged.sort(key=lambda item: str(item.get('ts') or ''))
     return merged
 
@@ -492,7 +516,7 @@ def _normalize_entries(
         if source == 'user_recent_context' and raw_scope == 'private':
             gid = ''
         else:
-            gid = _safe_id(raw.get('group_id')) or (current_group_id if source == 'group_recent_context' else '')
+            gid = _safe_id(raw.get('group_id')) or (current_group_id if source in {'group_recent_context', 'group_memory_today_nomic'} else '')
         mid = prompt_message_id(raw.get('message_id'))
         key = (role, uid, gid, mid, _norm(text))
         if key in seen:
@@ -511,6 +535,7 @@ def _normalize_entries(
             'group_id': gid,
             'message_id': mid,
             'text': text,
+            **({'candidate_source': 'group_memory_today_nomic', 'day': str(raw.get('day') or ''), 'score': raw.get('score'), 'nomic_score': raw.get('nomic_score'), 'recall_path': 'group_memory_today_nomic'} if source == 'group_recent_context' and str(raw.get('candidate_source') or '') == 'group_memory_today_nomic' else {}),
         }
         if source_facts:
             normalized['source_facts'] = source_facts

@@ -1,6 +1,6 @@
 # QQMA Memory L1 Current Stage
 
-- Stage goal: extend Nomic recall to raw group-memory entries from the current calendar day and current QQ group, then inject selected results into L1 【短期记忆】.
+- Stage goal: extend Nomic recall to raw group-memory entries from the current calendar day and current QQ group, then inject selected results into L1 【临时记忆】.
 - Continuation base: commit `00d76ce19e46d17b489df5b7d2cff07b89fd10ec`; existing Nomic-only embedding owner in `qqma_memory_v2/build_l2_memory.py`; L1 packet owner in `qqma_memory_v2/build_l1_packet.py`; prompt owner in `qqma_memory_v2/assemble_qqma_memory_prompt.py`.
 - True target surface: L1 packet construction and its existing front-prompt temporary-memory section.
 - Forbidden substitutes: L2/【稳定记忆】 injection, L3/【长期记忆】 injection, full-history group recall, cross-group recall, lexical fallback, duplicate parallel memory service, or runtime-only patch outside Git.
