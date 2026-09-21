@@ -3250,16 +3250,20 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         password='dummy-password',
     )
     with patch.object(recording, 'known_product_summary', lambda **_kwargs: [
-        {'name': 'Brennos'}, {'name': '打开x5'}, {'name': '114金币'},
+        {'category': 'hot', 'name': f'Reference Product {index}', 'usd_price': index + 0.99}
+        for index in range(1, 8)
     ]):
         text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
     assert dispatch['task_id'] == 'arsenal-catalog-update-test'
     assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
     required = [
         'until terminal=true', 'newest returned image/grid',
-        'hot/discount/tank/container', 'category_complete',
+        'scan hot -> discount -> tank -> container', 'category_complete',
+        'left-rail target control', 'central category title', 'orange-highlighted',
+        'visible central title', 'boundary', 'wheel_delta=-1800',
+        'complete clear visible USD', 'clear gold/free/non-cash', 'bottom/occluded',
         'QQMA owns every product semantic field', 'visible USD',
-        'never skip it because it already exists in the catalog',
+        'an existing SKU never suppresses a family page',
         'all_visible', 'product_title="xx系列"', 'paged_next',
         'OCR audits mode only', 'verified logout', 'NO_REPLY',
     ]
@@ -3270,9 +3274,11 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'Arsenal movement contract:', '商品卡处理只有四类',
         '唯一记录契约', 'qqma_main_control', '购买按钮禁区',
         'C23/C24 子格', 'grid_cell 优先写 RxxCyy:1..4',
-        'Brennos', '打开x5', '114金币', '已上架 USD 商品清单', '匹配时跳过',
+        'Brennos x20', '打开x5', 'Brennos组合错名', '114金币',
+        '已上架 USD 商品清单', '匹配时跳过',
     ]
     assert all(phrase not in text for phrase in forbidden)
+    assert all(f'Reference Product {index}' in text for index in range(1, 8))
     assert facts == []
 
 

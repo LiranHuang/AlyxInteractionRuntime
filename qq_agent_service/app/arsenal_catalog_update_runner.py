@@ -647,15 +647,24 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '【QQMA arsenal catalog update task v2】',
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
-        '3) Scan hot/discount/tank/container. Verify each category start, scan its boundary, then call category_complete before switching.',
-        '4) QQMA owns every product semantic field. Record every visible USD card from its current detail; never skip it because it already exists in the catalog. Do not enter payment.',
-        '5) Family: multiple specs on one page => all_visible, product_title="xx系列", top-level price_text="", and complete structured family_members; never click a spec or payment control. One member per page with explicit next/previous => paged_next. OCR audits mode only; QQMA supplies all titles, prices, contents, labels, and member fields.',
-        '6) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY. Push/news popup USD offers may be recorded before shop scanning, then close the popup.',
+        '3) Classify the newest frame first. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
+        '4) Start: a visible central title verifies the category; otherwise only scroll_store with wheel_delta=-1800. Scan forward to the boundary; 单人优惠 ends discount. Call category_complete only after verified start and boundary.',
+        '5) Cards only from the verified current target: complete clear visible USD => open detail; clear gold/free/non-cash => skip; bottom/occluded title or price => scroll first; complete uncertain currency => open detail to confirm. Reference catalog rows may mark an exact category+title+USD ordinary match observed, but family/multiple-spec cues, ambiguity, partial data, or any mismatch must open detail; an existing SKU never suppresses a family page.',
+        '6) QQMA owns every product semantic field. Record current-detail USD facts, contents, labels, and titles; never enter payment. Family: multiple specs on one page => all_visible, product_title="xx系列", top-level price_text="", complete structured family_members, and no spec/payment click. One member per page with explicit next/previous => paged_next. OCR audits mode only.',
+        '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY. Push/news popup USD offers may be recorded before shop scanning, then close the popup.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
         f'first_grid_image: {overlay}',
         'coordinate_click uses the latest capture grid bound by the backend; never provide a grid path.',
     ]
+    known_rows = arsenal_catalog_update_recording.known_product_summary(categories=TARGET_CATEGORIES)
+    if known_rows:
+        lines.append('Reference known USD products (exact category+title+USD may be marked observed; never use this to suppress family/ambiguous/partial/mismatched detail):')
+        lines.extend(
+            f"- {item.get('category')} | {item.get('name')} | ${float(item.get('usd_price')):.2f}"
+            for item in known_rows
+            if isinstance(item, dict) and item.get('name') and item.get('usd_price') is not None
+        )
     return '\n'.join(lines) + '\n', _grid_image_facts(facts)
 
 
