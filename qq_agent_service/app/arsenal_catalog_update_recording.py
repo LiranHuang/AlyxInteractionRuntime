@@ -419,7 +419,8 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
             return None, 'family_display_mode_required'
         normalized_members, family_reason = normalize_family_members(
             raw_family_members,
-            allow_missing_screenshot=family_display_mode == 'all_visible',
+            # Screenshot binding is backend plumbing, not QQMA family semantics.
+            allow_missing_screenshot=True,
         )
         if normalized_members is None:
             return None, family_reason

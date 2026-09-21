@@ -1535,10 +1535,10 @@ def test_recording_product_rejects_stale_payload_and_preserves_latest_detail_gat
                 'source_category': '优惠',
             })
 
-            assert rejected['ok'] is True
-            assert rejected['recorded'] is True
-            assert recording._record_path('run-1').exists()
-            assert 'awaiting_product_recording' not in runner._load_scan_state(paths)
+            assert rejected['ok'] is False
+            assert rejected['reason'] == 'current_detail_capture_required'
+            assert not recording._record_path('run-1').exists()
+            assert 'awaiting_product_recording' in runner._load_scan_state(paths)
 
 
 def test_family_entry_uses_explicit_intent_and_preserves_page_exit_precedence() -> None:

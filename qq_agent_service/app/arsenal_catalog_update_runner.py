@@ -1040,7 +1040,7 @@ def _awaiting_product_recording(state: dict[str, Any]) -> dict[str, Any] | None:
 
 def _family_traversal(state: dict[str, Any]) -> dict[str, Any] | None:
     traversal = state.get('family_traversal')
-    return traversal if isinstance(traversal, dict) and str(traversal.get('family_title') or '').strip() else None
+    return traversal if isinstance(traversal, dict) and ('family_complete' in traversal or str(traversal.get('navigation_direction') or '').strip()) else None
 
 
 def _current_detail_screenshot_path(paths: dict[str, Path]) -> str:
@@ -1322,13 +1322,9 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             return {'ok': True, 'family_evidence': {'display_mode': 'all_visible', 'source': evidence.get('source')}}
         if not awaiting or not traversal or not bool(traversal.get('family_complete')):
             return {'ok': False, 'reason': 'family_traversal_not_complete'}
-        parent_matches = (
-            str(payload.get('product_title') or '').strip() == str(traversal.get('family_title') or '').strip()
-            and _category_key(str(payload.get('source_category') or '')) == str(traversal.get('source_category') or '')
-            and arsenal_catalog_update_recording._price_matches(payload.get('price_text'), traversal.get('entry_card_price'))
-        )
-        if not parent_matches:
-            return {'ok': False, 'reason': 'family_parent_does_not_match_entry_card'}
+        expected_family_category = str(traversal.get('source_category') or awaiting.get('source_category') or '')
+        if _category_key(str(payload.get('source_category') or '')) != _category_key(expected_family_category):
+            return {'ok': False, 'reason': 'family_source_category_mismatch'}
         received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
         observed_members = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
         if received_members != observed_members:
@@ -1360,6 +1356,8 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
                 }
     if not awaiting:
         return {'ok': True}
+    if not isinstance(bound_capture, dict) or not bound_capture:
+        return {'ok': False, 'reason': 'current_detail_capture_required'}
     if traversal:
         return {'ok': False, 'reason': 'family_recording_required'}
     expected_category = _category_key(str(awaiting.get('source_category') or ''))
@@ -2083,14 +2081,6 @@ def _ocr_word_rect(word: dict[str, Any]) -> tuple[float, float, float, float] | 
 
 def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
     return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
-
-
-def _normalize_detail_title(title: str) -> str:
-    """Remove only a standalone Roman tier marker before a tank model."""
-    # The game renders e.g. ``IX WZ-114``/``IXWZ-114``; tier markers are not
-    # product names.  Require a model-like alpha-hyphen-digit suffix so titles
-    # such as ``Brennos`` and ``黄金选择`` remain untouched.
-    return re.sub(r'^(?:X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?=[A-Z]{1,6}-\d)', '', title.strip(), count=1)
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any]) -> str:
