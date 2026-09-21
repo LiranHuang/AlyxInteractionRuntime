@@ -64,7 +64,7 @@ export async function runRechargeTool(
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
   if (!response.ok || !data || data.ok !== true || !result) {
-    const detail = data?.detail ?? data?.error ?? `qqma_recharge_action_http_${response.status}`;
+    const detail = result?.reason ?? result?.error ?? result?.status ?? data?.detail ?? data?.error ?? `qqma_recharge_action_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
   return result;
@@ -138,7 +138,7 @@ export async function runArsenalCatalogTool(
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
   if (!response.ok || !data || data.ok !== true || !result) {
-    const detail = data?.detail ?? data?.error ?? `arsenal_catalog_action_http_${response.status}`;
+    const detail = result?.reason ?? result?.error ?? result?.status ?? data?.detail ?? data?.error ?? `arsenal_catalog_action_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
   return result;

@@ -481,7 +481,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         else:
             guidance += (
                 f' Last result already marked {completed_label} complete and all target categories are complete; '
-                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); if it is garage, call logout_account; only verified login_page is terminal.'
+                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); on a product detail, click the visible X using coordinate_click plus that same-frame grid_cell; never emit a legacy page-exit action. If it is garage, call logout_account; only verified login_page is terminal.'
             )
     if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
         guidance += (
@@ -1136,14 +1136,6 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         runner_action = 'abort_with_report'
     else:
         runner_action = action
-    if (
-        runner_action == 'coordinate_click'
-        and str(decision.get('target_type') or '').strip() == 'product_card'
-        and _grid_cell_row(decision.get('grid_cell')) >= 15
-    ):
-        runner_action = 'scroll_store'
-        decision['target_type'] = 'scroll_area'
-        decision['reason'] = '底部裁切商品卡必须先 scroll_store 完整露出，不执行 product_card 点击。'
     decision = canonicalize_shop_scroll_decision(
         runner_action,
         decision,
@@ -1206,16 +1198,16 @@ def _resolve_catalog_semantics(
                     resolved['target_type'], resolved['source_category'] = 'page_exit', ''
                 elif _is_shop_category_rail_cell(payload.get('grid_cell')):
                     resolved['target_type'], resolved['source_category'] = 'shop_category', _canonical_pending_category(state)
-                elif current_category in completed and next_category:
-                    resolved['target_type'], resolved['source_category'] = 'shop_category', next_category
+                # A category transition is valid only for an explicit same-frame
+                # left-rail click. Never reinterpret an arbitrary product-card
+                # coordinate as the next category (the 2026-09-21 run clicked
+                # R13C14 and the backend silently changed it into a rail action).
                 elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
                     resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
                 else:
                     resolved['target_type'], resolved['source_category'] = 'product_card', observed_category or (next_category if not current_category else current_category)
             elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
                 resolved['target_type'] = 'shop_entry'
-            elif current_category in completed and next_category:
-                resolved['target_type'], resolved['source_category'] = 'shop_category', next_category
             elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
                 resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
             else:
@@ -1601,6 +1593,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if action == 'coordinate_click' and target_type == 'product_card':
         if source_category not in TARGET_CATEGORIES:
             return _backend_category_required_result(paths, state, run_id, action, payload)
+        if source_category in { _category_key(str(item)) for item in state.get('completed_categories') or [] }:
+            return _backend_category_required_result(paths, state, run_id, action, payload)
         if previous_category in TARGET_CATEGORIES and source_category != previous_category:
             return _category_boundary_result(
                 paths,
@@ -1617,6 +1611,24 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         grid_blocker = _coordinate_grid_blocker(paths, payload)
         if grid_blocker:
             return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
+        if target_type == 'product_card' and _grid_cell_row(payload.get('grid_cell')) >= 15:
+            result = {
+                'ok': False,
+                'status': 'bottom_product_card_requires_scroll',
+                'run_id': run_id,
+                'action': action,
+                'reason': 'bottom/partially visible cards must be exposed with an explicit scroll_store action; backend will not rewrite a coordinate click',
+                'required_action': 'scroll_store',
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    _observe_current_page(paths, enrich_with_ocr=False),
+                    state=state,
+                    last_action=action,
+                    source_category=source_category,
+                ),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
 
     if action == 'waiting':
         capture = _observe_current_page(paths, enrich_with_ocr=False)

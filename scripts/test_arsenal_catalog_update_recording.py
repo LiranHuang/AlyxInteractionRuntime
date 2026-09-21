@@ -1525,7 +1525,24 @@ def test_catalog_action_blocks_product_card_from_non_target_resource_category() 
             assert 'discount' in set(state.get('visited_categories') or [])
 
 
-def test_catalog_action_bottom_clipped_product_card_redirects_to_scroll_store() -> None:
+def test_completed_category_does_not_rewrite_product_click_to_category_switch() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+        ):
+            paths = runner.artifact_paths('run-1')
+            runner._save_scan_state(paths, _verified_category_state('hot', completed_categories=['hot']))
+            _prime_current_grid(paths)
+            result = _run_catalog_action('coordinate_click', {
+                'run_id': 'run-1', 'target_type': 'product_card', 'source_category': 'discount',
+                'product_title': '误路由卡片', 'grid_cell': 'R13C14',
+            })
+    assert result['status'] == 'product_card_requires_bound_current_category'
+
+
+def test_catalog_action_bottom_clipped_product_card_requires_explicit_scroll() -> None:
     captured: dict[str, object] = {}
 
     def fake_run_windows_store_page_action(paths, command_path):
@@ -1551,11 +1568,9 @@ def test_catalog_action_bottom_clipped_product_card_redirects_to_scroll_store() 
                 'grid_cell': 'R16C06',
             })
 
-    assert result['status'] == 'store_page_action_executed'
-    command = json.loads(str(captured['command']))
-    assert command['action'] == 'scroll_store'
-    assert command['agent_decision']['target_type'] == 'scroll_area'
-    assert command['agent_decision']['wheel_delta'] == -1800
+    assert result['status'] == 'bottom_product_card_requires_scroll'
+    assert result['required_action'] == 'scroll_store'
+    assert 'command' not in captured
 
 
 def test_catalog_action_product_card_saves_last_detail_capture() -> None:
