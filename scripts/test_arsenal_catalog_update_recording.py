@@ -3024,6 +3024,71 @@ def test_catalog_page_exit_is_allowed_after_existing_apply() -> None:
             assert result['action'] == 'coordinate_click'
 
 
+def test_catalog_waiting_after_existing_apply_is_nonterminal() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+        ):
+            paths = runner.artifact_paths('run-applied-waiting')
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-waiting'})
+            result = _run_catalog_action('waiting', {
+                'run_id': 'run-applied-waiting',
+                'page_type': 'garage',
+                'reason': 'post-apply current-frame observation',
+            })
+            assert result['terminal'] is False
+            assert result['status'] != 'terminal_run_rejected'
+
+
+def test_catalog_unexpected_action_after_existing_apply_is_nonterminal_rejection() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-applied-unexpected')
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-unexpected'})
+            result = _run_catalog_action('category_complete', {
+                'run_id': 'run-applied-unexpected',
+                'source_category': 'hot',
+                'boundary_status': 'bottom',
+            })
+            assert result['status'] == 'post_apply_logout_required'
+            assert result['terminal'] is False
+            assert result['applied'] is True
+
+
+def test_catalog_waiting_after_existing_apply_is_nonterminal() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+        ):
+            paths = runner.artifact_paths('run-applied-waiting')
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-waiting'})
+            result = _run_catalog_action('waiting', {
+                'run_id': 'run-applied-waiting', 'page_type': 'garage_page',
+                'reason': 'post-apply current-frame observation',
+            })
+            assert result['terminal'] is False
+            assert result['status'] != 'terminal_run_rejected'
+
+
+def test_catalog_unexpected_action_after_existing_apply_is_nonterminal_rejection() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-applied-unexpected')
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-unexpected'})
+            result = _run_catalog_action('category_complete', {
+                'run_id': 'run-applied-unexpected', 'source_category': 'hot', 'boundary_status': 'bottom',
+            })
+            assert result['status'] == 'post_apply_logout_required'
+            assert result['terminal'] is False
+            assert result['applied'] is True
+
+
 def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

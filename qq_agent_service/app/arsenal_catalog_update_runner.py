@@ -1653,7 +1653,10 @@ def _terminal_result_from_history(paths: dict[str, Path]) -> dict[str, Any] | No
         if not isinstance(payload, dict):
             continue
         result = payload.get('result')
-        if isinstance(result, dict) and result.get('terminal') is True:
+        action = str(payload.get('command', {}).get('action') or payload.get('action') or '').strip()
+        if isinstance(result, dict) and result.get('terminal') is True and (
+            action == 'logout_account' or str(result.get('status') or '') == 'aborted_by_qqma'
+        ):
             return result
     return None
 
@@ -2406,17 +2409,31 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         existing_apply_result = None
     terminal_result = _terminal_result_from_history(paths)
-    if terminal_result or existing_apply_result:
+    if terminal_result:
         is_post_apply_page_exit = (
             action == 'coordinate_click'
             and str(payload.get('target_type') or '').strip() == 'page_exit'
         )
         if action != 'logout_account' and not is_post_apply_page_exit:
-            return _terminal_run_rejected_result(
-                run_id,
-                terminal_result or {'status': 'catalog_applied', 'applied': True},
-                action,
-            )
+            return _terminal_run_rejected_result(run_id, terminal_result, action)
+    elif existing_apply_result and action not in {'waiting', 'logout_account'} and not (
+        action == 'coordinate_click' and str(payload.get('target_type') or '').strip() == 'page_exit'
+    ):
+        result = {
+            'ok': False,
+            'status': 'post_apply_logout_required',
+            'run_id': run_id,
+            'terminal': False,
+            'applied': True,
+            'awaiting_logout': True,
+            'rejected_action': str(action or ''),
+            'reason': 'catalog already applied; verify the current page and logout_account before ending the run',
+            'next_action': 'waiting or logout_account',
+            'tool_guidance': 'Do not reapply. Use waiting for a current-frame observation, page_exit if needed, then logout_account; only verified logout is terminal.',
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     if payload.get('_family_identity_blocker'):
         result = {
             'ok': False,
@@ -2634,6 +2651,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'ok': True,
             'status': 'category_start_verified' if start_verified else 'observed',
             'run_id': run_id,
+            'terminal': False,
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 capture,
                 state=state,
