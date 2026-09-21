@@ -547,9 +547,32 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
 
 
 def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
-    err_type = exc.__class__.__name__
-    text = f"{err_type}: {str(exc or '')}".lower()
-    signals = [
+    """Recognize transport failures without treating business text as transport.
+
+    The server seam can surface the same refused connection as a Python
+    ``ConnectionRefusedError``, a wrapped ``URLError``, or a Node-style
+    ``connect ECONNREFUSED host:port`` message. Inspect the exception chain
+    and errno first; only accept textual refusal markers when they carry a
+    transport-shaped endpoint/class marker.
+    """
+    candidates: list[Exception] = []
+    pending: list[Any] = [exc]
+    seen: set[int] = set()
+    while pending:
+        candidate = pending.pop(0)
+        if not isinstance(candidate, Exception) or id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        candidates.append(candidate)
+        for related in (
+            getattr(candidate, '__cause__', None),
+            getattr(candidate, '__context__', None),
+            getattr(candidate, 'reason', None),
+        ):
+            if isinstance(related, Exception) and id(related) not in seen:
+                pending.append(related)
+
+    transient_signals = (
         'remotedisconnected',
         'connectionreseterror',
         'econnreset',
@@ -559,12 +582,48 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
         'websocket closed',
         'connection reset by peer',
         'remote end closed connection without response',
-        'connection refused',
         'worker_not_ready',
-    ]
-    for s in signals:
-        if s in text:
-            return True, s
+    )
+    transport_exception_names = {
+        'connectionerror',
+        'connectionrefusederror',
+        'connectionreseterror',
+        'brokenpipeerror',
+        'remotedisconnected',
+        'urlerror',
+    }
+    for candidate in candidates:
+        class_name = candidate.__class__.__name__.lower()
+        text = f"{candidate.__class__.__name__}: {str(candidate or '')}".lower()
+        errno_value = getattr(candidate, 'errno', None)
+        if errno_value == 111:
+            return True, 'errno_111'
+        if class_name == 'connectionrefusederror':
+            return True, 'connectionrefusederror'
+        if 'connectionrefusederror' in text and (
+            class_name in transport_exception_names
+            or 'connect' in text
+            or 'errno' in text
+            or re.search(r'\b(?:127\.0\.0\.1|localhost|\[?[0-9a-f:]+\]?)(?::\d+)?\b', text)
+        ):
+            return True, 'connectionrefusederror'
+        if 'econnrefused' in text and (
+            'connect' in text
+            or re.search(r'\b(?:127\.0\.0\.1|localhost|\[?[0-9a-f:]+\]?)(?::\d+)?\b', text)
+        ):
+            return True, 'econnrefused'
+        if ('[errno 111]' in text or 'errno 111' in text or 'errno=111' in text) and (
+            'connect' in text or 'refus' in text or class_name in transport_exception_names
+        ):
+            return True, 'errno_111'
+        if 'connection refused' in text and (
+            class_name in transport_exception_names
+            or re.search(r'\b(?:127\.0\.0\.1|localhost)\b.*:\d+', text)
+        ):
+            return True, 'connection_refused'
+        for signal in transient_signals:
+            if signal in text:
+                return True, signal
     return False, ''
 
 

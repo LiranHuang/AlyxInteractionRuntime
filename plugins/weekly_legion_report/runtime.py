@@ -4584,6 +4584,7 @@ def _request_qqma_weekly_summary(
         contribution_rule_text=contribution_rule_text,
     )
     section_results: dict[str, dict[str, Any]] = _weekly_analyzer_cached_sections(group_id, week_id, fingerprint)
+    short_circuit_error: tuple[str, str, str] | None = None
     for section in WEEKLY_ANALYZER_SECTION_ORDER:
         if section in section_results:
             _log('weekly_report_analyzer_section_cache_hit', {
@@ -4592,20 +4593,31 @@ def _request_qqma_weekly_summary(
                 'section': section,
             })
             continue
-        section_results[section] = _request_qqma_weekly_analyzer_section(
-            section=section,
-            week_id=week_id,
-            group_id=group_id,
-            structured=structured,
-            memory_window=memory_window,
-            base_context=base_context,
-            previous_sections=section_results,
-            gateway_preflight=(
-                _weekly_gateway_preflight()
-                if gateway_preflight is not None
-                else None
-            ),
-        )
+        if short_circuit_error is not None:
+            error_type, error_message, failed_section = short_circuit_error
+            section_results[section] = {
+                'ok': False,
+                'reply': '',
+                'parsed': {},
+                'raw': {'short_circuited_after': failed_section},
+                'contract_error': '',
+                'error_type': error_type,
+                'error_message': error_message,
+            }
+        else:
+            section_results[section] = _request_qqma_weekly_analyzer_section(
+                section=section,
+                week_id=week_id,
+                group_id=group_id,
+                structured=structured,
+                memory_window=memory_window,
+                base_context=base_context,
+                previous_sections=section_results,
+                # The caller performs the initial health check once. Reuse
+                # that result for every section rather than probing the
+                # worker (and its 5-second timeout) inside the loop.
+                gateway_preflight=gateway_preflight,
+            )
         _write_weekly_analyzer_section_status(
             group_id,
             week_id,
@@ -4613,6 +4625,13 @@ def _request_qqma_weekly_summary(
             section=section,
             result=section_results[section],
         )
+        section_error_type = _weekly_upstream_error_type(section_results[section])
+        if section_error_type and short_circuit_error is None:
+            short_circuit_error = (
+                section_error_type,
+                str(section_results[section].get('error_message') or section_error_type)[:300],
+                section,
+            )
     failed_required_sections = [
         error
         for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS

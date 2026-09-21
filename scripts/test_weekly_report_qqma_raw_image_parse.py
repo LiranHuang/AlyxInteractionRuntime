@@ -1146,6 +1146,64 @@ def test_weekly_gateway_preflight_classifies_unavailable_and_transport_errors():
         weekly.generate_model_reply = original_generate
 
 
+def test_weekly_analyzer_short_circuits_after_upstream_failure_and_reuses_preflight():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        memory_root = root / 'group_memory'
+        memory_root.mkdir()
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\\n', encoding='utf-8')
+        original_state = weekly.STATE_BASE
+        original_memory_root = weekly.get_qqmanager_group_memory_root
+        original_allowed_groups = weekly._weekly_allowed_group_ids
+        original_generate = weekly.generate_model_reply
+        original_preflight = weekly._weekly_gateway_preflight
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly.get_qqmanager_group_memory_root = lambda: memory_root
+            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+            probe_calls = []
+            model_calls = []
+
+            def fake_preflight():
+                probe_calls.append(1)
+                return {'ok': True, 'worker_url': 'http://worker.test', 'health': {'reachable': True, 'gateway_client_ready': True}}
+
+            def fake_generate(payload, timeout_seconds):
+                model_calls.append(payload['task_type'])
+                return {
+                    'error_type': 'transport_error',
+                    'error_message': 'connect ECONNREFUSED 127.0.0.1:18789',
+                    'reply': '',
+                }
+
+            weekly._weekly_gateway_preflight = fake_preflight
+            weekly.generate_model_reply = fake_generate
+            preflight = weekly._weekly_gateway_preflight()
+            result = weekly._request_qqma_weekly_summary(
+                '2026-W20', '1072756612', '', gateway_preflight=preflight,
+            )
+            status = weekly._read_generation_status('1072756612', '2026-W20')
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.get_qqmanager_group_memory_root = original_memory_root
+            weekly._weekly_allowed_group_ids = original_allowed_groups
+            weekly.generate_model_reply = original_generate
+            weekly._weekly_gateway_preflight = original_preflight
+
+        assert probe_calls == [1]
+        assert model_calls == ['weekly_report_topics_analyzer']
+        assert result['ok'] is False
+        assert result['error_type'] == 'transport_error'
+        section_results = result['raw']['section_results']
+        assert section_results['topics']['error_type'] == 'transport_error'
+        assert section_results['high_energy_quotes']['raw']['short_circuited_after'] == 'topics'
+        assert section_results['member_portraits']['raw']['short_circuited_after'] == 'topics'
+        assert section_results['chat_quality_review']['raw']['short_circuited_after'] == 'topics'
+        assert section_results['alyx_illustration']['raw']['short_circuited_after'] == 'topics'
+        assert status['analyzer_last_section'] == 'alyx_illustration'
+        assert all(status['analyzer_sections'][section]['error_type'] == 'transport_error' for section in weekly.WEEKLY_ANALYZER_SECTION_ORDER)
+
+
 def test_weekly_analyzer_rejects_wrong_section_reply_contract():
     parsed = {
         'section': 'topics',
