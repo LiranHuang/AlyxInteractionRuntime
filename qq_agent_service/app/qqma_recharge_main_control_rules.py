@@ -27,7 +27,7 @@ QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE = (
 QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
 )
-QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE = (
+QQMA_MAIN_CONTROL_EXIT_GUIDANCE_LINE = (
     '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或确认弹窗统一使用 action=coordinate_click，并填写当前截图判定的 page_type 与 grid_cell；QQMA 按当前截图选择可见动态退出控件，通常在左上区域，可能是 ← 或 X，也可能在最外角或靠内一圈；若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”。'
 )
 QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
@@ -65,7 +65,7 @@ def qqma_main_control_pre_shop_rulebook_lines() -> list[str]:
     return [
         QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE,
         QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE,
-        QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE,
+        QQMA_MAIN_CONTROL_EXIT_GUIDANCE_LINE,
         QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE,
         QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE,
     ]
@@ -77,7 +77,7 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         '主控只允许 qqma_recharge_action；不要输出 action JSON，不要手写 agent_decision 包装对象。',
         QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE,
         QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE,
-        QQMA_MAIN_CONTROL_CLOSE_PAGE_LINE,
+        QQMA_MAIN_CONTROL_EXIT_GUIDANCE_LINE,
         QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE,
         QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
         *qqma_main_control_shop_category_rulebook_lines(),

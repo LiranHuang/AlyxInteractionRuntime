@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+from collections import Counter
 import hashlib
 import json
 import os
@@ -1081,6 +1082,7 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     """Backend gate: bind the current detail frame and enforce family mode only."""
     paths = artifact_paths(str(run_id or '').strip())
     capture = _current_bound_detail_capture(paths)
+    state = _load_scan_state(paths)
     if not capture:
         return {'ok': False, 'reason': 'current_detail_capture_required'}
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
@@ -1103,6 +1105,48 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
             return {'ok': False, 'reason': 'family_member_required_fields_missing'}
         if requested_mode == 'all_visible' and str(payload.get('price_text') or '').strip():
             return {'ok': False, 'reason': 'all_visible_top_level_price_must_be_empty'}
+        if requested_mode == 'paged_next':
+            traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+            if traversal and not bool(traversal.get('complete')):
+                return {'ok': False, 'reason': 'paged_next_family_traversal_incomplete'}
+            observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
+            if observed:
+                submitted_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in members]
+                observed_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)]
+                if submitted_keys != observed_keys:
+                    return {'ok': False, 'reason': 'paged_next_members_must_match_backend_traversal'}
+                ledger_paths = [str(item.get('screenshot_path') or '').strip() for item in observed if isinstance(item, dict)]
+                for index, path in enumerate(ledger_paths):
+                    if index < len(members) and path:
+                        members[index]['screenshot_path'] = path
+        if requested_mode == 'all_visible':
+            evidence = _family_all_visible_evidence(capture)
+            if not evidence:
+                return {'ok': False, 'reason': 'all_visible_backend_slots_required'}
+            pairs = evidence.get('pairs') if isinstance(evidence.get('pairs'), list) else []
+            if len(members) != len(pairs):
+                return {'ok': False, 'reason': 'all_visible_member_count_must_match_backend_slots'}
+            def member_usd(item: dict[str, Any]) -> float | None:
+                fact = arsenal_catalog_update_recording._price_fact(item.get('price_text'))
+                return round(float(fact.get('usd_price') or 0), 2) if fact else None
+            member_prices = [member_usd(item) for item in members]
+            slot_prices = []
+            for pair in pairs:
+                fact = arsenal_catalog_update_recording._price_fact(pair.get('price'))
+                slot_prices.append(round(float(fact.get('usd_price') or 0), 2) if fact else None)
+            if None in member_prices or Counter(member_prices) != Counter(slot_prices):
+                return {'ok': False, 'reason': 'all_visible_member_prices_must_match_backend_slots'}
+            quantities = []
+            for item in members:
+                text = ' '.join([str(item.get('title') or ''), *(item.get('contents') or [])])
+                match = re.search(r'[x×]\s*(\d+)', text, re.I)
+                quantities.append(int(match.group(1)) if match else 1)
+            slot_quantities = []
+            for pair in pairs:
+                match = re.search(r'[x×]\s*(\d+)', str(pair.get('quantity') or ''), re.I)
+                slot_quantities.append(int(match.group(1)) if match else 1)
+            if Counter(quantities) != Counter(slot_quantities):
+                return {'ok': False, 'reason': 'all_visible_member_quantities_must_match_backend_slots'}
     return {'ok': True}
 
 
@@ -1213,11 +1257,14 @@ def _invalid_coordinate_grid_result(
     capture = _load_current_page_fact(paths)
     result = {
         'ok': False,
-        'status': 'invalid_coordinate_grid_json',
+        'status': 'capture_grid_unavailable',
         'run_id': run_id,
         'action': action,
         'returncode': 2,
+        'terminal': False,
         'blocker': blocker,
+        'reason': 'current capture grid/overlay is unavailable or stale; coordinate_click is not executable',
+        'required_action': 'waiting',
         '_openclaw_tool_result_bridge': bridge_for_capture(
             capture,
             state=state,
@@ -1552,6 +1599,19 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
     return apply_result, launch_notice_result
 
 
+def _observe_existing_product(state: dict[str, Any], product: dict[str, Any], source_category: str) -> None:
+    rows = state.get('observed_existing_products') if isinstance(state.get('observed_existing_products'), list) else []
+    sku = str(product.get('sku') or '').strip()
+    if not sku:
+        return
+    if not any(isinstance(row, dict) and str(row.get('sku') or '') == sku for row in rows):
+        rows.append({'sku': sku, 'category': str(product.get('category') or source_category),
+                     'observed_source_category': source_category,
+                     'name': str(product.get('name') or '').strip(),
+                     'usd_price': float(product.get('usd_price') or 0)})
+    state['observed_existing_products'] = rows[-100:]
+
+
 def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
     if source_category not in TARGET_CATEGORIES:
         return
@@ -1598,6 +1658,11 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
     if source_category not in TARGET_CATEGORIES:
         return
     _mark_category_visited(state, source_category)
+    evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+    row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+    row['scan'] = True
+    evidence[source_category] = row
+    state['category_evidence'] = evidence
     counts = state.get('category_scroll_counts') if isinstance(state.get('category_scroll_counts'), dict) else {}
     counts[source_category] = int(counts.get(source_category) or 0) + 1
     state['category_scroll_counts'] = counts
@@ -1838,6 +1903,27 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if action == 'category_complete':
         if source_category not in TARGET_CATEGORIES:
             raise ValueError('category_complete requires source_category')
+        boundary_status = str(payload.get('boundary_status') or '').strip()
+        if boundary_status not in {'bottom', 'end_of_results', 'duplicate_page', 'next_category_visible', 'bottom_or_repeated_screen', 'repeated_screen', 'no_new_products', 'next_section_single_offer'}:
+            raise ValueError('category_complete requires valid boundary_status')
+        if not reason:
+            raise ValueError('category_complete requires reason')
+        if previous_category != source_category:
+            result = {'ok': False, 'status': 'category_complete_wrong_current_category', 'run_id': run_id,
+                      'terminal': False, 'source_category': source_category,
+                      'reason': 'only canonical scan_state.current_category may be completed'}
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
+        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+        category_evidence = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+        if not category_evidence.get('start') or not category_evidence.get('scan'):
+            result = {'ok': False, 'status': 'category_complete_evidence_required', 'run_id': run_id,
+                      'terminal': False, 'source_category': source_category,
+                      'reason': 'category requires backend-owned start and scan evidence before completion'}
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
         return _category_boundary_result(
             paths,
             state,
@@ -1850,19 +1936,38 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if action == 'coordinate_click' and target_type == 'product_card':
         if source_category not in TARGET_CATEGORIES:
             return _backend_category_required_result(paths, state, run_id, action, payload)
-        if source_category in { _category_key(str(item)) for item in state.get('completed_categories') or [] }:
+        if source_category in { _category_key(str(item)) for item in state.get('completed_categories') or []}:
             return _backend_category_required_result(paths, state, run_id, action, payload)
         if previous_category in TARGET_CATEGORIES and source_category != previous_category:
-            return _category_boundary_result(
-                paths,
-                state,
-                run_id,
-                previous_category,
-                f'next_category_visible:{source_category}',
-                {'action': action, 'agent_decision': payload},
-            )
+            return _category_boundary_result(paths, state, run_id, previous_category,
+                                             f'next_category_visible:{source_category}',
+                                             {'action': action, 'agent_decision': payload})
         title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
         price_text = str(payload.get('price_text') or '').strip()
+        if title and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None:
+            existing = arsenal_catalog_update_recording.find_existing_product(
+                product_title=title, price_text=price_text, source_category=source_category)
+            if existing:
+                sku = str(existing.get('sku') or '').strip()
+                _observe_existing_product(state, existing, source_category)
+                refreshed = set(str(item) for item in state.get('existing_detail_refresh_skus') or [])
+                has_timer = bool(str(existing.get('remaining_delist_time') or '').strip() or
+                                 str(existing.get('expires_at') or '').strip())
+                if not has_timer or sku in refreshed:
+                    _save_scan_state(paths, state)
+                    capture_now = _load_current_page_fact(paths)
+                    result = {'ok': True, 'status': 'existing_product_observed', 'run_id': run_id,
+                              'action': action, 'target_type': 'product_card', 'skipped_click': True,
+                              'observed_existing_product': existing,
+                              '_openclaw_tool_result_bridge': bridge_for_capture(capture_now, state=state,
+                                                                                  last_action=action,
+                                                                                  source_category=source_category)}
+                    _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+                    write_runner_status(paths['status'], result)
+                    return result
+                refreshed.add(sku)
+                state['existing_detail_refresh_skus'] = sorted(refreshed)
+                _save_scan_state(paths, state)
 
     if action == 'coordinate_click':
         grid_blocker = _coordinate_grid_blocker(paths, payload)
@@ -1899,6 +2004,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
 
     if action == 'abort_scan':
         command = _command_for_action(action, payload)
+        state.pop('family_traversal', None)
+        state.pop('existing_detail_refresh_skus', None)
+        _save_scan_state(paths, state)
         result = {'ok': True, 'status': 'aborted_by_qqma', 'run_id': run_id, 'terminal': True, 'applied': False, 'reason': str(payload.get('reason') or 'abort_scan')}
         _append_command_history(paths, command, result)
         write_runner_status(paths['status'], result)
@@ -1948,9 +2056,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         _mark_category_visited(state, source_category)
+        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+        row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+        row['start'] = True
+        evidence[source_category] = row
+        state['category_evidence'] = evidence
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
         _mark_category_visited(state, source_category)
+        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+        row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+        row['scan'] = True
+        evidence[source_category] = row
+        state['category_evidence'] = evidence
         _save_scan_state(paths, state)
     logout_verified = action == 'logout_account' and proc.returncode == 0 and _logout_capture_verified(capture)
     terminal = logout_verified

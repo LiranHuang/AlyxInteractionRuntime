@@ -592,28 +592,6 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
                 return dict(item)
         if abs(item_usd - usd) < 0.005:
             return dict(item)
-    for item in products:
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('status') or 'available') == 'retired':
-            continue
-        if str(item.get('category') or '').strip() not in TARGET_SOURCE_CATEGORIES:
-            continue
-        if str(item.get('name') or '').strip() != title:
-            continue
-        try:
-            item_usd = float(item.get('usd_price') or 0)
-        except (TypeError, ValueError):
-            item_usd = 0
-        if eur is not None:
-            try:
-                item_eur = float(item.get('eur_price') or 0)
-            except (TypeError, ValueError):
-                item_eur = 0
-            if item_eur and abs(item_eur - float(eur)) < 0.005:
-                return dict(item)
-        if abs(item_usd - usd) < 0.005:
-            return dict(item)
     return None
 
 

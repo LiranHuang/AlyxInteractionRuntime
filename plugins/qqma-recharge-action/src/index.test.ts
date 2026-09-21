@@ -157,11 +157,12 @@ describe("qqma recharge plugin metadata", () => {
         then?: { type?: string; properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
       }>;
     }).allOf ?? [];
-    expect(conditionalRequirements).toHaveLength(3);
+    expect(conditionalRequirements).toHaveLength(4);
     expect(conditionalRequirements.map((item) => Object.keys(item.then?.properties ?? {}))).toEqual([
       ["action", "page_type", "grid_cell", "reason"],
       ["action", "page_type", "wheel_delta", "reason"],
       ["action", "page_type", "reason"],
+      ["action", "source_category", "boundary_status", "reason"],
     ]);
     for (const conditional of conditionalRequirements) {
       expect(conditional.then?.type).toBe("object");
