@@ -21,10 +21,26 @@ def test_today_group_recall_is_scoped_bounded_and_best_effort(monkeypatch, tmp_p
     assert [item['message_id'] for item in result['items']] == ['123']
     assert result['audit']['source'] == 'group_memory_today_nomic'
     assert result['audit']['day'] == day and result['audit']['group_id'] == 'g1'
+    assert result['audit']['top_k'] == 1 and result['audit']['min_similarity'] == recall.MIN_NOMIC_SIMILARITY
     assert recall.recall_today_group_memory(group_id='g2', current_text='新问题', now=now)['items'] == []
     assert recall.recall_today_group_memory(group_id='g1', current_text='Nomic 召回讨论', now=now)['items'] == []
+    assert recall.recall_today_group_memory(group_id='g1', current_text='新问题', now=now, existing_entries=[{'text': 'Nomic 召回讨论', 'message_id': '123'}])['items'] == []
     monkeypatch.setattr(recall, 'embed_texts', lambda _texts: (_ for _ in ()).throw(RuntimeError('offline')))
     assert recall.recall_today_group_memory(group_id='g1', current_text='新问题', now=now)['items'] == []
+
+
+def test_threshold_top_k_and_prompt_budget(monkeypatch, tmp_path):
+    path = tmp_path / 'group_memory_g1_2026-09-21.md'
+    path.write_text('### 2026-09-21 10:00\n[group_id: g1]\n[user_id: u2]\n[message_id: 201]\n相关内容\n---\n### 2026-09-21 10:01\n[group_id: g1]\n[user_id: u2]\n[message_id: 202]\n无关内容\n---\n', encoding='utf-8')
+    monkeypatch.setattr(recall, 'group_memory_path', lambda _gid, _day=None: path)
+    monkeypatch.setattr(recall, 'embed_texts', lambda texts: [[1.0, 0.0] if i == 0 or '相关' in text else [0.0, 1.0] for i, text in enumerate(texts)])
+    now = datetime.fromisoformat('2026-09-21T12:00:00+08:00')
+    result = recall.recall_today_group_memory(group_id='g1', current_text='查询', now=now, top_k=5, prompt_budget_chars=3)
+    assert [item['message_id'] for item in result['items']] == []
+    assert result['audit']['below_threshold_count'] == 1
+    result = recall.recall_today_group_memory(group_id='g1', current_text='查询', now=now, top_k=1, prompt_budget_chars=200)
+    assert [item['message_id'] for item in result['items']] == ['201']
+    assert len(result['items']) <= 1
 
 
 def test_today_group_is_only_l1_and_not_recent_consumption(monkeypatch, tmp_path):
@@ -34,7 +50,7 @@ def test_today_group_is_only_l1_and_not_recent_consumption(monkeypatch, tmp_path
     monkeypatch.setattr(recall, 'embed_texts', lambda texts: [[1.0, 0.0] for _ in texts])
     packet = build_l1_packet_from_contexts(user_id='u1', group_id='g1', current_text='新问题', user_recent_context={'entries': []}, group_recent_context={'entries': []})
     assembled = assemble_front_prompt(user_id='u1', group_id='g1', current_text='新问题', l1_packet=packet, recalled_l2=[], recalled_l3=[])
-    assert '【临时记忆】' in assembled['prompt_text'] and 'group_memory_today_nomic' in assembled['prompt_text']
+    assert '【短期记忆】' in assembled['prompt_text'] and 'group_memory_today_nomic' in assembled['prompt_text']
     assert assembled['front_prompt']['l1_injected_message_ids']['group_recent_context'] == []
     assert assembled['candidate_counts']['l2'] == assembled['candidate_counts']['l3'] == 0
 

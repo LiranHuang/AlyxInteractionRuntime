@@ -377,7 +377,7 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert 'preferred_poke_user_id:' in payload['current_user_message']
 
     fake_tick_prompt = '\n'.join([
-        '【临时记忆】',
+        '【短期记忆】',
         '- role=user; user_id=1001; message_id=9001: 这车今天又被秒了',
         '- role=user; user_id=1002; message_id=9002: 刚才那个话题还没说完 {sticker}',
         '【稳定记忆】',
@@ -421,14 +421,14 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
     assert '不会 @ 用户' not in prompt
     assert '真实 @ segment' not in prompt
     assert '【证据】' not in message_text_for_payload
-    assert message_text_for_payload.count('【临时记忆】') == 1
+    assert message_text_for_payload.count('【短期记忆】') == 1
     assert message_text_for_payload.count('【稳定记忆】') == 1
     assert message_text_for_payload.count('【长期记忆】') == 1
     assert '【记忆包】' not in message_text_for_payload
     assert 'short_term.group_recent_context:' not in message_text_for_payload
     assert 'short_term.group_topic_chain:' not in message_text_for_payload
     assert '【群聊上下文】' not in message_text_for_payload
-    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【临时记忆】') < message_text_for_payload.index('【稳定记忆】') < message_text_for_payload.index('【长期记忆】')
+    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【短期记忆】') < message_text_for_payload.index('【稳定记忆】') < message_text_for_payload.index('【长期记忆】')
     assert '【QQA主动协作任务】' in message_text_for_payload
     assert message_text_for_payload.count('【猫娘发言提醒】') == 0
     assert payload['current_user_message'].rstrip() in message_text_for_payload
@@ -488,7 +488,7 @@ def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
     with Patch(openclaw_persistent_backend, 'assemble_qqma_tick_memory_prompt', lambda **kwargs: {
-        'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
+        'prompt_text': '【短期记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
         'l1_injected_message_ids': ['9001'],
         'l1_injected_message_refs': [{
             'message_id': '9001',
@@ -1085,7 +1085,7 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
 
     def fake_assemble(**kwargs):
         captured.update(kwargs)
-        return {'prompt_text': '【临时记忆】\n- 无\n【稳定记忆】\n- 无\n【长期记忆】\n- z', 'front_prompt': {'owner': 'assemble_front_prompt'}}
+        return {'prompt_text': '【短期记忆】\n- 无\n【稳定记忆】\n- 无\n【长期记忆】\n- z', 'front_prompt': {'owner': 'assemble_front_prompt'}}
 
     payload = {
         'current_speaker': {'user_id': '534612161', 'group_id': ''},
@@ -1099,7 +1099,7 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
     assert captured['group_id'] == ''
     assert captured['recalled_l3'] is None
     assert '【证据】' not in lines
-    assert lines.count('【临时记忆】') == 1
+    assert lines.count('【短期记忆】') == 1
     assert lines.count('【稳定记忆】') == 1
     assert lines.count('【长期记忆】') == 1
 

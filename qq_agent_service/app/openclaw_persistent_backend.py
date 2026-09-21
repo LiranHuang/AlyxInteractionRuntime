@@ -1350,7 +1350,7 @@ def _memory_prompt_audit(message_text: str, payload: dict[str, Any]) -> dict[str
         'long_term.relevant_profile:',
     )
     marker_counts = {marker: context_text.count(marker) for marker in retired_markers}
-    front_markers = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
+    front_markers = ('【短期记忆】', '【稳定记忆】', '【长期记忆】')
     front_marker_counts = {marker: context_text.count(marker) for marker in front_markers}
     query_plan = payload.get('_qqma_memory_v2_query_plan') if isinstance(payload.get('_qqma_memory_v2_query_plan'), dict) else {}
     llm_rewrite = query_plan.get('llm_query_rewrite') if isinstance(query_plan.get('llm_query_rewrite'), dict) else {}

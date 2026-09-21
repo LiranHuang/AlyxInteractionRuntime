@@ -13,6 +13,7 @@ MAX_CANDIDATES = 40
 TOP_K = 4
 MAX_TEXT_CHARS = 220
 MAX_PROMPT_CHARS = 900
+MIN_NOMIC_SIMILARITY = 0.55
 
 
 def recall_today_group_memory(
@@ -25,7 +26,7 @@ def recall_today_group_memory(
     local_now = (now or datetime.now(BEIJING_TZ)).astimezone(BEIJING_TZ)
     day = local_now.strftime('%Y-%m-%d')
     path = group_memory_path(gid, day) if gid else None
-    audit = {'source': SOURCE, 'group_id': gid, 'day': day, 'path': str(path or ''), 'candidate_count': 0, 'top_k': max(0, int(top_k or TOP_K)), 'status': 'disabled'}
+    audit = {'source': SOURCE, 'group_id': gid, 'day': day, 'path': str(path or ''), 'candidate_count': 0, 'top_k': max(0, int(top_k or TOP_K)), 'prompt_budget_chars': max(0, int(prompt_budget_chars or MAX_PROMPT_CHARS)), 'min_similarity': MIN_NOMIC_SIMILARITY, 'below_threshold_count': 0, 'status': 'disabled'}
     if not gid or not str(current_text or '').strip() or path is None or not path.exists():
         audit['status'] = 'missing_or_disabled'
         return {'items': [], 'audit': audit}
@@ -62,6 +63,9 @@ def recall_today_group_memory(
         audit.update(status='nomic_unavailable', error_type=exc.__class__.__name__)
         return {'items': [], 'audit': audit}
     scored.sort(key=lambda pair: (pair[1], pair[0].timestamp, pair[0].message_id), reverse=True)
+    below_threshold = [pair for pair in scored if pair[1] < MIN_NOMIC_SIMILARITY]
+    audit['below_threshold_count'] = len(below_threshold)
+    scored = [pair for pair in scored if pair[1] >= MIN_NOMIC_SIMILARITY]
     out = []
     budget = max(0, int(prompt_budget_chars or MAX_PROMPT_CHARS))
     used = 0

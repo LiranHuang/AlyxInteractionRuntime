@@ -318,7 +318,7 @@ def main() -> None:
     assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
     assert (
         group_message.index('【QQMA群管上下文】')
-        < group_message.index('【临时记忆】')
+        < group_message.index('【短期记忆】')
         < group_message.index('【稳定记忆】')
         < group_message.index('【长期记忆】')
         < group_message.index('【当前发言人】')
@@ -638,7 +638,7 @@ def main() -> None:
 
 
 def test_prompt_plan_scene_contracts() -> None:
-    memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
+    memory_text = '【短期记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
 
     class FakeMemoryService:
         def assemble_front_prompt(self, **_kwargs):
@@ -659,7 +659,7 @@ def test_prompt_plan_scene_contracts() -> None:
         group_message = _message_text_for_payload(group)
         assert group['_prompt_plan']['scene'] == 'group_chat'
         assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('memory_l1_l2_l3') == 1
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】', '【QQMA群管上下文】'):
+        for heading in ('【短期记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】', '【QQMA群管上下文】'):
             assert group_message.count(heading) == 1
         assert group_message.count('小鱼干×2') == 1
         assert group_message.count('唯一当前消息-9241') == 1
@@ -672,7 +672,7 @@ def test_prompt_plan_scene_contracts() -> None:
         memory_build = build_payload(group_id='987654321')
         memory_build['current_user_message'] = '请记住我以后偏好短回复'
         memory_build_message = _message_text_for_payload(memory_build)
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
+        for heading in ('【短期记忆】', '【稳定记忆】', '【长期记忆】'):
             assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
         assert memory_build_message.count('【记忆构建触发评估】') == 1, 'memory trigger rule should have one canonical owner'
 
@@ -680,7 +680,7 @@ def test_prompt_plan_scene_contracts() -> None:
         private_message = _message_text_for_payload(private)
         assert private['_prompt_plan']['scene'] == 'private_chat'
         assert private_message.count('【QQMA群管上下文】') == 0
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】'):
+        for heading in ('【短期记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】'):
             assert private_message.count(heading) == 1
         for forbidden in ('group_id:', '群名片:', '群头衔:', '群角色:'):
             assert forbidden not in private_message

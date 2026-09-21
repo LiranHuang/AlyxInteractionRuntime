@@ -107,12 +107,12 @@ def main() -> None:
     assert '刚才那个话题还没说完' in packet['topic_query']
     assert '时间' in packet['recall_query']
     assert '【证据】' not in prompt
-    assert prompt.count('【临时记忆】') == 1
+    assert prompt.count('【短期记忆】') == 1
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1
     assert '当前未结束情景:' not in prompt
     assert '记忆使用规则:' not in prompt
-    assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
+    assert prompt.index('【短期记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert ('相关近期' + '上下文:') not in prompt
     assert 'user_id=1001' in prompt
     assert '配图里那个车' in prompt
@@ -141,7 +141,7 @@ def main() -> None:
 
 
 def _temporary_memory_block(prompt: str) -> str:
-    start = prompt.index('【临时记忆】')
+    start = prompt.index('【短期记忆】')
     end = prompt.index('【稳定记忆】')
     return prompt[start:end]
 

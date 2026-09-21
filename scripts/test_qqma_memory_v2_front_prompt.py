@@ -13,7 +13,7 @@ from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import asse
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts
 
 
-OLD_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
+OLD_TITLES = ('【短期记忆】', '【稳定记忆】', '【长期记忆】')
 
 
 def main() -> None:
@@ -29,10 +29,10 @@ def main() -> None:
     prompt = packet['prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_front_prompt_v1'
     assert packet['front_prompt']['owner'] == 'assemble_front_prompt'
-    assert prompt.count('【临时记忆】') == 1
+    assert prompt.count('【短期记忆】') == 1
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1
-    assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
+    assert prompt.index('【短期记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert '长期偏好：直接给结论' in prompt
     assert '当前用户喜欢短回复' in prompt
     assert packet['front_prompt']['front_title_counts'] == {title: 1 for title in OLD_TITLES}
