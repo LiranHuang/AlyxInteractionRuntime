@@ -2119,6 +2119,14 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
     return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
 
 
+def _normalize_detail_title(title: str) -> str:
+    """Remove only a standalone Roman tier marker before a tank model."""
+    # The game renders e.g. ``IX WZ-114``/``IXWZ-114``; tier markers are not
+    # product names.  Require a model-like alpha-hyphen-digit suffix so titles
+    # such as ``Brennos`` and ``黄金选择`` remain untouched.
+    return re.sub(r'^(?:X|IX|VIII|VII|VI|V|IV|III|II|I)\s*(?=[A-Z]{1,6}-\d)', '', title.strip(), count=1)
+
+
 def _detail_outer_facts(capture: dict[str, Any]) -> tuple[str, str]:
     """Return the detail header, never a button/content OCR row.
 
@@ -2155,7 +2163,7 @@ def _detail_outer_facts(capture: dict[str, Any]) -> tuple[str, str]:
         candidates = [item for item in products if isinstance(item, dict) and str(item.get('product_name') or '').strip() and str(item.get('price_text') or '').strip()]
         if len(candidates) == 1:
             title, price = str(candidates[0]['product_name']).strip(), str(candidates[0]['price_text']).strip()
-    return title, price
+    return _normalize_detail_title(title), price
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any]) -> str:

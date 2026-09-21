@@ -3755,10 +3755,10 @@ def test_family_visual_evidence_matches_real_seven_column_detail_layout() -> Non
 
 
 def test_detail_title_replay_rejects_button_content_and_currency_rows() -> None:
-    for title, polluted in (
-        ('Brennos集装箱x5', '打开x5'),
-        ('黄金选择', 'Brennos与战友集装箱超大集装箱'),
-        ('WZ-114', '114金币'),
+    for title, polluted, expected in (
+        ('Brennos集装箱x5', '打开x5', 'Brennos集装箱x5'),
+        ('黄金选择', 'Brennos与战友集装箱超大集装箱', '黄金选择'),
+        ('IXWZ-114', '114金币', 'WZ-114'),
     ):
         capture = {
             'image_size': [1800, 1300],
@@ -3768,7 +3768,7 @@ def test_detail_title_replay_rejects_button_content_and_currency_rows() -> None:
             ],
             'products': [{'product_name': polluted, 'price_text': '$9.99'}],
         }
-        assert runner._detail_outer_facts(capture)[0] == title
+        assert runner._detail_outer_facts(capture)[0] == expected
 
 
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:
