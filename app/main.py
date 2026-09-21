@@ -257,8 +257,8 @@ async def internal_recording_product(request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
+    active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()
     try:
-        active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()
         payload = arsenal_catalog_update_recording.bind_catalog_run(
             body if isinstance(body, dict) else {},
             active_run_id=active_catalog_run_id,
@@ -270,6 +270,15 @@ async def internal_recording_product(request: Request):
         result = gate if not gate.get('ok') else arsenal_catalog_update_recording.record_product(payload)
         if gate.get('status') == 'family_recording_required':
             result.setdefault('run_id', active_catalog_run_id)
+        result = arsenal_catalog_update_runner.recording_product_tool_result(result)
+    except ValueError as exc:
+        result = arsenal_catalog_update_runner.recording_product_tool_result({
+            'ok': False,
+            'recorded': False,
+            'status': 'invalid_recording_product',
+            'reason': str(exc),
+            'run_id': active_catalog_run_id,
+        })
     except Exception as exc:
         unified_audit(
             'internal_recording_product_failed',
@@ -301,6 +310,14 @@ async def internal_arsenal_catalog_action(request: Request):
         raise HTTPException(status_code=400, detail='missing_action')
     try:
         result = arsenal_catalog_update_runner.run_catalog_action(action, body)
+    except ValueError as exc:
+        result = {
+            'ok': False,
+            'status': 'invalid_catalog_action',
+            'action': action,
+            'reason': str(exc),
+            'terminal': False,
+        }
     except Exception as exc:
         unified_audit(
             'internal_arsenal_catalog_action_failed',

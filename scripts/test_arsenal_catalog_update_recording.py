@@ -1761,7 +1761,15 @@ def test_live_recording_endpoint_is_the_only_http_owner_of_active_run_binding() 
     live_endpoint = live_source.split("@app.post('/internal/recording-product')", 1)[1].split("@app.post('/internal/arsenal-catalog-action')", 1)[0]
 
     assert live_endpoint.count('bind_catalog_run(') == 1
-    assert 'active_run_id=arsenal_catalog_update_runner.active_run_id()' in live_endpoint
+    assert 'active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()' in live_endpoint
+    assert 'active_run_id=active_catalog_run_id' in live_endpoint
+    assert 'validate_recording_product_against_current_detail(active_catalog_run_id, payload)' in live_endpoint
+    assert 'result = arsenal_catalog_update_runner.recording_product_tool_result(result)' in live_endpoint
+    assert 'except ValueError as exc:' in live_endpoint
+    assert "'status': 'invalid_recording_product'" in live_endpoint
+    catalog_endpoint = live_source.split("@app.post('/internal/arsenal-catalog-action')", 1)[1].split("@app.post('/internal/arsenal-catalog-update')", 1)[0]
+    assert 'except ValueError as exc:' in catalog_endpoint
+    assert "'status': 'invalid_catalog_action'" in catalog_endpoint
 
 
 def test_active_run_binding_makes_recorded_category_visible_to_completion_gate() -> None:
@@ -2456,7 +2464,10 @@ def test_catalog_update_rejects_removed_legacy_page_actions() -> None:
 def test_catalog_detail_bind_returns_same_frame_candidate_without_removed_enrichment() -> None:
     screenshot = r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\detail.png'
     capture = {'screenshot_path': screenshot, 'metadata_path': 'detail.json'}
-    with patch.object(runner, '_visual_grid_for_screenshot', return_value={'ok': True, 'grid_json': 'detail_grid.json'}):
+    with (
+        patch.object(runner, '_visual_grid_for_screenshot', return_value={'ok': True, 'grid_json': 'detail_grid.json'}),
+        patch.object(runner, '_enrich_bound_detail_capture', side_effect=lambda _paths, candidate: dict(candidate)),
+    ):
         bound = runner._bind_product_detail_candidate({}, capture, {'source_category': '优惠'})
 
     assert bound['screenshot_path'] == screenshot
@@ -3037,3 +3048,156 @@ def test_launch_notice_gate_cancel_and_failed_delivery_resume_only_failed_group(
             assert resumed['status'] == 'sent'
             assert attempts[fail_gid] == 2
             assert all(attempts[gid] == 1 for gid in gate.REMAINING_GROUP_IDS if gid != fail_gid)
+
+
+def _family_detail_fixture(root: Path) -> tuple[dict[str, Path], dict[str, object]]:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+        paths = runner.artifact_paths('run-family')
+    paths['store_scans'].mkdir(parents=True, exist_ok=True)
+    screenshot = paths['store_scans'] / 'detail.png'
+    crop = paths['store_scans'] / 'detail_qqma_client.png'
+    metadata = paths['store_scans'] / 'detail.json'
+    grid = paths['store_scans'] / 'detail_qqma_grid.json'
+    screenshot.write_bytes(b'detail')
+    crop.write_bytes(b'crop')
+    metadata.write_text(json.dumps({'image_path': str(screenshot)}), encoding='utf-8')
+    grid.write_text(json.dumps({
+        'original_source_image': str(screenshot), 'source_image': str(crop),
+        'cells': [
+            {'id': 'R02C02', 'rect': [100, 100, 100, 100]},
+            {'id': 'R04C04', 'rect': [400, 400, 100, 100]},
+        ],
+    }), encoding='utf-8')
+    capture: dict[str, object] = {
+        'page_type': 'product_detail_page', 'screenshot_path': str(screenshot),
+        'image_path': str(screenshot), 'metadata_path': str(metadata), 'grid_json': str(grid),
+        'visual_grid': {'ok': True, 'grid_json': str(grid)}, 'image_size': [800, 1000],
+        'source_category': 'discount',
+    }
+    return paths, capture
+
+
+def test_catalog_family_mode_gate_uses_enriched_bound_detail_without_semantic_override() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        paths, capture = _family_detail_fixture(Path(tmp))
+        ocr_words = [
+            {'text': '$8.99', 'bbox': [100, 700, 60, 24], 'confidence': 99},
+            {'text': 'x1', 'bbox': [110, 790, 30, 24], 'confidence': 99},
+            {'text': '$10.99', 'bbox': [350, 700, 70, 24], 'confidence': 99},
+            {'text': 'x3', 'bbox': [365, 790, 30, 24], 'confidence': 99},
+        ]
+        enriched = {**capture, 'ocr_words': ocr_words, 'image_path': capture['screenshot_path']}
+        with patch.object(runner, '_persist_capture_metadata_enrichment', return_value=enriched):
+            bound = runner._bind_product_detail_candidate(paths, capture, {'source_category': 'discount'})
+        runner._write_json(paths['page_fact'], bound)
+        runner._write_json(paths['last_product_detail_capture'], bound)
+        with patch.object(runner, 'artifact_paths', return_value=paths):
+            rejected = runner.validate_recording_product_against_current_detail('run-family', {
+                'is_family_product': False, 'product_title': '不得被OCR覆盖', 'price_text': '$8.99',
+            })
+            accepted = runner.validate_recording_product_against_current_detail('run-family', {
+                'is_family_product': True, 'family_display_mode': 'all_visible', 'price_text': '',
+                'family_members': [
+                    {'title': '语义成员A', 'price_text': '$8.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
+                    {'title': '语义成员B', 'price_text': '$10.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
+                ],
+            })
+    assert rejected['status'] == 'family_recording_required'
+    assert rejected['required_family_display_mode'] == 'all_visible'
+    assert accepted == {'ok': True}
+    assert bound['ocr_words'] == ocr_words
+    assert bound.get('product_title') in (None, '')
+
+
+def test_catalog_family_all_visible_ignores_low_confidence_price_quantity_noise() -> None:
+    capture = {
+        'image_size': [800, 1000],
+        'ocr_words': [
+            {'text': '$8.99', 'bbox': [100, 700, 60, 24], 'confidence': 44},
+            {'text': 'x1', 'bbox': [110, 790, 30, 24], 'confidence': 44},
+            {'text': '$10.99', 'bbox': [350, 700, 70, 24], 'confidence': 44},
+            {'text': 'x3', 'bbox': [365, 790, 30, 24], 'confidence': 44},
+        ],
+    }
+    assert runner._family_mode_evidence(capture) == ''
+
+
+def test_catalog_family_navigation_requires_clicked_cell_to_overlap_exact_control() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        _paths, capture = _family_detail_fixture(Path(tmp))
+        capture['ocr_words'] = [
+            {'text': '上一个', 'bbox': [410, 410, 40, 20], 'confidence': 99},
+            {'text': '下一个', 'bbox': [110, 110, 40, 20], 'confidence': 99},
+        ]
+        state: dict[str, object] = {}
+        matching = runner._resolve_catalog_semantics('coordinate_click', {
+            'page_type': 'product_detail_page', 'grid_cell': 'R02C02',
+            '_bound_grid_json': capture['grid_json'], 'reason': 'family_next',
+        }, state, capture)
+        mismatched = runner._resolve_catalog_semantics('coordinate_click', {
+            'page_type': 'product_detail_page', 'grid_cell': 'R04C04',
+            '_bound_grid_json': capture['grid_json'], 'reason': 'family_next',
+        }, state, capture)
+    assert matching['target_type'] == 'family_next'
+    assert '_family_control_blocker' not in matching
+    assert mismatched['target_type'] == 'page_exit'
+    assert mismatched['_family_control_blocker'] == 'same-frame family control does not overlap the selected grid_cell'
+
+
+def test_catalog_category_complete_reuses_current_frame_and_clears_stale_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-category')
+        paths['task_root'].mkdir(parents=True, exist_ok=True)
+        runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png', 'visual_grid': {'ok': True}})
+        state = {'current_category': 'hot', 'completed_categories': [], 'visited_categories': ['hot']}
+        with (
+            patch.object(runner, '_observe_current_page', side_effect=AssertionError('category_complete must not recapture')),
+            patch.object(runner, '_completion_blocker', return_value='scan_incomplete'),
+        ):
+            result = runner._category_boundary_result(paths, state, 'run-category', 'hot', 'bottom', {'action': 'category_complete'})
+        saved = runner._load_scan_state(paths)
+    assert result['status'] == 'category_completed'
+    assert result['_openclaw_tool_result_bridge']['text_payload']['page']['capture']['visual_grid']['ok'] is True
+    assert 'current_category' not in saved
+
+
+def test_catalog_final_category_complete_also_clears_stale_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-final-category')
+        paths['task_root'].mkdir(parents=True, exist_ok=True)
+        runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png'})
+        state = {'current_category': 'container', 'completed_categories': ['hot', 'discount', 'tank']}
+        with patch.object(runner, '_completion_blocker', return_value='recording_missing'):
+            runner._category_boundary_result(paths, state, 'run-final-category', 'container', 'bottom', {'action': 'category_complete'})
+        saved = runner._load_scan_state(paths)
+    assert 'current_category' not in saved
+
+
+def test_catalog_rejects_discount_only_boundary_for_hot_without_recapture() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-boundary')
+        paths['task_root'].mkdir(parents=True, exist_ok=True)
+        runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png'})
+        state = {'current_category': 'hot', 'completed_categories': []}
+        with patch.object(runner, '_observe_current_page', side_effect=AssertionError('rejection must not recapture')):
+            result = runner._category_boundary_result(paths, state, 'run-boundary', 'hot', 'next_section_single_offer', {'action': 'category_complete'})
+    assert result['status'] == 'next_section_single_offer_only_discount'
+    assert state['completed_categories'] == []
+
+
+def test_catalog_recording_result_reuses_current_frame_without_recapture() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('run-recorded')
+            paths['task_root'].mkdir(parents=True, exist_ok=True)
+            runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png'})
+            with patch.object(runner, '_observe_current_page', side_effect=AssertionError('recording result must not recapture')):
+                result = runner.recording_product_tool_result({'run_id': 'run-recorded', 'recorded': True})
+    assert result['status'] == 'product_recorded'

@@ -99,10 +99,12 @@ export async function runRecordingProductTool(
 
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
-  if (!response.ok || !data || data.ok !== true || !result) {
+  if (!response.ok || !data || !result) {
     const detail = result?.message ?? result?.reason ?? data?.detail ?? data?.error ?? `recording_product_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
+  // HTTP 200 business rejections are ordinary same-turn tool results. They may
+  // carry the bound screenshot/next-action bridge and must not become opaque exceptions.
   return result;
 }
 
@@ -137,9 +139,10 @@ export async function runArsenalCatalogTool(
 
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
-  if (!response.ok || !data || data.ok !== true || !result) {
+  if (!response.ok || !data || !result) {
     const detail = result?.reason ?? result?.error ?? result?.status ?? data?.detail ?? data?.error ?? `arsenal_catalog_action_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
+  // Validation and lifecycle blockers are model-facing feedback, not transport failures.
   return result;
 }

@@ -420,7 +420,11 @@ def source_facts_for_capture(capture: dict[str, Any]) -> tuple[list[dict[str, An
     native_screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     if not native_screenshot_path:
         return [], {}
-    visual_grid = _visual_grid_for_screenshot(native_screenshot_path)
+    visual_grid = capture.get('visual_grid') if isinstance(capture.get('visual_grid'), dict) else {}
+    if not visual_grid.get('ok'):
+        visual_grid = _visual_grid_for_screenshot(native_screenshot_path)
+        if isinstance(visual_grid, dict) and visual_grid.get('ok'):
+            capture['visual_grid'] = visual_grid
     facts = [
         _source_fact(native_screenshot_path, source='arsenal_catalog_update_raw_screenshot', role='visual_judgment'),
     ]
@@ -476,12 +480,12 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         if next_label:
             guidance += (
                 f' Last result already marked {completed_label} complete; do not call category_complete for {completed_label} again. '
-                f'Next action: if the shop left rail is not visible, use coordinate_click with the current-frame shop-entry grid_cell; then use coordinate_click with the current-frame category grid_cell for {next_label}.'
+                f'Next action: reclassify the returned frame. If {next_label} is already orange-selected and its central title is visible, continue scanning it without another rail click; otherwise use coordinate_click with the current-frame category grid_cell for {next_label}.'
             )
         else:
             guidance += (
                 f' Last result already marked {completed_label} complete and all target categories are complete; '
-                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); on a product detail, click the visible X using coordinate_click plus that same-frame grid_cell; never emit a legacy page-exit action. If it is garage, call logout_account; only verified login_page is terminal.'
+                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); on a product detail, click the visible X using coordinate_click plus that same-frame grid_cell; never emit a legacy page-exit action. if it is garage, call logout_account; only verified login_page is terminal.'
             )
     if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
         guidance += (
@@ -825,15 +829,22 @@ def _bind_product_detail_candidate(
     candidate = dict(capture)
     candidate['page_type'] = 'product_detail_page'
     candidate['source_category'] = _category_key(str(payload.get('source_category') or ''))
-    # Build the grid in this canonical bind step.  The later bridge also
-    # builds one, but it runs after this helper and must not be our identity
-    # source or timing dependency.
-    visual_grid = _visual_grid_for_screenshot(screenshot)
+    # Reuse the post-action grid when available. Building a second overlay for
+    # the same screenshot adds latency and creates two owners for frame identity.
+    visual_grid = capture.get('visual_grid') if isinstance(capture.get('visual_grid'), dict) else {}
+    if not visual_grid.get('ok'):
+        visual_grid = _visual_grid_for_screenshot(screenshot)
     grid_json = str(visual_grid.get('grid_json') or '').strip() if isinstance(visual_grid, dict) and visual_grid.get('ok') else ''
     if not grid_json:
         return {}
     candidate['grid_json'] = grid_json
-    return candidate
+    enriched = _enrich_bound_detail_capture(paths, candidate)
+    if not isinstance(enriched, dict) or enriched.get('_family_identity_blocker'):
+        return {}
+    if str(enriched.get('screenshot_path') or enriched.get('image_path') or '').strip() != screenshot:
+        return {}
+    enriched['page_type'] = 'product_detail_page'
+    return enriched
 
 
 def _save_last_product_detail_capture(paths: dict[str, Path], payload: dict[str, Any], capture: dict[str, Any]) -> None:
@@ -910,27 +921,160 @@ def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _family_mode_evidence(capture: dict[str, Any]) -> str:
-    """Audit display mode only; OCR never supplies product semantics."""
-    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
-    prices = 0
-    quantities = 0
-    has_next = False
-    for item in words:
+_USD_DETAIL_PRICE_RE = re.compile(r'^\$[0-9]+(?:\.[0-9]{2})?$')
+_DETAIL_QUANTITY_RE = re.compile(r'^[x×][0-9]+$', re.IGNORECASE)
+
+
+def _ocr_word_rect(word: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    raw = word.get('bbox') or word.get('rect')
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
+        left, top, width, height = [float(value) for value in raw]
+        return (left, top, left + width, top + height) if width >= 0 and height >= 0 else None
+    try:
+        left, top = float(word.get('left')), float(word.get('top'))
+        width, height = float(word.get('width') or word.get('w')), float(word.get('height') or word.get('h'))
+    except (TypeError, ValueError):
+        return None
+    return left, top, left + width, top + height
+
+
+def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
+
+
+def _grid_cell_rect(grid: dict[str, Any], cell: object) -> tuple[float, float, float, float] | None:
+    match = re.match(r'^\s*R(\d+)C(\d+)(?::([1-4]))?\s*$', str(cell or ''), re.I)
+    if not match:
+        return None
+    row, column, quarter = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    selected = None
+    for item in (grid.get('cells') if isinstance(grid.get('cells'), list) else []):
         if not isinstance(item, dict):
             continue
-        text = re.sub(r'\s+', '', str(item.get('text') or '').casefold())
-        if re.fullmatch(r'\$[0-9]+(?:\.[0-9]{2})?', text):
-            prices += 1
-        if re.fullmatch(r'[x×][0-9]+', text, re.I):
-            quantities += 1
-        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and float(item.get('confidence') or 0) >= 85:
-            has_next = True
-    if prices >= 2 and quantities >= 2:
+        token = str(item.get('id') or item.get('cell') or item.get('cell_id') or '')
+        if token.casefold() in {f'r{row:02d}c{column:02d}', f'r{row}c{column}'}:
+            selected = item
+            break
+        if int(item.get('row') or 0) == row and int(item.get('column') or item.get('col') or 0) == column:
+            selected = item
+            break
+    rect = selected.get('rect') if isinstance(selected, dict) else None
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        return None
+    left, top, width, height = [float(value) for value in rect]
+    if quarter:
+        half_w, half_h = width / 2.0, height / 2.0
+        left += (0 if quarter in {1, 3} else 1) * half_w
+        top += (0 if quarter in {1, 2} else 1) * half_h
+        width, height = half_w, half_h
+    return left, top, left + width, top + height
+
+
+def _family_all_visible_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect repeated USD-price/quantity columns; never derive member semantics."""
+    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
+    parsed: list[tuple[str, tuple[float, float, float, float]]] = []
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+        text = re.sub(r'\s+', '', str(word.get('text') or ''))
+        rect = _ocr_word_rect(word)
+        try:
+            confidence = float(word.get('confidence') or 0)
+        except (TypeError, ValueError):
+            confidence = 0
+        if text and rect and confidence >= 85:
+            parsed.append((text, rect))
+    if not parsed:
+        return None
+    image_size = capture.get('image_size') if isinstance(capture.get('image_size'), (list, tuple)) else []
+    height = float(capture.get('image_height') or capture.get('height') or (image_size[1] if len(image_size) >= 2 else 0) or 0)
+    min_top = min(rect[1] for _, rect in parsed)
+    max_bottom = max(rect[3] for _, rect in parsed)
+    bottom_y = height * .55 if height > 0 else min_top + (max_bottom - min_top) * .45
+    prices = [(text, rect) for text, rect in parsed if _USD_DETAIL_PRICE_RE.fullmatch(text) and rect[1] >= bottom_y]
+    quantities = [(text, rect) for text, rect in parsed if _DETAIL_QUANTITY_RE.fullmatch(text) and rect[1] >= bottom_y]
+    pairs: list[dict[str, Any]] = []
+    used: set[int] = set()
+    for price, price_rect in sorted(prices, key=lambda item: (item[1][0], item[1][1])):
+        pcx, pcy = (price_rect[0] + price_rect[2]) / 2, (price_rect[1] + price_rect[3]) / 2
+        candidates = []
+        for index, (quantity, quantity_rect) in enumerate(quantities):
+            if index in used:
+                continue
+            qcx, qcy = (quantity_rect[0] + quantity_rect[2]) / 2, (quantity_rect[1] + quantity_rect[3]) / 2
+            vertical_gap, horizontal_gap = qcy - pcy, abs(qcx - pcx)
+            max_height = max(price_rect[3] - price_rect[1], quantity_rect[3] - quantity_rect[1])
+            if 0 < vertical_gap <= max(140.0, max_height * 4.0) and horizontal_gap <= max(100.0, max_height * 2.0):
+                candidates.append((horizontal_gap, vertical_gap, index, quantity, quantity_rect))
+        if candidates:
+            _, _, index, quantity, quantity_rect = min(candidates)
+            used.add(index)
+            pairs.append({'price': price, 'quantity': quantity, 'price_box': list(price_rect), 'quantity_box': list(quantity_rect), 'column': round(((price_rect[0] + price_rect[2]) / 2) / 100)})
+    if len(pairs) < 2 or len({item['column'] for item in pairs}) < 2:
+        return None
+    return {'display_mode': 'all_visible', 'pairs': pairs, 'source': 'bound_detail_ocr'}
+
+
+def _family_paged_evidence(capture: dict[str, Any], direction: str = '') -> dict[str, Any] | None:
+    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}.get(direction)
+    for item in (capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []):
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r'\s+', '', str(item.get('text') or item.get('label') or '')).casefold()
+        rect = _ocr_word_rect(item)
+        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and (wanted is None or text in wanted) and rect:
+            return {'display_mode': 'paged_next', 'direction': text, 'control_box': list(rect), 'source': 'bound_detail_control_ocr'}
+    for item in (capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []):
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r'\s+', '', str(item.get('text') or '')).casefold()
+        rect = _ocr_word_rect(item)
+        try:
+            confidence = float(item.get('confidence') or 0)
+        except (TypeError, ValueError):
+            confidence = 0
+        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and (wanted is None or text in wanted) and rect and confidence >= 85:
+            return {'display_mode': 'paged_next', 'direction': text, 'control_box': list(rect), 'source': 'bound_detail_exact_label_ocr'}
+    return None
+
+
+def _enrich_bound_detail_capture(paths: dict[str, Path], capture: dict[str, Any]) -> dict[str, Any]:
+    metadata_path = str(capture.get('metadata_path') or '').strip()
+    screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    if not metadata_path or not screenshot_path or not _bound_grid_matches_screenshot(capture, screenshot_path):
+        return {**capture, '_family_identity_blocker': 'bound screenshot/grid identity mismatch'}
+    metadata_file = _bound_local_path(metadata_path)
+    try:
+        stored = json.loads(metadata_file.read_text(encoding='utf-8')) if metadata_file and metadata_file.exists() else {}
+    except Exception:
+        stored = {}
+    enrichment_metadata_path = metadata_path
+    if isinstance(stored, dict) and stored.get('image_path') and not _same_artifact_identity(stored.get('image_path'), screenshot_path):
+        enrichment_metadata_path = ''
+    enriched = _persist_capture_metadata_enrichment({
+        'metadata_path': enrichment_metadata_path,
+        'image_path': screenshot_path,
+        'page_type': 'product_detail_page',
+    })
+    if not isinstance(enriched, dict) or not _same_artifact_identity(enriched.get('image_path'), screenshot_path):
+        return {**capture, '_family_identity_blocker': 'enriched screenshot identity mismatch'}
+    merged = dict(capture)
+    merged.update(enriched)
+    merged['screenshot_path'] = screenshot_path
+    merged['metadata_path'] = metadata_path
+    if isinstance(capture.get('visual_grid'), dict):
+        merged['visual_grid'] = capture['visual_grid']
+    _write_json(paths['page_fact'], merged)
+    return merged
+
+
+def _family_mode_evidence(capture: dict[str, Any]) -> str:
+    """Audit display mode only; OCR never supplies product semantics."""
+    all_visible = _family_all_visible_evidence(capture)
+    if all_visible:
         return 'all_visible'
-    if has_next or _detail_has_family_control(capture, 'family_next') or _detail_has_family_control(capture, 'family_previous'):
-        return 'paged_next'
-    return ''
+    return 'paged_next' if _family_paged_evidence(capture) else ''
 
 
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1066,8 +1210,7 @@ def _invalid_coordinate_grid_result(
     blocker: str,
 ) -> dict[str, Any]:
     target_type = str(payload.get('target_type') or '').strip()
-    capture = _observe_current_page(paths, enrich_with_ocr=False)
-    _write_json(paths['page_fact'], capture)
+    capture = _load_current_page_fact(paths)
     result = {
         'ok': False,
         'status': 'invalid_coordinate_grid_json',
@@ -1215,24 +1358,24 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     return command
 
 
-def _detail_has_family_control(capture: dict[str, Any], direction: str = '') -> bool:
-    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}
-    labels = wanted.get(direction, set())
-    for item in (capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []):
-        text = re.sub(r'\s+', '', str(item.get('text') or item.get('label') or '').casefold()) if isinstance(item, dict) else ''
-        if text in labels:
-            return True
-    for item in (capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []):
-        if not isinstance(item, dict):
-            continue
-        text = re.sub(r'\s+', '', str(item.get('text') or '').casefold())
-        try:
-            confidence = float(item.get('confidence') or 0)
-        except (TypeError, ValueError):
-            confidence = 0
-        if text in labels and confidence >= 85:
-            return True
-    return False
+def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any], direction: str) -> str:
+    """Accept family navigation only when the chosen cell overlaps its exact label."""
+    grid_path = str(payload.get('_bound_grid_json') or capture.get('grid_json') or '').strip()
+    try:
+        grid = json.loads(Path(openclaw_readable_path(grid_path)).read_text(encoding='utf-8')) if grid_path else {}
+    except Exception:
+        grid = {}
+    cell_rect = _grid_cell_rect(grid, payload.get('grid_cell'))
+    if not cell_rect:
+        return ''
+    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}.get(direction, set())
+    evidence = _family_paged_evidence(capture, direction)
+    if not evidence or str(evidence.get('direction') or '').casefold() not in wanted:
+        return ''
+    control_box = evidence.get('control_box')
+    if not isinstance(control_box, list) or len(control_box) != 4:
+        return ''
+    return direction if _rect_overlap(tuple(float(value) for value in control_box), cell_rect) else ''
 
 
 def _resolve_catalog_semantics(
@@ -1262,9 +1405,12 @@ def _resolve_catalog_semantics(
             resolved['target_type'] = 'page_exit'
         elif page_type == 'product_detail_page':
             direction = 'family_previous' if 'family_previous' in reason_text else ('family_next' if 'family_next' in reason_text else '')
-            # Detail movement is a control route only when the same frame
-            # explicitly exposes that labelled next/previous control.
-            resolved['target_type'] = direction if direction and _detail_has_family_control(capture, direction) else 'page_exit'
+            # Detail movement is a control route only when the chosen same-frame
+            # cell overlaps the exact next/previous label; otherwise it is exit.
+            resolved['target_type'] = _family_direction_from_bound_frame(capture, payload, direction) if direction else 'page_exit'
+            if direction and not resolved['target_type']:
+                resolved['_family_control_blocker'] = 'same-frame family control does not overlap the selected grid_cell'
+                resolved['target_type'] = 'page_exit'
         else:
             observed_category = ''
             completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
@@ -1288,8 +1434,13 @@ def _resolve_catalog_semantics(
                     resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
                 else:
                     resolved['target_type'], resolved['source_category'] = 'product_card', observed_category or (next_category if not current_category else current_category)
-            elif not current_category and page_type in {'waiting_for_judgment', 'unknown', ''}:
-                resolved['target_type'] = 'shop_entry'
+            elif page_type in {'waiting_for_judgment', 'unknown', ''}:
+                if _is_shop_category_rail_cell(payload.get('grid_cell')) and next_category:
+                    resolved['target_type'], resolved['source_category'] = 'shop_category', next_category
+                elif not current_category:
+                    resolved['target_type'] = 'shop_entry'
+                else:
+                    resolved['target_type'], resolved['source_category'] = 'product_card', current_category
             elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
                 resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
             else:
@@ -1478,8 +1629,7 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
     state['completed_categories'] = sorted(completed)
     # Completion is a state transition, not a page action.  Do not retain a
     # stale category owner while QQMA verifies the next frame/category rail.
-    if completed_category != TARGET_CATEGORIES[-1]:
-        state.pop('current_category', None)
+    state.pop('current_category', None)
     last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
     last_actions[completed_category] = 'category_complete'
     state['category_last_actions'] = last_actions
@@ -1651,13 +1801,29 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         write_runner_status(paths['status'], result)
         return result
     target_type = str(payload.get('target_type') or '').strip()
+    family_control_blocker = str(payload.get('_family_control_blocker') or '').strip()
+    if action == 'coordinate_click' and family_control_blocker:
+        result = {
+            'ok': False,
+            'status': 'family_control_grid_mismatch',
+            'run_id': run_id,
+            'action': action,
+            'terminal': False,
+            'reason': family_control_blocker,
+            '_openclaw_tool_result_bridge': bridge_for_capture(
+                _load_current_page_fact(paths), state=state,
+                last_action='family_control_grid_mismatch', source_category='',
+            ),
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
     required_recovery_action = str(state.get('required_recovery_action') or '')
     is_required_page_exit = action == 'coordinate_click' and target_type == required_recovery_action == 'page_exit'
     if required_recovery_action and not is_required_page_exit and action != 'abort_scan':
-        capture = _observe_current_page(paths, enrich_with_ocr=False)
-        _write_json(paths['page_fact'], capture)
+        capture = _load_current_page_fact(paths)
         result = {
             'ok': False,
             'status': 'recovery_action_required',
@@ -1761,9 +1927,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         enrich_with_ocr=False,
     )
     post_action_capture_elapsed_ms = round((time.perf_counter() - capture_started) * 1000, 3)
-    # The capture worker may provide an internal grid-build duration.  Do not
-    # infer or fabricate it for older/host-side captures.
-    grid_build_ms = capture.get('grid_build_ms') if isinstance(capture, dict) else None
+    grid_started = time.perf_counter()
+    _, visual_grid = source_facts_for_capture(capture)
+    grid_build_ms = round((time.perf_counter() - grid_started) * 1000, 3)
+    if visual_grid.get('ok'):
+        capture['visual_grid'] = visual_grid
+    capture['grid_build_ms'] = grid_build_ms
     audit('arsenal_catalog_action_timing', run_id=run_id, action=action,
           windows_store_action_ms=windows_action_elapsed_ms,
           post_action_capture_ms=post_action_capture_elapsed_ms,

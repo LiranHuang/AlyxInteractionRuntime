@@ -313,7 +313,7 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
-  it("surfaces the canonical latest-detail mismatch instead of a generic HTTP 200 error", async () => {
+  it("returns a canonical latest-detail mismatch as same-turn model feedback", async () => {
     const fetchImpl = vi.fn(async () => response(200, {
       ok: false,
       result: {
@@ -323,9 +323,8 @@ describe("qqma recharge plugin metadata", () => {
         message: "recording_product must use the latest opened detail page facts; expected product_title='VII Endurance'",
       },
     }));
-    await expect(runRecordingProductTool({ run_id: "run-1" }, {}, { fetchImpl })).rejects.toThrow(
-      "recording_product must use the latest opened detail page facts; expected product_title='VII Endurance'",
-    );
+    const result = await runRecordingProductTool({ run_id: "run-1" }, {}, { fetchImpl });
+    expect(result).toMatchObject({ ok: false, reason: "recording_product_must_match_latest_detail" });
   });
 
   it("executes arsenal catalog actions through the independent catalog endpoint", async () => {
@@ -335,6 +334,15 @@ describe("qqma recharge plugin metadata", () => {
     const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(calls[0][0]).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
     expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", run_id: "run-1", wheel_delta: -1800, reason: "the category continues below the current viewport" });
+  });
+
+  it("returns HTTP 200 Arsenal blockers as structured same-turn feedback", async () => {
+    const fetchImpl = vi.fn(async () => response(200, {
+      ok: false,
+      result: { ok: false, status: "bottom_product_card_requires_scroll", required_action: "scroll_store" },
+    }));
+    const result = await runArsenalCatalogTool("coordinate_click", { run_id: "run-1", grid_cell: "R16C06", reason: "bottom card" }, {}, { fetchImpl });
+    expect(result).toEqual({ ok: false, status: "bottom_product_card_requires_scroll", required_action: "scroll_store" });
   });
 });
 
