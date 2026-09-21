@@ -3187,6 +3187,42 @@ def test_catalog_family_navigation_requires_clicked_cell_to_overlap_exact_contro
     assert mismatched['_family_control_blocker'] == 'same-frame family control does not overlap the selected grid_cell'
 
 
+def test_catalog_family_traversal_blocks_detail_exit_until_closed_and_recorded() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('blocked exit must not click')),
+        ):
+            for complete, expected in ((False, 'family_traversal_incomplete'), (True, 'family_traversal_recording_required')):
+                run_id = f'family-exit-{complete}'
+                paths = runner.artifact_paths(run_id)
+                grid = _prime_current_grid(paths)
+                fact = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+                fact['page_type'] = 'product_detail_page'
+                fact['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+                runner._write_json(paths['page_fact'], fact)
+                runner._save_scan_state(paths, {
+                    'current_category': 'discount',
+                    'family_traversal': {
+                        'first_member_key': 'a|1.00', 'observed_members': [],
+                        'navigation_direction': 'family_next', 'complete': complete,
+                    },
+                })
+                result = runner.run_catalog_action('coordinate_click', {
+                    'run_id': run_id, 'page_type': 'product_detail_page',
+                    'grid_cell': 'R01C01', 'reason': 'exit current detail',
+                })
+                assert result['status'] == expected
+
+
+def test_successful_scan_action_establishes_start_without_redundant_rail_click() -> None:
+    state: dict[str, object] = {}
+    runner._mark_successful_category_scroll(state, 'discount')
+    assert state['current_category'] == 'discount'
+    assert state['category_evidence']['discount'] == {'start': True, 'scan': True}
+
+
 def test_catalog_category_complete_reuses_current_frame_and_clears_stale_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

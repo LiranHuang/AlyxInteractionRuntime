@@ -1733,7 +1733,10 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
     _mark_category_visited(state, source_category)
     evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
     row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-    row['scan'] = True
+    # A successful same-category scroll both establishes the current category
+    # and proves that scanning has begun; no redundant rail click is required
+    # when the next category is already visibly selected.
+    row.update({'start': True, 'scan': True})
     evidence[source_category] = row
     state['category_evidence'] = evidence
     counts = state.get('category_scroll_counts') if isinstance(state.get('category_scroll_counts'), dict) else {}
@@ -1954,6 +1957,28 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
     required_recovery_action = str(state.get('required_recovery_action') or '')
+    traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+    if action == 'coordinate_click' and target_type == 'page_exit' and traversal:
+        traversal_complete = bool(traversal.get('complete'))
+        result = {
+            'ok': False,
+            'status': 'family_traversal_recording_required' if traversal_complete else 'family_traversal_incomplete',
+            'run_id': run_id,
+            'terminal': False,
+            'reason': (
+                'record the completed paged family before leaving the detail page'
+                if traversal_complete
+                else 'paged family traversal must close on the first member before leaving the detail page'
+            ),
+            'required_action': 'recording_product' if traversal_complete else 'continue_family_traversal_or_abort_scan',
+            '_openclaw_tool_result_bridge': bridge_for_capture(
+                _load_current_page_fact(paths), state=state,
+                last_action='family_traversal_exit_blocked', source_category=source_category,
+            ),
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     is_required_page_exit = action == 'coordinate_click' and target_type == required_recovery_action == 'page_exit'
     if required_recovery_action and not is_required_page_exit and action != 'abort_scan':
         capture = _load_current_page_fact(paths)
@@ -2182,7 +2207,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _mark_category_visited(state, source_category)
         evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
         row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-        row['scan'] = True
+        # A successful product-card action is itself current-category start
+        # and scan evidence when the target category was already selected.
+        row.update({'start': True, 'scan': True})
         evidence[source_category] = row
         state['category_evidence'] = evidence
         _save_scan_state(paths, state)
