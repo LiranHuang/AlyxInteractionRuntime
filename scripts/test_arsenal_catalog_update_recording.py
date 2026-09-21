@@ -87,6 +87,10 @@ def test_family_paged_traversal_ledger_init_advance_flip_duplicate_limit_and_clo
             assert runner._bind_family_traversal_before_navigation(paths, {}, 'family-ledger', first, capture, 'family_next') is None
             state = runner._load_scan_state(paths)
             assert len(state['family_traversal']['observed_members']) == 1
+            switched_capture = {**capture, 'screenshot_path': str(root / 'uncontrolled-family.png')}
+            frame_mismatch = runner._bind_family_traversal_before_navigation(
+                paths, state, 'family-ledger', second, switched_capture, 'family_next')
+            assert frame_mismatch['status'] == 'family_traversal_frame_mismatch'
             assert runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next') is None
             state = runner._load_scan_state(paths)
             assert state['family_traversal']['navigation_count'] == 2

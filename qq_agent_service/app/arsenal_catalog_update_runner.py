@@ -1445,10 +1445,20 @@ def _bind_family_traversal_before_navigation(paths: dict[str, Path], state: dict
                      'current_member_key': key, 'observed_members': [member],
                      'navigation_count': 1, 'complete': False,
                      'identity': {'source_category': str(payload.get('source_category') or state.get('current_category') or ''),
-                                  'initial_title': member['title'], 'initial_screenshot_path': member['screenshot_path']}}
+                                  'initial_title': member['title'],
+                                  'initial_screenshot_path': member['screenshot_path'],
+                                  'current_screenshot_path': member['screenshot_path']}}
         state['family_traversal'] = traversal
         _save_scan_state(paths, state)
         return None
+    identity = traversal.get('identity') if isinstance(traversal.get('identity'), dict) else {}
+    expected_frame = str(identity.get('current_screenshot_path') or identity.get('initial_screenshot_path') or '').strip()
+    current_frame = str(member.get('screenshot_path') or '').strip()
+    if not expected_frame or current_frame != expected_frame:
+        return _family_traversal_result(
+            paths, state, run_id, status='family_traversal_frame_mismatch',
+            reason='current detail frame is not the controlled successor of the paged family traversal',
+        )
     if bool(traversal.get('complete')):
         return _family_traversal_result(paths, state, run_id, status='family_traversal_complete',
                                         reason='family traversal already closed on the first member')
@@ -2191,6 +2201,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         candidate = _bind_product_detail_candidate(paths, capture, payload)
         if candidate:
             _save_last_product_detail_capture(paths, payload, candidate)
+        if target_type in {'family_next', 'family_previous'}:
+            traversal_after = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+            identity = traversal_after.get('identity') if isinstance(traversal_after.get('identity'), dict) else {}
+            successor_frame = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+            if identity and successor_frame:
+                identity['current_screenshot_path'] = successor_frame
+                traversal_after['identity'] = identity
+                state['family_traversal'] = traversal_after
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
         _mark_successful_category_scroll(state, source_category)
