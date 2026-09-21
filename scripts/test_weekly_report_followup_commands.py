@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -631,6 +632,67 @@ def test_async_generation_running_status_uses_parseable_stale_lock():
             weekly._send_weekly_images = old_send_images
             weekly.send_group_text = old_send_text
             weekly.threading.Thread = old_thread
+
+
+def test_summary_failure_never_sends_collage_or_previous_long_image():
+    with tempfile.TemporaryDirectory() as td:
+        old_state = weekly.STATE_BASE
+        old_gen_status = weekly.GEN_STATUS_PATH
+        old_current_week = weekly.current_week_id
+        old_material = weekly._has_weekly_generation_material
+        old_run_job = weekly.run_weekly_report_job
+        old_collect = weekly._collect_weekly_output_images
+        old_send_images = weekly._send_weekly_images
+        old_send_text = weekly.send_group_text
+        try:
+            root = Path(td)
+            weekly.STATE_BASE = root / 'state'
+            weekly.GEN_STATUS_PATH = root / 'generation_status'
+            weekly.current_week_id = lambda now=None: '2026-W39'
+            stale = weekly.week_dir('2026-W39', '469117293') / 'final_report.jpg'
+            collage = weekly.week_dir('2026-W39', '469117293') / 'weekly_report_collage.jpg'
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_bytes(b'old final report')
+            collage.write_bytes(b'current collage')
+            weekly._has_weekly_generation_material = lambda group_id, week_id: (True, {'usable_count': 1})
+            weekly.run_weekly_report_job = lambda **kwargs: {
+                'collage_generated': True,
+                'collage_input_count': 1,
+                'pending_download_count': 0,
+                'rejected_invalid_image_count': 0,
+                'qqma_summary_ok': False,
+                'qqma_summary_error_type': 'upstream_unavailable',
+                'qqma_summary_error_message': 'gateway health check failed',
+                'qqma_summary_text': '',
+            }
+            weekly._collect_weekly_output_images = lambda group_id, week_id, result=None, **kwargs: [str(collage), str(stale)]
+            image_calls = []
+            weekly._send_weekly_images = lambda *args, **kwargs: image_calls.append((args, kwargs)) or (True, '')
+            weekly.send_group_text = lambda *args, **kwargs: {'success': True}
+
+            started, reason = weekly._start_async_generation('469117293', '534612161', 'manual')
+            assert (started, reason) == (True, 'started')
+            deadline = time.time() + 5
+            status = weekly._read_generation_status('469117293', '2026-W39')
+            while status.get('status') == 'running' and time.time() < deadline:
+                time.sleep(0.01)
+                status = weekly._read_generation_status('469117293', '2026-W39')
+            assert image_calls == []
+            assert status['status'] == 'failed'
+            assert status['error_type'] == 'upstream_unavailable'
+            assert status['image_send_status'] == 'skipped_summary_failed'
+            resend_ok, resend_error = weekly._resend_weekly_report_long_image('469117293', '534612161')
+            assert (resend_ok, resend_error) == (False, 'summary_failed')
+            assert weekly._latest_weekly_report_payload('469117293', '2026-W39') == ('', '', '')
+        finally:
+            weekly.STATE_BASE = old_state
+            weekly.GEN_STATUS_PATH = old_gen_status
+            weekly.current_week_id = old_current_week
+            weekly._has_weekly_generation_material = old_material
+            weekly.run_weekly_report_job = old_run_job
+            weekly._collect_weekly_output_images = old_collect
+            weekly._send_weekly_images = old_send_images
+            weekly.send_group_text = old_send_text
 
 
 def test_final_generation_status_preserves_analyzer_cache():

@@ -1542,7 +1542,10 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
     if not payload.get('ok'):
         error_type = str(payload.get('error_type', '') or '')
         error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
-        raise RuntimeError(error_message)
+        error = RuntimeError(error_message)
+        setattr(error, 'error_type', error_type or 'upstream_unavailable')
+        setattr(error, 'error_message', error_message)
+        raise error
     return payload
 
 
@@ -1618,18 +1621,28 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 return parsed, False
             except Exception as exc:
                 health = _probe_worker_health(worker_url, timeout_seconds=5)
+                if not bool(health.get('reachable')):
+                    error_type = 'transport_error'
+                elif not bool(health.get('gateway_client_ready')):
+                    error_type = 'upstream_unavailable'
+                else:
+                    error_type = str(getattr(exc, 'error_type', '') or '').strip() or _classify_persistent_error(exc)
+                if error_type in {'transport', 'connection'}:
+                    error_type = 'transport_error'
                 _log('worker_server_failed', {
                     'request_id': str(request_payload.get('request_id', '') or ''),
                     'conversation_id': conversation_id,
                     'worker_url': worker_url,
                     'session_key': request_payload.get('session_key', ''),
-                    'error_type': exc.__class__.__name__,
-                    'error_category': _classify_persistent_error(exc),
-                    'error_message': str(exc)[:300],
+                    'error_type': error_type,
+                    'error_category': 'transport' if error_type == 'transport_error' else ('upstream_unavailable' if error_type == 'upstream_unavailable' else _classify_persistent_error(exc)),
+                    'error_message': str(getattr(exc, 'error_message', '') or str(exc))[:300],
                     'worker_health': health,
                     'fallback_to_subprocess_worker_enabled': allow_server_fallback,
                 })
                 if not allow_server_fallback:
+                    setattr(exc, 'error_type', error_type)
+                    setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
                     raise
                 _log('fallback_to_subprocess_worker', {'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', ''), 'fallback_to_cli': False})
                 return _run_subprocess_worker(request_payload), True

@@ -776,7 +776,7 @@ export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 2
       .filter(Boolean)
   );
   const seenIds = new Set();
-  return [...eventOutputs, ...transcriptOutputs]
+  const ordered = [...eventOutputs, ...transcriptOutputs]
     .filter((output) => {
       const id = String(output?.id || '').trim();
       if (!id || seenIds.has(id)) return false;
@@ -790,8 +790,25 @@ export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 2
       seenIds.add(id);
       return true;
     })
-    .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)))
-    .slice(0, Math.max(1, Number(limit || 20)));
+    .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)));
+  const maxOutputs = Math.max(1, Number(limit || 20));
+  if (ordered.length <= maxOutputs) return ordered;
+
+  // A tool loop can produce an unbounded run of tool_activity/NO_REPLY
+  // markers before the terminal assistant JSON. Keeping the first page
+  // verbatim would make a submit-only caller repeatedly receive only those
+  // markers and never observe the terminal reply. Preserve terminal assistant
+  // outputs in the bounded page; tool activity is observational and can be
+  // safely dropped when paging a long backlog.
+  const terminalTail = ordered
+    .filter((output) => output?.output_type !== 'tool_activity')
+    .slice(-maxOutputs);
+  const terminalIds = new Set(terminalTail.map((output) => String(output?.id || '')));
+  const prefix = ordered
+    .filter((output) => !terminalIds.has(String(output?.id || '')))
+    .slice(0, Math.max(0, maxOutputs - terminalTail.length));
+  return [...prefix, ...terminalTail]
+    .sort((a, b) => (Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0)) || String(a.id).localeCompare(String(b.id)));
 }
 
 export async function callInternalGateway(method, params, expectFinal, timeoutMs) {

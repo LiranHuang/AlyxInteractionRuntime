@@ -89,7 +89,7 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
         if bool(reply.get('reply_suppressed', False)):
             ret = dict(FALLBACK_REPLY)
             ret['reason'] = str(reply.get('reason') or 'submitted_to_qqma_session')
-            for key in ['backend_used', 'fallback_used', 'profile', 'reply_raw', 'session_key', 'latest_assistant_timestamp', 'run_id']:
+            for key in ['backend_used', 'fallback_used', 'profile', 'reply_raw', 'session_key', 'latest_assistant_timestamp', 'run_id', 'error_type', 'error_message', 'error_category']:
                 if key in reply:
                     ret[key] = reply.get(key)
             return ret
@@ -103,5 +103,11 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
             return normalized
         return dict(FALLBACK_REPLY)
     except Exception as exc:
-        _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error': str(exc)[:300]})
-        return dict(FALLBACK_REPLY)
+        error_type = str(getattr(exc, 'error_type', '') or '').strip()
+        if not error_type:
+            error_type = 'transport_error' if any(marker in str(exc).lower() for marker in ('connection', 'socket', 'econn', 'websocket', 'gateway')) else 'backend_error'
+        error_message = str(getattr(exc, 'error_message', '') or str(exc))[:300]
+        _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error_type': error_type, 'error': error_message})
+        ret = dict(FALLBACK_REPLY)
+        ret.update({'error_type': error_type, 'error_message': error_message})
+        return ret

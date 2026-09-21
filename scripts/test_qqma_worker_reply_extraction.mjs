@@ -1,4 +1,4 @@
-import { collectAssistantOutputs, extractReply, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { collectAssistantOutputs, extractReply, mergeAssistantOutputs, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
 
 const interimAssistantWithToolCall = {
   messages: [{
@@ -271,6 +271,32 @@ if (outputs[1].text !== 'NO_REPLY') {
 }
 if (!outputs[2].text.includes('"affinity"')) {
   throw new Error(`mirror output lost QQMA affinity metadata: ${JSON.stringify(outputs)}`);
+}
+
+const toolActivityBacklog = {
+  messages: [
+    ...Array.from({ length: 26 }, (_, index) => ({
+      role: 'toolResult',
+      id: `tool-result-${index}`,
+      timestamp: Date.now() + index,
+      content: [{ type: 'text', text: 'NO_REPLY' }],
+    })),
+    {
+      id: 'weekly-final-json-after-tool-backlog',
+      role: 'assistant',
+      timestamp: Date.now() + 100,
+      content: [{ type: 'text', text: '{"section":"topics","topics":[{"title":"最终栏目","summary":"最终合法 JSON"}]}' }],
+    },
+  ],
+};
+const toolActivityOutputs = collectAssistantOutputs(toolActivityBacklog, 0);
+const boundedToolActivityOutputs = mergeAssistantOutputs([], toolActivityOutputs, 20);
+if (
+  toolActivityOutputs.length !== 27 ||
+  boundedToolActivityOutputs.some((item) => item.output_type === 'tool_activity' && item.text !== 'NO_REPLY') ||
+  !boundedToolActivityOutputs.some((item) => item.id === 'weekly-final-json-after-tool-backlog' && item.text.includes('最终合法 JSON'))
+) {
+  throw new Error(`tool activity backlog hid or promoted the final JSON: ${JSON.stringify(boundedToolActivityOutputs)}`);
 }
 
 const compatCommentaryOutputs = collectAssistantOutputs(openAiCompatToolCallWithCommentary, 0);

@@ -1110,6 +1110,42 @@ def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
     assert 'group_memory_topic_request' not in source
 
 
+def test_weekly_gateway_preflight_classifies_unavailable_and_transport_errors():
+    original_probe = weekly._probe_worker_health
+    original_generate = weekly.generate_model_reply
+    generate_calls = []
+    try:
+        weekly.generate_model_reply = lambda *args, **kwargs: generate_calls.append((args, kwargs)) or {'reply': '{}'}
+        weekly._probe_worker_health = lambda *args, **kwargs: {
+            'reachable': True,
+            'gateway_client_ready': False,
+            'status': 'degraded',
+            'last_error': 'gateway connection refused',
+        }
+        unavailable = weekly._weekly_gateway_preflight()
+        assert unavailable['error_type'] == 'upstream_unavailable'
+        blocked = weekly._request_qqma_weekly_summary(
+            '2026-W39', '1072756612', '', gateway_preflight=unavailable,
+        )
+        assert blocked['ok'] is False
+        assert blocked['error_type'] == 'upstream_unavailable'
+        assert blocked['raw']['failed_required_sections'] == ['upstream_unavailable']
+
+        weekly._probe_worker_health = lambda *args, **kwargs: {
+            'reachable': False,
+            'gateway_client_ready': False,
+            'status': 'error',
+            'last_error': 'ConnectionRefusedError: worker unavailable',
+        }
+        transport = weekly._weekly_gateway_preflight()
+        assert transport['error_type'] == 'transport_error'
+        assert weekly._weekly_upstream_error_type({'reason': 'transport_error'}) == 'transport_error'
+        assert generate_calls == []
+    finally:
+        weekly._probe_worker_health = original_probe
+        weekly.generate_model_reply = original_generate
+
+
 def test_weekly_analyzer_rejects_wrong_section_reply_contract():
     parsed = {
         'section': 'topics',

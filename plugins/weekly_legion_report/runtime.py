@@ -30,7 +30,7 @@ from qq_agent_service.app.group_registry import get_group_config, get_groups_for
 from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH
+from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health
 from qq_agent_service.app.napcat_client import get_napcat_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -1172,6 +1172,52 @@ def _post_worker_json(url: str, payload: dict[str, Any], timeout_seconds: int = 
     return data if isinstance(data, dict) else {}
 
 
+_WEEKLY_UPSTREAM_ERROR_TYPES = {'upstream_unavailable', 'transport_error'}
+
+
+def _weekly_gateway_preflight() -> dict[str, Any]:
+    worker_url = _weekly_persistent_worker_url()
+    try:
+        health = _probe_worker_health(worker_url, timeout_seconds=5)
+    except Exception as exc:
+        return {
+            'ok': False,
+            'error_type': 'transport_error',
+            'error_message': f'{exc.__class__.__name__}: {str(exc)[:240]}',
+            'worker_url': worker_url,
+        }
+    if not bool(health.get('reachable')):
+        return {
+            'ok': False,
+            'error_type': 'transport_error',
+            'error_message': str(health.get('last_error') or 'weekly QQMA worker is unreachable')[:300],
+            'worker_url': worker_url,
+            'health': health,
+        }
+    if not bool(health.get('gateway_client_ready')):
+        return {
+            'ok': False,
+            'error_type': 'upstream_unavailable',
+            'error_message': str(health.get('last_error') or 'OpenClaw Gateway is unavailable')[:300],
+            'worker_url': worker_url,
+            'health': health,
+        }
+    return {'ok': True, 'worker_url': worker_url, 'health': health}
+
+
+def _weekly_upstream_error_type(result: dict[str, Any] | None) -> str:
+    value = str((result or {}).get('error_type') or (result or {}).get('reason') or '').strip().lower()
+    if value in _WEEKLY_UPSTREAM_ERROR_TYPES:
+        return value
+    if value in {'transport', 'connection', 'connection_error'}:
+        return 'transport_error'
+    if 'upstream' in value or 'gateway' in value or 'worker_not_ready' in value:
+        return 'upstream_unavailable'
+    if 'transport' in value or 'connection' in value or 'socket' in value:
+        return 'transport_error'
+    return ''
+
+
 def _qqma_json_matches_request(parsed: dict[str, Any], *, request_marker: str = '') -> bool:
     marker = str(request_marker or '').strip()
     if not marker:
@@ -1216,6 +1262,12 @@ def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int,
             outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
             for output in outputs:
                 if not isinstance(output, dict):
+                    continue
+                # Tool results are progress observations, never a candidate
+                # for strict section JSON. A tool loop may expose many
+                # NO_REPLY markers before its final assistant message;
+                # accepting one here would terminate the wait early.
+                if str(output.get('output_type') or '').strip() == 'tool_activity':
                     continue
                 text = str(output.get('text') or output.get('reply') or '').strip()
                 if not text:
@@ -4214,7 +4266,27 @@ def _request_qqma_weekly_analyzer_section(
     memory_window: dict[str, Any],
     base_context: str,
     previous_sections: dict[str, dict[str, Any]],
+    gateway_preflight: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if isinstance(gateway_preflight, dict) and not bool(gateway_preflight.get('ok')):
+        error_type = str(gateway_preflight.get('error_type') or 'upstream_unavailable').strip()
+        error_message = str(gateway_preflight.get('error_message') or error_type)[:300]
+        _log('weekly_report_analyzer_section_upstream_preflight_failed', {
+            'week_id': week_id,
+            'group_id': group_id,
+            'section': section,
+            'error_type': error_type,
+            'error_message': error_message,
+        })
+        return {
+            'ok': False,
+            'reply': '',
+            'parsed': {},
+            'raw': {'gateway_preflight': gateway_preflight},
+            'contract_error': '',
+            'error_type': error_type,
+            'error_message': error_message,
+        }
     content = _weekly_analyzer_section_prompt(section, base_context, previous_sections, structured)
     submitted_after_ms = int(time.time() * 1000)
     session_key = _weekly_qqma_session_key(
@@ -4234,8 +4306,29 @@ def _request_qqma_weekly_analyzer_section(
     timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS if section in WEEKLY_QQMA_LONG_ANALYZER_SECTIONS else WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
     _ensure_weekly_qqma_session_model(session_key)
     result = generate_model_reply(payload, timeout)
+    result_dict = result if isinstance(result, dict) else {}
+    upstream_error_type = _weekly_upstream_error_type(result_dict)
+    if upstream_error_type:
+        error_message = str(result_dict.get('error_message') or result_dict.get('reason') or upstream_error_type)[:300]
+        _log('weekly_report_analyzer_section_upstream_failed', {
+            'week_id': week_id,
+            'group_id': group_id,
+            'section': section,
+            'error_type': upstream_error_type,
+            'error_message': error_message,
+            'session_key': session_key,
+        })
+        return {
+            'ok': False,
+            'reply': '',
+            'parsed': {},
+            'raw': result,
+            'contract_error': '',
+            'error_type': upstream_error_type,
+            'error_message': error_message,
+        }
     reply = _resolve_qqma_json_reply(
-        result if isinstance(result, dict) else {},
+        result_dict,
         submitted_after_ms=submitted_after_ms,
         timeout_seconds=timeout,
         event_prefix=f'weekly_qqma_{section}',
@@ -4250,11 +4343,12 @@ def _request_qqma_weekly_analyzer_section(
         'ok': bool(parsed) and not contract_error,
         'item_count': item_count,
         'contract_error': contract_error,
+        'error_type': '',
         'session_key': session_key,
         'memory_retrieval_owner': 'qqma',
         'qqagent_content_prefilter_used': False,
     })
-    return {'ok': bool(parsed) and not contract_error, 'reply': reply, 'parsed': parsed, 'raw': result, 'contract_error': contract_error}
+    return {'ok': bool(parsed) and not contract_error, 'reply': reply, 'parsed': parsed, 'raw': result, 'contract_error': contract_error, 'error_type': '', 'error_message': ''}
 
 
 def _weekly_section_list(section_results: dict[str, dict[str, Any]], section: str, key: str) -> list[dict[str, Any]]:
@@ -4280,6 +4374,9 @@ def _weekly_analyzer_section_item_count(section: str, parsed: Any) -> int:
 def _weekly_required_analyzer_section_error(section_results: dict[str, dict[str, Any]], section: str) -> str:
     result = section_results.get(section, {})
     if not bool(result.get('ok')):
+        error_type = str(result.get('error_type') or '').strip()
+        if error_type in _WEEKLY_UPSTREAM_ERROR_TYPES:
+            return error_type
         contract_error = str(result.get('contract_error') or '').strip()
         if contract_error:
             return contract_error
@@ -4361,6 +4458,8 @@ def _write_weekly_analyzer_section_status(
         'reply': str(result.get('reply') or ''),
         'parsed': parsed,
         'contract_error': str(result.get('contract_error') or ''),
+        'error_type': str(result.get('error_type') or ''),
+        'error_message': str(result.get('error_message') or '')[:300],
         'updated_at': datetime.now(timezone.utc).isoformat(),
     }
     status.update({
@@ -4447,7 +4546,32 @@ def _compose_weekly_dynamic_content_from_analyzer_sections(
     return _normalize_weekly_dynamic_content(content, structured, week_id)
 
 
-def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value: str) -> dict:
+def _request_qqma_weekly_summary(
+    week_id: str,
+    group_id: str,
+    collage_path_value: str,
+    *,
+    gateway_preflight: dict[str, Any] | None = None,
+) -> dict:
+    if isinstance(gateway_preflight, dict) and not bool(gateway_preflight.get('ok')):
+        error_type = str(gateway_preflight.get('error_type') or 'upstream_unavailable').strip()
+        error_message = str(gateway_preflight.get('error_message') or error_type)[:300]
+        _log('weekly_report_summary_upstream_preflight_failed', {
+            'week_id': week_id,
+            'group_id': _normalized_group_id(group_id),
+            'error_type': error_type,
+            'error_message': error_message,
+            'worker_url': str(gateway_preflight.get('worker_url') or ''),
+        })
+        return {
+            'ok': False,
+            'reply': '',
+            'summary_text': '',
+            'error_type': error_type,
+            'error_message': error_message,
+            'raw': {'failed_required_sections': [error_type], 'gateway_preflight': gateway_preflight},
+            'structured': {},
+        }
     structured = _structured_weekly_report_payload(week_id, group_id)
     fingerprint = _weekly_analyzer_fingerprint(structured)
     memory_window = structured.get('group_memory_retrieval_request') if isinstance(structured.get('group_memory_retrieval_request'), dict) else {}
@@ -4476,6 +4600,11 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
             memory_window=memory_window,
             base_context=base_context,
             previous_sections=section_results,
+            gateway_preflight=(
+                _weekly_gateway_preflight()
+                if gateway_preflight is not None
+                else None
+            ),
         )
         _write_weekly_analyzer_section_status(
             group_id,
@@ -4496,10 +4625,24 @@ def _request_qqma_weekly_summary(week_id: str, group_id: str, collage_path_value
             'group_id': _normalized_group_id(group_id),
             'failed_sections': failed_required_sections,
         })
+        first_error_type = next(
+            (str(section_results.get(section, {}).get('error_type') or '').strip()
+             for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
+             if str(section_results.get(section, {}).get('error_type') or '').strip() in _WEEKLY_UPSTREAM_ERROR_TYPES),
+            '',
+        )
+        first_error_message = next(
+            (str(section_results.get(section, {}).get('error_message') or '').strip()
+             for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
+             if str(section_results.get(section, {}).get('error_message') or '').strip()),
+            '',
+        )
         return {
             'ok': False,
             'reply': '',
             'summary_text': '',
+            'error_type': first_error_type,
+            'error_message': first_error_message,
             'raw': {'section_results': section_results, 'failed_required_sections': failed_required_sections},
             'structured': structured,
         }
@@ -4807,7 +4950,17 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
 
 def _resend_weekly_report_long_image(group_id: str, requested_by: str) -> tuple[bool, str]:
     wid = current_week_id()
-    _log('weekly_report_resend_image_requested', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
+    gid = _normalized_group_id(group_id)
+    _log('weekly_report_resend_image_requested', {'group_id': gid, 'week_id': wid, 'requested_by': str(requested_by or '')})
+    status = _read_generation_status(gid, wid)
+    if _weekly_summary_failure_blocks_stale_report(status):
+        _log('weekly_report_resend_image_blocked_after_summary_failure', {
+            'group_id': gid,
+            'week_id': wid,
+            'error_type': str(status.get('error_type') or ''),
+            'image_send_status': str(status.get('image_send_status') or ''),
+        })
+        return False, 'summary_failed'
     output_files = _collect_weekly_output_images(group_id, wid, None)
     if not output_files:
         _log('weekly_report_resend_image_not_found', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
@@ -4935,12 +5088,12 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                     'finished_at': datetime.now(timezone.utc).isoformat(),
                     'message': '',
                     'result_summary': summary,
-                    'summary_text': summary_text,
-                    'final_report_text': final_report_text,
-                    'output_files': output_files,
-                    'dynamic_content_path': str(result.get('dynamic_content_path') or ''),
-                    'error': _short_error_text(image_err or result.get('image_send_error') or ''),
-                    'error_type': 'business_no_image_outputs' if business_no_images else ('qqma_summary_failed' if summary_failed else ('send_failed' if not final_ok else '')),
+                    'summary_text': '' if summary_failed else summary_text,
+                    'final_report_text': '' if summary_failed else final_report_text,
+                    'output_files': [] if summary_failed else output_files,
+                    'dynamic_content_path': '' if summary_failed else str(result.get('dynamic_content_path') or ''),
+                    'error': str(result.get('qqma_summary_error_message') or _short_error_text(image_err or result.get('image_send_error') or ''))[:300],
+                    'error_type': 'business_no_image_outputs' if business_no_images else (str(result.get('qqma_summary_error_type') or 'qqma_summary_failed') if summary_failed else ('send_failed' if not final_ok else '')),
                     'mixed_text_sent': bool(result.get('mixed_text_sent', False)),
                     'mixed_image_attempted': bool(result.get('mixed_image_attempted', False)),
                     'explicit_image_sent': bool(image_ok),
@@ -5053,9 +5206,17 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
             result['job_total_elapsed_ms'] = int((time.time() - job_started) * 1000)
             return result
         qqma_started = time.time()
-        summary_result = _request_qqma_weekly_summary(wid, target_group_id, collage)
+        gateway_preflight = _weekly_gateway_preflight()
+        summary_result = _request_qqma_weekly_summary(
+            wid,
+            target_group_id,
+            collage,
+            gateway_preflight=gateway_preflight,
+        )
         result['qqma_weekly_summary_elapsed_ms'] = int((time.time() - qqma_started) * 1000)
         result['qqma_summary_ok'] = bool(summary_result.get('ok', False))
+        result['qqma_summary_error_type'] = str(summary_result.get('error_type') or '').strip()
+        result['qqma_summary_error_message'] = str(summary_result.get('error_message') or '').strip()[:300]
         result['qqma_summary_reply'] = str(summary_result.get('reply', '') or '')
         result['qqma_summary_text'] = str(summary_result.get('summary_text', '') or '')
         result['qqma_summary_structured'] = summary_result.get('structured') if isinstance(summary_result.get('structured'), dict) else {}
@@ -5167,12 +5328,31 @@ def _apply_manual_correction(ctx: dict, correction: dict) -> str:
     return f'已修正本周 {subgroup} 进度为 {correction.get("detected_progress", "")} 喵。'
 
 
+def _weekly_summary_failure_blocks_stale_report(status: dict[str, Any] | None) -> bool:
+    if not isinstance(status, dict):
+        return False
+    error_type = str(status.get('error_type') or '').strip()
+    image_send_status = str(status.get('image_send_status') or '').strip()
+    return (
+        error_type in _WEEKLY_UPSTREAM_ERROR_TYPES
+        or image_send_status == 'skipped_summary_failed'
+    )
+
+
 def _latest_weekly_report_payload(group_id: str, week_id: str) -> tuple[str, str, str]:
     gid = _normalized_group_id(group_id)
     meta = _ensure_metadata_shape(_load_json(metadata_path(week_id, gid), {}), week_id, gid)
     report_text = str(meta.get('final_report_text') or '').strip()
     image_path = str(meta.get('final_image_path') or '').strip()
     status = _read_generation_status(gid, week_id)
+    if _weekly_summary_failure_blocks_stale_report(status):
+        _log('weekly_report_stale_output_blocked_after_summary_failure', {
+            'group_id': gid,
+            'week_id': week_id,
+            'error_type': str(status.get('error_type') or ''),
+            'image_send_status': str(status.get('image_send_status') or ''),
+        })
+        return '', '', ''
     if not report_text and isinstance(status, dict):
         report_text = _without_weekly_followup_prompt(str(status.get('final_report_text') or status.get('summary_text') or status.get('result_summary') or '').strip())
     output_files = _collect_weekly_output_images(gid, week_id, None)
