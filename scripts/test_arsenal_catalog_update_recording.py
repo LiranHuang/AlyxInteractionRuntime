@@ -2363,9 +2363,14 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'until terminal=true', 'newest returned image/grid',
         'scan hot -> discount -> tank -> container', 'category_complete',
         'left-rail target control', 'central category title', 'orange-highlighted',
+        'popup must be resolved before any shop action', 'call close_page immediately',
+        'never click or scroll the page behind it',
         'visible central title', 'boundary', 'wheel_delta=-1800',
-        'title+USD not recorded this run', 'complete title with no price',
-        'clear gold/free/non-cash', 'only an incomplete or occluded title',
+        'USD means the visible price text contains the literal $ character',
+        'no $ means it is not USD', 'any numeric price without $ is non-USD',
+        'must never be opened or recorded', 'is not title-only',
+        'title+$ not recorded this run', 'complete title-only card',
+        'only an incomplete or occluded title',
         'QQMA submits one complete recording schema',
         'all_visible', 'product_title="xx系列"', 'paged_next',
         'verified logout', 'NO_REPLY',
@@ -2380,6 +2385,8 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     assert 'this is model judgment, not a backend OCR gate' in text
     assert len(text) <= 3500
     assert text.count('One QQMA turn:') == 1
+    assert text.count('USD means the visible price text contains the literal $ character') == 1
+    assert text.count('popup must be resolved before any shop action') == 1
     forbidden = [
         'Arsenal movement contract:', '商品卡处理只有四类',
         '唯一记录契约', 'qqma_main_control', '购买按钮禁区',
