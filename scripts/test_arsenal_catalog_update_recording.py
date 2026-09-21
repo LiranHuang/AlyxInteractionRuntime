@@ -3267,8 +3267,19 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'an existing SKU never suppresses a family page',
         'all_visible', 'product_title="xx系列"', 'paged_next',
         'OCR audits mode only', 'verified logout', 'NO_REPLY',
+        '降落伞吊箱=活动优惠（非四个商店扫描目标）',
+        '禁止把降落伞吊箱当作当红爆款',
+        '闪光切面钻石=当红爆款/hot',
+        'first identify the orange-selected rail shape',
+        'never scroll while the wrong/non-target rail is selected',
+        'only when the exact target icon is visibly orange-selected but the target central title is absent',
+        'central title match verifies category_start',
     ]
     assert all(phrase in text for phrase in required)
+    assert text.count('降落伞吊箱=活动优惠') == 1
+    assert '降落伞吊箱=当红爆款' not in text
+    assert 'otherwise only scroll_store' not in text
+    assert text.index('first identify the orange-selected rail shape') < text.index('never scroll while the wrong/non-target rail is selected') < text.index('only when the exact target icon is visibly orange-selected but the target central title is absent') < text.index('central title match verifies category_start')
     assert len(text) <= 3500
     assert text.count('One QQMA turn:') == 1
     forbidden = [
@@ -3301,6 +3312,13 @@ def test_catalog_bridge_guidance_blocks_non_target_product_details() -> None:
     assert 'provide only a same-frame grid_cell' in guidance
     assert '资源/金币/高级账号/单人优惠' in guidance
     assert 'do not open product details' in guidance
+    assert '降落伞吊箱=活动优惠（非四个商店扫描目标）' in guidance
+    assert '禁止把降落伞吊箱当作当红爆款' in guidance
+    assert '闪光切面钻石=当红爆款/hot' in guidance
+    assert 'first identify the orange-selected rail shape' in guidance
+    assert 'never scroll while the wrong/non-target rail is selected' in guidance
+    assert 'otherwise use scroll_store with wheel_delta=-1800' not in guidance
+    assert guidance.index('first identify the orange-selected rail shape') < guidance.index('never scroll while the wrong/non-target rail is selected') < guidance.index('central title match verifies category_start')
 
 
 def test_catalog_update_legacy_close_page_maps_to_coordinate_page_exit() -> None:

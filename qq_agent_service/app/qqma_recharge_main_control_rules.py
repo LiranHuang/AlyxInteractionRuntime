@@ -35,9 +35,12 @@ QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
     'rail_icon_identity: 禁止按图标序号、栏目总数或纵向位置推断栏目。只按形状识别：'
-    '降落伞吊箱=活动优惠（非四个商店扫描目标）；闪光切面钻石=当红爆款/hot；'
+    '降落伞吊箱=活动优惠（非四个商店扫描目标），禁止把降落伞吊箱当作当红爆款；闪光切面钻石=当红爆款/hot；'
     '重叠百分比便签=优惠/discount；坦克剪影=坦克/tank；立方盒子=集装箱/container。'
     '哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；金币、奖杯、徽章等其他形状均不得冒充目标栏目。'
+)
+QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE = (
+    'category_start_order: first identify the orange-selected rail shape; if it is not the next target, click the exact mapped target icon from the newest frame and reclassify; never scroll while the wrong/non-target rail is selected; only when the exact target icon is visibly orange-selected but the target central title is absent, use scroll_store with wheel_delta=-1800 to reacquire; a visible central title match verifies category_start.'
 )
 QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE = (
     'page_type_owner: 普通截图的 page_type 初始为 waiting_for_judgment，由 QQMA 根据 current_grid_source 判断并在动作参数中写入；'

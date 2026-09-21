@@ -22,6 +22,8 @@ from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_pa
 from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session, pin_memory_session_model
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
+    QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
+    QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
     canonicalize_shop_scroll_decision,
     qqma_main_control_pre_shop_rulebook_lines,
     qqma_main_control_shop_category_rulebook_lines,
@@ -507,10 +509,10 @@ _TURN_VISUAL_CONTRACT = (
 def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     guidance = (
         _TURN_VISUAL_CONTRACT + ' The grid overlay is the only visual frame. For coordinate_click, provide only a same-frame grid_cell; the backend binds the latest capture/grid. '
+        + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
+        + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE + ' '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
         'At 资源/金币/高级账号/单人优惠 or another non-target section, category_complete the prior target category; do not open product details. '
-        'Every target category must first reach category_start_verified from its visible central category title. '
-        'First inspect the current stable frame: if the expected central title is visible, the backend verifies the start without scrolling; otherwise use scroll_store with wheel_delta=-1800. The backend rechecks the latest frame and protects the start gate.'
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click using only its grid_cell; every other action is blocked.'
@@ -638,8 +640,8 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '【QQMA arsenal catalog update task v2】',
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
-        '3) Classify the newest frame first. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
-        '4) Start: a visible central title verifies the category; otherwise only scroll_store with wheel_delta=-1800. Scan forward to the boundary; 单人优惠 ends discount. Call category_complete only after verified start and boundary.',
+        '3) Classify the newest frame first. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
+        '4) Start: ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE + ' Scan forward to the boundary; 单人优惠 ends discount. Call category_complete only after verified start and boundary.',
         '5) Cards only from the verified current target: complete clear visible USD => open detail; clear gold/free/non-cash => skip; bottom/occluded title or price => scroll first; complete uncertain currency => open detail to confirm. Reference catalog rows may mark an exact category+title+USD ordinary match observed, but family/multiple-spec cues, ambiguity, partial data, or any mismatch must open detail; an existing SKU never suppresses a family page.',
         '6) QQMA owns every product semantic field. Record current-detail USD facts, contents, labels, and titles; never enter payment. Family: multiple specs on one page => all_visible, product_title="xx系列", top-level price_text="", complete structured family_members, and no spec/payment click. One member per page with explicit next/previous => paged_next. OCR audits mode only.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY. Push/news popup USD offers may be recorded before shop scanning, then close the popup.',
