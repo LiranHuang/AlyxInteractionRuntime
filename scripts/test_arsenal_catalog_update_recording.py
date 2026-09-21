@@ -55,10 +55,12 @@ def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, ob
 
 def _verified_category_state(category: str, **extra: object) -> dict[str, object]:
     completed = list(extra.pop('completed_categories', []) or [])
+    evidence = {item: {'start': True, 'scan': True} for item in [category, *completed]}
     state = {
         'current_category': category,
         'completed_categories': completed,
         'visited_categories': sorted(set([category, *completed])),
+        'category_evidence': evidence,
     }
     state.update(extra)
     return state
@@ -72,6 +74,35 @@ def _waiting_for_qqma_capture() -> dict[str, object]:
             'page_type_owner': 'qqma',
         },
     }
+
+
+def test_family_paged_traversal_ledger_init_advance_flip_duplicate_limit_and_close() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('family-ledger')
+            capture = {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'frame.png')}
+            first = {'product_title': '成员A', 'price_text': '$1.00', 'contents': [], 'labels': []}
+            second = {'product_title': '成员B', 'price_text': '$2.00', 'contents': [], 'labels': []}
+            assert runner._bind_family_traversal_before_navigation(paths, {}, 'family-ledger', first, capture, 'family_next') is None
+            state = runner._load_scan_state(paths)
+            assert len(state['family_traversal']['observed_members']) == 1
+            assert runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next') is None
+            state = runner._load_scan_state(paths)
+            assert state['family_traversal']['navigation_count'] == 1
+            flipped = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', {'product_title': '成员C', 'price_text': '$3.00'}, capture, 'family_previous')
+            assert flipped['status'] == 'family_traversal_direction_changed'
+            duplicate = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next')
+            assert duplicate['status'] == 'family_traversal_duplicate_member'
+            state['family_traversal']['navigation_count'] = 24
+            runner._save_scan_state(paths, state)
+            limited = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', {'product_title': '成员C', 'price_text': '$3.00'}, capture, 'family_next')
+            assert limited['status'] == 'family_traversal_limit_exceeded'
+            state['family_traversal']['navigation_count'] = 1
+            runner._save_scan_state(paths, state)
+            closed = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', first, capture, 'family_next')
+            assert closed['status'] == 'family_traversal_complete'
+            assert closed['family_traversal_complete'] is True
 
 
 def test_waiting_capture_initial_shop_entry_has_no_current_category() -> None:
@@ -1141,11 +1172,10 @@ def test_catalog_action_executes_existing_visible_product_card_without_scan_skip
                 'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R04C10',
             })
-            assert result['status'] == 'store_page_action_executed'
+            assert result['status'] == 'existing_product_observed'
+            assert result['skipped_click'] is True
             state = runner._load_scan_state(runner.artifact_paths('run-1'))
-            assert 'observed_existing_products' not in state
-            guidance = result['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
-            assert 'do not call product_card for the same name/USD again' not in guidance
+            assert state['observed_existing_products'][0]['sku'] == 'known_hot'
 
 
 def test_catalog_action_executes_product_already_recorded_in_current_run() -> None:
@@ -1169,7 +1199,8 @@ def test_catalog_action_executes_product_already_recorded_in_current_run() -> No
                 'grid_cell': 'R06C10:1',
             })
 
-            assert result['status'] == 'store_page_action_executed'
+            assert result['status'] == 'existing_product_already_recorded'
+            assert result['skipped_click'] is True
 
 
 def test_catalog_action_executes_cross_category_existing_product_card_without_scan_skip() -> None:
@@ -3110,8 +3141,8 @@ def test_catalog_family_mode_gate_uses_enriched_bound_detail_without_semantic_ov
             accepted = runner.validate_recording_product_against_current_detail('run-family', {
                 'is_family_product': True, 'family_display_mode': 'all_visible', 'price_text': '',
                 'family_members': [
-                    {'title': '语义成员A', 'price_text': '$8.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
-                    {'title': '语义成员B', 'price_text': '$10.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
+                    {'title': '语义成员A x1', 'price_text': '$8.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
+                    {'title': '语义成员B x3', 'price_text': '$10.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
                 ],
             })
     assert rejected['status'] == 'family_recording_required'

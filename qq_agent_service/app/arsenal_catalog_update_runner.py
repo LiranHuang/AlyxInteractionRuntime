@@ -1107,18 +1107,18 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
             return {'ok': False, 'reason': 'all_visible_top_level_price_must_be_empty'}
         if requested_mode == 'paged_next':
             traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
-            if traversal and not bool(traversal.get('complete')):
+            if not traversal or not bool(traversal.get('complete')):
                 return {'ok': False, 'reason': 'paged_next_family_traversal_incomplete'}
             observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
-            if observed:
-                submitted_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in members]
-                observed_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)]
-                if submitted_keys != observed_keys:
-                    return {'ok': False, 'reason': 'paged_next_members_must_match_backend_traversal'}
-                ledger_paths = [str(item.get('screenshot_path') or '').strip() for item in observed if isinstance(item, dict)]
-                for index, path in enumerate(ledger_paths):
-                    if index < len(members) and path:
-                        members[index]['screenshot_path'] = path
+            submitted_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in members]
+            observed_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)]
+            if submitted_keys != observed_keys:
+                return {'ok': False, 'reason': 'paged_next_members_must_match_backend_traversal'}
+            ledger_paths = [str(item.get('screenshot_path') or '').strip() for item in observed if isinstance(item, dict)]
+            if len(ledger_paths) != len(members) or any(not path for path in ledger_paths):
+                return {'ok': False, 'reason': 'paged_next_member_screenshot_ledger_incomplete'}
+            for index, path in enumerate(ledger_paths):
+                members[index]['screenshot_path'] = path
         if requested_mode == 'all_visible':
             evidence = _family_all_visible_evidence(capture)
             if not evidence:
@@ -1265,12 +1265,6 @@ def _invalid_coordinate_grid_result(
         'blocker': blocker,
         'reason': 'current capture grid/overlay is unavailable or stale; coordinate_click is not executable',
         'required_action': 'waiting',
-        '_openclaw_tool_result_bridge': bridge_for_capture(
-            capture,
-            state=state,
-            last_action=action,
-            source_category=_category_key(str(payload.get('source_category') or '')),
-        ),
     }
     _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
     write_runner_status(paths['status'], result)
@@ -1376,7 +1370,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'reason', 'waiting'}
     }
     bound_grid = str(payload.get('_bound_grid_json') or '').strip()
     if bound_grid:
@@ -1403,6 +1397,83 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(routing, dict):
         command['backend_routing'] = dict(routing)
     return command
+
+
+def _family_member_from_payload(payload: dict[str, Any], capture: dict[str, Any]) -> dict[str, Any] | None:
+    title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
+    price = str(payload.get('price_text') or '').strip()
+    if not title or not price or arsenal_catalog_update_recording._price_fact(price) is None:
+        return None
+    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    return {
+        'title': title,
+        'price_text': price,
+        'contents': [str(item).strip() for item in (payload.get('contents') or []) if str(item).strip()],
+        'labels': [str(item).strip() for item in (payload.get('labels') or []) if str(item).strip()],
+        'remaining_delist_time': str(payload.get('remaining_delist_time') or '').strip(),
+        'screenshot_path': screenshot,
+    }
+
+
+def _family_traversal_result(paths: dict[str, Path], state: dict[str, Any], run_id: str, *, status: str, reason: str) -> dict[str, Any]:
+    capture = _load_current_page_fact(paths)
+    result = {'ok': False, 'status': status, 'run_id': run_id, 'terminal': False,
+              'reason': reason, 'required_action': 'abort_scan' if status != 'family_traversal_complete' else 'recording_product'}
+    if status == 'family_traversal_complete':
+        result['ok'] = True
+        result['required_action'] = 'recording_product'
+        result['family_traversal_complete'] = True
+    # Traversal blockers are actionable only through their structured status;
+    # unlike capture-grid failures they may return the bound frame bridge.
+    result['_openclaw_tool_result_bridge'] = bridge_for_capture(capture, state=state, last_action=status)
+    _append_command_history(paths, {'action': 'coordinate_click', 'agent_decision': {'reason': reason}}, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
+def _bind_family_traversal_before_navigation(paths: dict[str, Path], state: dict[str, Any], run_id: str,
+                                              payload: dict[str, Any], capture: dict[str, Any], direction: str) -> dict[str, Any] | None:
+    member = _family_member_from_payload(payload, capture)
+    if not member:
+        return _family_traversal_result(paths, state, run_id, status='family_member_facts_required',
+                                        reason='family navigation requires current member product_title and USD price_text')
+    key = arsenal_catalog_update_recording.family_member_key(member)
+    traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+    observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
+    if not traversal:
+        traversal = {'navigation_direction': direction, 'first_member_key': key,
+                     'current_member_key': key, 'observed_members': [member],
+                     'navigation_count': 0, 'complete': False}
+        state['family_traversal'] = traversal
+        _save_scan_state(paths, state)
+        return None
+    if bool(traversal.get('complete')):
+        return _family_traversal_result(paths, state, run_id, status='family_traversal_complete',
+                                        reason='family traversal already closed on the first member')
+    if str(traversal.get('navigation_direction') or '') != direction:
+        return _family_traversal_result(paths, state, run_id, status='family_traversal_direction_changed',
+                                        reason='family traversal direction is fixed for this run')
+    if key == str(traversal.get('first_member_key') or ''):
+        traversal['complete'] = True
+        state['family_traversal'] = traversal
+        _save_scan_state(paths, state)
+        return _family_traversal_result(paths, state, run_id, status='family_traversal_complete',
+                                        reason='returned to first family member; no additional click executed')
+    observed_keys = {arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)}
+    if key in observed_keys:
+        return _family_traversal_result(paths, state, run_id, status='family_traversal_duplicate_member',
+                                        reason='repeated non-first family member; traversal closed fail-closed')
+    count = int(traversal.get('navigation_count') or 0)
+    if count >= arsenal_catalog_update_recording.MAX_FAMILY_NAVIGATION_COUNT:
+        return _family_traversal_result(paths, state, run_id, status='family_traversal_limit_exceeded',
+                                        reason='family traversal exceeded the maximum of 24 navigation clicks')
+    observed.append(member)
+    traversal['observed_members'] = observed
+    traversal['current_member_key'] = key
+    traversal['navigation_count'] = count + 1
+    state['family_traversal'] = traversal
+    _save_scan_state(paths, state)
+    return None
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any], direction: str) -> str:
@@ -1945,13 +2016,29 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         title = str(payload.get('product_title') or payload.get('visible_product_title') or '').strip()
         price_text = str(payload.get('price_text') or '').strip()
         if title and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None:
+            already_recorded = arsenal_catalog_update_recording.run_already_recorded_product(
+                run_id, product_title=title, price_text=price_text)
             existing = arsenal_catalog_update_recording.find_existing_product(
                 product_title=title, price_text=price_text, source_category=source_category)
+            if already_recorded:
+                if existing:
+                    _observe_existing_product(state, existing, source_category)
+                _save_scan_state(paths, state)
+                capture_now = _load_current_page_fact(paths)
+                result = {'ok': True, 'status': 'existing_product_already_recorded', 'run_id': run_id,
+                          'action': action, 'target_type': 'product_card', 'skipped_click': True,
+                          '_openclaw_tool_result_bridge': bridge_for_capture(capture_now, state=state,
+                                                                              last_action=action,
+                                                                              source_category=source_category)}
+                _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+                write_runner_status(paths['status'], result)
+                return result
             if existing:
                 sku = str(existing.get('sku') or '').strip()
                 _observe_existing_product(state, existing, source_category)
                 refreshed = set(str(item) for item in state.get('existing_detail_refresh_skus') or [])
-                has_timer = bool(str(existing.get('remaining_delist_time') or '').strip() or
+                current_card_timer = str(payload.get('remaining_delist_time') or '').strip()
+                has_timer = bool(current_card_timer or str(existing.get('remaining_delist_time') or '').strip() or
                                  str(existing.get('expires_at') or '').strip())
                 if not has_timer or sku in refreshed:
                     _save_scan_state(paths, state)
@@ -1991,6 +2078,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
             return result
+        if target_type in {'family_next', 'family_previous'}:
+            traversal_result = _bind_family_traversal_before_navigation(
+                paths, state, run_id, payload, _load_current_page_fact(paths), target_type,
+            )
+            if traversal_result is not None:
+                return traversal_result
 
     if action == 'waiting':
         capture = _observe_current_page(paths, enrich_with_ocr=False)
