@@ -54,6 +54,8 @@ GROUP_TICK_BATCH_SIZE = 20
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
+GROUP_TICK_CLAIM_TTL_SECONDS = 600
+GROUP_TICK_MAX_BATCHES_PER_DRAIN = 4
 L3_BUILD_PENDING_MIN_L2_ITEMS = 5
 L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600
 L3_BUILD_PENDING_MAX_USERS_PER_DRAIN = 3
@@ -765,7 +767,7 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
 
 def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
     from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
-    return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, include_group_recent=True, source_message_ids=list(batch.get('message_ids') or []))
+    return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, source_message_ids=list(batch.get('message_ids') or []), source_records=list(batch.get('messages') or []))
 
 def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
     batch_id = str(batch.get('batch_id') or '')
@@ -783,7 +785,7 @@ def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
                 return False
             row[f'{side}_status'] = 'running'
             row[f'{side}_attempts'] = int(row.get(f'{side}_attempts') or 0) + 1
-            row[f'{side}_claim_expires_at'] = now + 180
+            row[f'{side}_claim_expires_at'] = now + GROUP_TICK_CLAIM_TTL_SECONDS
             _write_state(data)
             batch[f'{side}_status'] = 'running'
             batch[f'{side}_attempts'] = row[f'{side}_attempts']
@@ -815,7 +817,10 @@ def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str,
 
 def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False) -> dict[str, Any]:
     state = _group_batch_state(data); processed = 0
+    drained = 0
     for batch in state.get('history', []):
+        if drained >= GROUP_TICK_MAX_BATCHES_PER_DRAIN:
+            break
         if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'):
             continue
         gid = str(batch.get('group_id') or '')
@@ -848,7 +853,8 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                 batch.pop('l2_claim_expires_at', None); _schedule_batch_retry(batch, 'l2', now)
                 audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
         processed += 1
-    return {'processed': processed}
+        drained += 1
+    return {'processed': processed, 'capped': bool(drained >= GROUP_TICK_MAX_BATCHES_PER_DRAIN)}
 
 def _ingress_counter_key(*, route_scene: str, group_id: str, user_id: str) -> str:
     scene = str(route_scene or '').strip()

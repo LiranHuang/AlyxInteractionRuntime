@@ -92,6 +92,14 @@ def test_prior_pending_does_not_lose_next_batch_and_sides_retry_independently(tm
         assert first['l2_status'] == 'succeeded'
 
 
+def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it() -> None:
+    from qq_agent_service.app.openclaw_persistent_backend import _memory_build_evidence_contract_lines
+    group_payload = {'current_speaker': {'user_id': '1001', 'group_id': 'g1'}, 'group': {'group_id': 'g1'}, 'message_id': '9001', 'reply_delivery': {'direct_bot_mention': True}}
+    private_payload = {'current_speaker': {'user_id': '1001', 'group_id': ''}, 'group': {'group_id': ''}, 'message_id': '9001', 'reply_delivery': {'direct_bot_mention': False}}
+    assert _memory_build_evidence_contract_lines(group_payload) == []
+    assert _memory_build_evidence_contract_lines(private_payload)
+
+
 def test_tick_adapter_contract_accepts_batch_ids() -> None:
     from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
     from qqa_plugin_sdk.memory import MemoryService
@@ -134,6 +142,7 @@ def test_tick_failure_retries_only_tick_side() -> None:
 
 
 def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> None:
+    assert scheduler.GROUP_TICK_CLAIM_TTL_SECONDS >= 4 * 120
     batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
     data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
     with patch.object(scheduler, '_submit_payload', lambda *args, **kwargs: {'submitted': False, 'reason': 'temporary'}), patch.object(scheduler, '_run_group_batch_l2', lambda batch: {'ok': True}):
@@ -142,6 +151,22 @@ def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> Non
     assert batch['l2_status'] == 'succeeded'
     assert batch['next_tick_attempt_at'] == 115
     assert batch['l2_attempts'] == 1
+
+
+def test_l2_exact_batch_passes_exact_ordered_records_to_summarizer(tmp_path: Path) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+    captured = {}
+    records = [{'message_id': str(i), 'user_id': '1001', 'group_id': 'g1', 'text': f'batch-{i}'} for i in range(1, 21)]
+    records.insert(0, {'message_id': 'outside-before', 'user_id': '1001', 'group_id': 'g1', 'text': 'outside'})
+    records.append({'message_id': 'outside-after', 'user_id': '1001', 'group_id': 'g1', 'text': 'outside'})
+    def fake_extract(turns, **kwargs):
+        captured['turns'] = turns
+        return []
+    with patch.object(l2, '_extract_l2_items_with_summarizer', fake_extract), patch.object(l2, '_pin_summarizer_session_model', lambda: None), patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {}):
+        result = l2.build_l2_memory(group_id='g1', db_path=tmp_path / 'l2.sqlite', staging=False, source_message_ids=[str(i) for i in range(1, 21)], source_records=records)
+    assert result['source_turns_scanned'] == 20
+    assert [turn.message_id for turn in captured['turns']] == [str(i) for i in range(1, 21)]
+    assert [turn.text for turn in captured['turns']] == [f'batch-{i}' for i in range(1, 21)]
 
 
 def test_prompt_exact_20_bypasses_old_limit_ttl_and_injected_skip() -> None:

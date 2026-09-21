@@ -364,20 +364,31 @@ def build_l2_memory(
     include_group_recent: bool = False,
     include_user_recent: bool = False,
     source_message_ids: Iterable[str] | None = None,
+    source_records: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     mode = _normalize_extraction_mode(extraction_mode)
     target_db_path = db_path or (l2_staging_db_path() if staging else l2_db_path())
     target_message_ids = _normalized_message_id_set(source_message_ids)
-    turns = list(_iter_source_turns(
-        user_id=user_id,
-        group_id=group_id,
-        max_source_files=max_source_files,
-        include_group_recent=include_group_recent,
-        include_user_recent=include_user_recent,
-        source_message_ids=target_message_ids,
-    ))
-    if target_message_ids:
-        turns = _filter_source_turns_by_message_ids(turns, target_message_ids)
+    exact_records = list(source_records or []) if source_records is not None else []
+    if source_records is not None:
+        # Explicit batch mode is immutable and strict: never read neighboring
+        # transcript rows and never apply the historical ±2 context expansion.
+        requested_batch_ids = set(target_message_ids)
+        turns = _source_turns_from_exact_records(exact_records, expected_group_id=group_id)
+        if requested_batch_ids:
+            turns = [turn for turn in turns if _safe_id(turn.message_id) in requested_batch_ids]
+        target_message_ids = _normalized_message_id_set([turn.message_id for turn in turns])
+    else:
+        turns = list(_iter_source_turns(
+            user_id=user_id,
+            group_id=group_id,
+            max_source_files=max_source_files,
+            include_group_recent=include_group_recent,
+            include_user_recent=include_user_recent,
+            source_message_ids=target_message_ids,
+        ))
+        if target_message_ids:
+            turns = _filter_source_turns_by_message_ids(turns, target_message_ids)
     stats = SummarizerStats()
     if mode == EXTRACTION_MODE_SUMMARIZER:
         _pin_summarizer_session_model()
@@ -976,6 +987,33 @@ def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dic
         quality_version=L2_SEMANTIC_QUALITY_VERSION,
         stability=stability,
     )
+
+
+def _source_turns_from_exact_records(records: list[dict[str, Any]], *, expected_group_id: str | None = None) -> list[SourceTurn]:
+    turns: list[SourceTurn] = []
+    expected_gid = _safe_id(expected_group_id)
+    for index, raw in enumerate(records):
+        if not isinstance(raw, dict):
+            continue
+        message_id = str(raw.get('message_id') or '').strip()
+        user_id = _safe_id(raw.get('user_id'))
+        group_id = _safe_id(raw.get('group_id') or expected_gid)
+        if not message_id or not user_id or (expected_gid and group_id != expected_gid):
+            continue
+        text = str(raw.get('text') or '').strip()
+        if not text:
+            facts = raw.get('source_facts') if isinstance(raw.get('source_facts'), list) else []
+            refs = [str(item.get('media_ref') or item.get('path') or '').strip() for item in facts if isinstance(item, dict)]
+            text = ' '.join(f'图片:{ref}' for ref in refs if ref)
+        turns.append(SourceTurn(
+            timestamp=f'2000-01-01T00:00:{index:02d}Z', user_id=user_id,
+            group_id=group_id, message_id=message_id, source_type='group_tick_batch',
+            source_id=str(raw.get('batch_id') or message_id), confidence=float(raw.get('confidence') or 0.8),
+            text=text, user_name=str(raw.get('user_name') or ''), nickname=str(raw.get('nickname') or ''),
+            display_name=str(raw.get('display_name') or ''), sender_card=str(raw.get('sender_card') or ''),
+            aliases=list(raw.get('aliases') or []) if isinstance(raw.get('aliases'), list) else [],
+        ))
+    return turns
 
 
 def _iter_source_turns(

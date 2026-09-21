@@ -374,6 +374,8 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     if bool(delivery.get('direct_bot_mention')):
         uid = str(speaker.get('user_id') or '').strip()
         gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
+        if gid:
+            return []
         message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
         if not uid or not gid or not message_id.isdigit():
             return []
