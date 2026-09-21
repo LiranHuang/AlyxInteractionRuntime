@@ -155,6 +155,13 @@ def test_prompt_exact_20_bypasses_old_limit_ttl_and_injected_skip() -> None:
     assert '【短期记忆】' not in packet['prompt_text']
 
 
+def test_group_record_inbound_activity_does_not_create_legacy_counter(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path):
+        scheduler.record_inbound_activity(route_scene='group', group_id='g1', user_id='1001', message_id='9001', text='legacy')
+    assert 'memory_build' not in _state(state_path)
+
+
 def test_tick_l2_id_parity_and_legacy_group_triggers_disabled_private_retained(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [{'message_id': str(i), 'user_id': '1001', 'text': str(i)} for i in range(1, 21)], 'tick_status': 'pending', 'l2_status': 'pending'}
