@@ -59,10 +59,17 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
-# Stable direct QQManagerAgent main-control lane.  Per-run isolation lives
-# only in dispatch/state/artifact records and prompts; run_id must never enter
-# this session key or its conversation lane.
+# Direct QQManagerAgent main-control lane. Each catalog run gets an isolated
+# persistent conversation so a prior run cannot contaminate a new turn.
 CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
+
+
+def catalog_session_key_for_run(run_id: str) -> str:
+    raw = str(run_id or '').strip()
+    normalized = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-._')
+    if not normalized:
+        normalized = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+    return f'{CATALOG_SESSION_KEY_PREFIX}:{normalized[:96]}'
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -671,7 +678,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
 
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
-    session_key = CATALOG_SESSION_KEY_PREFIX
+    session_key = catalog_session_key_for_run(run_id)
     payload = {
         'task_type': TASK_TYPE,
         'run_id': run_id,
@@ -710,8 +717,10 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     return {
         'submitted': False,
         'run_id': requested_run_id,
+        'session_key': catalog_session_key_for_run(requested_run_id),
         'reason': 'catalog_single_turn_only',
     }
+
 
 def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
     run_id = str(dispatch.get('run_id') or '').strip()

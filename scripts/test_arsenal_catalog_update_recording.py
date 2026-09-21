@@ -3493,6 +3493,9 @@ def test_catalog_update_submit_uses_one_qqma_turn_without_retry() -> None:
     assert result['reason'] == 'persistent_unavailable'
     assert len(calls) == 1
     assert calls[0][0]['disable_route_polling'] is True
+    assert calls[0][0]['persistent_session_key'] == runner.catalog_session_key_for_run('run-1')
+    assert calls[0][0]['persistent_session_key'] != runner.CATALOG_SESSION_KEY_PREFIX
+    assert result['session_key'] == runner.catalog_session_key_for_run('run-1')
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:
@@ -3674,17 +3677,21 @@ def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
     assert result == {
         'submitted': False,
         'run_id': 'arsenal-catalog-update-resume-test',
+        'session_key': runner.catalog_session_key_for_run('arsenal-catalog-update-resume-test'),
         'reason': 'catalog_single_turn_only',
     }
 
 
 def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None:
-    catalog_keys = {runner.CATALOG_SESSION_KEY_PREFIX for _run_id in ('catalog-a', 'catalog-b')}
+    catalog_keys = {runner.catalog_session_key_for_run(run_id) for run_id in ('catalog-a', 'catalog-b')}
     recharge_keys = {
         qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)
         for order_id in ('order-a', 'order-b')
     }
-    assert catalog_keys == {'agent:qqmanageragent:arsenal-catalog-update'}
+    assert catalog_keys == {
+        'agent:qqmanageragent:arsenal-catalog-update:catalog-a',
+        'agent:qqmanageragent:arsenal-catalog-update:catalog-b',
+    }
     assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
     assert catalog_keys != recharge_keys
     assert openclaw_persistent_backend._conversation_lane_for_payload({
