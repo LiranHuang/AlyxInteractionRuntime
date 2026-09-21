@@ -69,6 +69,9 @@ from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignor
 # Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
 from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
+
+
+_ARSENAL_EXPIRY_SWEEP_TASK: asyncio.Task[None] | None = None
 from qq_agent_service.app.arsenal_launch_notice_gate import handle_message as handle_arsenal_launch_notice_gate  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
@@ -711,8 +714,60 @@ def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: d
     return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
 
 
+async def _run_arsenal_expiry_sweep() -> None:
+    try:
+        result = await asyncio.to_thread(arsenal_catalog.sweep_expired_products)
+        unified_audit('arsenal_expiry_sweep_finished', **{
+            key: value for key, value in result.items()
+            if key in {'changed', 'skipped', 'expired_skus', 'removed_front_product_skus', 'removed_front_series_keys'}
+        })
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        unified_audit('arsenal_expiry_sweep_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
+
+async def _arsenal_expiry_sweep_loop() -> None:
+    interval = max(1.0, float(arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS))
+    while True:
+        try:
+            await asyncio.sleep(interval)
+            await _run_arsenal_expiry_sweep()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            unified_audit('arsenal_expiry_sweep_loop_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
+
+async def _start_arsenal_expiry_sweeper() -> None:
+    global _ARSENAL_EXPIRY_SWEEP_TASK
+    if _ARSENAL_EXPIRY_SWEEP_TASK is not None and not _ARSENAL_EXPIRY_SWEEP_TASK.done():
+        return
+    await _run_arsenal_expiry_sweep()
+    _ARSENAL_EXPIRY_SWEEP_TASK = asyncio.create_task(
+        _arsenal_expiry_sweep_loop(), name='arsenal-expiry-sweep'
+    )
+    unified_audit('arsenal_expiry_sweep_started', interval_seconds=arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS)
+
+
+async def _stop_arsenal_expiry_sweeper() -> None:
+    global _ARSENAL_EXPIRY_SWEEP_TASK
+    task = _ARSENAL_EXPIRY_SWEEP_TASK
+    _ARSENAL_EXPIRY_SWEEP_TASK = None
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    unified_audit('arsenal_expiry_sweep_stopped')
+
+
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
+    await _start_arsenal_expiry_sweeper()
     try:
         weekly_result = weekly_legion_report.start_background_workflows()
         audit('weekly_report_plugin_background_started', weekly_result)
@@ -751,6 +806,7 @@ async def _startup_weekly_auto_finalize() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
+    await _stop_arsenal_expiry_sweeper()
     weekly_legion_report.stop_background_workflows()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
