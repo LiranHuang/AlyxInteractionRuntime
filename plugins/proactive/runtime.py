@@ -51,6 +51,7 @@ L1_RECENT_MIN_USER_MESSAGES = 1
 L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
 GROUP_TICK_BATCH_SIZE = 20
+GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = 30 * 60
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
@@ -665,7 +666,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
     message = (
-        'QQA 主动找话题 tick：仅基于本次 exact-20 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文。'
+        'QQA 主动找话题 tick：仅基于本次已封存 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文，也不要求必须回复。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
         '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
         '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
@@ -686,6 +687,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'group_recent_context': recent_ctx,
         'batch_id': batch_id,
         'batch_message_ids': list(recent_ctx.get('batch_message_ids') or []),
+        'batch_seal': dict(recent_ctx.get('batch_seal') or {}),
         **({'idempotency_key': f'qqma-group-tick:{batch_id}'} if batch_id else {}),
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
@@ -732,25 +734,123 @@ def _batch_id(group_id: str, ids: list[str]) -> str:
     digest = hashlib.sha256('|'.join([group_id, *ids]).encode()).hexdigest()[:20]
     return f'qqma-g20-{_safe_id(group_id)}-{digest}'
 
+def _recorded_at_seconds(value: Any) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        try:
+            parsed = datetime.fromisoformat(str(value or '').replace('Z', '+00:00'))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except (TypeError, ValueError):
+            return 0.0
+
+def _pending_window_metadata(group: dict[str, Any]) -> tuple[float, float]:
+    pending = group.get('pending') if isinstance(group.get('pending'), list) else []
+    if not pending:
+        group.pop('pending_started_at', None)
+        group.pop('pending_deadline_at', None)
+        return 0.0, 0.0
+    first_recorded_at = _recorded_at_seconds((pending[0] if isinstance(pending[0], dict) else {}).get('recorded_at'))
+    started_at = _recorded_at_seconds(group.get('pending_started_at')) or first_recorded_at
+    if not started_at:
+        # Compatibility for malformed pre-timeout rows: start their window now
+        # rather than dropping or immediately flushing data with no usable age.
+        started_at = _now()
+    deadline_at = _recorded_at_seconds(group.get('pending_deadline_at')) or (started_at + GROUP_TICK_PARTIAL_TIMEOUT_SECONDS)
+    group['pending_started_at'] = started_at
+    group['pending_deadline_at'] = deadline_at
+    return started_at, deadline_at
+
+def _sealed_batch(group_id: str, rows: list[dict[str, Any]], *, seal_reason: str, sealed_at: float, window_started_at: float, window_deadline_at: float) -> dict[str, Any]:
+    ids = [str(row.get('message_id') or '') for row in rows]
+    return {
+        'batch_id': _batch_id(group_id, ids),
+        'group_id': group_id,
+        'first_message_id': ids[0],
+        'last_message_id': ids[-1],
+        'message_ids': ids,
+        'messages': rows,
+        'seal_reason': seal_reason,
+        'window_started_at': window_started_at,
+        'window_deadline_at': window_deadline_at,
+        'sealed_at': sealed_at,
+        'tick_status': 'pending',
+        'l2_status': 'pending',
+        'tick_attempts': 0,
+        'l2_attempts': 0,
+        'created_at': sealed_at,
+    }
+
+def _trim_group_batch_history(state: dict[str, Any]) -> None:
+    history = state['history'] if isinstance(state.get('history'), list) else []
+    unfinished = [item for item in history if isinstance(item, dict) and not (item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded')]
+    completed = [item for item in history if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded']
+    state['history'] = unfinished + completed[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
+
+def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str, Any]]:
+    state = _group_batch_state(data)
+    sealed: list[dict[str, Any]] = []
+    groups = state.get('groups') if isinstance(state.get('groups'), dict) else {}
+    for gid, raw_group in groups.items():
+        if not isinstance(raw_group, dict):
+            continue
+        pending = raw_group.get('pending') if isinstance(raw_group.get('pending'), list) else []
+        if not pending:
+            _pending_window_metadata(raw_group)
+            continue
+        started_at, deadline_at = _pending_window_metadata(raw_group)
+        if now < deadline_at:
+            continue
+        rows = [row for row in pending if isinstance(row, dict)]
+        if not rows:
+            raw_group['pending'] = []
+            _pending_window_metadata(raw_group)
+            continue
+        batch = _sealed_batch(str(gid), rows, seal_reason='timeout_30m', sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
+        state['history'].append(batch)
+        sealed.append(batch)
+        raw_group['pending'] = []
+        _pending_window_metadata(raw_group)
+    if sealed:
+        _trim_group_batch_history(state)
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+    return sealed
+
 def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     gid, uid, mid = _safe_id(group_id), _numeric_id(user_id), prompt_message_id(message_id)
     if not gid or not uid or uid in BOT_USER_IDS or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
-    now = _now(); sealed: list[dict[str, Any]] = []
+    now = _now(); sealed: list[dict[str, Any]] = []; count_sealed: list[dict[str, Any]] = []
     with _LOCK:
         data = _read_state(); state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
         if mid in seen or any(str(item.get('message_id') or '') == mid for item in pending if isinstance(item, dict)): return {'recorded': False, 'duplicate': True, 'group_id': gid, 'message_id': mid}
+        # Ingress and the scheduler share the same lock-boundary seal operation:
+        # a message arriving after an expired deadline starts the next window.
+        sealed.extend(_seal_due_partial_batches(data, now))
+        state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
+        pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
         pending.append({'message_id': mid, 'user_id': uid, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
         group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
+        started_at, deadline_at = _pending_window_metadata(group)
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
-            rows = pending[:GROUP_TICK_BATCH_SIZE]; pending = pending[GROUP_TICK_BATCH_SIZE:]; ids = [str(row.get('message_id') or '') for row in rows]
-            sealed.append({'batch_id': _batch_id(gid, ids), 'group_id': gid, 'first_message_id': ids[0], 'last_message_id': ids[-1], 'message_ids': ids, 'messages': rows, 'tick_status': 'pending', 'l2_status': 'pending', 'tick_attempts': 0, 'l2_attempts': 0, 'created_at': now})
+            rows = pending[:GROUP_TICK_BATCH_SIZE]; pending = pending[GROUP_TICK_BATCH_SIZE:]
+            batch = _sealed_batch(gid, rows, seal_reason='count_20', sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
+            sealed.append(batch); count_sealed.append(batch)
+            if pending:
+                started_at = _recorded_at_seconds((pending[0] if isinstance(pending[0], dict) else {}).get('recorded_at')) or now
+                deadline_at = started_at + GROUP_TICK_PARTIAL_TIMEOUT_SECONDS
         group['pending'] = pending
+        if pending:
+            group['pending_started_at'] = started_at
+            group['pending_deadline_at'] = deadline_at
+        else:
+            _pending_window_metadata(group)
         history = state['history'] if isinstance(state.get('history'), list) else []
-        history.extend(sealed)
-        unfinished = [item for item in history if isinstance(item, dict) and not (item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded')]
-        completed = [item for item in history if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded']
-        state['history'] = unfinished + completed[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
+        history.extend(count_sealed)
+        state['history'] = history
+        _trim_group_batch_history(state)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)); _write_state(data)
     if sealed: _WAKE.set()
     return {'recorded': True, 'group_id': gid, 'message_id': mid, 'sealed_batch_ids': [b['batch_id'] for b in sealed]}
@@ -765,7 +865,14 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
         if not mid:
             continue
         entries.append(available.get(mid) or {'message_id': mid, 'user_id': str(row.get('user_id') or ''), 'role': 'user', 'text': str(row.get('text') or ''), 'source_facts': list(row.get('source_facts') or [])[:4], 'ts': str(row.get('recorded_at') or '')})
-    return {'enabled': True, 'group_id': gid, 'entries': entries, 'batch_id': str(batch.get('batch_id') or ''), 'batch_message_ids': ids}
+    return {
+        'enabled': True,
+        'group_id': gid,
+        'entries': entries,
+        'batch_id': str(batch.get('batch_id') or ''),
+        'batch_message_ids': ids,
+        'batch_seal': {key: batch.get(key) for key in ('seal_reason', 'window_started_at', 'window_deadline_at', 'sealed_at')},
+    }
 
 def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
     from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
@@ -947,7 +1054,7 @@ def record_inbound_activity(*, route_scene: str, group_id: str | None, user_id: 
     if scene == 'group' and not gid:
         return
     if scene == 'group':
-        # Exact-20 capture owns group activation; never create the retired 5-message counter.
+        # Sealed-batch capture owns group activation; never create the retired 5-message counter.
         return
     now = _now()
     if scene == 'group':
@@ -1066,7 +1173,7 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
 
 
 def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
-    # Group topic probes are superseded by durable exact-20 batches.
+    # Group topic probes are superseded by durable sealed batches.
     return data, 0
 
 def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
@@ -1637,7 +1744,11 @@ def run_once() -> dict[str, Any]:
     # back by batch_id after reacquiring the lock so new ingress is preserved.
     with _LOCK:
         batch_work = _read_state()
+        newly_sealed = _seal_due_partial_batches(batch_work, now)
+        if newly_sealed:
+            _write_state(batch_work)
     group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
+    group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     with _LOCK:
         data = _merge_processed_group_batches(_read_state(), batch_work)
         data.pop('followups', None)

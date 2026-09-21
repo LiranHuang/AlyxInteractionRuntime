@@ -24,6 +24,94 @@ def _record(path: Path, group: str, count: int, start: int = 1) -> None:
             scheduler.record_group_batch_message(group_id=group, user_id='1001', message_id=str(mid), text=f'message {mid}')
 
 
+def _record_at(path: Path, group: str, message_id: str, now: float) -> dict:
+    with patch.object(scheduler, 'STATE_PATH', path), patch.object(scheduler, '_now', return_value=now):
+        return scheduler.record_group_batch_message(group_id=group, user_id='1001', message_id=message_id, text=f'message {message_id}')
+
+
+def _seal_due(path: Path, now: float) -> list[dict]:
+    with patch.object(scheduler, 'STATE_PATH', path), scheduler._LOCK:
+        data = scheduler._read_state()
+        sealed = scheduler._seal_due_partial_batches(data, now)
+        if sealed:
+            scheduler._write_state(data)
+        return sealed
+
+
+def test_zero_one_nineteen_and_timeout_boundary(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    assert _seal_due(state_path, 10_000) == []
+    assert _state(state_path) == {}
+
+    _record_at(state_path, 'g1', '1', 100)
+    assert _seal_due(state_path, 100 + 29 * 60 + 59) == []
+    assert len(_state(state_path)['group_tick_batches']['groups']['g1']['pending']) == 1
+    sealed = _seal_due(state_path, 100 + 30 * 60)
+    assert [batch['message_ids'] for batch in sealed] == [['1']]
+    assert sealed[0]['seal_reason'] == 'timeout_30m'
+    assert sealed[0]['window_started_at'] == 100
+    assert sealed[0]['window_deadline_at'] == 1900
+    group = _state(state_path)['group_tick_batches']['groups']['g1']
+    assert group['pending'] == []
+    assert 'pending_deadline_at' not in group
+
+    for i in range(2, 21):
+        _record_at(state_path, 'g1', str(i), 2000 + i)
+    assert len(_state(state_path)['group_tick_batches']['groups']['g1']['pending']) == 19
+    partial = _seal_due(state_path, 2002 + 30 * 60)
+    assert partial[0]['message_ids'] == list(map(str, range(2, 21)))
+
+
+def test_group_deadlines_are_isolated_and_reset_after_full_and_timeout(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    _record_at(state_path, 'g1', '1', 100)
+    _record_at(state_path, 'g2', '1', 200)
+    assert [batch['group_id'] for batch in _seal_due(state_path, 1900)] == ['g1']
+    data = _state(state_path)['group_tick_batches']
+    assert data['groups']['g2']['pending_deadline_at'] == 2000
+
+    for mid in range(2, 21):
+        _record_at(state_path, 'g2', str(mid), 200 + mid)
+    data = _state(state_path)['group_tick_batches']
+    full = data['history'][-1]
+    assert full['seal_reason'] == 'count_20'
+    assert full['message_ids'] == list(map(str, range(1, 21)))
+    assert data['groups']['g2']['pending'] == []
+    assert 'pending_deadline_at' not in data['groups']['g2']
+
+    _record_at(state_path, 'g2', '21', 3000)
+    assert _state(state_path)['group_tick_batches']['groups']['g2']['pending_deadline_at'] == 4800
+    assert _seal_due(state_path, 4799) == []
+    assert _seal_due(state_path, 4800)[0]['message_ids'] == ['21']
+
+
+def test_restart_migrates_overdue_pending_from_recorded_at_without_reset(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    pending = [
+        {'message_id': str(i), 'user_id': '1001', 'text': str(i), 'recorded_at': 100 + i}
+        for i in range(1, 4)
+    ]
+    state_path.write_text(json.dumps({'group_tick_batches': {'groups': {'g1': {'pending': pending, 'seen_message_ids': ['1', '2', '3']}}, 'history': []}}), encoding='utf-8')
+    sealed = _seal_due(state_path, 1901)
+    assert sealed[0]['message_ids'] == ['1', '2', '3']
+    assert sealed[0]['window_started_at'] == 101
+    assert sealed[0]['window_deadline_at'] == 1901
+    assert sealed[0]['seal_reason'] == 'timeout_30m'
+
+
+def test_late_ingress_seals_expired_window_before_starting_next(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    _record_at(state_path, 'g1', '1', 100)
+    result = _record_at(state_path, 'g1', '2', 1900)
+    data = _state(state_path)['group_tick_batches']
+    assert result['sealed_batch_ids'] == [data['history'][0]['batch_id']]
+    assert len(data['history']) == 1
+    assert data['history'][0]['message_ids'] == ['1']
+    assert data['history'][0]['seal_reason'] == 'timeout_30m'
+    assert [row['message_id'] for row in data['groups']['g1']['pending']] == ['2']
+    assert data['groups']['g1']['pending_deadline_at'] == 3700
+
+
 def test_19_20_40_boundaries_ordered_and_restart_safe(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'
     state_path.write_text('{}', encoding='utf-8')
@@ -206,6 +294,30 @@ def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> Non
     assert batch['l2_attempts'] == 1
 
 
+def test_timeout_batch_side_failures_retry_independently_with_stable_idempotency() -> None:
+    batch = {
+        'batch_id': 'timeout-batch', 'group_id': 'g1', 'message_ids': ['1'],
+        'messages': [{'message_id': '1', 'user_id': '1001', 'text': 'one'}],
+        'seal_reason': 'timeout_30m', 'window_started_at': 100, 'window_deadline_at': 1900,
+        'sealed_at': 1900, 'tick_status': 'pending', 'l2_status': 'pending',
+    }
+    data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
+    tick_keys = []
+    attempts = {'tick': 0, 'l2': 0}
+    def submit(payload, **kwargs):
+        attempts['tick'] += 1; tick_keys.append(payload['idempotency_key'])
+        return {'submitted': attempts['tick'] > 1, 'reason': 'temporary'}
+    def l2(_batch):
+        attempts['l2'] += 1
+        return {'ok': attempts['l2'] > 1, 'reason': 'temporary'}
+    with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2', l2):
+        scheduler._process_group_tick_batches(data, 1900)
+        scheduler._process_group_tick_batches(data, 1915)
+    assert batch['tick_status'] == batch['l2_status'] == 'succeeded'
+    assert tick_keys == ['qqma-group-tick:timeout-batch'] * 2
+    assert attempts == {'tick': 2, 'l2': 2}
+
+
 def test_l2_exact_batch_passes_exact_ordered_records_to_summarizer(tmp_path: Path) -> None:
     from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
     captured = {}
@@ -231,6 +343,53 @@ def test_prompt_exact_20_bypasses_old_limit_ttl_and_injected_skip() -> None:
     assert packet['batch_message_ids'] == ids
     assert '【临时记忆】' in packet['prompt_text']
     assert '【短期记忆】' not in packet['prompt_text']
+
+
+def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
+    for size, reason in ((20, 'count_20'), (3, 'timeout_30m')):
+        ids = [str(i) for i in range(1, size + 1)]
+        messages = [{'message_id': mid, 'user_id': '1001', 'text': f'turn {mid}', 'recorded_at': i} for i, mid in enumerate(ids)]
+        batch = {
+            'batch_id': f'b-{size}', 'group_id': 'g1', 'message_ids': ids, 'messages': messages,
+            'seal_reason': reason, 'window_started_at': 100, 'window_deadline_at': 1900, 'sealed_at': 1900,
+        }
+        context = scheduler._batch_recent_context(batch)
+        payload = scheduler._topic_payload('g1', context)
+        assert payload['batch_message_ids'] == ids
+        assert [row['message_id'] for row in context['entries']] == ids
+        assert payload['batch_seal']['seal_reason'] == reason
+        assert payload['batch_seal']['window_deadline_at'] == 1900
+        captured = {}
+        def fake_build_l2(**kwargs):
+            captured.update(kwargs); return {'ok': True}
+        with patch('qq_agent_service.app.qqma_memory_v2.build_l2_memory.build_l2_memory', fake_build_l2):
+            scheduler._run_group_batch_l2(batch)
+        assert captured['source_message_ids'] == ids
+        assert [row['message_id'] for row in captured['source_records']] == ids
+
+        ctx = {'entries': [{**row, 'role': 'user', 'qqma_prompt_injected_at': 'old'} for row in messages]}
+        with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
+            packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
+        assert packet['l1_injected_message_ids'] == ids
+
+
+def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    _record_at(state_path, 'g1', '1', 100)
+    with patch.object(scheduler, 'STATE_PATH', state_path), scheduler._LOCK:
+        work = scheduler._read_state()
+        assert scheduler._seal_due_partial_batches(work, 1900)
+        scheduler._write_state(work)
+    _record_at(state_path, 'g1', '2', 1901)
+    work['group_tick_batches']['history'][0]['tick_status'] = 'succeeded'
+    work['group_tick_batches']['history'][0]['l2_status'] = 'succeeded'
+    with patch.object(scheduler, 'STATE_PATH', state_path), scheduler._LOCK:
+        merged = scheduler._merge_processed_group_batches(scheduler._read_state(), work)
+        scheduler._write_state(merged)
+    data = _state(state_path)['group_tick_batches']
+    assert [row['message_id'] for row in data['groups']['g1']['pending']] == ['2']
+    assert data['groups']['g1']['pending_deadline_at'] == 3701
+    assert data['history'][0]['tick_status'] == data['history'][0]['l2_status'] == 'succeeded'
 
 
 def test_group_record_inbound_activity_does_not_create_legacy_counter(tmp_path: Path) -> None:
