@@ -767,6 +767,29 @@ def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
     from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
     return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, include_group_recent=True, source_message_ids=list(batch.get('message_ids') or []))
 
+def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
+    batch_id = str(batch.get('batch_id') or '')
+    if not batch_id:
+        return True
+    with _LOCK:
+        data = _read_state(); state = _group_batch_state(data)
+        for row in state.get('history', []):
+            if not isinstance(row, dict) or str(row.get('batch_id') or '') != batch_id:
+                continue
+            status = str(row.get(f'{side}_status') or 'pending')
+            if status == 'succeeded':
+                return False
+            if status == 'running' and float(row.get(f'{side}_claim_expires_at') or 0) > now:
+                return False
+            row[f'{side}_status'] = 'running'
+            row[f'{side}_attempts'] = int(row.get(f'{side}_attempts') or 0) + 1
+            row[f'{side}_claim_expires_at'] = now + 180
+            _write_state(data)
+            batch[f'{side}_status'] = 'running'
+            batch[f'{side}_attempts'] = row[f'{side}_attempts']
+            return True
+    return True
+
 def _retry_due(batch: dict[str, Any], side: str, now: float) -> bool:
     return float(batch.get(f'next_{side}_attempt_at') or 0.0) <= now
 
@@ -790,37 +813,39 @@ def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str,
     current['group_tick_batches'] = current_state
     return current
 
-def _process_group_tick_batches(data: dict[str, Any], now: float) -> dict[str, Any]:
+def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False) -> dict[str, Any]:
     state = _group_batch_state(data); processed = 0
     for batch in state.get('history', []):
         if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'):
             continue
         gid = str(batch.get('group_id') or '')
-        if batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now):
-            batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
+        if batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now) and (not claim_sides or _claim_batch_side(batch, 'tick', now)):
+            if not claim_sides:
+                batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
             try:
                 ret = _submit_payload(_topic_payload(gid, _batch_recent_context(batch)), source='qqma_group_tick20_batch')
                 if not ret.get('submitted'):
                     raise RuntimeError(str(ret.get('reason') or 'submit_failed'))
                 batch['tick_status'], batch['tick_result'] = 'succeeded', ret
-                batch.pop('next_tick_attempt_at', None)
+                batch.pop('next_tick_attempt_at', None); batch.pop('tick_claim_expires_at', None)
                 audit('qqma_group_tick20_tick_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), first_message_id=batch.get('first_message_id'), last_message_id=batch.get('last_message_id'), message_ids=batch.get('message_ids'), attempts=batch.get('tick_attempts'))
             except Exception as exc:
                 batch['tick_status'], batch['tick_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
-                _schedule_batch_retry(batch, 'tick', now)
+                batch.pop('tick_claim_expires_at', None); _schedule_batch_retry(batch, 'tick', now)
                 audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
-        if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now):
-            batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
+        if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now) and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
+            if not claim_sides:
+                batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
             try:
                 result = _run_group_batch_l2(batch)
                 if not result.get('ok'):
                     raise RuntimeError(str(result.get('reason') or 'l2_failed'))
                 batch['l2_status'], batch['l2_result'] = 'succeeded', result
-                batch.pop('next_l2_attempt_at', None)
+                batch.pop('next_l2_attempt_at', None); batch.pop('l2_claim_expires_at', None)
                 audit('qqma_group_tick20_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
             except Exception as exc:
                 batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
-                _schedule_batch_retry(batch, 'l2', now)
+                batch.pop('l2_claim_expires_at', None); _schedule_batch_retry(batch, 'l2', now)
                 audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
         processed += 1
     return {'processed': processed}
@@ -1575,7 +1600,7 @@ def run_once() -> dict[str, Any]:
     # back by batch_id after reacquiring the lock so new ingress is preserved.
     with _LOCK:
         batch_work = _read_state()
-    group_batch_result = _process_group_tick_batches(batch_work, now)
+    group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
     with _LOCK:
         data = _merge_processed_group_batches(_read_state(), batch_work)
         data.pop('followups', None)

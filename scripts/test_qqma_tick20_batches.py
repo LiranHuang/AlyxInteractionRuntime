@@ -99,6 +99,14 @@ def test_tick_adapter_contract_accepts_batch_ids() -> None:
     assert 'batch_message_ids' in inspect.signature(MemoryService.assemble_tick_prompt).parameters
     backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert "if not gid:\n        source = 'active_mention_reply'" in backend_source
+    captured = {}
+    def fake_assemble(**kwargs):
+        captured.update(kwargs)
+        return {'prompt_text': 'ok'}
+    with patch('qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt.assemble_qqma_tick_memory_prompt', fake_assemble):
+        from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
+        MemoryServiceAdapter().assemble_tick_prompt(group_id='g1', batch_message_ids=['9001', '9002'])
+    assert captured['batch_message_ids'] == ['9001', '9002']
 
 
 def test_main_capture_hook_precedes_group_early_returns() -> None:
