@@ -7,7 +7,7 @@
 - **Allowed support surface:** Task-scoped regression tests under `scripts/` and this anchor under `AI/`; no credentials, runtime service state, or generated production artifacts.
 - **Protection boundary:** Work only in isolated worktree `fix/weekly-2026w39-errors`; no merge, push, deploy, restart, Gateway/config changes, or edits outside the task-owned source/test paths and this anchor.
 - **Owner:** b22 executor; parent/requester agent retains integration and acceptance ownership.
-- **Progress:** Final independent verification passed at code candidate `c5145da`: terminal non-transport errors remain terminal; weekly transport failures use one bounded server retry without subprocess fallback; ordinary transport fallback and archived-session rebind remain compatible; final JSON recovery and stale-image blocking pass.
-- **Status:** Accepted for canonical integration; post-merge verification remains required before this stage is complete.
+- **Progress:** Final code candidate `c5145da` passed independent verification. The branch then absorbed refreshed canonical `main@a700746` in merge candidate `3c7bd10`; cross-regression verification passed with both Arsenal hardening and weekly reliability semantics preserved.
+- **Status:** Accepted for fast-forward canonical integration; post-merge verification remains required before this stage is complete.
 - **Cleanup:** If canonical integration or post-merge verification fails, retain this anchor as the active repair record and continue from the isolated branch. After canonical integration passes, mark this anchor archived and remove the task worktree under the repository worktree policy.
-- **Reference:** Requester-provided canonical baseline `ccf8cbb79774bbafe346826b85bef4c023e82522`; branch `fix/weekly-2026w39-errors`; accepted code candidate `c5145da`.
+- **Reference:** Original continuation base `ccf8cbb79774bbafe346826b85bef4c023e82522`; refreshed canonical `a700746d6d3860536fde34e3fda3723f9536653a`; branch `fix/weekly-2026w39-errors`; accepted code candidate `c5145da`; verified merge candidate `3c7bd10`.
