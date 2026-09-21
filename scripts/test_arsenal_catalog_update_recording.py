@@ -2363,7 +2363,8 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'until terminal=true', 'newest returned image/grid',
         'scan hot -> discount -> tank -> container', 'category_complete',
         'left-rail target control', 'central category title', 'orange-highlighted',
-        'popup must be resolved before any shop action', 'call close_page immediately',
+        'popup must be resolved before any shop action',
+        'use coordinate_click on that visible X immediately',
         'never click or scroll the page behind it',
         'visible central title', 'boundary', 'wheel_delta=-1800',
         'USD means the visible price text contains the literal $ character',
@@ -2393,6 +2394,7 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'C23/C24 子格', 'grid_cell 优先写 RxxCyy:1..4',
         'Brennos x20', '打开x5', 'Brennos组合错名', '114金币',
         '已上架 USD 商品清单', '匹配时跳过', 'OCR audits mode only',
+        'close_page', 'back_to_shop',
     ]
     assert all(phrase not in text for phrase in forbidden)
     assert all(f'Reference Product {index}' in text for index in range(1, 8))
@@ -2426,12 +2428,26 @@ def test_catalog_post_apply_guidance_distinguishes_lobby_exit_from_garage_logout
     assert 'only verified login_page is terminal' in guidance
 
 
-def test_catalog_update_legacy_close_page_maps_to_coordinate_page_exit() -> None:
-    command = runner._command_for_action('close_page', {'reason': 'legacy close'})
+def test_catalog_update_rejects_removed_legacy_page_actions() -> None:
+    for action in ('close_page', 'back_to_shop'):
+        try:
+            runner.run_catalog_action(action, {'reason': 'legacy action must stay removed'})
+        except ValueError as exc:
+            assert str(exc) == f'unsupported arsenal_catalog_action: {action}'
+        else:
+            raise AssertionError(f'{action} must not remain in the Arsenal action contract')
 
-    assert command['action'] == 'coordinate_click'
-    assert 'target_type' not in command['agent_decision']
-    assert command['reason'] == 'legacy close'
+
+def test_catalog_detail_bind_returns_same_frame_candidate_without_removed_enrichment() -> None:
+    screenshot = r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\detail.png'
+    capture = {'screenshot_path': screenshot, 'metadata_path': 'detail.json'}
+    with patch.object(runner, '_visual_grid_for_screenshot', return_value={'ok': True, 'grid_json': 'detail_grid.json'}):
+        bound = runner._bind_product_detail_candidate({}, capture, {'source_category': '优惠'})
+
+    assert bound['screenshot_path'] == screenshot
+    assert bound['grid_json'] == 'detail_grid.json'
+    assert bound['page_type'] == 'product_detail_page'
+    assert bound['source_category'] == 'discount'
 
 
 def test_catalog_update_scroll_store_forces_canonical_wheel_delta() -> None:

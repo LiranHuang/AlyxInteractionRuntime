@@ -8,7 +8,7 @@ export const RECHARGE_ACTIONS = ["waiting", "coordinate_click", "scroll_store", 
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 
 export const ARSENAL_CATALOG_ACTIONS = [
-  "waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete",
+  "waiting", "coordinate_click", "scroll_store", "category_complete",
   "recording_product", "logout_account", "abort_scan",
 ] as const;
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];

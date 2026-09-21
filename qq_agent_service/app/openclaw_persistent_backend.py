@@ -1165,7 +1165,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
         return (
             'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
             'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
-            'Use arsenal_catalog_action for coordinate_click, scroll_store, back_to_shop, category_complete, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields. '
+            'Use arsenal_catalog_action for coordinate_click, scroll_store, category_complete, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields. '
             'Product-card handling has exactly three branches: clear outer USD card -> click detail and follow the injected recording contract; family facts remain inside recording_product; clear gold/free/non-cash card -> skip; no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first. '
             'For catalog-listed products already represented in canonical scan state, the backend skips opening detail. '
             'Every action reason must state the visible evidence and intended outcome; a reason is audit metadata, not a substitute for recording_product. Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '

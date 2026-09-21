@@ -84,7 +84,8 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert len(main_control_prompt) < 420
     assert 'Product-card handling has exactly three branches' in catalog_prompt
     assert 'coordinate_click' in catalog_prompt
-    assert 'only for close_page' not in catalog_prompt
+    assert 'close_page' not in catalog_prompt
+    assert 'back_to_shop' not in catalog_prompt
     assert 'Allowed tool: arsenal_catalog_action' in catalog_prompt
     assert 'recording_product is an action inside that tool, never a top-level tool' in catalog_prompt
     assert 'Backend binds the latest capture/grid' in catalog_prompt

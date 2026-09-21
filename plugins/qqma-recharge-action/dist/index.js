@@ -130,10 +130,8 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     action: Type.String({
         enum: [
             "waiting",
-            "close_page",
             "coordinate_click",
             "scroll_store",
-            "back_to_shop",
             "category_complete",
             "recording_product",
             "logout_account",

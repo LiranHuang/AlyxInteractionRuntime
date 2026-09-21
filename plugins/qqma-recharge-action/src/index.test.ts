@@ -131,7 +131,9 @@ describe("qqma recharge plugin metadata", () => {
       "waiting",
     ]);
     const action = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.action as unknown as { enum?: string[]; description?: string };
-    expect(action.enum).toEqual(["waiting", "close_page", "coordinate_click", "scroll_store", "back_to_shop", "category_complete", "recording_product", "logout_account", "abort_scan"]);
+    expect(action.enum).toEqual(["waiting", "coordinate_click", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"]);
+    expect(action.enum).not.toContain("close_page");
+    expect(action.enum).not.toContain("back_to_shop");
     expect(action.description).not.toContain("purchase");
     const boundaryStatus = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.boundary_status as unknown as { enum?: string[]; description?: string };
     expect(boundaryStatus.enum).toContain("next_section_single_offer");
