@@ -68,7 +68,6 @@ GROUP_SECTIONS = ('rules', 'atmosphere', 'topics', 'boundaries', 'relationships'
 BOT_USER_IDS = {'2267236706'}
 PROMPT_MARKERS = (
     '【记忆包】',
-    '【短期记忆】',
     '【临时记忆】',
     '【稳定记忆】',
     '【长期记忆】',

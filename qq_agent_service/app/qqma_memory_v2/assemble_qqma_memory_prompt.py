@@ -83,7 +83,7 @@ _PROFILE_TERM_HINTS = {
     '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', 'leonyellow', 'system', 'master',
     'wotb', '绑定', '年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '自称', '中考', '高考', '未成年', '成年',
 }
-OLD_FRONT_MEMORY_TITLES = ('【短期记忆】', '【稳定记忆】', '【长期记忆】')
+OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 PROMPT_MEMORY_MIN_SCOPE_SCORE = 0.40
 L2_RECALL_BACKEND_LOCAL = 'single_model_vector'
 RECALL_COMBINED_TOP_K = 6
@@ -168,7 +168,7 @@ def assemble_front_prompt(
         'front_prompt': {
             'owner': 'assemble_front_prompt',
             'sections': {
-                'temporary_memory': {'title': '【短期记忆】', 'items': len(l1_candidates)},
+                'temporary_memory': {'title': '【临时记忆】', 'items': len(l1_candidates)},
                 'stable_memory': {'title': '【稳定记忆】', 'items': len(stable_prompt_candidates)},
                 'long_term_memory': {'title': '【长期记忆】', 'items': len(long_term_prompt_candidates)},
             },
@@ -470,7 +470,7 @@ def render_front_memory_sections(
         l3_candidates=l3_items,
     )
     return '\n'.join([
-        _render_section('【短期记忆】', _dedupe_section_items(l1_items), current_user_id=current_user_id, current_group_id=current_group_id),
+        _render_section('【临时记忆】', _dedupe_section_items(l1_items), current_user_id=current_user_id, current_group_id=current_group_id),
         _render_section('【稳定记忆】', _dedupe_section_items(l2_items), current_user_id=current_user_id, current_group_id=current_group_id),
         _render_section('【长期记忆】', _dedupe_section_items(l3_items), current_user_id=current_user_id, current_group_id=current_group_id),
     ])

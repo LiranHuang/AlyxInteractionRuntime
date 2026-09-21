@@ -37,7 +37,7 @@ def assemble_qqma_tick_memory_prompt(
     group_ctx = group_recent_context if isinstance(group_recent_context, dict) else get_group_recent_context(gid, limit=DEFAULT_GROUP_RECENT_LIMIT)
     group_entries = _normalize_group_entries(group_ctx.get('entries') if isinstance(group_ctx, dict) else [], current_group_id=gid)
     # Reuse the canonical L1 selector before building the tick topic. Otherwise
-    # stale rows can disappear from 【短期记忆】 yet still contaminate the L2/L3
+    # stale rows can disappear from 【临时记忆】 yet still contaminate the L2/L3
     # recall query assembled from the same group window.
     selected_group_entries = _select_group_prompt_entries(group_entries, topic_query='', current_group_id=gid)
     topic_query = _topic_query(selected_group_entries, fallback=current_text)

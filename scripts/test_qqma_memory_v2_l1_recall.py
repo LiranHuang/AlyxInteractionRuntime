@@ -187,7 +187,7 @@ def test_l1_front_prompt_trusts_selected_ambient_context() -> None:
         recalled_l3=[],
     )['prompt_text']
     assert '一分钟前路过' in prompt, 'selected ambient L1 context must survive front rendering'
-    assert '【短期记忆】\n- 无' not in prompt
+    assert '【临时记忆】\n- 无' not in prompt
 
 
 def test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time() -> None:
@@ -384,7 +384,7 @@ def test_possible_scene_persists_replaces_and_expires_inside_l1() -> None:
             prompt = assemble_front_prompt(user_id='u1', group_id='', current_text='回来哪里呀', l1_packet=packet, recalled_l2=[], recalled_l3=[])['prompt_text']
             assert 'possible_scene #1 (confidence=0.93): 主人正在上班' in prompt
             assert 'possible_scene #2 (confidence=0.88): 主人今晚回家' in prompt
-            assert prompt.count('【短期记忆】') == 1
+            assert prompt.count('【临时记忆】') == 1
             after_first_expiry = get_possible_scenes(user_id='u1', group_id='', now=started + timedelta(hours=13))
             assert after_first_expiry[0]['number'] == 1 and after_first_expiry[0]['text'] == '主人今晚回家'
             assert get_possible_scenes(user_id='u1', group_id='', now=started + timedelta(hours=15)) == []

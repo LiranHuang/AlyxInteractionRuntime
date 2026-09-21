@@ -504,7 +504,7 @@ def main() -> None:
             ],
             recalled_l3=[],
         )['prompt_text']
-        assert prompt.count('【短期记忆】') == 1
+        assert prompt.count('【临时记忆】') == 1
         assert prompt.count('【稳定记忆】') == 1
         assert prompt.count('【长期记忆】') == 1
         assert '当前用户当前群记忆' in prompt

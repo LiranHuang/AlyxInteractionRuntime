@@ -57,10 +57,10 @@ def test_today_group_is_only_l1_and_not_recent_consumption(monkeypatch, tmp_path
     monkeypatch.setattr(recall, 'embed_texts', lambda texts, *, timeout_seconds: [[1.0, 0.0] for _ in texts])
     packet = build_l1_packet_from_contexts(user_id='u1', group_id='g1', current_text='新问题', user_recent_context={'entries': []}, group_recent_context={'entries': []})
     assembled = assemble_front_prompt(user_id='u1', group_id='g1', current_text='新问题', l1_packet=packet, recalled_l2=[], recalled_l3=[])
-    assert '【短期记忆】' in assembled['prompt_text'] and 'group_memory_today_nomic' in assembled['prompt_text']
+    assert '【临时记忆】' in assembled['prompt_text'] and 'group_memory_today_nomic' in assembled['prompt_text']
     assert assembled['front_prompt']['l1_injected_message_ids']['group_recent_context'] == []
     assert assembled['candidate_counts']['l2'] == assembled['candidate_counts']['l3'] == 0
-    assert '【临时记忆】' not in assembled['prompt_text']
+    assert '【短期记忆】' not in assembled['prompt_text']
 
 
 def test_legacy_title_is_sanitized_and_rejected_by_l2_l3():
