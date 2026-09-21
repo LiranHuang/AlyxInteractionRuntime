@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from plugins.proactive import runtime as scheduler
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_tick_memory_prompt as assembler
+from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
 
 
 def _state(path: Path) -> dict:
@@ -376,6 +377,64 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
         with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
             packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
         assert packet['l1_injected_message_ids'] == ids
+
+
+def test_l2_exact_batch_exposes_validated_image_paths_to_summarizer(tmp_path: Path) -> None:
+    image_path = tmp_path / 'batch-image.jpg'; image_path.write_bytes(b'jpeg')
+    turns = l2._source_turns_from_exact_records([{
+        'message_id': '9001', 'user_id': '1001', 'group_id': 'g1',
+        'text': '图片:[media_ref=qq_image:9001:0]',
+        'source_facts': [
+            {'type': 'qq_chat_image_path', 'path': str(image_path), 'index': 0, 'mimeType': 'image/jpeg'},
+            {'type': 'text_file_path', 'path': '/tmp/not-an-image.txt'},
+            {'type': 'qq_chat_image_path', 'path': ''},
+        ],
+    }], expected_group_id='g1')
+    assert len(turns) == 1
+    assert turns[0].image_sources == [{
+        'type': 'qq_chat_image_path', 'index': 0, 'path': str(image_path),
+        'name': 'batch-image.jpg', 'mimeType': 'image/jpeg', 'mime_type': 'image/jpeg',
+        'source': '', 'image_context': 'group_context_memory', 'is_quoted_image': False,
+        'is_forward_record_image': False, 'recent_context_scope': 'group_recent_context',
+        'source_message_id': '9001', 'media_ref': 'qq_image:9001:0',
+    }]
+    clean = l2._clean_turn_for_llm(turns[0]); assert clean is not None
+    prompt = l2._summarizer_prompt(l1_1_latest_context=[], l1_2_target_turns=[dict(clean, index=0)], l1_3_older_context=[], stream_key='group:g1')
+    assert '请调用 image 工具读取这些本地图片路径' in prompt
+    payload = json.loads(prompt.split('IN:', 1)[1])
+    assert payload['target'][0]['images'] == [{
+        'path': str(image_path), 'media_ref': 'qq_image:9001:0',
+        'source_message_id': '9001', 'mime_type': 'image/jpeg',
+    }]
+    assert '/tmp/not-an-image.txt' not in prompt
+    captured = {}
+    def fake_call(prompt_text, **kwargs):
+        captured['prompt'] = prompt_text
+        return '{"memories":[]}'
+    with patch.object(l2, '_call_summarizer', fake_call), patch.object(l2, '_pin_summarizer_session_model', lambda: None), patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {}):
+        result = l2.build_l2_memory(
+            group_id='g1', db_path=tmp_path / 'l2.sqlite', staging=False,
+            source_message_ids=['9001'], source_records=[{
+                'message_id': '9001', 'user_id': '1001', 'group_id': 'g1',
+                'text': '图片:[media_ref=qq_image:9001:0]',
+                'source_facts': [{'type': 'qq_chat_image_path', 'path': str(image_path), 'index': 0, 'mimeType': 'image/jpeg'}],
+            }],
+        )
+    assert result['source_turns_scanned'] == 1
+    assert result['source_image_turns'] == 1
+    assert result['source_images_available'] == 1
+    assert str(image_path) in captured['prompt']
+
+
+def test_l2_text_only_prompt_has_no_image_tool_requirement() -> None:
+    turns = l2._source_turns_from_exact_records([{
+        'message_id': '9002', 'user_id': '1001', 'group_id': 'g1', 'text': '普通文字消息',
+    }], expected_group_id='g1')
+    clean = l2._clean_turn_for_llm(turns[0]); assert clean is not None
+    prompt = l2._summarizer_prompt(l1_1_latest_context=[], l1_2_target_turns=[dict(clean, index=0)], l1_3_older_context=[], stream_key='group:g1')
+    assert '请调用 image 工具读取这些本地图片路径' not in prompt
+    payload = json.loads(prompt.split('IN:', 1)[1])
+    assert 'images' not in payload['target'][0]
 
 
 def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path) -> None:

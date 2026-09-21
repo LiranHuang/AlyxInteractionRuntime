@@ -161,6 +161,10 @@ def _safe_source_facts(source_facts: Any, *, message_id: str) -> list[dict[str, 
     return out
 
 
+# Shared canonical sanitizer for sealed-batch L2 image inputs.
+safe_image_source_facts = _safe_source_facts
+
+
 def record_group_recent_context(
     group_id: str | None,
     user_id: str | None,
