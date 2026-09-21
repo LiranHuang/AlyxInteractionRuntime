@@ -395,9 +395,9 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     if all_visible and price_text:
         return None, 'all_visible_top_level_price_must_be_empty'
     price = (_price_fact(price_text) if price_text else None) or {}
-    if not all_visible and not price:
+    if not is_family and not price:
         return None, 'non_usd_or_eur_or_gold_price'
-    if not all_visible and str(price.get('source_currency') or '') != 'USD':
+    if not is_family and str(price.get('source_currency') or '') != 'USD':
         return None, 'ordinary_product_requires_usd_price'
     source_category = _source_category(payload.get('source_category'))
     if not source_category:
@@ -412,8 +412,6 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         for item in (payload.get('contents') if isinstance(payload.get('contents'), list) else [])
         if str(item or '').strip()
     ]
-    if is_family and family_display_mode == 'all_visible' and payload.get('_family_current_detail_screenshot_error'):
-        return None, str(payload.get('_family_current_detail_screenshot_error'))
     raw_family_members = payload.get('family_members')
     family_members: list[Any] = []
     if is_family:
@@ -461,10 +459,9 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     }
     if is_family and family_display_mode == 'all_visible':
         bound_screenshot = str(record.get('detail_screenshot_path') or '').strip()
-        if not bound_screenshot:
-            return None, 'family_missing_current_detail_screenshot'
-        for member in family_members:
-            member['screenshot_path'] = bound_screenshot
+        if bound_screenshot:
+            for member in family_members:
+                member['screenshot_path'] = bound_screenshot
     if expires_at:
         record['expires_at'] = expires_at
     if price.get('eur_price') is not None:
@@ -500,13 +497,6 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     record, reason = validate_record(_payload_with_current_page_fact_screenshot(payload if isinstance(payload, dict) else {}))
     if not record:
         return {'ok': False, 'recorded': False, 'reason': reason}
-    from qq_agent_service.app import arsenal_catalog_update_runner
-    pending_validation = arsenal_catalog_update_runner.validate_recording_product_against_awaiting(
-        str(record.get('run_id') or ''),
-        record,
-    )
-    if not pending_validation.get('ok'):
-        return {'ok': False, 'recorded': False, **pending_validation}
     path = _record_path(str(record.get('run_id') or ''))
     data = _read_json(path, {'version': 1, 'records': []})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
@@ -516,10 +506,6 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     records.append(record)
     data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
     _write_json(path, data)
-    try:
-        arsenal_catalog_update_runner.clear_awaiting_product_recording(str(record.get('run_id') or ''), record)
-    except Exception:
-        pass
     return {
         'ok': True,
         'recorded': True,
