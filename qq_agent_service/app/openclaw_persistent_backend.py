@@ -1697,7 +1697,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     system_presence_reason = 'enabled_by_config' if bool(system_presence_cfg.get('enabled', False)) else ('debug_health_check' if bool(payload.get('debug_health_check', False)) else ('failure_threshold_reached' if _CONSECUTIVE_WORKER_FAILURES >= failure_threshold else 'disabled_for_normal_request'))
     worker_mode = str(cfg.get('worker_mode', 'subprocess') or 'subprocess').strip().lower()
     worker_url = str(cfg.get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').strip()
-    allow_server_fallback = bool(cfg.get('fallback_to_subprocess_worker', False))
+    allow_server_fallback = bool(cfg.get('fallback_to_subprocess_worker', False)) and not bool(
+        payload.get('disable_subprocess_worker_fallback', False)
+    )
     retry_on_transient = bool(cfg.get('retry_on_transient_error', True))
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
@@ -1722,6 +1724,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 _log('worker_server_success', {'request_id': str(request_payload.get('request_id', '') or ''), 'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', '')})
                 return parsed, False
             except Exception as exc:
+                original_transient, _ = _is_transient_connection_error(exc)
                 health = _probe_worker_health(worker_url, timeout_seconds=5)
                 explicit_error_type = _explicit_error_type(exc)
                 if explicit_error_type:
@@ -1748,6 +1751,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 if not allow_server_fallback:
                     if not explicit_error_type:
                         setattr(exc, '_qqagent_derived_error_type', True)
+                    if original_transient:
+                        setattr(exc, '_qqagent_original_transient_connection_error', True)
                     setattr(exc, 'error_type', error_type)
                     setattr(exc, 'error_message', str(getattr(exc, 'error_message', '') or str(exc))[:300])
                     raise
@@ -1763,10 +1768,16 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             parsed_result, fell_back = _run(request_payload)
             return parsed_result, fell_back, request_payload
         except Exception as first_exc:
-            first_transient, _ = _is_transient_connection_error(first_exc)
-            if first_transient:
-                raise
             unavailable, unavailable_reason = _is_unavailable_bound_session_error(first_exc)
+            # A failed health probe can annotate an archived/missing bound
+            # session as transport_error. Prefer the explicit session text in
+            # that narrow derived case, while preserving the no-rebind rule
+            # for genuine server-declared transport errors.
+            derived_transient = bool(getattr(first_exc, '_qqagent_derived_error_type', False))
+            original_transient = bool(getattr(first_exc, '_qqagent_original_transient_connection_error', False))
+            first_transient, _ = _is_transient_connection_error(first_exc)
+            if first_transient and not (unavailable and derived_transient and not original_transient):
+                raise
             if not unavailable or not used_custom or bool(session_key_override):
                 raise
             previous_session_key = session_key

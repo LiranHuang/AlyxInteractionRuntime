@@ -4210,6 +4210,9 @@ def _weekly_analyzer_payload(
         'debug_backend': 'persistent',
         'persistent_session_key': session_key,
         'disable_route_polling': True,
+        # Weekly analyzers must exercise the persistent server retry path and
+        # fail closed rather than silently switching to the legacy subprocess.
+        'disable_subprocess_worker_fallback': True,
         'source_facts': [
             {
                 'type': 'weekly_report_section_request',

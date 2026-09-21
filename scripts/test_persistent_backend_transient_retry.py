@@ -4,6 +4,7 @@ import pytest
 
 from qq_agent_service.app import model_backend
 from qq_agent_service.app import openclaw_persistent_backend as persistent
+from plugins.weekly_legion_report import runtime as weekly
 
 
 def _cfg() -> dict:
@@ -109,6 +110,74 @@ def test_persistent_retry_failure_returns_structured_transport_error(monkeypatch
     assert result['reply_suppressed'] is True
     assert result['error_type'] == 'transport_error'
     assert 'ECONNREFUSED' in result['error_message']
+
+
+def test_weekly_analyzer_payload_disables_configured_subprocess_fallback(monkeypatch):
+    server_calls = []
+    subprocess_calls = []
+
+    def worker(request_payload, worker_url):
+        server_calls.append(request_payload)
+        raise ConnectionRefusedError(111, 'connect ECONNREFUSED 127.0.0.1:18789')
+
+    _patch_backend(monkeypatch, worker)
+    cfg = _cfg()
+    cfg['fallback_to_subprocess_worker'] = True
+    monkeypatch.setattr(persistent, '_cfg', lambda: cfg)
+    monkeypatch.setattr(
+        persistent,
+        '_run_subprocess_worker',
+        lambda request_payload: subprocess_calls.append(request_payload) or {
+            'ok': True,
+            'reply_suppressed': True,
+            'run_id': 'unexpected-subprocess-fallback',
+        },
+    )
+    payload = weekly._weekly_analyzer_payload(
+        section='topics',
+        content='weekly analyzer test',
+        group_id='1072756612',
+        structured={'week_id': '2026-W39'},
+        memory_window={},
+        session_key='weekly-analyzer-test-session',
+    )
+
+    result = model_backend.generate_reply(payload, 1)
+
+    assert payload['disable_subprocess_worker_fallback'] is True
+    assert len(server_calls) == 2
+    assert subprocess_calls == []
+    assert result['reply_suppressed'] is True
+    assert result['error_type'] == 'transport_error'
+
+
+def test_non_weekly_request_keeps_configured_subprocess_fallback(monkeypatch):
+    server_calls = []
+    subprocess_calls = []
+
+    def worker(request_payload, worker_url):
+        server_calls.append(request_payload)
+        raise ConnectionRefusedError(111, 'connect ECONNREFUSED 127.0.0.1:18789')
+
+    _patch_backend(monkeypatch, worker)
+    cfg = _cfg()
+    cfg['fallback_to_subprocess_worker'] = True
+    monkeypatch.setattr(persistent, '_cfg', lambda: cfg)
+    monkeypatch.setattr(
+        persistent,
+        '_run_subprocess_worker',
+        lambda request_payload: subprocess_calls.append(request_payload) or {
+            'ok': True,
+            'reply_suppressed': True,
+            'run_id': 'ordinary-subprocess-fallback',
+        },
+    )
+
+    result = persistent.generate_reply_via_persistent_session(_payload(), 1)
+
+    assert len(server_calls) == 1
+    assert len(subprocess_calls) == 1
+    assert result['run_id'] == 'ordinary-subprocess-fallback'
 
 
 @pytest.mark.parametrize('error_type', ['contract_error', 'business_error'])
