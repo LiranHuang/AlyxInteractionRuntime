@@ -2749,6 +2749,18 @@ async def napcat_webhook(request: Request):
             user_id=str(user_id or ''),
             text=str(clean_content or raw_text or ''),
         )
+    group_memory_recorded = False
+    if scene == 'group' and str(user_id or '') != str(self_id or ''):
+        try:
+            group_context_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+            group_memory_recorded = _capture_group_memory(
+                str(group_id or ''), str(user_id or ''), group_context_message_id,
+                str(raw_text or ''), message_segments, str(self_id or ''),
+                sender_card=str(sender_card or ''), display_name=str(display_name or ''),
+                nickname=str(nickname or ''), media=media,
+            )
+        except Exception as exc:
+            audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
     if scene == 'group':
         target_group_recall = _recall_target_group_message(
             group_id=str(group_id or ''),
@@ -2768,8 +2780,7 @@ async def napcat_webhook(request: Request):
         )
         if bool(target_image_recall.get('handled')):
             return JSONResponse({'accepted': True, 'handled': True, 'reason': 'main_group_target_image_recall', 'target_image_recall': target_image_recall})
-    group_memory_recorded = False
-    if scene == 'group':
+    if scene == 'group' and not group_memory_recorded:
         try:
             if str(user_id or '') != str(self_id or ''):
                 group_context_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')

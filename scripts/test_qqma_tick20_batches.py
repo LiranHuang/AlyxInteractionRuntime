@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT))
+
+from plugins.proactive import runtime as scheduler
+from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_tick_memory_prompt as assembler
+
+
+def _state(path: Path) -> dict:
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def _record(path: Path, group: str, count: int, start: int = 1) -> None:
+    with patch.object(scheduler, 'STATE_PATH', path):
+        for mid in range(start, start + count):
+            scheduler.record_group_batch_message(group_id=group, user_id='1001', message_id=str(mid), text=f'message {mid}')
+
+
+def test_19_20_40_boundaries_ordered_and_restart_safe(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    state_path.write_text('{}', encoding='utf-8')
+    _record(state_path, 'g1', 19)
+    assert _state(state_path)['group_tick_batches']['history'] == []
+    _record(state_path, 'g1', 21, 20)
+    history = _state(state_path)['group_tick_batches']['history']
+    assert [batch['message_ids'] for batch in history] == [list(map(str, range(1, 21))), list(map(str, range(21, 41)))]
+    assert _state(state_path)['group_tick_batches']['groups']['g1']['pending'] == []
+    # Reloading state through the canonical reader preserves both sealed batches.
+    with patch.object(scheduler, 'STATE_PATH', state_path):
+        assert len(scheduler._group_batch_state(scheduler._read_state())['history']) == 2
+
+
+def test_duplicate_alyx_and_cross_group_are_isolated(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path):
+        for i in range(1, 20):
+            scheduler.record_group_batch_message(group_id='g1', user_id='1001', message_id=str(i))
+        scheduler.record_group_batch_message(group_id='g1', user_id='1001', message_id='1')
+        scheduler.record_group_batch_message(group_id='g1', user_id='2267236706', message_id='alyx')
+        scheduler.record_group_batch_message(group_id='g2', user_id='1001', message_id='1')
+        scheduler.record_group_batch_message(group_id='g2', user_id='1001', message_id='2')
+    data = _state(state_path)['group_tick_batches']
+    assert data['history'] == []
+    assert len(data['groups']['g1']['pending']) == 19
+    assert len(data['groups']['g2']['pending']) == 2
+
+
+def test_prior_pending_does_not_lose_next_batch_and_sides_retry_independently(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    _record(state_path, 'g1', 40)
+    data = _state(state_path)
+    calls: list[str] = []
+    def submit(*args, **kwargs):
+        calls.append('tick'); return {'submitted': True, 'run_id': 'r1'}
+    failed_once = {'value': False}
+    def l2(batch):
+        calls.append(f"l2:{batch['batch_id']}")
+        if not failed_once['value']:
+            failed_once['value'] = True
+            return {'ok': False, 'reason': 'first l2 failure'}
+        return {'ok': True}
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2', l2):
+        data = scheduler._read_state()
+        scheduler._process_group_tick_batches(data, 1000)
+        assert calls == ['tick', f"l2:{data['group_tick_batches']['history'][0]['batch_id']}", 'tick', f"l2:{data['group_tick_batches']['history'][1]['batch_id']}"]
+        first, second = data['group_tick_batches']['history']
+        assert first['tick_status'] == 'succeeded' and first['l2_status'] == 'failed'
+        assert second['tick_status'] == 'succeeded' and second['l2_status'] == 'succeeded'
+        # A later drain retries only the failed L2 side; successful tick is not resubmitted.
+        calls.clear(); scheduler._process_group_tick_batches(data, 1001)
+        assert calls == [f"l2:{first['batch_id']}"]
+        assert first['l2_status'] == 'succeeded'
+
+
+def test_main_capture_hook_precedes_group_early_returns() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert source.index('group_memory_recorded = False') < source.index('target_group_recall = _recall_target_group_message')
+    assert source.index("record_group_recent_context(str(group_id") < source.index('qqma_proactive_scheduler.record_group_batch_message(')
+
+
+def test_tick_failure_retries_only_tick_side() -> None:
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'succeeded', 'l2_result': {'ok': True}}
+    data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
+    calls = []
+    def submit(*args, **kwargs):
+        calls.append('tick')
+        if len(calls) == 1:
+            return {'submitted': False, 'reason': 'temporary'}
+        return {'submitted': True}
+    with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2') as l2:
+        scheduler._process_group_tick_batches(data, 1)
+        assert batch['tick_status'] == 'failed' and batch['tick_attempts'] == 1
+        scheduler._process_group_tick_batches(data, 2)
+    assert calls == ['tick', 'tick']
+    assert batch['tick_status'] == 'succeeded' and batch['l2_status'] == 'succeeded'
+    l2.assert_not_called()
+
+
+def test_prompt_exact_20_bypasses_old_limit_ttl_and_injected_skip() -> None:
+    ids = [str(i) for i in range(1, 21)]
+    ctx = {'entries': [{'message_id': mid, 'user_id': '1001', 'role': 'user', 'text': f'turn {mid}', 'ts': mid, 'qqma_prompt_injected_at': 'old'} for mid in ids]}
+    with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
+        packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
+    assert packet['l1_injected_message_ids'] == ids
+    assert packet['batch_message_ids'] == ids
+    assert '【临时记忆】' in packet['prompt_text']
+    assert '【短期记忆】' not in packet['prompt_text']
+
+
+def test_tick_l2_id_parity_and_legacy_group_triggers_disabled_private_retained(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [{'message_id': str(i), 'user_id': '1001', 'text': str(i)} for i in range(1, 21)], 'tick_status': 'pending', 'l2_status': 'pending'}
+    payload = scheduler._topic_payload('g1', scheduler._batch_recent_context(batch) | {'entries': batch['messages']})
+    assert payload['batch_message_ids'] == batch['message_ids']
+    assert scheduler.evaluate_memory_build_trigger({'source_kind': 'recent_observation', 'subtype': 'ingress_recent', 'route_scene': 'group', 'group_id': 'g1', 'user_id': '1001', 'message_id': 'x'}, now=1)['enqueued'] == 0
+    assert scheduler.evaluate_memory_build_trigger({'source_kind': 'model_final', 'subtype': 'active_mention_reply', 'route_scene': 'group', 'group_id': 'g1', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': 'g1', 'evidence_message_ids': ['x'], 'confidence': .9}}, now=1)['enqueued'] == 0
+    with patch.object(scheduler, 'STATE_PATH', state_path):
+        result = scheduler.evaluate_memory_build_trigger({'source_kind': 'model_final', 'subtype': 'private_direct_reply', 'route_scene': 'private', 'user_id': '1001', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': '', 'evidence_message_ids': ['9001'], 'confidence': .9}}, now=1)
+    assert result['enqueued'] == 1
+    with patch.object(scheduler, '_submit_payload') as submit:
+        assert scheduler._process_due_topic_probes({'groups': {'g1': {'next_topic_probe_at': 0}},}, 100)[1] == 0
+        submit.assert_not_called()
+
+
+if __name__ == '__main__':
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q']))
