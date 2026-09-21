@@ -2799,6 +2799,7 @@ async def napcat_webhook(request: Request):
         except Exception as exc:
             group_memory_recorded = False
             audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
+    if scene == 'group':
         tm_ctx = {
             'scene': scene,
             'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),

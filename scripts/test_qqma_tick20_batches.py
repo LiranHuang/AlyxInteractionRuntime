@@ -154,6 +154,7 @@ def test_main_capture_hook_precedes_group_early_returns() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert source.index('group_memory_recorded = False') < source.index('target_group_recall = _recall_target_group_message')
     assert source.index("record_group_recent_context(str(group_id") < source.index('qqma_proactive_scheduler.record_group_batch_message(')
+    assert "if scene == 'group':\n        tm_ctx = {" in source
 
 
 def test_tick_failure_retries_only_tick_side() -> None:
