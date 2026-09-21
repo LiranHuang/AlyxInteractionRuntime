@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-from collections import Counter
 import hashlib
 import json
 import os
@@ -32,7 +31,6 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
 from qq_agent_service.app.qqma_recharge_login_worker import (
     _capture_main_control_first_post_login_frame,
     _observe_current_page,
-    _persist_capture_metadata_enrichment,
     _post_login_observation_capture,
     _run_windows_login,
     _run_windows_store_page_action,
@@ -512,10 +510,9 @@ def _capture_after_runner_action(
     paths: dict[str, Path],
     *,
     action: str,
-    enrich_with_ocr: bool,
 ) -> dict[str, Any]:
     """Wait for the completed action to settle, then capture its tool-result frame."""
-    capture = _observe_current_page(paths, enrich_with_ocr=enrich_with_ocr)
+    capture = _observe_current_page(paths)
     capture['capture_source'] = 'runner_post_action'
     capture['source_action'] = str(action or '')
     return capture
@@ -562,7 +559,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
         '3) Classify the newest frame first. A task/news/product/push popup must be resolved before any shop action: if its offer price visibly contains the literal $ character, open/record that USD offer and then use coordinate_click on the newest-frame visible X; otherwise use coordinate_click on that visible X immediately. Until the popup is closed, never click or scroll the page behind it. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
-        '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment, not a backend OCR gate. Scan forward with scroll_store wheel_delta=-1800 to the boundary; 单人优惠 ends discount. Call category_complete only after the visible boundary.',
+        '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment. Scan forward with scroll_store wheel_delta=-1800 to the boundary; 单人优惠 ends discount. Call category_complete only after the visible boundary.',
         '5) Before each scroll, inspect every visible card. USD means the visible price text contains the literal $ character; no $ means it is not USD. A gold icon, gold amount, or any numeric price without $ is non-USD and must never be opened or recorded. Title-only means a complete title with no visible price marker at all; a title paired with gold or a number without $ is not title-only. Then decide: title+$ not recorded this run and not an exact ordinary catalog match => open detail; complete title-only card => open detail to confirm; recorded this run or exact ordinary catalog match => skip; family or ambiguous card without a clear non-USD marker => open detail; free/other non-cash => skip; only an incomplete or occluded title may be revealed by scrolling.',
         '6) QQMA submits one complete recording schema from the detail page: ordinary uses title+USD with optional contents/labels/time; all_visible uses product_title="xx系列", empty parent price, and complete family_members; paged_next uses complete family_members. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY.',
@@ -698,7 +695,7 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
     post_login = _capture_main_control_first_post_login_frame(safe_dispatch, paths)
     capture = _post_login_observation_capture(post_login)
     if not capture:
-        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        capture = _observe_current_page(paths)
     _write_json(paths['page_fact'], capture)
     status = {
         'run_id': run_id,
@@ -821,7 +818,7 @@ def _detail_frame_key(capture: dict[str, Any]) -> str:
 def _bind_product_detail_candidate(
     paths: dict[str, Path], capture: dict[str, Any], payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Promote the just-opened product-card frame through the canonical OCR path."""
+    """Bind the just-opened product-card frame and same-frame grid."""
     if not isinstance(capture, dict):
         return {}
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
@@ -839,13 +836,9 @@ def _bind_product_detail_candidate(
     if not grid_json:
         return {}
     candidate['grid_json'] = grid_json
-    enriched = _enrich_bound_detail_capture(paths, candidate)
-    if not isinstance(enriched, dict) or enriched.get('_family_identity_blocker'):
-        return {}
-    if str(enriched.get('screenshot_path') or enriched.get('image_path') or '').strip() != screenshot:
-        return {}
-    enriched['page_type'] = 'product_detail_page'
-    return enriched
+    candidate['page_type'] = 'product_detail_page'
+    _write_json(paths['page_fact'], candidate)
+    return candidate
 
 
 def _save_last_product_detail_capture(paths: dict[str, Path], payload: dict[str, Any], capture: dict[str, Any]) -> None:
@@ -922,233 +915,40 @@ def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-_USD_DETAIL_PRICE_RE = re.compile(r'^\$[0-9]+(?:\.[0-9]{2})?$')
-_DETAIL_QUANTITY_RE = re.compile(r'^[x×][0-9]+$', re.IGNORECASE)
-
-
-def _ocr_word_rect(word: dict[str, Any]) -> tuple[float, float, float, float] | None:
-    raw = word.get('bbox') or word.get('rect')
-    if isinstance(raw, (list, tuple)) and len(raw) == 4:
-        left, top, width, height = [float(value) for value in raw]
-        return (left, top, left + width, top + height) if width >= 0 and height >= 0 else None
-    try:
-        left, top = float(word.get('left')), float(word.get('top'))
-        width, height = float(word.get('width') or word.get('w')), float(word.get('height') or word.get('h'))
-    except (TypeError, ValueError):
-        return None
-    return left, top, left + width, top + height
-
-
-def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
-    return max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3])
-
-
-def _grid_cell_rect(grid: dict[str, Any], cell: object) -> tuple[float, float, float, float] | None:
-    match = re.match(r'^\s*R(\d+)C(\d+)(?::([1-4]))?\s*$', str(cell or ''), re.I)
-    if not match:
-        return None
-    row, column, quarter = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
-    selected = None
-    for item in (grid.get('cells') if isinstance(grid.get('cells'), list) else []):
-        if not isinstance(item, dict):
-            continue
-        token = str(item.get('id') or item.get('cell') or item.get('cell_id') or '')
-        if token.casefold() in {f'r{row:02d}c{column:02d}', f'r{row}c{column}'}:
-            selected = item
-            break
-        if int(item.get('row') or 0) == row and int(item.get('column') or item.get('col') or 0) == column:
-            selected = item
-            break
-    rect = selected.get('rect') if isinstance(selected, dict) else None
-    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
-        return None
-    left, top, width, height = [float(value) for value in rect]
-    if quarter:
-        half_w, half_h = width / 2.0, height / 2.0
-        left += (0 if quarter in {1, 3} else 1) * half_w
-        top += (0 if quarter in {1, 2} else 1) * half_h
-        width, height = half_w, half_h
-    return left, top, left + width, top + height
-
-
-def _family_all_visible_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
-    """Detect repeated USD-price/quantity columns; never derive member semantics."""
-    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
-    parsed: list[tuple[str, tuple[float, float, float, float]]] = []
-    for word in words:
-        if not isinstance(word, dict):
-            continue
-        text = re.sub(r'\s+', '', str(word.get('text') or ''))
-        rect = _ocr_word_rect(word)
-        try:
-            confidence = float(word.get('confidence') or 0)
-        except (TypeError, ValueError):
-            confidence = 0
-        if text and rect and confidence >= 85:
-            parsed.append((text, rect))
-    if not parsed:
-        return None
-    image_size = capture.get('image_size') if isinstance(capture.get('image_size'), (list, tuple)) else []
-    height = float(capture.get('image_height') or capture.get('height') or (image_size[1] if len(image_size) >= 2 else 0) or 0)
-    min_top = min(rect[1] for _, rect in parsed)
-    max_bottom = max(rect[3] for _, rect in parsed)
-    bottom_y = height * .55 if height > 0 else min_top + (max_bottom - min_top) * .45
-    prices = [(text, rect) for text, rect in parsed if _USD_DETAIL_PRICE_RE.fullmatch(text) and rect[1] >= bottom_y]
-    quantities = [(text, rect) for text, rect in parsed if _DETAIL_QUANTITY_RE.fullmatch(text) and rect[1] >= bottom_y]
-    pairs: list[dict[str, Any]] = []
-    used: set[int] = set()
-    for price, price_rect in sorted(prices, key=lambda item: (item[1][0], item[1][1])):
-        pcx, pcy = (price_rect[0] + price_rect[2]) / 2, (price_rect[1] + price_rect[3]) / 2
-        candidates = []
-        for index, (quantity, quantity_rect) in enumerate(quantities):
-            if index in used:
-                continue
-            qcx, qcy = (quantity_rect[0] + quantity_rect[2]) / 2, (quantity_rect[1] + quantity_rect[3]) / 2
-            vertical_gap, horizontal_gap = qcy - pcy, abs(qcx - pcx)
-            max_height = max(price_rect[3] - price_rect[1], quantity_rect[3] - quantity_rect[1])
-            if 0 < vertical_gap <= max(140.0, max_height * 4.0) and horizontal_gap <= max(100.0, max_height * 2.0):
-                candidates.append((horizontal_gap, vertical_gap, index, quantity, quantity_rect))
-        if candidates:
-            _, _, index, quantity, quantity_rect = min(candidates)
-            used.add(index)
-            pairs.append({'price': price, 'quantity': quantity, 'price_box': list(price_rect), 'quantity_box': list(quantity_rect), 'column': round(((price_rect[0] + price_rect[2]) / 2) / 100)})
-    if len(pairs) < 2 or len({item['column'] for item in pairs}) < 2:
-        return None
-    return {'display_mode': 'all_visible', 'pairs': pairs, 'source': 'bound_detail_ocr'}
-
-
-def _family_paged_evidence(capture: dict[str, Any], direction: str = '') -> dict[str, Any] | None:
-    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}.get(direction)
-    for item in (capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []):
-        if not isinstance(item, dict):
-            continue
-        text = re.sub(r'\s+', '', str(item.get('text') or item.get('label') or '')).casefold()
-        rect = _ocr_word_rect(item)
-        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and (wanted is None or text in wanted) and rect:
-            return {'display_mode': 'paged_next', 'direction': text, 'control_box': list(rect), 'source': 'bound_detail_control_ocr'}
-    for item in (capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []):
-        if not isinstance(item, dict):
-            continue
-        text = re.sub(r'\s+', '', str(item.get('text') or '')).casefold()
-        rect = _ocr_word_rect(item)
-        try:
-            confidence = float(item.get('confidence') or 0)
-        except (TypeError, ValueError):
-            confidence = 0
-        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and (wanted is None or text in wanted) and rect and confidence >= 85:
-            return {'display_mode': 'paged_next', 'direction': text, 'control_box': list(rect), 'source': 'bound_detail_exact_label_ocr'}
-    return None
-
-
-def _enrich_bound_detail_capture(paths: dict[str, Path], capture: dict[str, Any]) -> dict[str, Any]:
-    metadata_path = str(capture.get('metadata_path') or '').strip()
-    screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
-    if not metadata_path or not screenshot_path or not _bound_grid_matches_screenshot(capture, screenshot_path):
-        return {**capture, '_family_identity_blocker': 'bound screenshot/grid identity mismatch'}
-    metadata_file = _bound_local_path(metadata_path)
-    try:
-        stored = json.loads(metadata_file.read_text(encoding='utf-8')) if metadata_file and metadata_file.exists() else {}
-    except Exception:
-        stored = {}
-    enrichment_metadata_path = metadata_path
-    if isinstance(stored, dict) and stored.get('image_path') and not _same_artifact_identity(stored.get('image_path'), screenshot_path):
-        enrichment_metadata_path = ''
-    enriched = _persist_capture_metadata_enrichment({
-        'metadata_path': enrichment_metadata_path,
-        'image_path': screenshot_path,
-        'page_type': 'product_detail_page',
-    })
-    if not isinstance(enriched, dict) or not _same_artifact_identity(enriched.get('image_path'), screenshot_path):
-        return {**capture, '_family_identity_blocker': 'enriched screenshot identity mismatch'}
-    merged = dict(capture)
-    merged.update(enriched)
-    merged['screenshot_path'] = screenshot_path
-    merged['metadata_path'] = metadata_path
-    if isinstance(capture.get('visual_grid'), dict):
-        merged['visual_grid'] = capture['visual_grid']
-    _write_json(paths['page_fact'], merged)
-    return merged
-
-
-def _family_mode_evidence(capture: dict[str, Any]) -> str:
-    """Audit display mode only; OCR never supplies product semantics."""
-    all_visible = _family_all_visible_evidence(capture)
-    if all_visible:
-        return 'all_visible'
-    return 'paged_next' if _family_paged_evidence(capture) else ''
-
-
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Backend gate: bind the current detail frame and enforce family mode only."""
+    """Validate schema and bind recording to the current backend-owned frame."""
     paths = artifact_paths(str(run_id or '').strip())
     capture = _current_bound_detail_capture(paths)
-    state = _load_scan_state(paths)
     if not capture:
         return {'ok': False, 'reason': 'current_detail_capture_required'}
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     if not screenshot or not _bound_grid_matches_screenshot(capture, screenshot):
-        return {'ok': False, 'reason': 'family_detail_screenshot_grid_identity_mismatch'}
-    mode = _family_mode_evidence(capture)
-    is_family = bool(payload.get('is_family_product'))
-    requested_mode = str(payload.get('family_display_mode') or '').strip()
-    if not is_family and mode:
-        return {'ok': False, 'recorded': False, 'status': 'family_recording_required',
-                'reason': 'family_visual_evidence_requires_family', 'required_family_display_mode': mode}
-    if is_family:
-        if requested_mode != mode:
-            return {'ok': False, 'reason': 'family_display_mode_mismatch', 'required_family_display_mode': mode}
-        members = payload.get('family_members')
-        if not isinstance(members, list) or not members:
-            return {'ok': False, 'reason': 'family_members_required'}
-        required = {'title', 'price_text', 'contents', 'labels', 'remaining_delist_time'}
-        if any(not isinstance(item, dict) or not required.issubset(item) for item in members):
-            return {'ok': False, 'reason': 'family_member_required_fields_missing'}
-        if requested_mode == 'all_visible' and str(payload.get('price_text') or '').strip():
-            return {'ok': False, 'reason': 'all_visible_top_level_price_must_be_empty'}
-        if requested_mode == 'paged_next':
-            traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
-            if not traversal or not bool(traversal.get('complete')):
-                return {'ok': False, 'reason': 'paged_next_family_traversal_incomplete'}
-            observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
-            submitted_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in members]
-            observed_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)]
-            if submitted_keys != observed_keys:
-                return {'ok': False, 'reason': 'paged_next_members_must_match_backend_traversal'}
-            ledger_paths = [str(item.get('screenshot_path') or '').strip() for item in observed if isinstance(item, dict)]
-            if len(ledger_paths) != len(members) or any(not path for path in ledger_paths):
+        return {'ok': False, 'reason': 'current_detail_screenshot_grid_identity_mismatch'}
+    source_category = _category_key(str(payload.get('source_category') or ''))
+    if source_category not in TARGET_CATEGORIES and source_category != 'popup':
+        return {'ok': False, 'reason': 'invalid_source_category'}
+    schema_record, reason = arsenal_catalog_update_recording.validate_record(payload)
+    if not schema_record:
+        return {'ok': False, 'reason': reason or 'invalid_recording_schema'}
+    if schema_record.get('detail_screenshot_path') and not _same_artifact_identity(schema_record['detail_screenshot_path'], screenshot):
+        return {'ok': False, 'reason': 'recording_screenshot_must_match_current_detail'}
+    payload['detail_screenshot_path'] = screenshot
+    if schema_record.get('is_family_product') and schema_record.get('family_display_mode') == 'paged_next':
+        state = _load_scan_state(paths)
+        traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+        if not traversal.get('complete'):
+            return {'ok': False, 'reason': 'paged_next_family_traversal_incomplete'}
+        observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
+        members = schema_record.get('family_members') if isinstance(schema_record.get('family_members'), list) else []
+        observed_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in observed if isinstance(item, dict)]
+        submitted_keys = [arsenal_catalog_update_recording.family_member_key(item) for item in members if isinstance(item, dict)]
+        if submitted_keys != observed_keys:
+            return {'ok': False, 'reason': 'paged_next_members_must_match_backend_ledger'}
+        for member, observed_member in zip(members, observed):
+            member['screenshot_path'] = str(observed_member.get('screenshot_path') or '').strip()
+            if not member['screenshot_path']:
                 return {'ok': False, 'reason': 'paged_next_member_screenshot_ledger_incomplete'}
-            for index, path in enumerate(ledger_paths):
-                members[index]['screenshot_path'] = path
-        if requested_mode == 'all_visible':
-            evidence = _family_all_visible_evidence(capture)
-            if not evidence:
-                return {'ok': False, 'reason': 'all_visible_backend_slots_required'}
-            pairs = evidence.get('pairs') if isinstance(evidence.get('pairs'), list) else []
-            if len(members) != len(pairs):
-                return {'ok': False, 'reason': 'all_visible_member_count_must_match_backend_slots'}
-            def member_usd(item: dict[str, Any]) -> float | None:
-                fact = arsenal_catalog_update_recording._price_fact(item.get('price_text'))
-                return round(float(fact.get('usd_price') or 0), 2) if fact else None
-            member_prices = [member_usd(item) for item in members]
-            slot_prices = []
-            for pair in pairs:
-                fact = arsenal_catalog_update_recording._price_fact(pair.get('price'))
-                slot_prices.append(round(float(fact.get('usd_price') or 0), 2) if fact else None)
-            if None in member_prices or Counter(member_prices) != Counter(slot_prices):
-                return {'ok': False, 'reason': 'all_visible_member_prices_must_match_backend_slots'}
-            quantities = []
-            for item in members:
-                text = ' '.join([str(item.get('title') or ''), *(item.get('contents') or [])])
-                match = re.search(r'[x×]\s*(\d+)', text, re.I)
-                quantities.append(int(match.group(1)) if match else 1)
-            slot_quantities = []
-            for pair in pairs:
-                match = re.search(r'[x×]\s*(\d+)', str(pair.get('quantity') or ''), re.I)
-                slot_quantities.append(int(match.group(1)) if match else 1)
-            if Counter(quantities) != Counter(slot_quantities):
-                return {'ok': False, 'reason': 'all_visible_member_quantities_must_match_backend_slots'}
     return {'ok': True}
-
 
 def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(result) if isinstance(result, dict) else {}
@@ -1489,23 +1289,11 @@ def _bind_family_traversal_before_navigation(paths: dict[str, Path], state: dict
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any], direction: str) -> str:
-    """Accept family navigation only when the chosen cell overlaps its exact label."""
-    grid_path = str(payload.get('_bound_grid_json') or capture.get('grid_json') or '').strip()
-    try:
-        grid = json.loads(Path(openclaw_readable_path(grid_path)).read_text(encoding='utf-8')) if grid_path else {}
-    except Exception:
-        grid = {}
-    cell_rect = _grid_cell_rect(grid, payload.get('grid_cell'))
-    if not cell_rect:
+    """Route family navigation from the caller's direction and bound grid cell."""
+    if direction not in {'family_next', 'family_previous'}:
         return ''
-    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}.get(direction, set())
-    evidence = _family_paged_evidence(capture, direction)
-    if not evidence or str(evidence.get('direction') or '').casefold() not in wanted:
-        return ''
-    control_box = evidence.get('control_box')
-    if not isinstance(control_box, list) or len(control_box) != 4:
-        return ''
-    return direction if _rect_overlap(tuple(float(value) for value in control_box), cell_rect) else ''
+    cell = str(payload.get('grid_cell') or '').strip()
+    return direction if re.fullmatch(r'R\d{1,2}C\d{1,2}(?::\d)?', cell, re.I) else ''
 
 
 def _resolve_catalog_semantics(
@@ -1529,7 +1317,6 @@ def _resolve_catalog_semantics(
     page_type = str(payload.get('page_type') or '').strip() or str(capture.get('page_type') or '').strip()
     if action == 'coordinate_click':
         # Movement is decided from QQMA's explicit reason and page semantics;
-        # OCR never validates product, family, or boundary movement.
         reason_text = str(payload.get('reason') or '').casefold()
         if str(state.get('required_recovery_action') or '').strip() == 'page_exit':
             resolved['target_type'] = 'page_exit'
@@ -1741,14 +1528,6 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
     if source_category not in TARGET_CATEGORIES:
         return
     _mark_category_visited(state, source_category)
-    evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-    row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-    # A successful same-category scroll both establishes the current category
-    # and proves that scanning has begun; no redundant rail click is required
-    # when the next category is already visibly selected.
-    row.update({'start': True, 'scan': True})
-    evidence[source_category] = row
-    state['category_evidence'] = evidence
     counts = state.get('category_scroll_counts') if isinstance(state.get('category_scroll_counts'), dict) else {}
     counts[source_category] = int(counts.get(source_category) or 0) + 1
     state['category_scroll_counts'] = counts
@@ -2016,24 +1795,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError('category_complete requires valid boundary_status')
         if not reason:
             raise ValueError('category_complete requires reason')
-        if previous_category != source_category:
-            result = {'ok': False, 'status': 'category_complete_wrong_current_category', 'run_id': run_id,
+        expected_category = next((key for key in TARGET_CATEGORIES if key not in set(state.get('completed_categories') or [])), '')
+        if source_category != expected_category:
+            result = {'ok': False, 'status': 'category_complete_wrong_order', 'run_id': run_id,
                       'terminal': False, 'source_category': source_category,
-                      'reason': 'only canonical scan_state.current_category may be completed'}
-            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
-            write_runner_status(paths['status'], result)
-            return result
-        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-        category_evidence = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-        if boundary_status == 'no_new_products' and category_evidence.get('start'):
-            category_evidence['scan'] = True
-            evidence[source_category] = category_evidence
-            state['category_evidence'] = evidence
-            _save_scan_state(paths, state)
-        if not category_evidence.get('start') or not category_evidence.get('scan'):
-            result = {'ok': False, 'status': 'category_complete_evidence_required', 'run_id': run_id,
-                      'terminal': False, 'source_category': source_category,
-                      'reason': 'category requires backend-owned start and scan evidence before completion'}
+                      'reason': 'category_complete requires the first unfinished canonical category'}
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
             return result
@@ -2066,11 +1832,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 if existing:
                     _observe_existing_product(state, existing, source_category)
                 _mark_category_visited(state, source_category)
-                evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-                row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-                row.update({'start': True, 'scan': True})
-                evidence[source_category] = row
-                state['category_evidence'] = evidence
                 _save_scan_state(paths, state)
                 capture_now = _load_current_page_fact(paths)
                 result = {'ok': True, 'status': 'existing_product_already_recorded', 'run_id': run_id,
@@ -2090,11 +1851,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                                  str(existing.get('expires_at') or '').strip())
                 if not has_timer or sku in refreshed:
                     _mark_category_visited(state, source_category)
-                    evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-                    row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-                    row.update({'start': True, 'scan': True})
-                    evidence[source_category] = row
-                    state['category_evidence'] = evidence
                     _save_scan_state(paths, state)
                     capture_now = _load_current_page_fact(paths)
                     result = {'ok': True, 'status': 'existing_product_observed', 'run_id': run_id,
@@ -2143,7 +1899,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 return traversal_result
 
     if action == 'waiting':
-        capture = _observe_current_page(paths, enrich_with_ocr=False)
+        capture = _observe_current_page(paths)
         _write_json(paths['page_fact'], capture)
         result = {
             'ok': True, 'status': 'observed', 'run_id': run_id, 'terminal': False,
@@ -2174,11 +1930,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         action_result = {}
     capture_started = time.perf_counter()
-    capture = _capture_after_runner_action(
-        paths,
-        action=action,
-        enrich_with_ocr=False,
-    )
+    capture = _capture_after_runner_action(paths, action=action)
     post_action_capture_elapsed_ms = round((time.perf_counter() - capture_started) * 1000, 3)
     grid_started = time.perf_counter()
     _, visual_grid = source_facts_for_capture(capture)
@@ -2215,21 +1967,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         _mark_category_visited(state, source_category)
-        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-        row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-        row['start'] = True
-        evidence[source_category] = row
-        state['category_evidence'] = evidence
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
         _mark_category_visited(state, source_category)
-        evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
-        row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
-        # A successful product-card action is itself current-category start
-        # and scan evidence when the target category was already selected.
-        row.update({'start': True, 'scan': True})
-        evidence[source_category] = row
-        state['category_evidence'] = evidence
         _save_scan_state(paths, state)
     logout_verified = action == 'logout_account' and proc.returncode == 0 and _logout_capture_verified(capture)
     terminal = logout_verified

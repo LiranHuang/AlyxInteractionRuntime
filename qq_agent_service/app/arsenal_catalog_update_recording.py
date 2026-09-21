@@ -383,7 +383,7 @@ def _category_for_product(source_category: str, title: str, labels: list[str]) -
 
 
 def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
-    title = str(payload.get('product_title') or payload.get('title') or '').strip()
+    title = str(payload.get('product_title') or '').strip()
     if not title:
         return None, 'missing_product_title'
     is_family = bool(payload.get('is_family_product'))
@@ -967,7 +967,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             existing_by_global_identity.setdefault(_global_identity_key(item), sku)
     recorded_products: dict[str, dict[str, Any]] = {}
     recorded_by_global_identity: dict[tuple[str, float], str] = {}
-    observed_categories: set[str] = set()
     filtered_existing_skus: list[str] = []
     filtered_existing_keys: list[str] = []
     record_source_categories = set(categories)
@@ -982,7 +981,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             category = str(product.get('category') or '').strip()
             if category not in (*TARGET_SOURCE_CATEGORIES, 'push'):
                 continue
-            observed_categories.add(record_source_category)
             global_key = _global_identity_key(product)
             matched_sku = (
                 existing_by_global_identity.get(global_key)
@@ -1059,14 +1057,12 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     filtered_existing_keys = [key for key in filtered_existing_keys if not any(key.startswith(f'{_normalize_title(product.get("name"))}|{_float_price(product.get("usd_price")):.2f}') for product in next_products if str(product.get('sku') or '') in set(updated_skus))]
     removed_skus: list[str] = []
     categories_set = set(categories)
-    prune_categories = categories_set & (observed_categories | observed_existing_categories)
-    skipped_prune_categories = sorted(categories_set - prune_categories)
     retained_products: list[dict[str, Any]] = []
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
-        if category in prune_categories and status != 'retired' and sku and sku not in seen_live_skus:
+        if category in categories_set and status != 'retired' and sku and sku not in seen_live_skus:
             removed_skus.append(sku)
             continue
         retained_products.append(product)
@@ -1077,7 +1073,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'applied_at': now_iso,
         'scanned_categories': list(categories),
         'record_count': len(records),
-        'observed_categories': sorted(observed_categories),
         'removed_skus': removed_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
@@ -1085,7 +1080,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'filtered_existing_skus': sorted(set(filtered_existing_skus)),
         'filtered_existing_keys': sorted(set(filtered_existing_keys)),
         'observed_existing_skus': sorted(observed_existing),
-        'skipped_prune_categories': skipped_prune_categories,
     }
     arsenal_catalog._write_shop_front_payload(payload)
     arsenal_catalog._self_heal_shop_front_from_live_catalog()
@@ -1100,6 +1094,5 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'deduped_skus': deduped_skus,
         'filtered_existing_skus': sorted(set(filtered_existing_skus)),
         'filtered_existing_keys': sorted(set(filtered_existing_keys)),
-        'skipped_prune_categories': skipped_prune_categories,
         'product_count': final_product_count,
     }
