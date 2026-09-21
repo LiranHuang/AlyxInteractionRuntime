@@ -3243,66 +3243,32 @@ def test_catalog_update_runner_stops_immediately_when_login_fails() -> None:
     assert not (root / 'active_run.json').exists()
 
 
-def test_catalog_update_runner_dispatch_has_no_purchase_contract() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        _ = tmp
-        dispatch = runner.build_dispatch(
-            run_id='arsenal-catalog-update-test',
-            email='test@example.com',
-            password='dummy-password',
-        )
-        text = runner.dispatch_message(dispatch, {'screenshot_path': ''})[0]
-        assert dispatch['task_id'] == 'arsenal-catalog-update-test'
-        assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
-        assert 'tool_names: arsenal_catalog_action' in text
-        assert 'tool_names: arsenal_catalog_action, recording_product' not in text
-        assert 'coordinate_click,page_type=shop_page,grid_cell=' in text
-        assert 'target_type=close_button' not in text
-        assert 'close_page / coordinate_click' not in text
-        assert 'current_grid_source 网格图是唯一真实界面参考' in text
-        assert '所有点击全局优先四宫格精确选点' in text
-        assert 'grid_cell 优先写 RxxCyy:1..4' in text
-        assert text.count('所有点击全局优先四宫格精确选点') == 1
-        assert '购买按钮禁区' not in text
-        assert '只能用当前截图选择右上角绿色底白色购物车按钮主体内的 grid_cell' in text
-        assert 'target_type=shop_entry' not in text
-        assert 'C23/C24 子格' in text
-        assert '禁止跨帧复用固定格子' in text
-        assert '单人优惠不属于优惠栏目商品' in text
-        assert text.count('boundary_status=next_section_single_offer') == 1
-        assert '进入商店前若当前截图是登录后弹出的推送/活动/新闻商品弹窗' in text
-        assert '扫描范围只限：当红爆款 / 优惠 / 坦克 / 集装箱；推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录' in text
-        assert 'arsenal_catalog_action(action=recording_product,source_category=推送)' in text
-        assert '商品卡处理只有四类' in text
-        assert '商品卡在底部被裁切、价格未完整露出、或标题/价格下标被屏幕边缘遮挡：必须先 scroll_store 完整露出，不要点击进详情' in text
-        assert '完整露出但无下标/无法确定 USD/金币/免费：点击详情页确认' in text
-        assert '推送只在进入游戏后的弹出推送/活动/新闻商品弹窗中记录' in text
-        assert '商品卡处理只有四类' in text
-        assert 'USD' in text
-        assert 'recording_product' in text
-        assert 'coordinate_click' in text
-        assert 'contents 只写当前详情真实奖励行' in text
-        assert '系统自动绑定各页截图，不要手填路径' in text
-        assert text.count('唯一记录契约') == 1
-        assert 'movement contract' in text
-        assert '7/8/9/10 visible category cases' not in text
-        assert text.count('商品卡处理只有四类') == 1
-        assert text.count('扫描范围只限') == 1
-        assert '四个商店栏目完成后，先退回车库/大厅检查推送' not in text
-        assert '五个目标' not in text
-        assert '下一次工具调用必须是 arsenal_catalog_action(action=recording_product)' not in text
-        assert '商品卡必须同时看清标题和 USD 价格才可点进详情' not in text
-        assert '继续下滑确认' not in text
-        assert 'qqma_recharge_action' not in text
-        assert 'target_product' not in text
-        assert '购买' not in text
-        assert '授权' not in text
-        movement_lines = [
-            line for line in text.splitlines()
-            if 'arsenal_catalog_action(action=' in line and any(action in line for action in ('coordinate_click', 'scroll_store', 'waiting'))
-        ]
-        assert movement_lines
-        assert all(not any(field in line for field in ('target_type=', 'grid_json=', 'visual_grid_json=', 'source_category=')) for line in movement_lines)
+def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
+    dispatch = runner.build_dispatch(
+        run_id='arsenal-catalog-update-test',
+        email='test@example.com',
+        password='dummy-password',
+    )
+    text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
+    assert dispatch['task_id'] == 'arsenal-catalog-update-test'
+    assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
+    required = [
+        'until terminal=true', 'newest returned image/grid',
+        'hot/discount/tank/container', 'category_complete',
+        'QQMA owns every product semantic field', 'visible USD',
+        'all_visible', 'product_title="xx系列"', 'paged_next',
+        'OCR audits mode only', 'verified logout', 'NO_REPLY',
+    ]
+    assert all(phrase in text for phrase in required)
+    assert len(text) <= 3500
+    assert text.count('One QQMA turn:') == 1
+    forbidden = [
+        'Arsenal movement contract:', '商品卡处理只有四类',
+        '唯一记录契约', 'qqma_main_control', '购买按钮禁区',
+        'C23/C24 子格', 'grid_cell 优先写 RxxCyy:1..4',
+    ]
+    assert all(phrase not in text for phrase in forbidden)
+    assert facts == []
 
 
 def test_arsenal_catalog_followup_guidance_keeps_movement_payload_minimal() -> None:
