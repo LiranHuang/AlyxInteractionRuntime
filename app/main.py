@@ -1461,6 +1461,9 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
         return False
     try:
         record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''), source_facts=image_sources)
+        # The batch stream is downstream of the canonical safely-recorded capture,
+        # so ordinary, plugin-handled, @, image, and sticker ingress share one hook.
+        qqma_proactive_scheduler.record_group_batch_message(group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=recent_text)
         audit('group_recent_context_capture_written', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),

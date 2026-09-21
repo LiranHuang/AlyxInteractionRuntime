@@ -144,6 +144,7 @@ class MemoryServiceAdapter:
             candidate_user_ids=candidate_user_ids,
             current_text=current_text,
             task_type=task_type,
+            batch_message_ids=(group_recent_context or {}).get('batch_message_ids') if isinstance(group_recent_context, dict) else None,
         )
 
     def mark_l1_prompt_injected(

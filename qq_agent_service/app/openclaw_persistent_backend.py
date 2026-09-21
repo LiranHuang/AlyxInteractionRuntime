@@ -287,6 +287,7 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
             group_recent_context=recent_ctx,
             current_text=current_text,
             task_type=task_type,
+            batch_message_ids=(payload.get('batch_message_ids') if isinstance(payload.get('batch_message_ids'), list) else None),
         )
         _mark_qqma_l1_prompt_injected(
             user_id='',

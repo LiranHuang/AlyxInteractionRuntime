@@ -50,6 +50,8 @@ L1_RECENT_CANDIDATE_LIMIT = 24
 L1_RECENT_MIN_USER_MESSAGES = 1
 L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
+GROUP_TICK_BATCH_SIZE = 20
+GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 L3_BUILD_PENDING_MIN_L2_ITEMS = 5
 L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600
 L3_BUILD_PENDING_MAX_USERS_PER_DRAIN = 3
@@ -306,6 +308,8 @@ def evaluate_memory_build_trigger(signal: dict[str, Any], *, now: float | None =
     normalized = _normalize_memory_build_signal(signal if isinstance(signal, dict) else {})
     source_kind = normalized['source_kind']
     subtype = normalized['subtype']
+    if normalized.get('route_scene') == 'group' and subtype in {'ingress_recent', 'active_mention_reply', 'l1_recent_candidate'}:
+        return {'enqueued': 0, 'skipped': True, 'reason': 'group_legacy_activation_retired'}
     if source_kind == 'recent_observation':
         candidates = _recent_observation_memory_build_candidates(normalized)
     elif source_kind == 'model_final':
@@ -675,6 +679,8 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
+        'batch_id': str(recent_ctx.get('batch_id') or ''),
+        'batch_message_ids': list(recent_ctx.get('batch_message_ids') or []),
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
         'moderation_capability': {
@@ -707,6 +713,81 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     }
     return payload
 
+
+
+def _group_batch_state(data: dict[str, Any]) -> dict[str, Any]:
+    state = data.setdefault('group_tick_batches', {})
+    if not isinstance(state, dict):
+        state = {}; data['group_tick_batches'] = state
+    state.setdefault('groups', {}); state.setdefault('history', [])
+    return state
+
+def _batch_id(group_id: str, ids: list[str]) -> str:
+    digest = hashlib.sha256('|'.join([group_id, *ids]).encode()).hexdigest()[:20]
+    return f'qqma-g20-{_safe_id(group_id)}-{digest}'
+
+def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '') -> dict[str, Any]:
+    gid, uid, mid = _safe_id(group_id), _numeric_id(user_id), prompt_message_id(message_id)
+    if not gid or not uid or uid in BOT_USER_IDS or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
+    now = _now(); sealed: list[dict[str, Any]] = []
+    with _LOCK:
+        data = _read_state(); state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
+        pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
+        if mid in seen or any(str(item.get('message_id') or '') == mid for item in pending if isinstance(item, dict)): return {'recorded': False, 'duplicate': True, 'group_id': gid, 'message_id': mid}
+        pending.append({'message_id': mid, 'user_id': uid, 'text': str(text or '')[:300], 'recorded_at': now}); seen.append(mid)
+        group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
+        while len(pending) >= GROUP_TICK_BATCH_SIZE:
+            rows = pending[:GROUP_TICK_BATCH_SIZE]; pending = pending[GROUP_TICK_BATCH_SIZE:]; ids = [str(row.get('message_id') or '') for row in rows]
+            sealed.append({'batch_id': _batch_id(gid, ids), 'group_id': gid, 'first_message_id': ids[0], 'last_message_id': ids[-1], 'message_ids': ids, 'messages': rows, 'tick_status': 'pending', 'l2_status': 'pending', 'tick_attempts': 0, 'l2_attempts': 0, 'created_at': now})
+        group['pending'] = pending; history = state['history'] if isinstance(state.get('history'), list) else []; history.extend(sealed); state['history'] = history[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)); _write_state(data)
+    if sealed: _WAKE.set()
+    return {'recorded': True, 'group_id': gid, 'message_id': mid, 'sealed_batch_ids': [b['batch_id'] for b in sealed]}
+
+def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
+    gid = str(batch.get('group_id') or ''); ids = [prompt_message_id(x) for x in (batch.get('message_ids') or []) if prompt_message_id(x)]; wanted = set(ids)
+    source = get_group_recent_context(gid, limit=120)
+    available = {prompt_message_id(row.get('message_id')): row for row in (source.get('entries') if isinstance(source, dict) else []) if isinstance(row, dict) and prompt_message_id(row.get('message_id')) in wanted}
+    entries = []
+    for row in batch.get('messages') or []:
+        mid = prompt_message_id(row.get('message_id')) if isinstance(row, dict) else ''
+        if not mid:
+            continue
+        entries.append(available.get(mid) or {'message_id': mid, 'user_id': str(row.get('user_id') or ''), 'role': 'user', 'text': str(row.get('text') or ''), 'ts': str(row.get('recorded_at') or '')})
+    return {'enabled': True, 'group_id': gid, 'entries': entries, 'batch_id': str(batch.get('batch_id') or ''), 'batch_message_ids': ids}
+
+def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
+    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+    return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, include_group_recent=True, source_message_ids=list(batch.get('message_ids') or []))
+
+def _process_group_tick_batches(data: dict[str, Any], now: float) -> dict[str, Any]:
+    state = _group_batch_state(data); processed = 0
+    for batch in state.get('history', []):
+        if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'): continue
+        gid = str(batch.get('group_id') or '')
+        if batch.get('tick_status') != 'succeeded':
+            batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
+            try:
+                ret = _submit_payload(_topic_payload(gid, _batch_recent_context(batch)), source='qqma_group_tick20_batch')
+                if not ret.get('submitted'): raise RuntimeError(str(ret.get('reason') or 'submit_failed'))
+                batch['tick_status'], batch['tick_result'] = 'succeeded', ret
+                audit('qqma_group_tick20_tick_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), first_message_id=batch.get('first_message_id'), last_message_id=batch.get('last_message_id'), message_ids=batch.get('message_ids'), attempts=batch.get('tick_attempts'))
+            except Exception as exc:
+                batch['tick_status'], batch['tick_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
+                audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), error=batch.get('tick_error'))
+                continue
+        if batch.get('l2_status') != 'succeeded':
+            batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
+            try:
+                result = _run_group_batch_l2(batch)
+                if not result.get('ok'): raise RuntimeError(str(result.get('reason') or 'l2_failed'))
+                batch['l2_status'], batch['l2_result'] = 'succeeded', result
+                audit('qqma_group_tick20_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
+            except Exception as exc:
+                batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
+                audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), error=batch.get('l2_error'))
+        processed += 1
+    return {'processed': processed}
 
 def _ingress_counter_key(*, route_scene: str, group_id: str, user_id: str) -> str:
     scene = str(route_scene or '').strip()
@@ -884,53 +965,8 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
 
 
 def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
-    groups = data.setdefault('groups', {})
-    for gid in _group_ids_from_recent_context():
-        groups.setdefault(gid, {}).setdefault('next_topic_probe_at', _next_topic_due(now))
-    submitted = 0
-    for gid, item in list(groups.items()):
-        if not isinstance(item, dict):
-            item = {}
-            groups[gid] = item
-        due_at = float(item.get('next_topic_probe_at') or 0)
-        if due_at > now:
-            continue
-        if not is_feature_enabled(gid, 'chat_gate'):
-            item['next_topic_probe_at'] = _next_topic_due(now)
-            audit('qqma_group_topic_probe_skipped_chat_gate_disabled', group_id=safe_group_id(gid))
-            continue
-        if route_has_pending_run(scene='group', group_id=gid):
-            item['next_topic_probe_at'] = _next_topic_due(now)
-            audit('qqma_group_topic_probe_skipped_active_route_pending', group_id=safe_group_id(gid), route_key=f'group:{_safe_id(gid)}')
-            continue
-        recent_ctx = get_group_recent_context(gid, limit=16)
-        recent_ctx = _topic_recent_context_within_window(recent_ctx, now=now)
-        entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
-        user_entries = [x for x in entries if isinstance(x, dict) and str(x.get('role') or '') == 'user']
-        if len(user_entries) < 1:
-            item['next_topic_probe_at'] = _next_topic_due(now)
-            audit('qqma_group_topic_probe_skipped_no_recent_context', group_id=safe_group_id(gid), entries=len(entries), user_entries=len(user_entries), recent_window_seconds=TOPIC_RECENT_WINDOW_SECONDS)
-            continue
-        latest_marker = _latest_user_context_marker(recent_ctx)
-        if _latest_user_message_has_later_assistant_reply(recent_ctx):
-            item['next_topic_probe_at'] = _next_topic_due(now)
-            if latest_marker:
-                item['last_topic_probe_activity_marker'] = latest_marker
-            audit('qqma_group_topic_probe_skipped_latest_user_already_answered', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
-            continue
-        if latest_marker and str(item.get('last_topic_probe_activity_marker') or '') == latest_marker:
-            item['next_topic_probe_at'] = _next_topic_due(now)
-            audit('qqma_group_topic_probe_skipped_no_new_group_message', group_id=safe_group_id(gid), activity_marker=latest_marker, entries=len(entries), user_entries=len(user_entries))
-            continue
-        ret = _submit_payload(_topic_payload(gid, recent_ctx), source='qqma_group_topic_probe')
-        submitted += 1 if ret.get('submitted') else 0
-        item['last_topic_probe_at'] = now
-        if ret.get('submitted') and latest_marker:
-            item['last_topic_probe_activity_marker'] = latest_marker
-        item['next_topic_probe_at'] = _next_topic_due(now)
-    data['groups'] = groups
-    return data, submitted
-
+    # Group topic probes are superseded by durable exact-20 batches.
+    return data, 0
 
 def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
     state = data.setdefault('weekly_user_asset_tax', {})
@@ -1499,6 +1535,7 @@ def run_once() -> dict[str, Any]:
         data = _read_state()
         data.pop('followups', None)
         data.pop('activity', None)
+        group_batch_result = _process_group_tick_batches(data, now)
         data, memory_build_result = _process_memory_build_drain(data, now)
         if bool(memory_build_result.get('processed')):
             l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
@@ -1515,7 +1552,7 @@ def run_once() -> dict[str, Any]:
         data = _process_pocket_palou_legendary(data)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
-    return {'topic_probes_submitted': topics, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
+    return {'topic_probes_submitted': topics, 'group_tick_batches': group_batch_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
 
 
 def _loop() -> None:

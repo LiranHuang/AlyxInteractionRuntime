@@ -30,16 +30,22 @@ def assemble_qqma_tick_memory_prompt(
     candidate_user_ids: list[str] | None = None,
     current_text: str = '',
     task_type: str = 'group_proactive_topic',
+    batch_message_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     gid = _safe_id(group_id)
     if not gid:
         return _empty_packet(task_type=task_type)
-    group_ctx = group_recent_context if isinstance(group_recent_context, dict) else get_group_recent_context(gid, limit=DEFAULT_GROUP_RECENT_LIMIT)
-    group_entries = _normalize_group_entries(group_ctx.get('entries') if isinstance(group_ctx, dict) else [], current_group_id=gid)
+    explicit_ids = [prompt_message_id(mid) for mid in (batch_message_ids or []) if prompt_message_id(mid)]
+    explicit_batch = len(explicit_ids) > 0
+    group_ctx = group_recent_context if isinstance(group_recent_context, dict) else get_group_recent_context(gid, limit=(max(DEFAULT_GROUP_RECENT_LIMIT, len(explicit_ids)) if explicit_batch else DEFAULT_GROUP_RECENT_LIMIT))
+    group_entries = _normalize_group_entries(group_ctx.get('entries') if isinstance(group_ctx, dict) else [], current_group_id=gid, explicit_message_ids=explicit_ids)
     # Reuse the canonical L1 selector before building the tick topic. Otherwise
     # stale rows can disappear from 【临时记忆】 yet still contaminate the L2/L3
     # recall query assembled from the same group window.
-    selected_group_entries = _select_group_prompt_entries(group_entries, topic_query='', current_group_id=gid)
+    selected_group_entries = (group_entries if explicit_batch else _select_group_prompt_entries(group_entries, topic_query='', current_group_id=gid))
+    if explicit_batch:
+        by_id = {str(item.get('message_id') or ''): item for item in selected_group_entries}
+        selected_group_entries = [by_id[mid] for mid in explicit_ids if mid in by_id]
     topic_query = _topic_query(selected_group_entries, fallback=current_text)
     candidates = _candidate_user_ids(candidate_user_ids or [], selected_group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     recall_query = build_memory_recall_query(user_id='', current_text=topic_query, include_user_profile_terms=False)
@@ -53,7 +59,7 @@ def assemble_qqma_tick_memory_prompt(
         *_candidate_l3(candidates, query=recall_query, seed_l2_items=candidate_l2),
     ], text_key='text', limit=6)
     stable, long_term = _fair_allocate_recall_candidates(stable, long_term, total=6)
-    temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid)
+    temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid, limit=(len(explicit_ids) if explicit_batch else 4))
     prompt_text = render_front_memory_sections(
         l1_candidates=temporary,
         l2_candidates=stable,
@@ -81,6 +87,7 @@ def assemble_qqma_tick_memory_prompt(
             },
             'long_term_memory': {'source': 'recall_l3_group_profile_plus_candidate_user_profile', 'items': len(long_term)},
         },
+        'batch_message_ids': explicit_ids,
         'l1_injected_message_ids': [str(item.get('message_id') or '') for item in temporary if str(item.get('message_id') or '')],
         'l1_injected_message_refs': [
             {
@@ -116,14 +123,17 @@ def _empty_packet(*, task_type: str) -> dict[str, Any]:
     }
 
 
-def _normalize_group_entries(entries: Any, *, current_group_id: str) -> list[dict[str, Any]]:
+def _normalize_group_entries(entries: Any, *, current_group_id: str, explicit_message_ids: list[str] | None = None) -> list[dict[str, Any]]:
     rows = entries if isinstance(entries, list) else []
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    for raw in rows[-DEFAULT_GROUP_RECENT_LIMIT:]:
+    source_rows = rows if explicit_message_ids else rows[-DEFAULT_GROUP_RECENT_LIMIT:]
+    for raw in source_rows:
         if not isinstance(raw, dict):
             continue
-        if raw.get('qqma_prompt_injected_at'):
+        if not explicit_message_ids and raw.get('qqma_prompt_injected_at'):
+            continue
+        if explicit_message_ids and prompt_message_id(raw.get('message_id')) not in set(explicit_message_ids):
             continue
         source_facts = _clean_image_source_facts(raw.get('source_facts'), message_id=prompt_message_id(raw.get('message_id')))
         text = clean_recent_context_prompt_text(raw.get('text'))
@@ -246,9 +256,10 @@ def _temporary_candidates_from_selected_l1(
     group_entries: list[dict[str, Any]],
     *,
     current_group_id: str,
+    limit: int = 4,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for entry in group_entries[:4]:
+    for entry in group_entries[:max(0, int(limit or 0))]:
         if not isinstance(entry, dict):
             continue
         out.append({
