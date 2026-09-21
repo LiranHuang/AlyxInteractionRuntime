@@ -640,15 +640,6 @@ def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None 
     )
 
 
-def _known_catalog_lines() -> list[str]:
-    rows = arsenal_catalog_update_recording.known_product_summary(categories=TARGET_CATEGORIES)
-    return [
-        f"- {item['category']} | {item['name']} | ${float(item['usd_price']):.2f}"
-        for item in rows
-        if item.get('name')
-    ]
-
-
 def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     facts, visual_grid = source_facts_for_capture(capture)
     grid_json = windows_native_path(visual_grid.get('grid_json')) if isinstance(visual_grid, dict) else ''

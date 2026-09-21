@@ -3249,7 +3249,9 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         email='test@example.com',
         password='dummy-password',
     )
-    with patch.object(runner, '_known_catalog_lines', lambda: ['Brennos', '打开x5', '114金币']):
+    with patch.object(recording, 'known_product_summary', lambda **_kwargs: [
+        {'name': 'Brennos'}, {'name': '打开x5'}, {'name': '114金币'},
+    ]):
         text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
     assert dispatch['task_id'] == 'arsenal-catalog-update-test'
     assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
