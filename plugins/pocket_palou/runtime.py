@@ -1076,9 +1076,9 @@ def _shop_rows() -> list[dict[str, str]]:
         {'section': '帕佬球', 'name': '帕佬球', 'meta': '捕捉40%｜逃跑30%', 'price': '10 帕佬币', 'desc': '基础捕捉球', 'tag': '球', 'owned': ''},
         {'section': '帕佬球', 'name': '高级帕佬球', 'meta': '捕捉60%｜逃跑20%', 'price': '30 帕佬币', 'desc': '更稳一点的捕捉球', 'tag': '球', 'owned': ''},
         {'section': '帕佬球', 'name': '超级帕佬球', 'meta': '捕捉80%｜逃跑10%', 'price': '60 帕佬币', 'desc': '高级捕捉球', 'tag': '球', 'owned': ''},
-        {'section': '帕佬球', 'name': '大师帕佬球', 'meta': '捕捉100%｜逃跑0%', 'price': '150 帕佬币', 'desc': '基础捕捉率最高，但仍受抵抗', 'tag': '球', 'owned': ''},
+        {'section': '帕佬球', 'name': '大师帕佬球', 'meta': '捕捉100%｜不可逃跑', 'price': '150 帕佬币', 'desc': '收服后永久封锁逃跑与赎身契', 'tag': '球', 'owned': ''},
         {'section': '道具', 'name': '初级经验秘药', 'meta': '+20exp', 'price': '50 帕佬币', 'desc': '帕佬经验增加 20 exp', 'tag': '道具', 'owned': ''},
-        {'section': '道具', 'name': '赎身契', 'meta': '100%逃离', 'price': '300 帕佬币', 'desc': '解除主人关系，等级减半', 'tag': '道具', 'owned': ''},
+        {'section': '道具', 'name': '赎身契', 'meta': '非大师球100%逃离', 'price': '300 帕佬币', 'desc': '解除主人关系，等级减半；大师球无效', 'tag': '道具', 'owned': ''},
         {'section': '道具', 'name': '防御立场', 'meta': '24h保护', 'price': '60 帕佬币', 'desc': '24h 内无法被捕捉', 'tag': '道具', 'owned': ''},
     ]
     type_sections = {'niuma': '牛马技能机', 'mowan': '魔丸技能机', 'maodie': '耄耋技能机'}
@@ -1414,10 +1414,19 @@ def _escape_success(data: dict[str, Any], user_id: str, rng: Any | None = None, 
     return f'逃跑成功！{_user_label(data, user_id, group_id, user.get("name"))} 重获自由，等级减半为 Lv{int(user.get("level", 0) or 0)}，技能回滚为 {user.get("skill_name")}（威力{user.get("skill_power")}）。'
 
 
+def _master_ball_escape_denial(user: dict[str, Any]) -> str | None:
+    if str(user.get('ball_type') or '').strip() == 'master':
+        return '大师帕佬球会永久封锁逃跑，赎身契也无法解除喵。'
+    return None
+
+
 def _escape_reply(data: dict[str, Any], group_id: str, user_id: str, name: str, rng: Any | None = None) -> str:
     user = _user(data, user_id, name)
     if not _is_owned(user):
         return '你现在是自由帕佬，不需要逃跑喵。'
+    master_ball_denial = _master_ball_escape_denial(user)
+    if master_ball_denial:
+        return master_ball_denial
     now = _now()
     no_escape_until = _parse_iso(user.get('no_escape_until'))
     if no_escape_until and no_escape_until > now:
@@ -2160,6 +2169,9 @@ def use_global_item(user_id: str, name: str, display_name: str = '') -> str | No
         elif item_id == 'palou:item:release_contract':
             if not _is_owned(user):
                 return '你现在是自由帕佬，赎身契先收着更合适喵。'
+            master_ball_denial = _master_ball_escape_denial(user)
+            if master_ball_denial:
+                return master_ball_denial
             try:
                 warehouse_apply_changes(uid, removes={item_id: 1}, reason='pocket_palou_use_item')
             except WarehouseError:

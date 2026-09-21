@@ -466,6 +466,50 @@ def test_exp_elixir_grants_twenty_exp_to_active_palou() -> None:
             _restore_state(old_state)
 
 
+def test_master_ball_blocks_escape_and_release_contract_without_consuming_item() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        old_state = _patch_state(Path(td))
+        old_inv, stock, _grants = _patch_inventory({('u2', 'palou:item:release_contract'): 1})
+        try:
+            with p._StateLock():
+                data = p._load_unlocked()
+                trainer = p._user(data, 'u1', '甲')
+                palou = p._user(data, 'u2', '乙')
+                trainer['trainer_palou_user_ids'] = ['u2']
+                trainer['trainer_palou_user_id'] = 'u2'
+                trainer['active_palou_user_id'] = 'u2'
+                palou['owner_user_id'] = 'u1'
+                palou['ball_type'] = 'master'
+                palou.pop('no_escape_until', None)
+                p._save_unlocked(data)
+
+            escape_reply = p._escape_reply(data, '111840729', 'u2', '乙', LowRng())
+            contract_reply = p.use_global_item('u2', '赎身契', '乙')
+
+            assert '永久封锁逃跑' in escape_reply and '赎身契也无法解除' in escape_reply
+            assert contract_reply == escape_reply
+            assert stock[('u2', 'palou:item:release_contract')] == 1
+            with p._StateLock():
+                saved = p._load_unlocked()
+            assert saved['users']['u2']['owner_user_id'] == 'u1'
+            assert saved['users']['u2']['ball_type'] == 'master'
+            assert 'last_escape_attempt_at' not in saved['users']['u2']
+            assert saved['users']['u1']['trainer_palou_user_ids'] == ['u2']
+
+            saved['users']['u2']['ball_type'] = 'advanced'
+            with p._StateLock():
+                p._save_unlocked(saved)
+            normal_contract_reply = p.use_global_item('u2', '赎身契', '乙')
+            assert '逃跑成功' in str(normal_contract_reply)
+            assert stock[('u2', 'palou:item:release_contract')] == 0
+            with p._StateLock():
+                released = p._load_unlocked()
+            assert 'owner_user_id' not in released['users']['u2']
+            assert released['users']['u1'].get('trainer_palou_user_ids') in (None, [])
+        finally:
+            _restore_inventory(old_inv)
+            _restore_state(old_state)
+
 def test_shop_catalog_includes_palou_items() -> None:
     product = asset_market.find_purchase_product('牛马60技能机')
     assert product and product['item_id'] == 'palou:tm:60' and product['price'] == 40
@@ -1751,6 +1795,7 @@ def run() -> None:
         test_explicit_capture_ball_does_not_fall_back_to_higher_ball,
         test_master_user_is_capturable_but_bot_is_protected,
         test_noop_items_do_not_consume_inventory,
+        test_master_ball_blocks_escape_and_release_contract_without_consuming_item,
         test_shop_catalog_includes_palou_items,
         test_legendary_announcement_tick_uses_beijing_daily_and_signature_gate,
         test_visible_replies_prefer_group_nicknames_over_user_ids,
