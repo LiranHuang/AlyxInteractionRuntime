@@ -1406,7 +1406,9 @@ def _clear_awaiting_product_recording(state: dict[str, Any], payload: dict[str, 
     recorded = _pending_product_from_payload(payload, reason='')
     if not recorded:
         return
-    if str(awaiting.get('key') or '') == str(recorded.get('key') or ''):
+    if _category_key(str(awaiting.get('source_category') or '')) == _category_key(str(recorded.get('source_category') or '')):
+        # QQMA owns the final semantic title/price; a valid current-detail
+        # recording need not equal the stale card key used to open the gate.
         state.pop('awaiting_product_recording', None)
         state.pop('family_traversal', None)
         state.pop('required_family_recording', None)
