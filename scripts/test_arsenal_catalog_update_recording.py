@@ -3766,6 +3766,48 @@ def _synthetic_family_ocr_capture() -> dict:
     return {'page_type': 'product_detail_page', 'image_size': [2000, 1600], 'ocr_words': words}
 
 
+def test_all_visible_top_level_price_is_rejected_at_recording_schema_boundary() -> None:
+    payload = {
+        'product_title': '博格科技系列',
+        'price_text': '$12.99',
+        'is_family_product': True,
+        'family_display_mode': 'all_visible',
+        'family_members': [],
+        'source_category': '推送',
+    }
+    record, reason = recording.validate_record(payload)
+    assert record is None
+    assert reason == 'all_visible_top_level_price_must_be_empty'
+    rejected = recording.record_product({**payload, 'run_id': 'run-all-visible-schema'})
+    assert rejected['ok'] is False
+    assert rejected['reason'] == 'all_visible_top_level_price_must_be_empty'
+
+
+def test_ordinary_shop_recording_requires_awaiting_and_current_bound_detail() -> None:
+    run_id = 'run-ordinary-gate-contract'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths(run_id)
+            base = {
+                'product_title': 'QQMA semantic title', 'price_text': '$9.99',
+                'is_family_product': False, 'source_category': 'hot',
+            }
+            assert runner.validate_recording_product_against_awaiting(run_id, base)['reason'] == 'ordinary_product_requires_awaiting_product'
+            runner._save_scan_state(paths, {'awaiting_product_recording': runner._pending_product_from_payload({
+                'product_title': 'old', 'price_text': '$1.99', 'source_category': 'hot',
+            }, reason='detail')})
+            runner._write_json(paths['page_fact'], {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'current.png')})
+            runner._write_json(paths['last_product_detail_capture'], {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'stale.png')})
+            assert runner.validate_recording_product_against_awaiting(run_id, base)['reason'] == 'current_detail_capture_required'
+            runner._write_json(paths['last_product_detail_capture'], {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'current.png'), 'source_category': 'tank'})
+            assert runner.validate_recording_product_against_awaiting(run_id, dict(base, source_category='discount'))['reason'] == 'recording_product_source_category_mismatch'
+            runner._write_json(paths['last_product_detail_capture'], {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'current.png'), 'source_category': 'hot'})
+            valid = dict(base, price_text='金币 100')
+            assert runner.validate_recording_product_against_awaiting(run_id, valid)['reason'] == 'ordinary_product_requires_usd_price'
+            assert runner.validate_recording_product_against_awaiting(run_id, base)['ok'] is True
+
+
 def test_all_visible_rejects_missing_header_even_with_incomplete_members() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

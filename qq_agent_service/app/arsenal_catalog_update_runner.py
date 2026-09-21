@@ -1355,6 +1355,10 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
                     'family_evidence': evidence,
                 }
     if not awaiting:
+        if _category_key(str(payload.get('source_category') or '')) in TARGET_CATEGORIES:
+            return {'ok': False, 'reason': 'ordinary_product_requires_awaiting_product'}
+        # Push products retain their popup-only recording path and do not use
+        # the shop-detail awaiting gate.
         return {'ok': True}
     if not isinstance(bound_capture, dict) or not bound_capture:
         return {'ok': False, 'reason': 'current_detail_capture_required'}

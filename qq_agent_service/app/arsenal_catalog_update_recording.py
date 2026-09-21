@@ -392,6 +392,8 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     if all_visible and not re.search(r'系列\s*$', title):
         return None, 'all_visible_product_title_must_be_series'
     price_text = str(payload.get('price_text') or payload.get('price') or '').strip()
+    if all_visible and price_text:
+        return None, 'all_visible_top_level_price_must_be_empty'
     price = (_price_fact(price_text) if price_text else None) or {}
     if not all_visible and not price:
         return None, 'non_usd_or_eur_or_gold_price'
