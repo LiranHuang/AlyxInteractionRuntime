@@ -1412,7 +1412,6 @@ def _resolve_catalog_semantics(
                 resolved['_family_control_blocker'] = 'same-frame family control does not overlap the selected grid_cell'
                 resolved['target_type'] = 'page_exit'
         else:
-            observed_category = ''
             completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
             next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
             if page_type in {'task_popup', 'news_popup', 'product_popup', 'push_product_page', 'payment_page'}:
@@ -1429,11 +1428,9 @@ def _resolve_catalog_semantics(
                 # A category transition is valid only for an explicit same-frame
                 # left-rail click. Never reinterpret an arbitrary product-card
                 # coordinate as the next category (the 2026-09-21 run clicked
-                # R13C14 and the backend silently changed it into a rail action).
-                elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
-                    resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
+                # R13C14 and the backend silently changed its route metadata).
                 else:
-                    resolved['target_type'], resolved['source_category'] = 'product_card', observed_category or (next_category if not current_category else current_category)
+                    resolved['target_type'], resolved['source_category'] = 'product_card', next_category if not current_category else current_category
             elif page_type in {'waiting_for_judgment', 'unknown', ''}:
                 if _is_shop_category_rail_cell(payload.get('grid_cell')) and next_category:
                     resolved['target_type'], resolved['source_category'] = 'shop_category', next_category
@@ -1441,8 +1438,6 @@ def _resolve_catalog_semantics(
                     resolved['target_type'] = 'shop_entry'
                 else:
                     resolved['target_type'], resolved['source_category'] = 'product_card', current_category
-            elif observed_category in TARGET_CATEGORIES and observed_category != current_category:
-                resolved['target_type'], resolved['source_category'] = 'shop_category', observed_category
             else:
                 resolved['target_type'], resolved['source_category'] = 'product_card', current_category
     elif action == 'scroll_store':
