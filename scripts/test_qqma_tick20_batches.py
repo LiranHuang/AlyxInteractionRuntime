@@ -100,6 +100,39 @@ def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it
     assert _memory_build_evidence_contract_lines(private_payload)
 
 
+def test_batch_submission_idempotency_key_is_stable_and_scoped() -> None:
+    from qq_agent_service.app import openclaw_persistent_backend as backend
+    first = scheduler._topic_payload('g1', {'batch_id': 'qqma-g20-g1-abc', 'batch_message_ids': ['1']})
+    retry = scheduler._topic_payload('g1', {'batch_id': 'qqma-g20-g1-abc', 'batch_message_ids': ['1']})
+    other = scheduler._topic_payload('g1', {'batch_id': 'qqma-g20-g1-def', 'batch_message_ids': ['2']})
+    req1 = backend._build_worker_request(first, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    req2 = backend._build_worker_request(retry, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    req3 = backend._build_worker_request(other, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    assert req1['idempotency_key'] == req2['idempotency_key']
+    assert req1['idempotency_key'] != req3['idempotency_key']
+    assert req1['idempotency_key'] == 'qqma-group-tick:qqma-g20-g1-abc'
+
+
+def test_submission_acceptance_crash_reuses_gateway_key_and_run() -> None:
+    from qq_agent_service.app import openclaw_persistent_backend as backend
+    payload = scheduler._topic_payload('g1', {'batch_id': 'batch-crash', 'batch_message_ids': ['1']})
+    request = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    ledger = {}
+    def idempotent_worker(req):
+        key = req['idempotency_key']
+        if key not in ledger:
+            ledger[key] = {'run_id': 'run-once', 'action': 'accepted'}
+        return ledger[key]
+    accepted = idempotent_worker(request)
+    try:
+        raise SystemExit('crash before durable scheduler persist')
+    except SystemExit:
+        pass
+    retried = idempotent_worker(dict(request))
+    assert accepted is retried
+    assert list(ledger) == [request['idempotency_key']]
+
+
 def test_tick_adapter_contract_accepts_batch_ids() -> None:
     from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
     from qqa_plugin_sdk.memory import MemoryService

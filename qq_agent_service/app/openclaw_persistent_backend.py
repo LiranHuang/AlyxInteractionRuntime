@@ -1430,6 +1430,13 @@ def _agent_id_for_payload(payload: dict[str, Any]) -> str:
     return 'qqmanageragent'
 
 
+def _bounded_idempotency_key(value: Any) -> str:
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    return re.sub(r'[^A-Za-z0-9._:-]', '-', raw)[:160].strip('-')
+
+
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
     initial_image_facts = _image_facts_for_payload(payload)
     direct_image_read = bool(initial_image_facts) and (
@@ -1463,6 +1470,9 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
         'latency_category': _latency_category_for_payload(prompt_payload),
     }
+    explicit_idempotency_key = _bounded_idempotency_key(payload.get('idempotency_key'))
+    if explicit_idempotency_key:
+        req['idempotency_key'] = explicit_idempotency_key
     requested_model = str(payload.get('model') or '').strip()
     if requested_model:
         req['model'] = requested_model

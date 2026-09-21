@@ -684,8 +684,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
-        'batch_id': str(recent_ctx.get('batch_id') or ''),
+        'batch_id': batch_id,
         'batch_message_ids': list(recent_ctx.get('batch_message_ids') or []),
+        **({'idempotency_key': f'qqma-group-tick:{batch_id}'} if batch_id else {}),
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
         'moderation_capability': {
