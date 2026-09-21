@@ -143,7 +143,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     grid_cell: Type.Optional(Type.String({
         description: "Same-frame grid cell id from the latest capture. The backend binds the capture and infers catalog routing from canonical scan state.",
     })),
-    family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")], { description: "Only for coordinate_click on a detail page when the selected cell overlaps the explicit next/previous control; never infer this from reason text." })),
+    family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")], { description: "Only for coordinate_click on a detail page. Pair the explicit direction with the same-frame grid_cell from the current detail frame; never infer this from reason text." })),
     wheel_delta: Type.Optional(Type.Number({
         const: -1800,
         description: "Canonical catalog scroll delta. Must be exactly -1800.",
@@ -169,7 +169,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
     boundary_status: Type.Optional(Type.String({
         enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products", "next_section_single_offer"],
-        description: "Optional QQMA boundary evidence for action=category_complete after that category reached category_start_verified and forward scanning reached bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
+        description: "Optional QQMA boundary evidence for action=category_complete after QQMA visually confirmed the category and scanned forward to bottom/repeated screen/no new products. Use next_section_single_offer only for source_category=优惠/discount when the visible title is 单人优惠, which is outside the discount category.",
     })),
     completed_categories: Type.Optional(Type.Array(Type.String({
         enum: ["当红爆款", "优惠", "坦克", "集装箱", "hot", "discount", "tank", "container"],

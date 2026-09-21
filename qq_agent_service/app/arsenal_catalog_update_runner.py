@@ -837,7 +837,6 @@ def _bind_product_detail_candidate(
         return {}
     candidate['grid_json'] = grid_json
     candidate['page_type'] = 'product_detail_page'
-    _write_json(paths['page_fact'], candidate)
     return candidate
 
 

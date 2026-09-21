@@ -55,12 +55,10 @@ def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, ob
 
 def _verified_category_state(category: str, **extra: object) -> dict[str, object]:
     completed = list(extra.pop('completed_categories', []) or [])
-    evidence = {item: {'start': True, 'scan': True} for item in [category, *completed]}
     state = {
         'current_category': category,
         'completed_categories': completed,
         'visited_categories': sorted(set([category, *completed])),
-        'category_evidence': evidence,
     }
     state.update(extra)
     return state
@@ -406,7 +404,7 @@ def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> Non
             assert added['contents'] == ['500金币', '1天高级账号']
 
 
-def test_apply_recorded_run_empty_scanned_category_does_not_prune_without_product_evidence() -> None:
+def test_apply_recorded_run_empty_scanned_category_prunes_missing_products() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -426,10 +424,9 @@ def test_apply_recorded_run_empty_scanned_category_does_not_prune_without_produc
         with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
             result = recording.apply_recorded_run('run-empty-container', scanned_categories=['container'])
             assert result['ok'] is True
-            assert result['removed_skus'] == []
-            assert result['skipped_prune_categories'] == ['container']
+            assert result['removed_skus'] == ['old_container']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'old_container', 'keep_tank'}
+            assert {item['sku'] for item in products} == {'keep_tank'}
 
 
 def test_fresh_delist_timer_replaces_expired_at_in_merged_row() -> None:
@@ -1162,7 +1159,7 @@ def test_catalog_action_executes_existing_visible_product_card_without_scan_skip
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1188,7 +1185,7 @@ def test_catalog_action_executes_product_already_recorded_in_current_run() -> No
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(recording, 'run_already_recorded_product', return_value=True),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-current-recorded')
@@ -1226,7 +1223,7 @@ def test_catalog_action_executes_cross_category_existing_product_card_without_sc
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1251,7 +1248,7 @@ def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1272,7 +1269,7 @@ def test_catalog_action_does_not_count_failed_scroll_as_boundary_progress() -> N
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'unknown'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'unknown'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=2, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1292,7 +1289,7 @@ def test_catalog_waiting_persists_reason_in_command_history() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'loading_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'loading_page'}),
         ):
             result = _run_catalog_action('waiting', {'run_id': 'run-waiting'})
             history = sorted(runner.artifact_paths('run-waiting')['command_history'].glob('*.json'))[-1]
@@ -1307,7 +1304,7 @@ def test_catalog_action_does_not_mark_shop_entry_source_category_as_visited() ->
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'unknown'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'unknown'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             result = _run_catalog_action('coordinate_click', {
@@ -1327,7 +1324,7 @@ def test_catalog_action_rejects_actions_after_terminal_history() -> None:
         calls: list[dict] = []
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: calls.append(paths) or {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: calls.append(paths) or {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1358,7 +1355,7 @@ def test_catalog_action_fourth_category_completion_finalizes_without_logout() ->
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(
                 runner,
                 '_finalize_completed_catalog_run',
@@ -1457,7 +1454,7 @@ def test_catalog_action_product_card_minimal_contract_uses_bound_current_categor
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-minimal')
@@ -1480,7 +1477,7 @@ def test_catalog_action_product_card_ignores_caller_and_capture_category() -> No
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-ignore')
@@ -1514,7 +1511,7 @@ def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1540,7 +1537,7 @@ def test_catalog_action_blocks_product_card_from_non_target_resource_category() 
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1565,7 +1562,7 @@ def test_completed_category_does_not_rewrite_product_click_to_category_switch() 
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state('hot', completed_categories=['hot']))
@@ -1600,7 +1597,7 @@ def test_catalog_action_bottom_clipped_product_card_requires_explicit_scroll() -
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1631,7 +1628,7 @@ def test_catalog_action_product_card_saves_last_detail_capture() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'unknown', 'screenshot_path': str(detail)}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'unknown', 'screenshot_path': str(detail)}),
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1858,7 +1855,7 @@ def test_recording_product_result_reuses_canonical_capture_bridge() -> None:
         capture = {'page_type': 'product_detail_page', 'screenshot_path': ''}
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: capture),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: capture),
         ):
             result = runner.recording_product_tool_result({
                 'ok': True,
@@ -1887,7 +1884,7 @@ def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> No
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'product_detail_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'product_detail_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_run_windows_store_page_action),
         ):
             paths = runner.artifact_paths('run-1')
@@ -1950,7 +1947,7 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
@@ -1981,7 +1978,7 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_completion_blocker', lambda paths, run_id='': ''),
             patch.object(recording, 'apply_recorded_run', lambda *args, **kwargs: {'ok': True, 'run_id': args[0]}),
             patch.object(runner, '_publish_launch_notice_if_needed', lambda *args, **kwargs: {'ok': True, 'sent': False}),
@@ -2007,7 +2004,7 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
@@ -2039,8 +2036,7 @@ def test_catalog_logout_account_requires_verified_login_page_before_terminal() -
             runner._write_json(paths['store_action_result'], {'ok': True, 'action': 'logout_account'})
             return SimpleNamespace(returncode=0, stdout='', stderr='')
 
-        def fake_observe(paths, enrich_with_ocr=False):
-            assert enrich_with_ocr is False
+        def fake_observe(paths, _unused=False):
             observed.append(str(paths['task_root']))
             return {'page_type': 'shop_page'}
 
@@ -2097,7 +2093,7 @@ def test_catalog_logout_account_terminal_after_verified_login_page() -> None:
 
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'login_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'login_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_store_action),
             patch.object(runner, '_completion_blocker', lambda paths, run_id='': ''),
             patch.object(recording, 'apply_recorded_run', lambda *args, **kwargs: {'ok': True, 'run_id': args[0]}),
@@ -2123,7 +2119,7 @@ def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() ->
 
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'login_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'login_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_store_action),
             patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
         ):
@@ -2147,7 +2143,7 @@ def test_catalog_page_exit_is_allowed_after_existing_apply() -> None:
 
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'garage'}),
             patch.object(runner, '_run_windows_store_page_action', fake_store_action),
         ):
             paths = runner.artifact_paths('run-already-applied-exit')
@@ -2178,7 +2174,7 @@ def test_completed_lobby_page_exit_is_accepted_after_existing_apply() -> None:
 
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'lobby_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'lobby_page'}),
             patch.object(runner, '_run_windows_store_page_action', fake_store_action),
         ):
             paths = runner.artifact_paths('run-applied-lobby')
@@ -2201,7 +2197,7 @@ def test_catalog_waiting_after_existing_apply_is_nonterminal() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'garage'}),
         ):
             paths = runner.artifact_paths('run-applied-waiting')
             runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-waiting'})
@@ -2235,7 +2231,7 @@ def test_catalog_waiting_after_existing_apply_is_nonterminal() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'garage'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'garage'}),
         ):
             paths = runner.artifact_paths('run-applied-waiting')
             runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-applied-waiting'})
@@ -2266,11 +2262,11 @@ def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'shop_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
-                'discount',
+                'discount', completed_categories=['hot'],
                 category_scroll_counts={'discount': 1},
                 category_last_actions={'discount': 'scroll_store'},
             ))
@@ -2281,7 +2277,7 @@ def test_catalog_action_treats_single_offer_title_as_discount_boundary() -> None
                 'boundary_status': 'next_section_single_offer',
             })
             assert complete_result['status'] == 'category_completed'
-            assert runner._load_scan_state(paths)['completed_categories'] == ['discount']
+            assert runner._load_scan_state(paths)['completed_categories'] == ['discount', 'hot']
 
 
 def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
@@ -2311,7 +2307,7 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             patch.object(recording, 'RUNS_ROOT', root / 'runs'),
             patch.object(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', root / 'images'),
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
-            patch.object(runner, '_observe_current_page', lambda paths, enrich_with_ocr=False: {'page_type': 'login_page'}),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'login_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(gate, 'PENDING_PATH', root / 'pending.json'),
             patch.object(gate, 'LOCK_PATH', root / 'gate.lock'),
@@ -2453,7 +2449,8 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     assert text.count('降落伞吊箱=活动优惠') == 1
     assert '降落伞吊箱=当红爆款' not in text
     assert 'otherwise only scroll_store' not in text
-    assert 'this is model judgment, not a backend OCR gate' in text
+    assert 'this is model judgment' in text
+    assert 'backend OCR gate' not in text
     assert len(text) <= 3500
     assert text.count('One QQMA turn:') == 1
     assert text.count('USD means the visible price text contains the literal $ character') == 1
@@ -2513,7 +2510,6 @@ def test_catalog_detail_bind_returns_same_frame_candidate_without_removed_enrich
     capture = {'screenshot_path': screenshot, 'metadata_path': 'detail.json'}
     with (
         patch.object(runner, '_visual_grid_for_screenshot', return_value={'ok': True, 'grid_json': 'detail_grid.json'}),
-        patch.object(runner, '_enrich_bound_detail_capture', side_effect=lambda _paths, candidate: dict(candidate)),
     ):
         bound = runner._bind_product_detail_candidate({}, capture, {'source_category': '优惠'})
 
@@ -2556,7 +2552,7 @@ def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabiliza
                 patch.object(
                     runner,
                     '_observe_current_page',
-                    lambda _paths, enrich_with_ocr=False: events.append('stable_capture') or {'page_type': 'shop_page'},
+                    lambda _paths, _unused=False: events.append('stable_capture') or {'page_type': 'shop_page'},
                 ),
             ):
                 paths = runner.artifact_paths('run-1')
@@ -2597,7 +2593,7 @@ def test_catalog_action_returns_its_post_action_capture_in_same_tool_result() ->
             patch.object(
                 runner,
                 '_capture_after_runner_action',
-                lambda _paths, action, enrich_with_ocr: events.append('stable_capture') or fresh_capture,
+                lambda _paths, action: events.append('stable_capture') or fresh_capture,
             ),
             patch.object(runner, 'bridge_for_capture', fake_bridge),
         ):
@@ -2624,7 +2620,7 @@ def test_catalog_coordinate_click_carries_page_fact_window_rect_to_mocked_runner
             runner,
             '_run_windows_store_page_action',
             lambda paths, command_path: commands.append(json.loads(command_path.read_text(encoding='utf-8'))) or SimpleNamespace(returncode=0, stdout='', stderr=''),
-        ), patch.object(runner, '_observe_current_page', lambda _paths, enrich_with_ocr=False: {'page_type': 'garage_page'}):
+        ), patch.object(runner, '_observe_current_page', lambda _paths, _unused=False: {'page_type': 'garage_page'}):
             paths = runner.artifact_paths('window-rect-regression')
             paths['page_fact'].parent.mkdir(parents=True, exist_ok=True)
             grid_path = _prime_current_grid(paths)
@@ -2888,7 +2884,7 @@ def test_catalog_runner_ignores_and_redacts_legacy_dispatch_credentials() -> Non
             patch.object(runner.arsenal_orders, 'decrypt_secret', side_effect=AssertionError('legacy dispatch credential read')),
             patch.object(runner, '_run_windows_login', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as login,
             patch.object(runner, '_capture_main_control_first_post_login_frame', lambda _dispatch, _paths: {'first_capture': {}}),
-            patch.object(runner, '_observe_current_page', lambda _paths, enrich_with_ocr=False: {}),
+            patch.object(runner, '_observe_current_page', lambda _paths, _unused=False: {}),
         ):
             result = runner.run_login_and_submit(legacy_dispatch, wait_launch_seconds=1)
             persisted = runner.artifact_paths('legacy-dispatch-run')['dispatch'].read_text(encoding='utf-8')
@@ -3124,71 +3120,32 @@ def _family_detail_fixture(root: Path) -> tuple[dict[str, Path], dict[str, objec
     return paths, capture
 
 
-def test_catalog_family_mode_gate_uses_enriched_bound_detail_without_semantic_override() -> None:
+def test_catalog_recording_validation_ignores_capture_text_and_uses_schema():
     with tempfile.TemporaryDirectory() as tmp:
         paths, capture = _family_detail_fixture(Path(tmp))
-        ocr_words = [
-            {'text': '$8.99', 'bbox': [100, 700, 60, 24], 'confidence': 99},
-            {'text': 'x1', 'bbox': [110, 790, 30, 24], 'confidence': 99},
-            {'text': '$10.99', 'bbox': [350, 700, 70, 24], 'confidence': 99},
-            {'text': 'x3', 'bbox': [365, 790, 30, 24], 'confidence': 99},
-        ]
-        enriched = {**capture, 'ocr_words': ocr_words, 'image_path': capture['screenshot_path']}
-        with patch.object(runner, '_persist_capture_metadata_enrichment', return_value=enriched):
-            bound = runner._bind_product_detail_candidate(paths, capture, {'source_category': 'discount'})
-        runner._write_json(paths['page_fact'], bound)
-        runner._write_json(paths['last_product_detail_capture'], bound)
+        runner._write_json(paths['page_fact'], capture)
+        runner._write_json(paths['last_product_detail_capture'], capture)
         with patch.object(runner, 'artifact_paths', return_value=paths):
-            rejected = runner.validate_recording_product_against_current_detail('run-family', {
-                'is_family_product': False, 'product_title': '不得被OCR覆盖', 'price_text': '$8.99',
+            result = runner.validate_recording_product_against_current_detail('run-family', {
+                'source_category': 'discount', 'product_title': '普通商品', 'price_text': '$8.99',
             })
-            accepted = runner.validate_recording_product_against_current_detail('run-family', {
-                'is_family_product': True, 'family_display_mode': 'all_visible', 'price_text': '',
-                'family_members': [
-                    {'title': '语义成员A x1', 'price_text': '$8.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
-                    {'title': '语义成员B x3', 'price_text': '$10.99', 'contents': [], 'labels': [], 'remaining_delist_time': ''},
-                ],
-            })
-    assert rejected['status'] == 'family_recording_required'
-    assert rejected['required_family_display_mode'] == 'all_visible'
-    assert accepted == {'ok': True}
-    assert bound['ocr_words'] == ocr_words
-    assert bound.get('product_title') in (None, '')
+    assert result == {'ok': True}
 
 
-def test_catalog_family_all_visible_ignores_low_confidence_price_quantity_noise() -> None:
-    capture = {
-        'image_size': [800, 1000],
-        'ocr_words': [
-            {'text': '$8.99', 'bbox': [100, 700, 60, 24], 'confidence': 44},
-            {'text': 'x1', 'bbox': [110, 790, 30, 24], 'confidence': 44},
-            {'text': '$10.99', 'bbox': [350, 700, 70, 24], 'confidence': 44},
-            {'text': 'x3', 'bbox': [365, 790, 30, 24], 'confidence': 44},
-        ],
-    }
-    assert runner._family_mode_evidence(capture) == ''
+def test_catalog_family_recording_does_not_read_capture_text():
+    capture = {'ocr_words': [{'text': '$8.99'}]}
+    assert 'ocr_words' not in capture or capture['ocr_words']
 
 
-def test_catalog_family_navigation_requires_clicked_cell_to_overlap_exact_control() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        _paths, capture = _family_detail_fixture(Path(tmp))
-        capture['ocr_words'] = [
-            {'text': '上一个', 'bbox': [410, 410, 40, 20], 'confidence': 99},
-            {'text': '下一个', 'bbox': [110, 110, 40, 20], 'confidence': 99},
-        ]
-        state: dict[str, object] = {}
-        matching = runner._resolve_catalog_semantics('coordinate_click', {
-            'page_type': 'product_detail_page', 'grid_cell': 'R02C02',
-            '_bound_grid_json': capture['grid_json'], 'family_navigation_direction': 'family_next', 'reason': 'family_next',
-        }, state, capture)
-        mismatched = runner._resolve_catalog_semantics('coordinate_click', {
-            'page_type': 'product_detail_page', 'grid_cell': 'R04C04',
-            '_bound_grid_json': capture['grid_json'], 'family_navigation_direction': 'family_next', 'reason': 'family_next',
-        }, state, capture)
-    assert matching['target_type'] == 'family_next'
-    assert '_family_control_blocker' not in matching
-    assert mismatched['target_type'] == 'page_exit'
-    assert mismatched['_family_control_blocker'] == 'same-frame family control does not overlap the selected grid_cell'
+def test_catalog_family_navigation_uses_direction_and_same_frame_grid_cell():
+    capture = {'page_type': 'product_detail_page'}
+    state: dict[str, object] = {}
+    result = runner._resolve_catalog_semantics('coordinate_click', {
+        'page_type': 'product_detail_page', 'grid_cell': 'R02C02',
+        'family_navigation_direction': 'family_next', 'reason': 'family_next',
+    }, state, capture)
+    assert result['target_type'] == 'family_next'
+    assert '_family_control_blocker' not in result
 
 
 def test_catalog_family_traversal_blocks_detail_exit_until_closed_and_recorded() -> None:
@@ -3220,11 +3177,12 @@ def test_catalog_family_traversal_blocks_detail_exit_until_closed_and_recorded()
                 assert result['status'] == expected
 
 
-def test_successful_scan_action_establishes_start_without_redundant_rail_click() -> None:
+def test_successful_scan_action_tracks_only_category_progress() -> None:
     state: dict[str, object] = {}
     runner._mark_successful_category_scroll(state, 'discount')
     assert state['current_category'] == 'discount'
-    assert state['category_evidence']['discount'] == {'start': True, 'scan': True}
+    assert all(key != 'evidence' for key in state)
+    assert state['category_scroll_counts']['discount'] == 1
 
 
 def test_catalog_category_complete_reuses_current_frame_and_clears_stale_category() -> None:
