@@ -65,6 +65,7 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
     page_type: Type.TOptional<Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>>;
     grid_cell: Type.TOptional<Type.TString>;
+    family_navigation_direction: Type.TOptional<Type.TUnion<[Type.TLiteral<"family_next">, Type.TLiteral<"family_previous">]>>;
     wheel_delta: Type.TOptional<Type.TNumber>;
     source_category: Type.TOptional<Type.TString>;
     product_title: Type.TOptional<Type.TString>;
