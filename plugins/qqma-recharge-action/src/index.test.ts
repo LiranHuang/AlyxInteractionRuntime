@@ -114,6 +114,7 @@ describe("qqma recharge plugin metadata", () => {
       "action",
       "page_type",
       "grid_cell",
+      "family_navigation_direction",
       "wheel_delta",
       "source_category",
       "product_title",

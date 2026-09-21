@@ -143,6 +143,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     grid_cell: Type.Optional(Type.String({
         description: "Same-frame grid cell id from the latest capture. The backend binds the capture and infers catalog routing from canonical scan state.",
     })),
+    family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")], { description: "Only for coordinate_click on a detail page when the selected cell overlaps the explicit next/previous control; never infer this from reason text." })),
     wheel_delta: Type.Optional(Type.Number({
         const: -1800,
         description: "Canonical catalog scroll delta. Must be exactly -1800.",
