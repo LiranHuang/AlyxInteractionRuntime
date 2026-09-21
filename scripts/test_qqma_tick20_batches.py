@@ -141,6 +141,25 @@ def test_tick_failure_retries_only_tick_side() -> None:
     l2.assert_not_called()
 
 
+def test_tick_success_is_durable_before_l2_crash_and_restart_skips_tick(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
+    state_path.write_text(json.dumps({'group_tick_batches': {'groups': {}, 'history': [batch]}}), encoding='utf-8')
+    tick_calls = []
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_topic_payload', lambda *args: {}), patch.object(scheduler, '_submit_payload', lambda *args, **kwargs: tick_calls.append(1) or {'submitted': True}), patch.object(scheduler, '_run_group_batch_l2', side_effect=SystemExit('crash')):
+        try:
+            scheduler._process_group_tick_batches(scheduler._read_state(), 1000, claim_sides=True)
+        except SystemExit:
+            pass
+        durable = _state(state_path)['group_tick_batches']['history'][0]
+        assert durable['tick_status'] == 'succeeded'
+        assert durable['l2_status'] == 'running'
+        with patch.object(scheduler, '_run_group_batch_l2', return_value={'ok': True}):
+            scheduler._process_group_tick_batches(scheduler._read_state(), 2000, claim_sides=True)
+    assert tick_calls == [1]
+    assert _state(state_path)['group_tick_batches']['history'][0]['l2_status'] == 'succeeded'
+
+
 def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> None:
     assert scheduler.GROUP_TICK_CLAIM_TTL_SECONDS >= 4 * 120
     batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}

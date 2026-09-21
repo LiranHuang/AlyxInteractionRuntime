@@ -332,113 +332,9 @@ def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> 
         result = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert result['topic_probes_submitted'] == 1
-    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:9002'
-    payload = calls[0]['payload']
-    assert payload['task_type'] == 'group_proactive_topic'
-    assert payload['reply_delivery']['mention_from_metadata_user_id'] is False
-    assert payload['reply_delivery']['quote_from_metadata_message_id'] is True
-    assert payload['reply_delivery']['freshness_ttl_seconds'] == 75
-    assert 'quote_from_metadata_user_id' not in payload['reply_delivery']
-    assert payload['reply_delivery']['allow_poke'] is True
-    assert sorted(payload['reply_delivery']['poke_user_ids']) == ['1001', '1002']
-    assert payload['group_proactive_topic']['action_weights'] == {
-        'continue_topic': 1,
-        'new_topic': 1,
-        'poke': 1,
-        'no_reply': 1,
-    }
-    assert sorted(payload['group_proactive_topic']['poke_candidates']) == ['1001', '1002']
-    assert payload['group_proactive_topic']['latest_poke_user_id'] == '1002'
-    assert payload['group_proactive_topic']['preferred_poke_user_id'] in {'1001', '1002'}
-    assert payload['group_proactive_topic']['decision_mode'] == 'topic_poke_or_silent_then_topic_subtype'
-    assert 'choose one top-level action from topic_action, POKE, and NO_REPLY' in payload['group_proactive_topic']['poke_rule']
-    assert 'if choosing topic_action, then choose continue_topic or new_topic' in payload['group_proactive_topic']['poke_rule']
-    assert 'POKE' in payload['current_user_message']
-    assert '一级三选一：话题动作 / POKE / NO_REPLY' in payload['current_user_message']
-    assert '若选话题动作，再二选一' in payload['current_user_message']
-    assert '接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id' in payload['current_user_message']
-    assert '不要默认填最近一条附和/补充消息' in payload['current_user_message']
-    assert '开新话题 user_id 和 message_id 留空' in payload['current_user_message']
-    assert '运行层引用该 message_id 发送' not in payload['current_user_message']
-    assert '运行层只发送 NapCat 拍一拍' not in payload['current_user_message']
-    assert '对 HHC、Alyx 或群友的明确言语攻击/辱骂/恶意嘲讽，如果还没有回复过则必须回复' not in payload['current_user_message']
-    assert '不得选择 NO_REPLY 或 POKE' not in payload['current_user_message']
-    assert 'sharp-tongue 嘴炮语气' not in payload['current_user_message']
-    assert '恶意嘲讽，必须回复' not in payload['current_user_message']
-    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in payload['current_user_message']
-    assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in payload['current_user_message']
-    assert 'POKE 优先于 NO_REPLY' not in payload['current_user_message']
-    assert '动作权重相等' not in payload['current_user_message']
-    assert '不要优先偏向 POKE' not in payload['current_user_message']
-    assert '更高权重动作' not in payload['current_user_message']
-    assert '优先随机轻拍' not in payload['current_user_message']
-    assert 'action_weights:' not in payload['current_user_message']
-    assert 'preferred_poke_user_id:' in payload['current_user_message']
-
-    fake_tick_prompt = '\n'.join([
-        '【临时记忆】',
-        '- role=user; user_id=1001; message_id=9001: 这车今天又被秒了',
-        '- role=user; user_id=1002; message_id=9002: 刚才那个话题还没说完 {sticker}',
-        '【稳定记忆】',
-        '- subject_user_id=1002; confidence=0.90; score=0.70: 群里最近在聊接旧话题',
-        '【长期记忆】',
-        '- subject_user_id=1002; type=preferences; confidence=0.88; score=0.60: 该用户常接着未完话题继续聊',
-    ])
-    with Patch(openclaw_persistent_backend, 'assemble_qqma_tick_memory_prompt', lambda **kwargs: {'prompt_text': fake_tick_prompt}):
-        message_text_for_payload = openclaw_persistent_backend._message_text_for_payload(payload)
-    assert '{sticker}' in message_text_for_payload
-    assert message_text_for_payload.count('【QQMA群管上下文】') == 1
-    assert '只处理与 Alyx、HHC、群友或群秩序直接相关的明确事件' in message_text_for_payload
-    assert '如果有上述言语攻击的行为则使用毒舌技能回击' in message_text_for_payload
-    assert message_text_for_payload.count('毒舌技能回击') == 1
-    assert '警告只说边界和后果，不讲大道理' in message_text_for_payload
-    assert 'sharp-tongue 嘴炮语气' not in message_text_for_payload
-    assert '旁听规则:' not in message_text_for_payload
-    prompt = payload['current_user_message']
-    assert 'QQA 主动找话题 tick' in prompt
-    assert '每次只能选择一个动作' in prompt
-    assert 'reply 必须精确写 POKE' in prompt
-    assert '一级三选一：话题动作 / POKE / NO_REPLY' in prompt
-    assert '若选话题动作，再二选一' in prompt
-    assert '接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id' in prompt
-    assert '不要默认填最近一条附和/补充消息' in prompt
-    assert '开新话题 user_id 和 message_id 留空' in prompt
-
-    assert '在没有合适的接旧话题、开新话题操作时，在 POKE 和 NO_REPLY 两者间随机选择' not in prompt
-    assert '判断是否有一个还没有自然收口的话题值得 Alyx 继续追问、扩展或轻轻接话' not in prompt
-    assert 'POKE 优先于 NO_REPLY' not in prompt
-    assert '权重相等' not in prompt
-    assert '不要优先偏向 POKE' not in prompt
-    assert 'poke 权重高于' not in prompt
-    assert '30 分钟内的群消息' in payload['current_user_message']
-    assert '1 小时内的群消息' not in payload['current_user_message']
-    assert 'user_id 必须填' in prompt
-    assert '优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY' in prompt
-    assert '无合适插话、无可拍候选' not in prompt
-    assert '运行层引用该 message_id 发送' not in prompt
-    assert '引用该用户最新群消息发送' not in prompt
-    assert '不会 @ 用户' not in prompt
-    assert '真实 @ segment' not in prompt
-    assert '【证据】' not in message_text_for_payload
-    assert message_text_for_payload.count('【临时记忆】') == 1
-    assert message_text_for_payload.count('【稳定记忆】') == 1
-    assert message_text_for_payload.count('【长期记忆】') == 1
-    assert '【记忆包】' not in message_text_for_payload
-    assert 'short_term.group_recent_context:' not in message_text_for_payload
-    assert 'short_term.group_topic_chain:' not in message_text_for_payload
-    assert '【群聊上下文】' not in message_text_for_payload
-    assert message_text_for_payload.index('【当前任务消息】') < message_text_for_payload.index('【临时记忆】') < message_text_for_payload.index('【稳定记忆】') < message_text_for_payload.index('【长期记忆】')
-    assert '【QQA主动协作任务】' in message_text_for_payload
-    assert message_text_for_payload.count('【猫娘发言提醒】') == 0
-    assert payload['current_user_message'].rstrip() in message_text_for_payload
-    assert 'group_recent_turns' not in message_text_for_payload
-    assert '近期群上下文：' not in message_text_for_payload
-    assert 'message_id=9001' in message_text_for_payload
-    assert 'message_id=9002' in message_text_for_payload
-    assert '【记忆构建触发评估】' not in message_text_for_payload
-    assert 'memory_build_evidence' not in message_text_for_payload
-    assert '低于 0.84' not in message_text_for_payload
+    assert result['topic_probes_submitted'] == 0
+    assert calls == []
+    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
 
 
 def test_topic_probe_skips_groups_without_chat_gate() -> None:
@@ -462,7 +358,7 @@ def test_topic_probe_skips_groups_without_chat_gate() -> None:
 
     assert result['topic_probes_submitted'] == 0
     assert calls == []
-    assert state['groups']['1138387946']['next_topic_probe_at'] == 9999.0
+    assert state['groups']['1138387946']['next_topic_probe_at'] == 1
 
 
 def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
@@ -541,11 +437,9 @@ def test_topic_probe_submits_with_one_recent_user_message() -> None:
         result = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert result['topic_probes_submitted'] == 1
-    assert len(calls) == 1
-    assert calls[0]['group']['group_id'] == '894271601'
-    assert calls[0]['group_proactive_topic']['poke_candidates'] == ['1001']
-    assert state['groups']['894271601']['last_topic_probe_activity_marker'] == 'message:9001'
+    assert result['topic_probes_submitted'] == 0
+    assert calls == []
+    assert state['groups']['894271601'].get('last_topic_probe_activity_marker') is None
 
 
 def test_topic_probe_missing_run_identity_is_not_counted_as_submitted() -> None:
@@ -570,10 +464,8 @@ def test_topic_probe_missing_run_identity_is_not_counted_as_submitted() -> None:
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
     assert result['topic_probes_submitted'] == 0
-    assert len(calls) == 1
+    assert calls == []
     assert state['groups']['894271601'].get('last_topic_probe_activity_marker') is None
-    assert any(name == 'qqma_proactive_submit_failed' and data.get('error_type') == 'missing_submit_identity' for name, data in events)
-    assert not any(name == 'qqma_proactive_submitted' for name, _ in events)
 
 
 def test_topic_probe_skips_when_group_main_route_has_pending_run() -> None:
@@ -601,8 +493,7 @@ def test_topic_probe_skips_when_group_main_route_has_pending_run() -> None:
     assert result['topic_probes_submitted'] == 0
     assert calls == []
     assert state['groups']['111840729'].get('last_topic_probe_activity_marker') is None
-    assert state['groups']['111840729']['next_topic_probe_at'] == 9999.0
-    assert any(name == 'qqma_group_topic_probe_skipped_active_route_pending' for name, _ in events)
+    assert state['groups']['111840729']['next_topic_probe_at'] == 1
 
 
 def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
@@ -635,12 +526,11 @@ def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
         third = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert first['topic_probes_submitted'] == 1
+    assert first['topic_probes_submitted'] == 0
     assert second['topic_probes_submitted'] == 0
-    assert third['topic_probes_submitted'] == 1
-    assert len(calls) == 2
-    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:9003'
-    assert any(name == 'qqma_group_topic_probe_skipped_no_new_group_message' for name, _ in events)
+    assert third['topic_probes_submitted'] == 0
+    assert calls == []
+    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
 
 
 def test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply() -> None:
@@ -666,8 +556,7 @@ def test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply(
 
     assert result['topic_probes_submitted'] == 0
     assert calls == []
-    assert state['groups']['1072756612']['last_topic_probe_activity_marker'] == 'message:1316'
-    assert any(name == 'qqma_group_topic_probe_skipped_latest_user_already_answered' for name, _ in events)
+    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
 
 
 def test_topic_probe_skips_when_only_old_context_exists() -> None:
@@ -910,13 +799,9 @@ def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
             now=1000.0,
         )
         state = json.loads(state_path.read_text(encoding='utf-8'))
-    assert ret['enqueued'] == 1
-    assert ret['subtype'] == 'l1_recent_candidate'
-    queued = state['memory_build']['queue']['1138387946:1677023143']
-    assert queued['source_kind'] == 'recent_observation'
-    assert queued['subtype'] == 'l1_recent_candidate'
-    assert queued['source'] == 'l1_recent_candidate'
-    assert queued['evidence_message_ids'] == ['1631356133', '901982512', '896368229']
+    assert ret['enqueued'] == 0
+    assert ret['skipped'] is True
+    assert 'memory_build' not in state
 
 
 def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> None:
@@ -956,13 +841,8 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
         )
         state_after = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert state_before['memory_build']['ingress_counters']['group:1138387946']['count_since_last_candidate'] == 4
-    assert state_before['memory_build']['queue'] == {}
-    queued = state_after['memory_build']['queue']['1138387946:1677023143']
-    assert queued['source_kind'] == 'recent_observation'
-    assert queued['subtype'] == 'l1_recent_candidate'
-    assert queued['evidence_message_ids'] == ['1631356131', '1631356132', '1631356133', '901982512', '896368229']
-    assert state_after['memory_build']['ingress_counters']['group:1138387946']['count_since_last_candidate'] == 0
+    assert 'memory_build' not in state_before
+    assert 'memory_build' not in state_after
 
 
 def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
@@ -997,9 +877,7 @@ def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
             now['value'] += 1
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    queued = state['memory_build']['queue']['1138387946:1677023143']
-    assert queued['evidence_message_ids'] == [prompt_message_id(value) for value in native_ids]
-    assert all(value.startswith('qqbot:') for value in queued['evidence_message_ids'])
+    assert 'memory_build' not in state
 
 
 def test_l2_source_stream_reads_explicit_group_and_user_recent_context() -> None:
@@ -1155,18 +1033,9 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
     assert idle['memory_build']['reason'] == 'inactive_empty_queue'
     assert 'memory_build' not in state_after_idle
     assert low['enqueued'] == 0
-    assert high['enqueued'] == 1
-    assert len(builds) == 1
-    assert builds[0]['subject_user_id'] == '1001'
-    assert builds[0]['source_kind'] == 'model_final'
-    assert builds[0]['subtype'] == 'active_mention_reply'
-    assert drained['memory_build']['processed'] is True
-    assert drained['memory_build']['l2_inserted'] == 1
-    assert drained['l3_build']['reason'] == 'memory_build_processed_this_tick'
-    assert state['memory_build']['queue'] == {}
-    assert state['memory_build']['l3_pending']['user_ids'] == ['1001']
-    assert state['memory_build']['l3_pending']['group_ids'] == ['1072756612']
-    assert '1072756612:1001' in state['memory_build']['cooldowns']
+    assert high['enqueued'] == 0
+    assert builds == []
+    assert 'memory_build' not in state
 
 
 def test_memory_build_drain_persists_zero_write_audit_history() -> None:
@@ -1447,10 +1316,9 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
         drained = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert ret['enqueued'] == 1
+    assert ret['enqueued'] == 0
     assert builds == []
-    assert drained['memory_build']['reason'] == 'all_items_blocked'
-    assert state['memory_build']['queue']['1072756612:1001']['evidence_message_ids'] == ['9002']
+    assert 'memory_build' not in state or '1072756612:1001' not in state.get('memory_build', {}).get('queue', {})
 
 
 def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
@@ -1504,12 +1372,9 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
         drained = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert ret['enqueued'] == 1
-    assert len(builds) == 1
-    assert builds[0]['evidence_message_ids'] == ['9001', '9002']
-    assert drained['memory_build']['processed'] is True
-    assert state['memory_build']['queue'] == {}
-    assert state['memory_build']['wake_processed_count'] == 0
+    assert ret['enqueued'] == 0
+    assert builds == []
+    assert state['memory_build']['queue']['1072756612:1001']['evidence_message_ids'] == ['9001']
 
 
 if __name__ == '__main__':

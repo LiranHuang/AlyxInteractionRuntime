@@ -54,7 +54,7 @@ GROUP_TICK_BATCH_SIZE = 20
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
-GROUP_TICK_CLAIM_TTL_SECONDS = 600
+GROUP_TICK_CLAIM_TTL_SECONDS = 900
 GROUP_TICK_MAX_BATCHES_PER_DRAIN = 4
 L3_BUILD_PENDING_MIN_L2_ITEMS = 5
 L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600
@@ -674,12 +674,13 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
+    batch_id = str(recent_ctx.get('batch_id') or '').strip()
     payload = {
         'task_type': _TOPIC_TASK,
         'content': message,
         'raw_content': message,
         'current_user_message': message,
-        'message_id': f'proactive-topic-{group_id}-{int(_now() * 1000)}',
+        'message_id': f'proactive-topic-{batch_id}' if batch_id else f'proactive-topic-{group_id}-{int(_now() * 1000)}',
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
@@ -792,6 +793,25 @@ def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
             return True
     return True
 
+def _persist_batch_side(batch: dict[str, Any], side: str) -> None:
+    batch_id = str(batch.get('batch_id') or '')
+    if not batch_id:
+        return
+    suffixes = ('status', 'result', 'error', 'attempts', 'next_attempt_at', 'claim_expires_at')
+    with _LOCK:
+        data = _read_state(); state = _group_batch_state(data)
+        for row in state.get('history', []):
+            if isinstance(row, dict) and str(row.get('batch_id') or '') == batch_id:
+                for suffix in suffixes:
+                    key = f'{side}_{suffix}' if suffix != 'next_attempt_at' else f'next_{side}_attempt_at'
+                    if key in batch:
+                        row[key] = batch[key]
+                    elif suffix in {'result', 'error', 'next_attempt_at', 'claim_expires_at'}:
+                        row.pop(key, None)
+                _write_state(data)
+                return
+
+
 def _retry_due(batch: dict[str, Any], side: str, now: float) -> bool:
     return float(batch.get(f'next_{side}_attempt_at') or 0.0) <= now
 
@@ -810,7 +830,13 @@ def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str,
     for row in rows:
         updated = processed_rows.get(str(row.get('batch_id') or ''))
         if updated:
-            row.update(updated)
+            for side in ('tick', 'l2'):
+                for suffix in ('status', 'result', 'error', 'attempts', 'next_attempt_at', 'claim_expires_at'):
+                    key = f'{side}_{suffix}' if suffix != 'next_attempt_at' else f'next_{side}_attempt_at'
+                    if key in updated:
+                        row[key] = updated[key]
+                    elif suffix in {'result', 'error', 'next_attempt_at', 'claim_expires_at'}:
+                        row.pop(key, None)
     current_state['history'] = rows
     current['group_tick_batches'] = current_state
     return current
@@ -838,6 +864,8 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                 batch['tick_status'], batch['tick_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
                 batch.pop('tick_claim_expires_at', None); _schedule_batch_retry(batch, 'tick', now)
                 audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
+            if claim_sides:
+                _persist_batch_side(batch, 'tick')
         if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now) and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
             if not claim_sides:
                 batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
@@ -852,6 +880,8 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                 batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
                 batch.pop('l2_claim_expires_at', None); _schedule_batch_retry(batch, 'l2', now)
                 audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
+            if claim_sides:
+                _persist_batch_side(batch, 'l2')
         processed += 1
         drained += 1
     return {'processed': processed, 'capped': bool(drained >= GROUP_TICK_MAX_BATCHES_PER_DRAIN)}
