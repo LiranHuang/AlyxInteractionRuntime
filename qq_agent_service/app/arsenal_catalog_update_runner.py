@@ -658,7 +658,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
         '3) Scan hot/discount/tank/container. Verify each category start, scan its boundary, then call category_complete before switching.',
-        '4) QQMA owns every product semantic field. For an ordinary product, record only from the current detail and use a visible USD price; do not enter payment.',
+        '4) QQMA owns every product semantic field. Record every visible USD card from its current detail; never skip it because it already exists in the catalog. Do not enter payment.',
         '5) Family: multiple specs on one page => all_visible, product_title="xx系列", top-level price_text="", and complete structured family_members; never click a spec or payment control. One member per page with explicit next/previous => paged_next. OCR audits mode only; QQMA supplies all titles, prices, contents, labels, and member fields.',
         '6) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY. Push/news popup USD offers may be recorded before shop scanning, then close the popup.',
         f'run_id: {dispatch.get("run_id")}',
@@ -666,10 +666,6 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         f'first_grid_image: {overlay}',
         'coordinate_click uses the latest capture grid bound by the backend; never provide a grid path.',
     ]
-    known_lines = _known_catalog_lines()
-    if known_lines:
-        lines.append('已上架 USD 商品清单；同栏目标题和价格同时匹配时跳过进详情，只标记 observed：')
-        lines.extend(known_lines)
     return '\n'.join(lines) + '\n', _grid_image_facts(facts)
 
 

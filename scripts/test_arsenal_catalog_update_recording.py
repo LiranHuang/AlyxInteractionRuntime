@@ -3249,13 +3249,15 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         email='test@example.com',
         password='dummy-password',
     )
-    text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
+    with patch.object(runner, '_known_catalog_lines', lambda: ['Brennos', '打开x5', '114金币']):
+        text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
     assert dispatch['task_id'] == 'arsenal-catalog-update-test'
     assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
     required = [
         'until terminal=true', 'newest returned image/grid',
         'hot/discount/tank/container', 'category_complete',
         'QQMA owns every product semantic field', 'visible USD',
+        'never skip it because it already exists in the catalog',
         'all_visible', 'product_title="xx系列"', 'paged_next',
         'OCR audits mode only', 'verified logout', 'NO_REPLY',
     ]
@@ -3266,6 +3268,7 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'Arsenal movement contract:', '商品卡处理只有四类',
         '唯一记录契约', 'qqma_main_control', '购买按钮禁区',
         'C23/C24 子格', 'grid_cell 优先写 RxxCyy:1..4',
+        'Brennos', '打开x5', '114金币', '已上架 USD 商品清单', '匹配时跳过',
     ]
     assert all(phrase not in text for phrase in forbidden)
     assert facts == []
