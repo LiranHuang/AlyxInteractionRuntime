@@ -89,7 +89,7 @@ def test_family_paged_traversal_ledger_init_advance_flip_duplicate_limit_and_clo
             assert len(state['family_traversal']['observed_members']) == 1
             assert runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next') is None
             state = runner._load_scan_state(paths)
-            assert state['family_traversal']['navigation_count'] == 1
+            assert state['family_traversal']['navigation_count'] == 2
             flipped = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', {'product_title': '成员C', 'price_text': '$3.00'}, capture, 'family_previous')
             assert flipped['status'] == 'family_traversal_direction_changed'
             duplicate = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next')
@@ -3175,11 +3175,11 @@ def test_catalog_family_navigation_requires_clicked_cell_to_overlap_exact_contro
         state: dict[str, object] = {}
         matching = runner._resolve_catalog_semantics('coordinate_click', {
             'page_type': 'product_detail_page', 'grid_cell': 'R02C02',
-            '_bound_grid_json': capture['grid_json'], 'reason': 'family_next',
+            '_bound_grid_json': capture['grid_json'], 'family_navigation_direction': 'family_next', 'reason': 'family_next',
         }, state, capture)
         mismatched = runner._resolve_catalog_semantics('coordinate_click', {
             'page_type': 'product_detail_page', 'grid_cell': 'R04C04',
-            '_bound_grid_json': capture['grid_json'], 'reason': 'family_next',
+            '_bound_grid_json': capture['grid_json'], 'family_navigation_direction': 'family_next', 'reason': 'family_next',
         }, state, capture)
     assert matching['target_type'] == 'family_next'
     assert '_family_control_blocker' not in matching

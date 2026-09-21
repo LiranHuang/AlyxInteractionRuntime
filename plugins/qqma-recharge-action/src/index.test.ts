@@ -159,7 +159,7 @@ describe("qqma recharge plugin metadata", () => {
     }).allOf ?? [];
     expect(conditionalRequirements).toHaveLength(4);
     expect(conditionalRequirements.map((item) => Object.keys(item.then?.properties ?? {}))).toEqual([
-      ["action", "page_type", "grid_cell", "product_title", "visible_product_title", "price_text", "labels", "contents", "remaining_delist_time", "reason"],
+      ["action", "page_type", "grid_cell", "family_navigation_direction", "product_title", "visible_product_title", "price_text", "labels", "contents", "remaining_delist_time", "reason"],
       ["action", "page_type", "wheel_delta", "reason"],
       ["action", "page_type", "reason"],
       ["action", "source_category", "boundary_status", "reason"],

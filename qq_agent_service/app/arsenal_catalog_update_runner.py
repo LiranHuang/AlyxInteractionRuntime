@@ -1370,7 +1370,7 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     decision = {
         key: value
         for key, value in payload.items()
-        if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'product_title', 'visible_product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'reason', 'waiting'}
+        if key in {'page_type', 'grid_json', 'grid_cell', 'window_rect', 'wheel_delta', 'target_type', 'source_category', 'family_navigation_direction', 'product_title', 'visible_product_title', 'price_text', 'labels', 'contents', 'remaining_delist_time', 'reason', 'waiting'}
     }
     bound_grid = str(payload.get('_bound_grid_json') or '').strip()
     if bound_grid:
@@ -1443,7 +1443,9 @@ def _bind_family_traversal_before_navigation(paths: dict[str, Path], state: dict
     if not traversal:
         traversal = {'navigation_direction': direction, 'first_member_key': key,
                      'current_member_key': key, 'observed_members': [member],
-                     'navigation_count': 0, 'complete': False}
+                     'navigation_count': 1, 'complete': False,
+                     'identity': {'source_category': str(payload.get('source_category') or state.get('current_category') or ''),
+                                  'initial_title': member['title'], 'initial_screenshot_path': member['screenshot_path']}}
         state['family_traversal'] = traversal
         _save_scan_state(paths, state)
         return None
@@ -1522,7 +1524,7 @@ def _resolve_catalog_semantics(
         if str(state.get('required_recovery_action') or '').strip() == 'page_exit':
             resolved['target_type'] = 'page_exit'
         elif page_type == 'product_detail_page':
-            direction = 'family_previous' if 'family_previous' in reason_text else ('family_next' if 'family_next' in reason_text else '')
+            direction = str(payload.get('family_navigation_direction') or '').strip()
             # Detail movement is a control route only when the chosen same-frame
             # cell overlaps the exact next/previous label; otherwise it is exit.
             resolved['target_type'] = _family_direction_from_bound_frame(capture, payload, direction) if direction else 'page_exit'
@@ -1988,6 +1990,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             return result
         evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
         category_evidence = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+        if boundary_status == 'no_new_products' and category_evidence.get('start'):
+            category_evidence['scan'] = True
+            evidence[source_category] = category_evidence
+            state['category_evidence'] = evidence
+            _save_scan_state(paths, state)
         if not category_evidence.get('start') or not category_evidence.get('scan'):
             result = {'ok': False, 'status': 'category_complete_evidence_required', 'run_id': run_id,
                       'terminal': False, 'source_category': source_category,
@@ -2023,6 +2030,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             if already_recorded:
                 if existing:
                     _observe_existing_product(state, existing, source_category)
+                _mark_category_visited(state, source_category)
+                evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+                row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+                row.update({'start': True, 'scan': True})
+                evidence[source_category] = row
+                state['category_evidence'] = evidence
                 _save_scan_state(paths, state)
                 capture_now = _load_current_page_fact(paths)
                 result = {'ok': True, 'status': 'existing_product_already_recorded', 'run_id': run_id,
@@ -2041,6 +2054,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 has_timer = bool(current_card_timer or str(existing.get('remaining_delist_time') or '').strip() or
                                  str(existing.get('expires_at') or '').strip())
                 if not has_timer or sku in refreshed:
+                    _mark_category_visited(state, source_category)
+                    evidence = state.get('category_evidence') if isinstance(state.get('category_evidence'), dict) else {}
+                    row = evidence.get(source_category) if isinstance(evidence.get(source_category), dict) else {}
+                    row.update({'start': True, 'scan': True})
+                    evidence[source_category] = row
+                    state['category_evidence'] = evidence
                     _save_scan_state(paths, state)
                     capture_now = _load_current_page_fact(paths)
                     result = {'ok': True, 'status': 'existing_product_observed', 'run_id': run_id,
@@ -2057,6 +2076,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 _save_scan_state(paths, state)
 
     if action == 'coordinate_click':
+        if target_type == 'product_card':
+            state.pop('family_traversal', None)
+            _save_scan_state(paths, state)
         grid_blocker = _coordinate_grid_blocker(paths, payload)
         if grid_blocker:
             return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
@@ -2138,8 +2160,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)
+        state.pop('family_traversal', None)
         _save_scan_state(paths, state)
-    if proc.returncode == 0 and action == 'coordinate_click' and target_type == 'product_card':
+    if proc.returncode == 0 and action == 'coordinate_click' and target_type in {'product_card', 'family_next', 'family_previous'}:
         candidate = _bind_product_detail_candidate(paths, capture, payload)
         if candidate:
             _save_last_product_detail_capture(paths, payload, candidate)

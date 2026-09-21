@@ -198,6 +198,7 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
         action: Type.Literal("coordinate_click"),
         page_type: ARSENAL_PAGE_TYPE_PARAMETER,
         grid_cell: Type.String(),
+        family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")])),
         product_title: Type.Optional(Type.String()),
         visible_product_title: Type.Optional(Type.String()),
         price_text: Type.Optional(Type.String()),

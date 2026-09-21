@@ -503,19 +503,17 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     conflict = _same_run_record_conflict(records, record)
     if conflict:
         return {'ok': False, 'recorded': False, **conflict}
-    records.append(record)
-    data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
-    _write_json(path, data)
     try:
         from qq_agent_service.app import arsenal_catalog_update_runner as _runner
         paths = _runner.artifact_paths(str(record.get('run_id') or ''))
         state = _runner._load_scan_state(paths)
-        # Traversal is scoped to one detail recording; ordinary/all_visible
-        # recordings must never inherit a prior paged ledger.
         state.pop('family_traversal', None)
         _runner._save_scan_state(paths, state)
-    except Exception:
-        pass
+    except Exception as exc:
+        return {'ok': False, 'recorded': False, 'reason': 'family_traversal_cleanup_failed', 'error': str(exc)}
+    records.append(record)
+    data = {'version': 1, 'run_id': record['run_id'], 'updated_at': beijing_iso(), 'records': records}
+    _write_json(path, data)
     return {
         'ok': True,
         'recorded': True,

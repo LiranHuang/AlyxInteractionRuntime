@@ -29,7 +29,7 @@ export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
 
 export type ArsenalCatalogFamilyMember = { title: string; price_text: string; contents: string[]; labels: string[]; remaining_delist_time: string; screenshot_path?: string };
 export type ArsenalCatalogToolParams = {
-  action: ArsenalCatalogAction; page_type?: ArsenalPageType; grid_cell?: string; wheel_delta?: number;
+  action: ArsenalCatalogAction; page_type?: ArsenalPageType; grid_cell?: string; family_navigation_direction?: "family_next" | "family_previous"; wheel_delta?: number;
   source_category?: string; product_title?: string; visible_product_title?: string; price_text?: string;
   labels?: string[]; contents?: string[]; is_family_product?: boolean;
   family_display_mode?: "all_visible" | "paged_next"; family_members?: ArsenalCatalogFamilyMember[];
