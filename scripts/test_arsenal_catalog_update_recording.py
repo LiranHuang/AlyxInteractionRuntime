@@ -1451,10 +1451,11 @@ def test_catalog_action_fourth_category_completion_finalizes_without_logout() ->
                 'boundary_status': 'repeated_screen',
             })
 
-    assert result['status'] == 'catalog_applied'
-    assert result['terminal'] is True
+    assert result['status'] == 'catalog_applied_awaiting_logout'
+    assert result['terminal'] is False
+    assert result['awaiting_logout'] is True
     finalize.assert_called_once()
-    clear_active.assert_called_once_with('run-1')
+    clear_active.assert_not_called()
 
 
 def test_catalog_action_requires_recording_after_new_usd_product_detail_opens() -> None:
@@ -2869,8 +2870,9 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
                 'source_category': 'container',
                 'boundary_status': 'bottom',
             })
-            assert result['status'] == 'catalog_applied'
-            assert result['terminal'] is True
+            assert result['status'] == 'catalog_applied_awaiting_logout'
+            assert result['terminal'] is False
+            assert result['awaiting_logout'] is True
             assert result['apply_result']['ok'] is True
 
 
@@ -3711,6 +3713,25 @@ def _synthetic_family_ocr_capture() -> dict:
         words.append({'text': quantity, 'left': x + 15, 'top': 1360, 'width': 60, 'height': 40, 'confidence': 99})
     words.append({'text': 'x1-3', 'left': 500, 'top': 800, 'width': 80, 'height': 30, 'confidence': 99})
     return {'page_type': 'product_detail_page', 'image_size': [2000, 1600], 'ocr_words': words}
+
+
+def test_detail_outer_facts_uses_header_not_open_button_or_reward_line() -> None:
+    capture = _synthetic_family_ocr_capture()
+    capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x5', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
+    capture['products'] = [{'product_name': '打开x5', 'price_text': '$9.99'}]
+    assert runner._detail_outer_facts(capture) == ('Brennos集装箱x5', '$9.99')
+
+
+def test_family_members_from_current_detail_requires_all_visible_pairs() -> None:
+    capture = _synthetic_family_ocr_capture()
+    capture['ocr_words'].insert(0, {'text': 'Brennos集装箱x20', 'left': 700, 'top': 220, 'width': 300, 'height': 40, 'confidence': 99})
+    evidence = runner._family_visual_evidence(capture)
+    assert evidence is not None
+    assert runner._family_members_from_visual_evidence(capture, evidence) == [
+        {'title': 'Brennos集装箱x20', 'price_text': '$49.99'},
+        {'title': 'Brennos集装箱x15', 'price_text': '$39.99'},
+        {'title': 'Brennos集装箱x10', 'price_text': '$27.99'},
+    ]
 
 
 def test_family_visual_evidence_detects_repeated_bottom_price_quantity_pairs() -> None:

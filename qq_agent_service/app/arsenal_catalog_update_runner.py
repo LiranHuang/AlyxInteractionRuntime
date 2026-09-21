@@ -1216,6 +1216,19 @@ def _family_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     return {'display_mode': 'all_visible', 'pairs': pairs, 'pair_count': len(pairs), 'distinct_columns': len(columns), 'source': 'bound_detail_ocr'}
 
 
+def _family_members_from_visual_evidence(capture: dict[str, Any], evidence: dict[str, Any]) -> list[dict[str, str]]:
+    title, _ = _detail_outer_facts(capture)
+    base = re.sub(r'\s*(?:x|×)\s*\d+.*$', '', title, flags=re.I).strip()
+    if not base:
+        base = title
+    if not base:
+        return []
+    return [
+        {'title': f"{base}{str(pair['quantity']).lower()}", 'price_text': pair['price']}
+        for pair in evidence.get('pairs') or []
+    ]
+
+
 def _family_paged_visual_evidence(capture: dict[str, Any]) -> dict[str, Any] | None:
     """Accept navigation only when an exact label is a separately boxed control."""
     controls = capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []
@@ -1298,6 +1311,18 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
             evidence = _family_visual_evidence(enriched)
             if not evidence or evidence.get('display_mode') != 'all_visible':
                 return {'ok': False, 'reason': 'family_high_confidence_all_visible_evidence_required'}
+            expected_members = _family_members_from_visual_evidence(enriched, evidence)
+            received_members = payload.get('family_members') if isinstance(payload.get('family_members'), list) else []
+            normalized_received = [
+                {'title': str(item.get('title') or item.get('product_title') or '').strip(), 'price_text': str(item.get('price_text') or item.get('price') or '').strip()}
+                for item in received_members if isinstance(item, dict)
+            ]
+            if expected_members and normalized_received != expected_members:
+                return {
+                    'ok': False,
+                    'reason': 'family_members_do_not_match_current_detail',
+                    'expected_family_members': expected_members,
+                }
             return {'ok': True, 'family_evidence': evidence}
         if not awaiting or not traversal or not bool(traversal.get('family_complete')):
             return {'ok': False, 'reason': 'family_traversal_not_complete'}
@@ -2081,18 +2106,42 @@ def _rect_overlap(a: tuple[float, float, float, float], b: tuple[float, float, f
 
 
 def _detail_outer_facts(capture: dict[str, Any]) -> tuple[str, str]:
-    """Return one canonical OCR-enriched base product, never invented metadata."""
+    """Return the detail header, never a button/content OCR row.
+
+    ``products`` is a shop-card heuristic and can contain reward text or the
+    ``打开`` button when a detail page is visible.  The detail header is the
+    first high-confidence OCR line below the window chrome; its USD price is
+    taken only from a card heuristic when it is unambiguous.
+    """
+    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
+    image_size = capture.get('image_size') if isinstance(capture.get('image_size'), (list, tuple)) else []
+    height = float(capture.get('image_height') or (image_size[1] if len(image_size) >= 2 else 0) or 0)
+    header_candidates = []
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+        text = re.sub(r'\s+', '', str(word.get('text') or '')).strip()
+        rect = _ocr_word_rect(word)
+        try:
+            confidence = float(word.get('confidence') or 0)
+        except (TypeError, ValueError):
+            confidence = 0
+        if not text or not rect or confidence < 80 or rect[1] < 80:
+            continue
+        if height and rect[1] > height * .32:
+            continue
+        if text in {'保底奖励', '最实惠', '传奇', '最新', '热门', '礼物', '打开'}:
+            continue
+        header_candidates.append((rect[1], rect[0], text))
+    title = min(header_candidates)[2] if header_candidates else ''
     products = capture.get('products') if isinstance(capture.get('products'), list) else []
-    candidates = [
-        item for item in products
-        if isinstance(item, dict)
-        and str(item.get('product_name') or '').strip()
-        and str(item.get('price_text') or '').strip()
-    ]
-    if len(candidates) != 1:
-        return '', ''
-    candidate = candidates[0]
-    return str(candidate['product_name']).strip(), str(candidate['price_text']).strip()
+    prices = [str(item.get('price_text') or '').strip() for item in products if isinstance(item, dict) and str(item.get('price_text') or '').strip()]
+    price = prices[0] if len(set(prices)) == 1 else ''
+    if not title:
+        candidates = [item for item in products if isinstance(item, dict) and str(item.get('product_name') or '').strip() and str(item.get('price_text') or '').strip()]
+        if len(candidates) == 1:
+            title, price = str(candidates[0]['product_name']).strip(), str(candidates[0]['price_text']).strip()
+    return title, price
 
 
 def _family_direction_from_bound_frame(capture: dict[str, Any], payload: dict[str, Any]) -> str:
@@ -2287,11 +2336,14 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
         apply_result, launch_notice_result = _finalize_completed_catalog_run(paths, run_id)
     result = {
         'ok': True,
-        'status': 'catalog_applied' if completed_scan else 'category_completed',
+        # Applying the catalog is deliberately not terminal: QQMA must still
+        # return to the garage and perform the verified account logout.
+        'status': 'catalog_applied_awaiting_logout' if completed_scan else 'category_completed',
         'run_id': run_id,
         'source_category': completed_category,
         'boundary_status': boundary_status,
-        'terminal': completed_scan,
+        'terminal': False,
+        'awaiting_logout': completed_scan,
         'apply_result': apply_result,
         'launch_notice_result': launch_notice_result,
         '_openclaw_tool_result_bridge': bridge_for_capture(
@@ -2303,8 +2355,9 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
     }
     _append_command_history(paths, command, result)
     write_runner_status(paths['status'], result)
-    if completed_scan:
-        clear_active_run(run_id)
+    # Keep active_run.json until the logout action is verified.  This also
+    # makes retrying a failed page exit/logout safe while apply remains
+    # idempotent through final_apply.json.
     return result
 
 
