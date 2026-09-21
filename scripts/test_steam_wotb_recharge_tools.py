@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from typing import Any
 
 import pytest
@@ -3594,6 +3595,24 @@ def test_store_page_runner_logout_keeps_left_rail_x_stable_on_wide_window() -> N
         "settings_gear": [65, 1191],
         "disconnect_button": [1711, 832],
     }
+
+
+def test_visual_settings_gear_prefers_bottommost_qualifying_rail_component() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    with tempfile.TemporaryDirectory() as td:
+        image_path = Path(td) / "post_scroll.png"
+        Image.new("RGB", (1816, 1290), (25, 28, 30)).save(image_path)
+        components = [
+            {"area": 2400, "left": 60, "top": 900, "width": 50, "height": 50},
+            {"area": 1351, "left": 57, "top": 1184, "width": 63, "height": 54},
+        ]
+        with patch.object(runner, "_visual_pixel_components", lambda *_args, **_kwargs: components):
+            assert runner.visual_settings_gear_point({"image_path": str(image_path)}) == [88, 1210]
 
 
 def test_store_page_runner_visually_locates_logout_controls() -> None:

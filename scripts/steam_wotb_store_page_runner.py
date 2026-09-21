@@ -3583,17 +3583,37 @@ def visual_settings_gear_point(metadata: dict[str, Any]) -> list[int] | None:
         (0, round(image.height * 0.70), min(140, round(image.width * 0.10)), round(image.height * 0.96)),
         lambda red, green, blue: min(red, green, blue) >= 120 and max(red, green, blue) - min(red, green, blue) <= 55,
     )
+    def is_gear_shape(component: dict[str, int]) -> bool:
+        width = component["width"]
+        height = component["height"]
+        standard = (
+            35 <= width <= 60
+            and 35 <= height <= 60
+            and max(width, height) <= min(width, height) * 1.3
+        )
+        # The fresh 1816x1290 post-scroll capture renders the real gear as a
+        # slightly wider connected ring (63x54), unlike the upper training
+        # target. Relax shape bounds only in the expected bottom rail band.
+        bottom_band = component["top"] >= round(image.height * 0.88)
+        relaxed_bottom = (
+            bottom_band
+            and 35 <= width <= 70
+            and 35 <= height <= 70
+            and max(width, height) <= min(width, height) * 1.5
+        )
+        return standard or relaxed_bottom
+
     candidates = [
         component
         for component in components
-        if component["area"] >= 500
-        and 35 <= component["width"] <= 60
-        and 35 <= component["height"] <= 60
-        and max(component["width"], component["height"]) <= min(component["width"], component["height"]) * 1.3
+        if component["area"] >= 500 and is_gear_shape(component)
     ]
     if not candidates:
         return None
-    best = max(candidates, key=lambda component: (component["area"], component["top"]))
+    # Post-scroll frames may contain a larger training-room icon above the
+    # actual gear. The bottom-most qualifying rail component is the gear; use
+    # area only to break ties among components at the same vertical position.
+    best = max(candidates, key=lambda component: (component["top"], component["top"] + component["height"], component["area"]))
     return [
         round(best["left"] + (best["width"] - 1) / 2),
         round(best["top"] + (best["height"] - 1) / 2),
