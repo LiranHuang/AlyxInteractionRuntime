@@ -1,5 +1,5 @@
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +34,31 @@ def test_today_group_recall_is_scoped_bounded_and_best_effort(monkeypatch, tmp_p
     assert recall.recall_today_group_memory(group_id='g1', current_text='新问题', now=now, existing_entries=[{'text': 'Nomic 召回讨论', 'message_id': '123'}])['items'] == []
     monkeypatch.setattr(recall, 'embed_texts', lambda _texts, *, timeout_seconds: (_ for _ in ()).throw(TimeoutError('bounded')))
     assert recall.recall_today_group_memory(group_id='g1', current_text='新问题', now=now)['items'] == []
+
+
+def test_today_recall_dedupes_only_selected_recent_context(monkeypatch, tmp_path):
+    path = tmp_path / 'group_memory_g1_2026-09-21.md'
+    memory_text = 'V团现在的入团要求是完成申请和审核。'
+    path.write_text(f'''### 2026-09-21 10:00
+[group_id: g1]
+[user_id: u2]
+[message_id: 301]
+{memory_text}
+---
+''', encoding='utf-8')
+    monkeypatch.setattr(recall, 'group_memory_path', lambda _gid, _day=None: path)
+    monkeypatch.setattr(recall, 'embed_texts', lambda texts, *, timeout_seconds: [[1.0, 0.0] for _ in texts])
+    now = datetime.now(timezone.utc)
+    stale = (now - timedelta(hours=1)).isoformat()
+    fresh = (now - timedelta(seconds=30)).isoformat()
+    stale_context = {'entries': [{'source': 'group_recent_context', 'role': 'user', 'user_id': 'u2', 'group_id': 'g1', 'message_id': '401', 'text': memory_text, 'ts': stale}]}
+    stale_packet = build_l1_packet_from_contexts(user_id='u1', group_id='g1', current_text='V团现在的入团要求是什么？', user_recent_context={'entries': []}, group_recent_context=stale_context)
+    assert any(item.get('source') == 'group_memory_today_nomic' and item.get('text') == memory_text for item in stale_packet['prompt_messages'])
+    assert stale_packet['group_memory_today_nomic'][0]['candidate_source'] == 'group_memory_today_nomic'
+    fresh_context = {'entries': [dict(stale_context['entries'][0], ts=fresh)]}
+    fresh_packet = build_l1_packet_from_contexts(user_id='u1', group_id='g1', current_text='V团现在的入团要求是什么？', user_recent_context={'entries': []}, group_recent_context=fresh_context)
+    assert any(item.get('source') == 'group_recent_context' and item.get('text') == memory_text for item in fresh_packet['prompt_messages'])
+    assert not fresh_packet['group_memory_today_nomic']
 
 
 def test_threshold_top_k_and_prompt_budget(monkeypatch, tmp_path):

@@ -94,23 +94,35 @@ def build_l1_packet_from_contexts(
         source='user_recent_context',
     )
     group_recent_raw = group_ctx.get('entries') if isinstance(group_ctx, dict) else []
-    today_recall = recall_today_group_memory(
-        group_id=gid,
-        current_text=current_text,
-        existing_entries=[item for item in group_recent_raw if isinstance(item, dict)],
-    ) if gid else {'items': [], 'audit': {'source': 'group_memory_today_nomic', 'status': 'disabled', 'group_id': gid}}
-    group_entries = _normalize_entries(
-        [*group_recent_raw, *(today_recall.get('items') if isinstance(today_recall, dict) else [])],
+    # Select the recent-context window before using it as a dedupe set.  A
+    # stale raw row must not suppress a semantically relevant today-memory
+    # candidate that is still eligible for L1.
+    group_recent_entries = _normalize_entries(
+        group_recent_raw,
         current_text_norm=current_norm,
         current_user_id=uid,
         current_group_id=gid,
         source='group_recent_context',
     )
-    # Nomic raw-group candidates are L1 only and must remain distinguishable
-    # from the recent-context consumption stream.
-    for entry in group_entries:
-        if str(entry.get('candidate_source') or '') == 'group_memory_today_nomic':
-            entry['source'] = 'group_memory_today_nomic'
+    selected_group_recent = select_l1_prompt_messages(
+        group_recent_entries,
+        current_text=current_text,
+        current_user_id=uid,
+        current_group_id=gid,
+    )
+    today_recall = recall_today_group_memory(
+        group_id=gid,
+        current_text=current_text,
+        existing_entries=selected_group_recent,
+    ) if gid else {'items': [], 'audit': {'source': 'group_memory_today_nomic', 'status': 'disabled', 'group_id': gid}}
+    today_entries = _normalize_entries(
+        today_recall.get('items') if isinstance(today_recall, dict) else [],
+        current_text_norm=current_norm,
+        current_user_id=uid,
+        current_group_id=gid,
+        source='group_memory_today_nomic',
+    )
+    group_entries = [*selected_group_recent, *today_entries]
     all_entries = _sorted_entries([*user_entries, *group_entries])
     l1_segments = build_l1_segments(all_entries)
     prompt_messages = select_l1_prompt_messages(
@@ -535,7 +547,7 @@ def _normalize_entries(
             'group_id': gid,
             'message_id': mid,
             'text': text,
-            **({'candidate_source': 'group_memory_today_nomic', 'day': str(raw.get('day') or ''), 'score': raw.get('score'), 'nomic_score': raw.get('nomic_score'), 'recall_path': 'group_memory_today_nomic'} if source == 'group_recent_context' and str(raw.get('candidate_source') or '') == 'group_memory_today_nomic' else {}),
+            **({'candidate_source': 'group_memory_today_nomic', 'day': str(raw.get('day') or ''), 'score': raw.get('score'), 'nomic_score': raw.get('nomic_score'), 'recall_path': 'group_memory_today_nomic'} if source == 'group_memory_today_nomic' and str(raw.get('candidate_source') or '') == 'group_memory_today_nomic' else {}),
         }
         if source_facts:
             normalized['source_facts'] = source_facts
