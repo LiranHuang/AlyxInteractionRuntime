@@ -23,6 +23,30 @@ def openclaw_cli_env() -> dict[str, str]:
     return env
 
 
+def reset_session(session_key: str, *, agent_id: str, timeout_seconds: int = 15) -> None:
+    key = str(session_key or '').strip()
+    owner = str(agent_id or '').strip()
+    if not key or not owner:
+        raise RuntimeError('gateway_session_reset_invalid_arguments')
+    proc = subprocess.run(
+        [
+            OPENCLAW_BIN,
+            'gateway', 'call', 'sessions.reset',
+            '--params', json.dumps({'key': key, 'agentId': owner}, separators=(',', ':')),
+            '--json',
+        ],
+        env=openclaw_cli_env(), capture_output=True, text=True,
+        timeout=max(1, int(timeout_seconds)), check=False,
+    )
+    try:
+        response = json.loads(proc.stdout or '{}')
+    except json.JSONDecodeError:
+        response = {}
+    if proc.returncode != 0 or response.get('ok') is not True:
+        detail = str((response.get('error') or {}).get('message') or proc.stderr or proc.stdout or 'gateway_sessions_reset_failed')
+        raise RuntimeError(f'gateway_sessions_reset_failed:{detail[:300]}')
+
+
 def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds: int = 15) -> None:
     """Lock a QQMA L2/L3 session in Gateway before it can execute a turn.
 

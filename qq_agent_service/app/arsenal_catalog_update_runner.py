@@ -19,10 +19,8 @@ from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recordi
 from qq_agent_service.app.arsenal_launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
-from qq_agent_service.app.qqma_recharge_dispatcher import (
-    MAIN_CONTROL_PROMPT_MODE,
-    _pin_recharge_session_direct_image_model,
-)
+from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _pin_recharge_session_direct_image_model
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session, pin_memory_session_model
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     canonicalize_shop_scroll_decision,
     qqma_main_control_pre_shop_rulebook_lines,
@@ -59,16 +57,9 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
-# Direct QQManagerAgent main-control lane. Each catalog run gets an isolated
-# persistent conversation so a prior run cannot contaminate a new turn.
+# Stable direct QQManagerAgent main-control lane; reset before each run.
 CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
-
-
-def catalog_session_key_for_run(run_id: str) -> str:
-    raw = str(run_id or '').strip()
-    normalized = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-._') or 'run'
-    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
-    return f'{CATALOG_SESSION_KEY_PREFIX}:{normalized[:60]}-{digest}'
+CATALOG_MODEL_ID = 'openai/gpt-5.6-luna'
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -673,11 +664,14 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
 
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
-    session_key = catalog_session_key_for_run(run_id)
+    session_key = CATALOG_SESSION_KEY_PREFIX
+    reset_session(session_key, agent_id='qqmanageragent')
+    pin_memory_session_model(session_key, CATALOG_MODEL_ID)
     payload = {
         'task_type': TASK_TYPE,
         'run_id': run_id,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
+        'model': CATALOG_MODEL_ID,
         'content': content,
         'raw_content': content,
         'current_user_message': content,
@@ -712,7 +706,7 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     return {
         'submitted': False,
         'run_id': requested_run_id,
-        'session_key': catalog_session_key_for_run(requested_run_id),
+        'session_key': CATALOG_SESSION_KEY_PREFIX,
         'reason': 'catalog_single_turn_only',
     }
 

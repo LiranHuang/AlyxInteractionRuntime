@@ -3487,26 +3487,54 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 
-def test_catalog_update_submit_uses_one_qqma_turn_without_retry() -> None:
+def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
+    events = []
     calls = []
 
+    def fake_reset(key, *, agent_id):
+        events.append(('reset', key, agent_id))
+
+    def fake_pin(key, model):
+        events.append(('pin', key, model))
+
     def fake_generate_reply(payload, *, timeout_seconds):
+        events.append(('generate', payload['model']))
         calls.append((payload, timeout_seconds))
         return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
 
-    with patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
+    with patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
         )
 
+    key = runner.CATALOG_SESSION_KEY_PREFIX
+    assert events == [('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID), ('generate', runner.CATALOG_MODEL_ID)]
     assert result['submitted'] is False
     assert result['reason'] == 'persistent_unavailable'
-    assert len(calls) == 1
     assert calls[0][0]['disable_route_polling'] is True
-    assert calls[0][0]['persistent_session_key'] == runner.catalog_session_key_for_run('run-1')
-    assert calls[0][0]['persistent_session_key'] != runner.CATALOG_SESSION_KEY_PREFIX
-    assert result['session_key'] == runner.catalog_session_key_for_run('run-1')
+    assert calls[0][0]['persistent_session_key'] == key
+    assert calls[0][0]['model'] == 'openai/gpt-5.6-luna'
+    assert result['session_key'] == key
+
+
+def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
+    generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
+    with patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
+        try:
+            runner.submit_catalog_session(runner.build_dispatch(run_id='run-reset', email='a', password='b'), {'screenshot_path': ''})
+        except RuntimeError as exc:
+            assert str(exc) == 'reset failed'
+        else:
+            raise AssertionError('reset failure must block generate')
+    generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
+    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
+        try:
+            runner.submit_catalog_session(runner.build_dispatch(run_id='run-pin', email='a', password='b'), {'screenshot_path': ''})
+        except RuntimeError as exc:
+            assert str(exc) == 'pin failed'
+        else:
+            raise AssertionError('pin failure must block generate')
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:
@@ -3688,29 +3716,21 @@ def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
     assert result == {
         'submitted': False,
         'run_id': 'arsenal-catalog-update-resume-test',
-        'session_key': runner.catalog_session_key_for_run('arsenal-catalog-update-resume-test'),
+        'session_key': runner.CATALOG_SESSION_KEY_PREFIX,
         'reason': 'catalog_single_turn_only',
     }
 
 
 def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None:
-    catalog_keys = {runner.catalog_session_key_for_run(run_id) for run_id in ('catalog-a', 'catalog-b')}
+    catalog_keys = {runner.CATALOG_SESSION_KEY_PREFIX for _run_id in ('catalog-a', 'catalog-b')}
     recharge_keys = {
         qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)
         for order_id in ('order-a', 'order-b')
     }
-    assert catalog_keys == {
-        runner.catalog_session_key_for_run('catalog-a'),
-        runner.catalog_session_key_for_run('catalog-b'),
-    }
+    assert catalog_keys == {runner.CATALOG_SESSION_KEY_PREFIX}
     assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
     assert catalog_keys != recharge_keys
-    assert runner.catalog_session_key_for_run('run/a') != runner.catalog_session_key_for_run('run:a')
-    long_a = 'run-' + ('x' * 120) + '-a'
-    long_b = 'run-' + ('x' * 120) + '-b'
-    assert runner.catalog_session_key_for_run(long_a) != runner.catalog_session_key_for_run(long_b)
-    assert runner.catalog_session_key_for_run('stable') == runner.catalog_session_key_for_run('stable')
-    assert runner.catalog_session_key_for_run('stable') != runner.CATALOG_SESSION_KEY_PREFIX
+    assert runner.CATALOG_SESSION_KEY_PREFIX == 'agent:qqmanageragent:arsenal-catalog-update'
     assert openclaw_persistent_backend._conversation_lane_for_payload({
         'task_type': 'arsenal_catalog_update_dispatch',
         'run_id': 'catalog-a',
