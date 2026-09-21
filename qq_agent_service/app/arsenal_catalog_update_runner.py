@@ -66,10 +66,9 @@ CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
 
 def catalog_session_key_for_run(run_id: str) -> str:
     raw = str(run_id or '').strip()
-    normalized = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-._')
-    if not normalized:
-        normalized = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
-    return f'{CATALOG_SESSION_KEY_PREFIX}:{normalized[:96]}'
+    normalized = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-._') or 'run'
+    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+    return f'{CATALOG_SESSION_KEY_PREFIX}:{normalized[:60]}-{digest}'
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0

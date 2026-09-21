@@ -3694,11 +3694,17 @@ def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None
         for order_id in ('order-a', 'order-b')
     }
     assert catalog_keys == {
-        'agent:qqmanageragent:arsenal-catalog-update:catalog-a',
-        'agent:qqmanageragent:arsenal-catalog-update:catalog-b',
+        runner.catalog_session_key_for_run('catalog-a'),
+        runner.catalog_session_key_for_run('catalog-b'),
     }
     assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
     assert catalog_keys != recharge_keys
+    assert runner.catalog_session_key_for_run('run/a') != runner.catalog_session_key_for_run('run:a')
+    long_a = 'run-' + ('x' * 120) + '-a'
+    long_b = 'run-' + ('x' * 120) + '-b'
+    assert runner.catalog_session_key_for_run(long_a) != runner.catalog_session_key_for_run(long_b)
+    assert runner.catalog_session_key_for_run('stable') == runner.catalog_session_key_for_run('stable')
+    assert runner.catalog_session_key_for_run('stable') != runner.CATALOG_SESSION_KEY_PREFIX
     assert openclaw_persistent_backend._conversation_lane_for_payload({
         'task_type': 'arsenal_catalog_update_dispatch',
         'run_id': 'catalog-a',
