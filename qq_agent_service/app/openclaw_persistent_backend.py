@@ -527,7 +527,9 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
     gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-    source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if not gid else '')
+    source = ''
+    if not gid:
+        source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else 'private_direct_reply'
     if not source:
         return
     try:

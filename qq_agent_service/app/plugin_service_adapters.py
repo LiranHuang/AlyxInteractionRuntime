@@ -136,6 +136,7 @@ class MemoryServiceAdapter:
         candidate_user_ids: list[str] | None = None,
         current_text: str = '',
         task_type: str = 'group_proactive_topic',
+        batch_message_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
         return assemble_qqma_tick_memory_prompt(
@@ -144,7 +145,7 @@ class MemoryServiceAdapter:
             candidate_user_ids=candidate_user_ids,
             current_text=current_text,
             task_type=task_type,
-            batch_message_ids=(group_recent_context or {}).get('batch_message_ids') if isinstance(group_recent_context, dict) else None,
+            batch_message_ids=batch_message_ids or ((group_recent_context or {}).get('batch_message_ids') if isinstance(group_recent_context, dict) else None),
         )
 
     def mark_l1_prompt_injected(

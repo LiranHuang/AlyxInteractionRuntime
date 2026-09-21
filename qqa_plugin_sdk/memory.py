@@ -72,6 +72,7 @@ class MemoryService(Protocol):
         candidate_user_ids: list[str] | None = None,
         current_text: str = '',
         task_type: str = 'group_proactive_topic',
+        batch_message_ids: list[str] | None = None,
     ) -> dict[str, Any]: ...
 
     def mark_l1_prompt_injected(

@@ -52,6 +52,8 @@ L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
 GROUP_TICK_BATCH_SIZE = 20
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
+GROUP_TICK_RETRY_BASE_SECONDS = 15
+GROUP_TICK_RETRY_MAX_SECONDS = 900
 L3_BUILD_PENDING_MIN_L2_ITEMS = 5
 L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600
 L3_BUILD_PENDING_MAX_USERS_PER_DRAIN = 3
@@ -661,7 +663,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
     message = (
-        'QQA 主动找话题 tick：仅基于 30 分钟内的群消息/上下文选择一个动作。'
+        'QQA 主动找话题 tick：仅基于本次 exact-20 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
         '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
         '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
@@ -726,7 +728,7 @@ def _batch_id(group_id: str, ids: list[str]) -> str:
     digest = hashlib.sha256('|'.join([group_id, *ids]).encode()).hexdigest()[:20]
     return f'qqma-g20-{_safe_id(group_id)}-{digest}'
 
-def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '') -> dict[str, Any]:
+def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     gid, uid, mid = _safe_id(group_id), _numeric_id(user_id), prompt_message_id(message_id)
     if not gid or not uid or uid in BOT_USER_IDS or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
     now = _now(); sealed: list[dict[str, Any]] = []
@@ -734,12 +736,17 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
         data = _read_state(); state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
         if mid in seen or any(str(item.get('message_id') or '') == mid for item in pending if isinstance(item, dict)): return {'recorded': False, 'duplicate': True, 'group_id': gid, 'message_id': mid}
-        pending.append({'message_id': mid, 'user_id': uid, 'text': str(text or '')[:300], 'recorded_at': now}); seen.append(mid)
+        pending.append({'message_id': mid, 'user_id': uid, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
         group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
             rows = pending[:GROUP_TICK_BATCH_SIZE]; pending = pending[GROUP_TICK_BATCH_SIZE:]; ids = [str(row.get('message_id') or '') for row in rows]
             sealed.append({'batch_id': _batch_id(gid, ids), 'group_id': gid, 'first_message_id': ids[0], 'last_message_id': ids[-1], 'message_ids': ids, 'messages': rows, 'tick_status': 'pending', 'l2_status': 'pending', 'tick_attempts': 0, 'l2_attempts': 0, 'created_at': now})
-        group['pending'] = pending; history = state['history'] if isinstance(state.get('history'), list) else []; history.extend(sealed); state['history'] = history[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
+        group['pending'] = pending
+        history = state['history'] if isinstance(state.get('history'), list) else []
+        history.extend(sealed)
+        unfinished = [item for item in history if isinstance(item, dict) and not (item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded')]
+        completed = [item for item in history if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded']
+        state['history'] = unfinished + completed[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)); _write_state(data)
     if sealed: _WAKE.set()
     return {'recorded': True, 'group_id': gid, 'message_id': mid, 'sealed_batch_ids': [b['batch_id'] for b in sealed]}
@@ -753,39 +760,68 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
         mid = prompt_message_id(row.get('message_id')) if isinstance(row, dict) else ''
         if not mid:
             continue
-        entries.append(available.get(mid) or {'message_id': mid, 'user_id': str(row.get('user_id') or ''), 'role': 'user', 'text': str(row.get('text') or ''), 'ts': str(row.get('recorded_at') or '')})
+        entries.append(available.get(mid) or {'message_id': mid, 'user_id': str(row.get('user_id') or ''), 'role': 'user', 'text': str(row.get('text') or ''), 'source_facts': list(row.get('source_facts') or [])[:4], 'ts': str(row.get('recorded_at') or '')})
     return {'enabled': True, 'group_id': gid, 'entries': entries, 'batch_id': str(batch.get('batch_id') or ''), 'batch_message_ids': ids}
 
 def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
     from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
     return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, include_group_recent=True, source_message_ids=list(batch.get('message_ids') or []))
 
+def _retry_due(batch: dict[str, Any], side: str, now: float) -> bool:
+    return float(batch.get(f'next_{side}_attempt_at') or 0.0) <= now
+
+
+def _schedule_batch_retry(batch: dict[str, Any], side: str, now: float) -> None:
+    attempts = int(batch.get(f'{side}_attempts') or 0)
+    delay = min(GROUP_TICK_RETRY_MAX_SECONDS, GROUP_TICK_RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1)))
+    batch[f'next_{side}_attempt_at'] = now + delay
+
+
+def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str, Any]) -> dict[str, Any]:
+    current_state = _group_batch_state(current)
+    processed_state = processed.get('group_tick_batches') if isinstance(processed.get('group_tick_batches'), dict) else {}
+    processed_rows = {str(row.get('batch_id') or ''): row for row in processed_state.get('history', []) if isinstance(row, dict) and row.get('batch_id')}
+    rows = current_state.get('history') if isinstance(current_state.get('history'), list) else []
+    for row in rows:
+        updated = processed_rows.get(str(row.get('batch_id') or ''))
+        if updated:
+            row.update(updated)
+    current_state['history'] = rows
+    current['group_tick_batches'] = current_state
+    return current
+
 def _process_group_tick_batches(data: dict[str, Any], now: float) -> dict[str, Any]:
     state = _group_batch_state(data); processed = 0
     for batch in state.get('history', []):
-        if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'): continue
+        if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'):
+            continue
         gid = str(batch.get('group_id') or '')
-        if batch.get('tick_status') != 'succeeded':
+        if batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now):
             batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
             try:
                 ret = _submit_payload(_topic_payload(gid, _batch_recent_context(batch)), source='qqma_group_tick20_batch')
-                if not ret.get('submitted'): raise RuntimeError(str(ret.get('reason') or 'submit_failed'))
+                if not ret.get('submitted'):
+                    raise RuntimeError(str(ret.get('reason') or 'submit_failed'))
                 batch['tick_status'], batch['tick_result'] = 'succeeded', ret
+                batch.pop('next_tick_attempt_at', None)
                 audit('qqma_group_tick20_tick_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), first_message_id=batch.get('first_message_id'), last_message_id=batch.get('last_message_id'), message_ids=batch.get('message_ids'), attempts=batch.get('tick_attempts'))
             except Exception as exc:
                 batch['tick_status'], batch['tick_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
-                audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), error=batch.get('tick_error'))
-                continue
-        if batch.get('l2_status') != 'succeeded':
+                _schedule_batch_retry(batch, 'tick', now)
+                audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
+        if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now):
             batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
             try:
                 result = _run_group_batch_l2(batch)
-                if not result.get('ok'): raise RuntimeError(str(result.get('reason') or 'l2_failed'))
+                if not result.get('ok'):
+                    raise RuntimeError(str(result.get('reason') or 'l2_failed'))
                 batch['l2_status'], batch['l2_result'] = 'succeeded', result
+                batch.pop('next_l2_attempt_at', None)
                 audit('qqma_group_tick20_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
             except Exception as exc:
                 batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
-                audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), error=batch.get('l2_error'))
+                _schedule_batch_retry(batch, 'l2', now)
+                audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
         processed += 1
     return {'processed': processed}
 
@@ -847,6 +883,9 @@ def record_inbound_activity(*, route_scene: str, group_id: str | None, user_id: 
     if scene not in {'group', 'private'} or not uid or uid in BOT_USER_IDS:
         return
     if scene == 'group' and not gid:
+        return
+    if scene == 'group':
+        # Exact-20 capture owns group activation; never create the retired 5-message counter.
         return
     now = _now()
     if scene == 'group':
@@ -1531,11 +1570,16 @@ def _process_l2_shadow_recall_drain() -> dict[str, Any]:
 
 def run_once() -> dict[str, Any]:
     now = _now()
+    # Batch submission/summarization can take minutes; do not hold the ingress
+    # state lock while either external route is running. Merge status updates
+    # back by batch_id after reacquiring the lock so new ingress is preserved.
     with _LOCK:
-        data = _read_state()
+        batch_work = _read_state()
+    group_batch_result = _process_group_tick_batches(batch_work, now)
+    with _LOCK:
+        data = _merge_processed_group_batches(_read_state(), batch_work)
         data.pop('followups', None)
         data.pop('activity', None)
-        group_batch_result = _process_group_tick_batches(data, now)
         data, memory_build_result = _process_memory_build_drain(data, now)
         if bool(memory_build_result.get('processed')):
             l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}

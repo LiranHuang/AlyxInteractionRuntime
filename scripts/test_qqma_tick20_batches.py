@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from unittest.mock import patch
+import inspect
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,18 @@ def test_19_20_40_boundaries_ordered_and_restart_safe(tmp_path: Path) -> None:
     # Reloading state through the canonical reader preserves both sealed batches.
     with patch.object(scheduler, 'STATE_PATH', state_path):
         assert len(scheduler._group_batch_state(scheduler._read_state())['history']) == 2
+
+
+def test_unfinished_batches_are_never_evicted_and_snapshot_source_facts(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path):
+        for batch_no in range(101):
+            for offset in range(20):
+                scheduler.record_group_batch_message(group_id='g1', user_id='1001', message_id=str(batch_no * 20 + offset + 1), source_facts=[{'type': 'qq_chat_image_path', 'path': '/tmp/x.png'}])
+    data = _state(state_path)['group_tick_batches']
+    assert len(data['history']) == 101
+    assert all(item['tick_status'] == 'pending' for item in data['history'])
+    assert data['history'][0]['messages'][0]['source_facts'][0]['path'] == '/tmp/x.png'
 
 
 def test_duplicate_alyx_and_cross_group_are_isolated(tmp_path: Path) -> None:
@@ -74,9 +87,18 @@ def test_prior_pending_does_not_lose_next_batch_and_sides_retry_independently(tm
         assert first['tick_status'] == 'succeeded' and first['l2_status'] == 'failed'
         assert second['tick_status'] == 'succeeded' and second['l2_status'] == 'succeeded'
         # A later drain retries only the failed L2 side; successful tick is not resubmitted.
-        calls.clear(); scheduler._process_group_tick_batches(data, 1001)
+        calls.clear(); scheduler._process_group_tick_batches(data, 1015)
         assert calls == [f"l2:{first['batch_id']}"]
         assert first['l2_status'] == 'succeeded'
+
+
+def test_tick_adapter_contract_accepts_batch_ids() -> None:
+    from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
+    from qqa_plugin_sdk.memory import MemoryService
+    assert 'batch_message_ids' in inspect.signature(MemoryServiceAdapter.assemble_tick_prompt).parameters
+    assert 'batch_message_ids' in inspect.signature(MemoryService.assemble_tick_prompt).parameters
+    backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert "if not gid:\n        source = 'active_mention_reply'" in backend_source
 
 
 def test_main_capture_hook_precedes_group_early_returns() -> None:
@@ -97,10 +119,21 @@ def test_tick_failure_retries_only_tick_side() -> None:
     with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2') as l2:
         scheduler._process_group_tick_batches(data, 1)
         assert batch['tick_status'] == 'failed' and batch['tick_attempts'] == 1
-        scheduler._process_group_tick_batches(data, 2)
+        scheduler._process_group_tick_batches(data, 16)
     assert calls == ['tick', 'tick']
     assert batch['tick_status'] == 'succeeded' and batch['l2_status'] == 'succeeded'
     l2.assert_not_called()
+
+
+def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> None:
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 21)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
+    data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
+    with patch.object(scheduler, '_submit_payload', lambda *args, **kwargs: {'submitted': False, 'reason': 'temporary'}), patch.object(scheduler, '_run_group_batch_l2', lambda batch: {'ok': True}):
+        scheduler._process_group_tick_batches(data, 100)
+    assert batch['tick_status'] == 'failed'
+    assert batch['l2_status'] == 'succeeded'
+    assert batch['next_tick_attempt_at'] == 115
+    assert batch['l2_attempts'] == 1
 
 
 def test_prompt_exact_20_bypasses_old_limit_ttl_and_injected_skip() -> None:
