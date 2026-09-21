@@ -258,11 +258,18 @@ async def internal_recording_product(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
+        active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()
         payload = arsenal_catalog_update_recording.bind_catalog_run(
             body if isinstance(body, dict) else {},
-            active_run_id=arsenal_catalog_update_runner.active_run_id(),
+            active_run_id=active_catalog_run_id,
         )
-        result = arsenal_catalog_update_recording.record_product(payload)
+        gate = (
+            arsenal_catalog_update_runner.validate_recording_product_against_current_detail(active_catalog_run_id, payload)
+            if active_catalog_run_id else {'ok': True}
+        )
+        result = gate if not gate.get('ok') else arsenal_catalog_update_recording.record_product(payload)
+        if gate.get('status') == 'family_recording_required':
+            result.setdefault('run_id', active_catalog_run_id)
     except Exception as exc:
         unified_audit(
             'internal_recording_product_failed',

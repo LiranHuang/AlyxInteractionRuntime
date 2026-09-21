@@ -901,6 +901,67 @@ def _current_bound_detail_capture(paths: dict[str, Path]) -> dict[str, Any]:
     return {}
 
 
+def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
+    """Read the already-bound frame; result/error paths must not recapture."""
+    try:
+        value = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _family_mode_evidence(capture: dict[str, Any]) -> str:
+    """Audit display mode only; OCR never supplies product semantics."""
+    words = capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []
+    prices = 0
+    quantities = 0
+    has_next = False
+    for item in words:
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r'\s+', '', str(item.get('text') or '').casefold())
+        if re.fullmatch(r'\$[0-9]+(?:\.[0-9]{2})?', text):
+            prices += 1
+        if re.fullmatch(r'[x×][0-9]+', text, re.I):
+            quantities += 1
+        if text in {'下一个', '上一个', 'next', 'previous', 'prev'} and float(item.get('confidence') or 0) >= 85:
+            has_next = True
+    if prices >= 2 and quantities >= 2:
+        return 'all_visible'
+    if has_next or _detail_has_family_control(capture, 'family_next') or _detail_has_family_control(capture, 'family_previous'):
+        return 'paged_next'
+    return ''
+
+
+def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Backend gate: bind the current detail frame and enforce family mode only."""
+    paths = artifact_paths(str(run_id or '').strip())
+    capture = _current_bound_detail_capture(paths)
+    if not capture:
+        return {'ok': False, 'reason': 'current_detail_capture_required'}
+    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    if not screenshot or not _bound_grid_matches_screenshot(capture, screenshot):
+        return {'ok': False, 'reason': 'family_detail_screenshot_grid_identity_mismatch'}
+    mode = _family_mode_evidence(capture)
+    is_family = bool(payload.get('is_family_product'))
+    requested_mode = str(payload.get('family_display_mode') or '').strip()
+    if not is_family and mode:
+        return {'ok': False, 'recorded': False, 'status': 'family_recording_required',
+                'reason': 'family_visual_evidence_requires_family', 'required_family_display_mode': mode}
+    if is_family:
+        if requested_mode != mode:
+            return {'ok': False, 'reason': 'family_display_mode_mismatch', 'required_family_display_mode': mode}
+        members = payload.get('family_members')
+        if not isinstance(members, list) or not members:
+            return {'ok': False, 'reason': 'family_members_required'}
+        required = {'title', 'price_text', 'contents', 'labels', 'remaining_delist_time'}
+        if any(not isinstance(item, dict) or not required.issubset(item) for item in members):
+            return {'ok': False, 'reason': 'family_member_required_fields_missing'}
+        if requested_mode == 'all_visible' and str(payload.get('price_text') or '').strip():
+            return {'ok': False, 'reason': 'all_visible_top_level_price_must_be_empty'}
+    return {'ok': True}
+
+
 def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(result) if isinstance(result, dict) else {}
     run_id = str(enriched.get('run_id') or '').strip()
@@ -908,8 +969,7 @@ def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
         return enriched
     paths = artifact_paths(run_id)
     state = _load_scan_state(paths)
-    capture = _observe_current_page(paths, enrich_with_ocr=False)
-    _write_json(paths['page_fact'], capture)
+    capture = _load_current_page_fact(paths)
     enriched.setdefault('status', 'product_recorded' if enriched.get('recorded') else 'product_recording_rejected')
     enriched.setdefault('terminal', False)
     enriched['_openclaw_tool_result_bridge'] = bridge_for_capture(
@@ -1035,8 +1095,7 @@ def _backend_category_required_result(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Reject product movement when the scan owner cannot bind a category."""
-    capture = _observe_current_page(paths, enrich_with_ocr=False)
-    _write_json(paths['page_fact'], capture)
+    capture = _load_current_page_fact(paths)
     result = {
         'ok': False,
         'status': 'product_card_requires_bound_current_category',
@@ -1156,6 +1215,26 @@ def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     return command
 
 
+def _detail_has_family_control(capture: dict[str, Any], direction: str = '') -> bool:
+    wanted = {'family_next': {'下一个', 'next'}, 'family_previous': {'上一个', 'previous', 'prev'}}
+    labels = wanted.get(direction, set())
+    for item in (capture.get('click_targets') if isinstance(capture.get('click_targets'), list) else []):
+        text = re.sub(r'\s+', '', str(item.get('text') or item.get('label') or '').casefold()) if isinstance(item, dict) else ''
+        if text in labels:
+            return True
+    for item in (capture.get('ocr_words') if isinstance(capture.get('ocr_words'), list) else []):
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r'\s+', '', str(item.get('text') or '').casefold())
+        try:
+            confidence = float(item.get('confidence') or 0)
+        except (TypeError, ValueError):
+            confidence = 0
+        if text in labels and confidence >= 85:
+            return True
+    return False
+
+
 def _resolve_catalog_semantics(
     action: str,
     payload: dict[str, Any],
@@ -1182,7 +1261,10 @@ def _resolve_catalog_semantics(
         if str(state.get('required_recovery_action') or '').strip() == 'page_exit':
             resolved['target_type'] = 'page_exit'
         elif page_type == 'product_detail_page':
-            resolved['target_type'] = 'family_previous' if 'family_previous' in reason_text else ('family_next' if 'family_next' in reason_text else 'page_exit')
+            direction = 'family_previous' if 'family_previous' in reason_text else ('family_next' if 'family_next' in reason_text else '')
+            # Detail movement is a control route only when the same frame
+            # explicitly exposes that labelled next/previous control.
+            resolved['target_type'] = direction if direction and _detail_has_family_control(capture, direction) else 'page_exit'
         else:
             observed_category = ''
             completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
@@ -1379,17 +1461,31 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
 
 
 def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run_id: str, completed_category: str, boundary_status: str, command: dict[str, Any]) -> dict[str, Any]:
+    if boundary_status == 'next_section_single_offer' and completed_category != 'discount':
+        result = {
+            'ok': False, 'status': 'next_section_single_offer_only_discount',
+            'run_id': run_id, 'source_category': completed_category,
+            'boundary_status': boundary_status, 'terminal': False,
+            'reason': 'next_section_single_offer is a discount-only boundary',
+            '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=state, last_action='category_complete_rejected', source_category=completed_category),
+        }
+        _append_command_history(paths, command, result)
+        write_runner_status(paths['status'], result)
+        return result
     _mark_category_visited(state, completed_category)
     completed = set(state.get('completed_categories') or [])
     completed.add(completed_category)
     state['completed_categories'] = sorted(completed)
+    # Completion is a state transition, not a page action.  Do not retain a
+    # stale category owner while QQMA verifies the next frame/category rail.
+    if completed_category != TARGET_CATEGORIES[-1]:
+        state.pop('current_category', None)
     last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
     last_actions[completed_category] = 'category_complete'
     state['category_last_actions'] = last_actions
     state['last_boundary_status'] = boundary_status
     _save_scan_state(paths, state)
-    capture = _observe_current_page(paths, enrich_with_ocr=False)
-    _write_json(paths['page_fact'], capture)
+    capture = _load_current_page_fact(paths)
     completed_scan = not _completion_blocker(paths, run_id=run_id)
     apply_result: dict[str, Any] | None = None
     launch_notice_result: dict[str, Any] | None = None
@@ -1620,7 +1716,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'reason': 'bottom/partially visible cards must be exposed with an explicit scroll_store action; backend will not rewrite a coordinate click',
                 'required_action': 'scroll_store',
                 '_openclaw_tool_result_bridge': bridge_for_capture(
-                    _observe_current_page(paths, enrich_with_ocr=False),
+                    _load_current_page_fact(paths),
                     state=state,
                     last_action=action,
                     source_category=source_category,
@@ -1650,17 +1746,30 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
 
     command = _command_for_action(action, payload)
     _write_json(paths['command'], command)
+    action_started = time.perf_counter()
     proc = _run_windows_store_page_action(paths, paths['command'])
+    windows_action_elapsed_ms = round((time.perf_counter() - action_started) * 1000, 3)
     action_result = {}
     try:
         action_result = json.loads(paths['store_action_result'].read_text(encoding='utf-8'))
     except Exception:
         action_result = {}
+    capture_started = time.perf_counter()
     capture = _capture_after_runner_action(
         paths,
         action=action,
         enrich_with_ocr=False,
     )
+    post_action_capture_elapsed_ms = round((time.perf_counter() - capture_started) * 1000, 3)
+    # The capture worker may provide an internal grid-build duration.  Do not
+    # infer or fabricate it for older/host-side captures.
+    grid_build_ms = capture.get('grid_build_ms') if isinstance(capture, dict) else None
+    audit('arsenal_catalog_action_timing', run_id=run_id, action=action,
+          windows_store_action_ms=windows_action_elapsed_ms,
+          post_action_capture_ms=post_action_capture_elapsed_ms,
+          grid_build_ms=grid_build_ms,
+          grid_build_timing_available=grid_build_ms is not None,
+          total_ms=round((time.perf_counter() - action_started) * 1000, 3))
     _write_json(paths['page_fact'], capture)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)
