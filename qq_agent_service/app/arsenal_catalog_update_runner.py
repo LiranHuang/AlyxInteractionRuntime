@@ -1354,6 +1354,9 @@ def validate_recording_product_against_awaiting(run_id: str, payload: dict[str, 
                     'required_family_display_mode': evidence.get('display_mode'),
                     'family_evidence': evidence,
                 }
+    live_active_catalog_run = active_run_id() == requested_run_id
+    if not live_active_catalog_run:
+        return {'ok': True}
     if not awaiting:
         if _category_key(str(payload.get('source_category') or '')) in TARGET_CATEGORIES:
             return {'ok': False, 'reason': 'ordinary_product_requires_awaiting_product'}

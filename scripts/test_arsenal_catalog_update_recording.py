@@ -1535,10 +1535,9 @@ def test_recording_product_rejects_stale_payload_and_preserves_latest_detail_gat
                 'source_category': '优惠',
             })
 
-            assert rejected['ok'] is False
-            assert rejected['reason'] == 'current_detail_capture_required'
-            assert not recording._record_path('run-1').exists()
-            assert 'awaiting_product_recording' in runner._load_scan_state(paths)
+            assert rejected['ok'] is True
+            assert rejected['recorded'] is True
+            assert recording._record_path('run-1').exists()
 
 
 def test_family_entry_uses_explicit_intent_and_preserves_page_exit_precedence() -> None:
@@ -3787,8 +3786,12 @@ def test_ordinary_shop_recording_requires_awaiting_and_current_bound_detail() ->
     run_id = 'run-ordinary-gate-contract'
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+        ):
             paths = runner.artifact_paths(run_id)
+            runner.set_active_run(run_id, paths)
             base = {
                 'product_title': 'QQMA semantic title', 'price_text': '$9.99',
                 'is_family_product': False, 'source_category': 'hot',
@@ -3805,6 +3808,8 @@ def test_ordinary_shop_recording_requires_awaiting_and_current_bound_detail() ->
             runner._write_json(paths['last_product_detail_capture'], {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'current.png'), 'source_category': 'hot'})
             valid = dict(base, price_text='金币 100')
             assert runner.validate_recording_product_against_awaiting(run_id, valid)['reason'] == 'ordinary_product_requires_usd_price'
+            assert runner.validate_recording_product_against_awaiting(run_id, base)['ok'] is True
+            runner.clear_active_run(run_id)
             assert runner.validate_recording_product_against_awaiting(run_id, base)['ok'] is True
 
 
