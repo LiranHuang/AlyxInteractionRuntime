@@ -1542,6 +1542,18 @@ def test_completed_category_does_not_rewrite_product_click_to_category_switch() 
     assert result['status'] == 'product_card_requires_bound_current_category'
 
 
+def test_non_rail_click_never_becomes_category_switch_from_stale_or_observed_state() -> None:
+    stale = {'current_category': 'hot', 'completed_categories': ['hot']}
+    payload = {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R13C14', 'reason': 'open product detail'}
+    for capture in (
+        {'page_type': 'shop_page'},
+        {'page_type': 'shop_page', 'shop_category_title': {'category': 'discount', 'label': '优惠'}},
+    ):
+        resolved = runner._resolve_catalog_semantics('coordinate_click', payload, stale, capture)
+        assert resolved['target_type'] == 'product_card'
+        assert resolved['source_category'] == 'hot'
+
+
 def test_catalog_action_bottom_clipped_product_card_requires_explicit_scroll() -> None:
     captured: dict[str, object] = {}
 
