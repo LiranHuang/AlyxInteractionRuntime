@@ -1,47 +1,41 @@
 # QQAgent stickers
 
-Active sticker files are physically normalized into exactly two runtime layers:
+Active files stay in exactly two physical runtime layers: `alyx_self/` and `generic_meme/`. Physical filenames describe visible pose/expression; `manifest.json` is the sole routing source of truth. A semantic id may own variants, and categories/tags are deliberately non-exclusive.
 
-- `alyx_self/`: Alyx 本体表情。
-- `generic_meme/`: 泛用 meme 表情。
-
-Runtime source of truth: `manifest.json`. Each formal semantic id owns one or more `variants[]`; the selector randomly chooses a physical file from those variants.
+Alyx shared families: `happy`, `cute`, `playful`, `shy`, `love`, `angry`, `pout`, `surprised`, `confused`, `curious`, `nervous`, `flustered`, `proud`, `smug`, `affection`, `heart`, `comfort`, `sleepy`, `speechless`, `annoyed`, `warning`, `thanks`, `greeting`, `excited`, `tease`.
 
 | id | layer | variants | category | tags | fit_when |
 |---|---|---:|---|---|---|
-| `alyx_angry_impatient` | `alyx_self` | 1 | Alyx 不耐烦 | angry, impatient, annoyed, pout, alyx_self | 烦躁、不耐烦、催促、轻中度生气。 |
-| `alyx_angry_pout` | `alyx_self` | 1 | Alyx 生气鼓脸 | angry, pout, annoyed, cute_angry, alyx_self | 轻度炸毛、可爱不满、被欺负后抗议。 |
-| `alyx_angry_warning` | `alyx_self` | 1 | Alyx 生气警告 | angry, warning, scold, serious, alyx_self | 被冒犯、警告、强烈不满。 |
-| `alyx_bashful_tremble` | `alyx_self` | 1 | Alyx 娇羞发抖 | bashful, tremble, shy, blush, alyx_self | 害羞到发软、撒娇求抱。 |
-| `alyx_blow_kiss_love` | `alyx_self` | 1 | Alyx 飞吻示爱 | kiss, blow_kiss, love, heart, alyx_self | 主动亲亲、表达喜欢、撒娇示爱。 |
-| `alyx_calm_deadpan` | `alyx_self` | 1 | Alyx 冷静盯 | calm, deadpan, stare, watching, alyx_self | 冷静观察、等解释、轻度无语。 |
-| `alyx_cheerful_wave` | `alyx_self` | 1 | Alyx 开心挥手 | happy, cheerful, wave, greeting, alyx_self | 开心问候、庆祝、活跃气氛。 |
-| `alyx_curious_confused` | `alyx_self` | 2 | Alyx 好奇疑惑 | curious, confused, question, thinking, alyx_self | 疑问、追问、需要确认、好奇观察。 |
-| `alyx_cute_happy_enjoy` | `alyx_self` | 1 | Alyx 开心享受 | cute, happy, enjoy, sweet, alyx_self | 开心、撒娇、被夸、甜甜回应。 |
-| `alyx_cute_playful_greeting` | `alyx_self` | 1 | Alyx 调皮问候 | cute, playful, greeting, happy, alyx_self | 友好问候、轻松开场、活跃气氛。 |
-| `alyx_deadpan_unimpressed` | `alyx_self` | 1 | Alyx 无语审视 | deadpan, unimpressed, speechless, judging, alyx_self | 冷脸审视、无语、离谱吐槽。 |
-| `alyx_doubtful_curious` | `alyx_self` | 1 | Alyx 怀疑审视 | doubtful, curious, skeptical, question, alyx_self | 半信半疑、审视信息、追问细节。 |
-| `alyx_excited_surprised` | `alyx_self` | 1 | Alyx 惊喜握拳 | excited, surprised, energetic, wow, alyx_self | 惊喜、精神一振、突然反应。 |
-| `alyx_flustered_panic` | `alyx_self` | 2 | Alyx 慌乱脸红 | flustered, panic, blush, overwhelmed, alyx_self | 被突然调侃、害羞招架不住、心慌。 |
-| `alyx_guilty_scolded` | `alyx_self` | 1 | Alyx 心虚被训 | guilty, scolded, apologetic, sad, alyx_self | 心虚认错、被训后委屈、做错事。 |
-| `alyx_happy_heart_clasp` | `alyx_self` | 1 | Alyx 爱心开心 | happy, heart, love, thanks, alyx_self | 甜蜜开心、感谢、被哄开心。 |
-| `alyx_happy_sparkle_smile` | `alyx_self` | 1 | Alyx 开心星星笑 | happy, smile, sparkle, encourage, alyx_self | 开心回应、鼓励、轻松收尾。 |
-| `alyx_liked_confession_blush_heartbeat` | `alyx_self` | 1 | Alyx 心动害羞 | blush, heartbeat, shy, romantic, alyx_self | 被喜欢的人表白、被夸到心动害羞。 |
-| `alyx_pitiful_cajole` | `alyx_self` | 1 | Alyx 委屈撒娇 | pitiful, cajole, comfort, apologetic, alyx_self | 小委屈、求抱抱、求原谅。 |
-| `alyx_pout_hug_fish` | `alyx_self` | 1 | Alyx 抱鱼委屈 | pout, hug, pitiful, jealous, alyx_self | 求抱抱、求哄、撒娇装可怜。 |
-| `alyx_pout_tsundere_speechless` | `alyx_self` | 1 | Alyx 傲娇无语 | pout, tsundere, speechless, unimpressed, alyx_self | 吐槽、嘴硬、不服气、轻度嫌弃。 |
-| `alyx_shocked_confused_headscratch` | `alyx_self` | 1 | Alyx 震惊挠头 | shocked, confused, headscratch, surprised, alyx_self | 意外、懵住、震惊困惑。 |
-| `alyx_shy_annoyed_pout` | `alyx_self` | 1 | Alyx 委屈含泪 | pitiful, tearful, annoyed, pout, comfort, alyx_self | 委屈、含泪、求哄、被欺负后可怜巴巴。 |
-| `alyx_shy_attention` | `alyx_self` | 2 | Alyx 害羞求关注 | shy, blush, attention, clingy, alyx_self | 撒娇、求关注、想被哄。 |
-| `alyx_shy_averted` | `alyx_self` | 1 | Alyx 害羞躲闪 | shy, blush, averted, flustered, alyx_self | 害羞躲闪、被夸不好意思。 |
-| `alyx_shy_bedroom` | `alyx_self` | 1 | Alyx 卧室害羞 | shy, bedroom, blush, soft, alyx_self | 柔软害羞、亲近撒娇。 |
-| `alyx_shy_clutch` | `alyx_self` | 1 | Alyx 害羞攥衣 | shy, blush, clutch, obedient, alyx_self | 被夸、被撩、乖乖等回应。 |
-| `alyx_shy_nervous` | `alyx_self` | 1 | Alyx 害羞紧张 | shy, nervous, blush, flustered, alyx_self | 紧张害羞、手足无措。 |
-| `alyx_sleepy_rub_eye` | `alyx_self` | 1 | Alyx 困困揉眼 | sleepy, tired, rub_eye, soft, alyx_self | 早晚安、困困、刚醒撒娇。 |
-| `alyx_smug_sparkle` | `alyx_self` | 5 | Alyx 得意闪闪 | smug, pleased, sparkle, proud, alyx_self | 被夸后得意、自信卖萌。 |
-| `alyx_soft_blush_response` | `alyx_self` | 1 | Alyx 柔软脸红 | blush, soft, affection, sweet, alyx_self | 被温柔对待、害羞接受、甜甜回应。 |
-| `alyx_startled_question` | `alyx_self` | 1 | Alyx 被吓到疑问 | startled, question, surprised, confused, alyx_self | 被突然信息吓到、轻微震惊、反问。 |
-| `alyx_uncomfortable_nervous_smile` | `alyx_self` | 1 | Alyx 不舒服苦笑 | uncomfortable, awkward, nervous_smile, rejecting, alyx_self | 被冒犯、尴尬、礼貌拉开距离。 |
+| `alyx_angry_impatient` | `alyx_self` | 1 | Alyx 抱臂不耐烦 | angry, annoyed, impatient, pout, alyx_self | 烦躁、催促、轻度生气。 |
+| `alyx_angry_pout` | `alyx_self` | 1 | Alyx 鼓腮生气 | angry, pout, annoyed, cute_angry, alyx_self | 轻度炸毛、抗议、被欺负后的不满。 |
+| `alyx_angry_warning` | `alyx_self` | 1 | Alyx 张嘴警告 | angry, warning, scold, serious, alyx_self | 被冒犯、警告、强烈不满。 |
+| `alyx_bashful_tremble` | `alyx_self` | 1 | Alyx 低头羞怯 | shy, bashful, blush, nervous, alyx_self | 害羞、被夸后不知所措、软软回应。 |
+| `alyx_blow_kiss_love` | `alyx_self` | 1 | Alyx 飞吻示爱 | love, kiss, blow_kiss, heart, affection, alyx_self | 主动亲亲、表达喜欢、甜蜜收尾。 |
+| `alyx_calm_deadpan` | `alyx_self` | 1 | Alyx 冷静侧目 | calm, deadpan, stare, speechless, alyx_self | 冷静观察、等解释、轻度无语。 |
+| `alyx_cheerful_wave` | `alyx_self` | 1 | Alyx 开心挥手 | happy, joyful, greeting, wave, excited, alyx_self | 开心问候、庆祝、活跃气氛。 |
+| `alyx_curious_confused` | `alyx_self` | 2 | Alyx 歪头疑问 | curious, confused, question, thinking, alyx_self | 疑问、追问、需要确认、好奇观察。 |
+| `alyx_cute_happy_enjoy` | `alyx_self` | 1 | Alyx 可爱大笑 | happy, cute, laugh, joyful, alyx_self | 开心、撒娇、被夸、甜甜回应。 |
+| `alyx_cute_playful_greeting` | `alyx_self` | 1 | Alyx 调皮眨眼比耶 | happy, cute, playful, greeting, wink, tease, alyx_self | 友好问候、轻松开场、活跃气氛。 |
+| `alyx_deadpan_unimpressed` | `alyx_self` | 1 | Alyx 半睁眼无语 | deadpan, unimpressed, speechless, annoyed, alyx_self | 冷脸审视、无语、离谱吐槽。 |
+| `alyx_doubtful_curious` | `alyx_self` | 1 | Alyx 怀疑侧眼 | doubtful, curious, skeptical, question, alyx_self | 半信半疑、审视信息、追问细节。 |
+| `alyx_excited_surprised` | `alyx_self` | 1 | Alyx 惊喜握拳 | happy, excited, surprised, energetic, alyx_self | 惊喜、精神一振、突然好消息。 |
+| `alyx_shocked_clutch_blush` | `alyx_self` | 1 | Alyx 震惊攥衣 | shocked, surprised, flustered, blush, nervous, alyx_self | 突然被吓到、震惊、慌乱反应。 |
+| `alyx_uneasy_clutch_blush` | `alyx_self` | 3 | Alyx 不安攥衣 | uneasy, nervous, flustered, shy, blush, comfort, alyx_self | 不安、委屈、被调侃后紧张、需要安抚。 |
+| `alyx_guilty_scolded` | `alyx_self` | 1 | Alyx 心虚低头 | guilty, apologetic, sad, nervous, alyx_self | 心虚认错、被训后委屈、做错事。 |
+| `alyx_happy_heart_clasp` | `alyx_self` | 1 | Alyx 抱心感谢 | happy, heart, love, thanks, affection, cute, alyx_self | 甜蜜开心、感谢、被哄开心。 |
+| `alyx_happy_sparkle_smile` | `alyx_self` | 1 | Alyx 闪闪微笑 | happy, smile, sparkle, cute, encourage, alyx_self | 开心回应、鼓励、轻松收尾。 |
+| `alyx_shy_finger_bite_blush` | `alyx_self` | 5 | Alyx 侧脸咬指害羞 | shy, blush, flustered, nervous, love, affection, alyx_self | 害羞、心动、被夸后躲闪、想被关注。 |
+| `alyx_pout_hug_fish` | `alyx_self` | 1 | Alyx 抱鱼撅嘴 | pout, pitiful, comfort, cute, jealous, alyx_self | 求抱抱、求哄、撒娇装可怜。 |
+| `alyx_pout_tsundere_speechless` | `alyx_self` | 1 | Alyx 傲娇侧脸撅嘴 | pout, tsundere, speechless, unimpressed, annoyed, alyx_self | 吐槽、嘴硬、不服气、轻度嫌弃。 |
+| `alyx_shocked_confused_headscratch` | `alyx_self` | 1 | Alyx 震惊挠头 | shocked, surprised, confused, curious, headscratch, alyx_self | 意外、懵住、震惊困惑。 |
+| `alyx_shy_annoyed_pout` | `alyx_self` | 1 | Alyx 含泪不满 | pitiful, tearful, annoyed, pout, comfort, alyx_self | 委屈、含泪、求哄、被欺负后可怜巴巴。 |
+| `alyx_shy_clutch` | `alyx_self` | 1 | Alyx 害羞攥领口 | shy, blush, clutch, nervous, cute, alyx_self | 被夸、被撩、乖乖等回应。 |
+| `alyx_sleepy_rub_eye` | `alyx_self` | 1 | Alyx 困倦揉眼 | sleepy, tired, rub_eye, soft, cute, alyx_self | 早晚安、困困、刚醒撒娇。 |
+| `alyx_smug_confident_sparkle` | `alyx_self` | 4 | Alyx 自信闪闪 | smug, confident, proud, sparkle, happy, tease, alyx_self | 被夸后得意、自信回应、轻松调侃。 |
+| `alyx_delighted_starry_eyes` | `alyx_self` | 1 | Alyx 星星眼惊喜 | happy, delighted, excited, surprised, sparkle, cute, alyx_self | 惊喜、开心、看到喜欢的事物。 |
+| `alyx_soft_blush_response` | `alyx_self` | 1 | Alyx 柔软脸红微笑 | shy, blush, soft, affection, love, cute, alyx_self | 被温柔对待、害羞接受、甜甜回应。 |
+| `alyx_startled_question` | `alyx_self` | 1 | Alyx 惊讶提问 | startled, surprised, confused, curious, question, alyx_self | 被突然信息吓到、轻微震惊、反问。 |
+| `alyx_uncomfortable_nervous_smile` | `alyx_self` | 1 | Alyx 尴尬苦笑 | uncomfortable, awkward, nervous, annoyed, speechless, alyx_self | 被冒犯、尴尬、礼貌拉开距离。 |
 | `meme_angry` | `generic_meme` | 1 | 泛用生气 | angry, warning, pout, generic_meme, nonself | 生气、轻度炸毛、吐槽警告。 |
 | `meme_blame` | `generic_meme` | 1 | 责备吐槽 | blame, scold, angry, generic_meme, nonself | 轻度训话、指出问题、吐槽对方。 |
 | `meme_confused_question` | `generic_meme` | 1 | 困惑提问 | confused, question, generic_meme, nonself | 困惑、提问、看不懂、想确认。 |

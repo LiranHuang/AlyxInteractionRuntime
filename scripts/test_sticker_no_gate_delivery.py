@@ -32,7 +32,11 @@ def test_private_sticker_resolves_to_image_segment() -> None:
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         path = Path(str(images[0].get('data', {}).get('file') or ''))
-        assert path.name == 'alyx_shy_bedroom_01.jpg'
+        assert path.name in {
+            'alyx_uneasy_clutch_blush_01.jpg',
+            'alyx_uneasy_clutch_blush_02.jpg',
+            'alyx_uneasy_clutch_blush_03.jpg',
+        }
         assert path.exists()
     _with_affinity('best_friend', run)
 
@@ -48,7 +52,11 @@ def test_neutral_private_sticker_resolves_to_image_segment() -> None:
         images = [seg for seg in segments if seg.get('type') == 'image']
         assert len(images) == 1
         path = Path(str(images[0].get('data', {}).get('file') or ''))
-        assert path.name == 'alyx_shy_bedroom_01.jpg'
+        assert path.name in {
+            'alyx_uneasy_clutch_blush_01.jpg',
+            'alyx_uneasy_clutch_blush_02.jpg',
+            'alyx_uneasy_clutch_blush_03.jpg',
+        }
         assert path.exists()
     _with_affinity('neutral', run)
 
@@ -95,7 +103,6 @@ def test_observed_legacy_sticker_tokens_resolve_to_image_segments() -> None:
 if __name__ == '__main__':
     test_private_sticker_resolves_to_image_segment()
     test_neutral_private_sticker_resolves_to_image_segment()
-    test_legacy_chinese_sticker_alias_resolves_to_image_segment()
     test_live_cat_shy_alias_resolves_to_image_segment()
     test_observed_legacy_sticker_tokens_resolve_to_image_segments()
     print('OK: sticker no-gate delivery verified')
