@@ -60,6 +60,13 @@ def test_categories_are_valid_and_nonexclusive() -> None:
             assert sid in stickers, f'{category}: {sid}'
             memberships[sid] += 1
     assert any(memberships[sid] > 1 for sid, item in stickers.items() if item.get('layer') == 'alyx_self')
+    emotion_families = set(categories) - {'alyx_self', 'generic_meme'}
+    for sid, item in stickers.items():
+        if item.get('layer') != 'alyx_self':
+            continue
+        for tag in item.get('tags', []):
+            if tag in emotion_families:
+                assert sid in categories[tag], f'{sid} tag {tag} must route through its family'
 
 
 def test_visual_consolidations_and_splits_are_canonical() -> None:
