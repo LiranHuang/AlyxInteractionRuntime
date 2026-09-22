@@ -925,13 +925,82 @@ def _current_bound_detail_capture(paths: dict[str, Path]) -> dict[str, Any]:
     return {}
 
 
+def _direct_run_artifact_path(task_root: Path, candidate: Path) -> Path | None:
+    """Resolve a direct regular artifact without traversing run-local links."""
+    try:
+        root = task_root.resolve()
+        relative = candidate.relative_to(root)
+        # Preserve lexical ownership: a syntactically in-root path that climbs
+        # with ``..`` is not an artifact path owned by this run.
+        if any(part in {'.', '..'} for part in relative.parts):
+            return None
+        current = root
+        for part in relative.parts:
+            current = current / part
+            # is_symlink uses lstat; inspect every descendant, not only the
+            # leaf, so a nested directory link cannot redirect the sidecar.
+            if current.is_symlink():
+                return None
+        if not candidate.is_file():
+            return None
+        resolved = candidate.resolve()
+        resolved.relative_to(root)
+        return resolved if resolved.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
 def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
     """Read the already-bound frame; result/error paths must not recapture."""
     try:
         value = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
     except Exception:
         return {}
-    return value if isinstance(value, dict) else {}
+    if not isinstance(value, dict):
+        return {}
+    # Boundary evidence may only come from a verified same-frame sidecar. Do
+    # not let compact page_fact fields bypass that artifact binding on any
+    # failure path. Keep all unrelated page semantics intact.
+    sanitized = dict(value)
+    for key in (
+        'ocr_words', 'image_size', 'image_width', 'image_height',
+        'screenshot_width', 'screenshot_height', 'frame_width', 'frame_height',
+    ):
+        sanitized.pop(key, None)
+    # page_fact is deliberately compact.  Boundary OCR remains owned by this
+    # exact frame's capture sidecar, not by a caller-provided metadata path or
+    # a previous observation.  Derive the only eligible sidecar from the bound
+    # screenshot and reject it unless both artifacts are inside this run.
+    screenshot_path = str(value.get('screenshot_path') or value.get('image_path') or '').strip()
+    screenshot = _bound_local_path(screenshot_path)
+    task_root = paths.get('task_root')
+    if not screenshot or not task_root:
+        return sanitized
+    # Direct files only: lexical ownership and every descendant component
+    # must be link-free before either artifact is resolved or read.
+    metadata_path = screenshot.with_suffix('.json')
+    screenshot = _direct_run_artifact_path(task_root, screenshot)
+    metadata_path = _direct_run_artifact_path(task_root, metadata_path)
+    if not screenshot or not metadata_path:
+        return sanitized
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+    except Exception:
+        return sanitized
+    metadata_screenshot = (
+        str(metadata.get('image_path') or metadata.get('screenshot_path') or '').strip()
+        if isinstance(metadata, dict) else ''
+    )
+    if not metadata_screenshot or not _same_artifact_identity(metadata_screenshot, screenshot_path):
+        return sanitized
+    # Only carry the boundary facts needed by this consumer.  The compact page
+    # fact remains the current-frame owner for all other semantics.
+    enriched = sanitized
+    if isinstance(metadata.get('ocr_words'), list):
+        enriched['ocr_words'] = metadata['ocr_words']
+    if metadata.get('image_size') is not None:
+        enriched['image_size'] = metadata['image_size']
+    return enriched
 
 
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1839,17 +1908,17 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not reason:
             raise ValueError('category_complete requires reason')
         expected_category = next((key for key in TARGET_CATEGORIES if key not in set(state.get('completed_categories') or [])), '')
-        if not _category_boundary_evidence(_load_current_page_fact(paths), source_category, boundary_status):
-            result = {'ok': False, 'status': 'canonical_next_category_title_required', 'run_id': run_id, 'terminal': False,
-                      'source_category': source_category, 'reason': f'current frame must visibly contain canonical next category title: {NEXT_CANONICAL_CATEGORY_TITLE.get(source_category, "")}',
-                      'required_action': 'scroll_store'}
-            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
-            write_runner_status(paths['status'], result)
-            return result
         if source_category != expected_category:
             result = {'ok': False, 'status': 'category_complete_wrong_order', 'run_id': run_id,
                       'terminal': False, 'source_category': source_category,
                       'reason': 'category_complete requires the first unfinished canonical category'}
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
+        if not _category_boundary_evidence(_load_current_page_fact(paths), source_category, boundary_status):
+            result = {'ok': False, 'status': 'canonical_next_category_title_required', 'run_id': run_id, 'terminal': False,
+                      'source_category': source_category, 'reason': f'current frame must visibly contain canonical next category title: {NEXT_CANONICAL_CATEGORY_TITLE.get(source_category, "")}',
+                      'required_action': 'scroll_store'}
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
             return result
