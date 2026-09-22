@@ -106,6 +106,7 @@ MEMORY_BUILD_SOURCE_POLICIES = {
 }
 ARSENAL_CATALOG_UPDATE_HOUR = 17
 ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4}
+ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
 BEIJING_TZ = ZoneInfo('Asia/Shanghai')
 PROACTIVE_TOPIC_ACTION_WEIGHTS = {
     'continue_topic': 1,
@@ -130,7 +131,8 @@ def _catalog_update_marker_still_blocks_today(
     if not isinstance(last_start_result, dict) or not bool(last_start_result.get('started')):
         state['last_failure_result'] = dict(last_start_result) if isinstance(last_start_result, dict) else {}
         state['retry_needed'] = True
-        return True
+        state.pop('last_started_run_key', None)
+        return False
     run_id = str(last_start_result.get('run_id') or '').strip()
     if not run_id:
         return True
@@ -144,10 +146,11 @@ def _catalog_update_marker_still_blocks_today(
         return True
     state['last_incomplete_result'] = {
         **last_start_result,
-        'reason': 'catalog_run_not_finalized_and_not_active_manual_retry_required',
+        'reason': 'catalog_run_not_finalized_and_not_active_retry_due',
     }
     state['retry_needed'] = True
-    return True
+    state.pop('last_started_run_key', None)
+    return False
 
 
 def _now() -> float:
@@ -1224,7 +1227,8 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
     if _catalog_update_marker_still_blocks_today(state, run_key=run_key):
         return data
     last_attempt_run_key = str(state.get('last_attempt_run_key') or '')
-    if last_attempt_run_key == run_key:
+    last_attempt_at = float(state.get('last_attempt_at') or 0)
+    if last_attempt_run_key == run_key and now - last_attempt_at < ARSENAL_CATALOG_UPDATE_RETRY_SECONDS:
         return data
     state['last_attempt_run_key'] = run_key
     state['last_attempt_at'] = now
@@ -1258,6 +1262,9 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
         state.pop('force_requested_at', None)
     state.pop('last_error', None)
     state.pop('retry_needed', None)
+    # Launch acceptance is not final completion; later ticks still require a
+    # finalized run or its active lock. It does clear stale launch failures.
+    state.pop('last_failure_result', None)
     audit('arsenal_catalog_update_schedule_started', **start_result)
     return data
 

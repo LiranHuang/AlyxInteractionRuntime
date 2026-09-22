@@ -178,7 +178,7 @@ def test_arsenal_catalog_update_failed_start_retries_without_marking_day_complet
     state = data['arsenal_catalog_update']
     assert state['last_started_run_key'] == '2026-07-27'
     assert state['last_start_result']['started'] is True
-    assert state['last_failure_result']['reason'] == 'missing_credentials'
+    assert 'last_failure_result' not in state
 
 
 def test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker() -> None:
@@ -203,7 +203,7 @@ def test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_
     assert len(calls) == 1
     state = data['arsenal_catalog_update']
     assert state['last_incomplete_result']['run_id'] == 'run-stale'
-    assert state['last_incomplete_result']['reason'] == 'catalog_run_not_finalized_and_not_active'
+    assert state['last_incomplete_result']['reason'] == 'catalog_run_not_finalized_and_not_active_retry_due'
     assert state['last_started_run_key'] == '2026-07-27'
     assert state['last_start_result']['run_id'] == 'run-retry'
 

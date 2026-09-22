@@ -2848,14 +2848,14 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
         calls.append((payload, timeout_seconds))
         return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
 
-    with patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
+    with patch.object(runner, 'delete_session', lambda key, *, agent_id: events.append(('delete', key, agent_id))), patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
         )
 
     key = runner.CATALOG_SESSION_KEY_PREFIX
-    assert events == [('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID), ('generate', runner.CATALOG_MODEL_ID)]
+    assert events == [('delete', key, 'qqmanageragent'), ('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID), ('generate', runner.CATALOG_MODEL_ID)]
     assert result['submitted'] is False
     assert result['reason'] == 'persistent_unavailable'
     assert calls[0][0]['disable_route_polling'] is True
@@ -2877,7 +2877,7 @@ def test_gateway_reset_rejects_wrong_returned_key() -> None:
 
 def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
     generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
+    with patch.object(runner, 'delete_session'), patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='run-reset', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
@@ -2885,7 +2885,7 @@ def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_fail
         else:
             raise AssertionError('reset failure must block generate')
     generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
+    with patch.object(runner, 'delete_session'), patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='run-pin', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
@@ -3386,3 +3386,104 @@ def test_catalog_recording_result_reuses_current_frame_without_recapture() -> No
             with patch.object(runner, '_observe_current_page', side_effect=AssertionError('recording result must not recapture')):
                 result = runner.recording_product_tool_result({'run_id': 'run-recorded', 'recorded': True})
     assert result['status'] == 'product_recorded'
+
+
+def test_gateway_delete_accepts_missing_and_rejects_errors() -> None:
+    missing = SimpleNamespace(returncode=1, stdout=json.dumps({'error': {'code': 'not_found', 'message': 'session not found'}}), stderr='')
+    with patch.object(openclaw_cli.subprocess, 'run', return_value=missing):
+        assert openclaw_cli.delete_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')['missing'] is True
+    failed = SimpleNamespace(returncode=1, stdout=json.dumps({'error': {'code': 'timeout', 'message': 'gateway timeout'}}), stderr='')
+    with patch.object(openclaw_cli.subprocess, 'run', return_value=failed):
+        try:
+            openclaw_cli.delete_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')
+        except RuntimeError as exc:
+            assert str(exc).startswith('gateway_sessions_delete_failed:')
+        else:
+            raise AssertionError('delete errors must fail closed')
+
+
+def test_catalog_bootstrap_exception_writes_status_audits_and_clears_own_active_run() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        events: list[tuple[str, dict]] = []
+        dispatch = runner.build_dispatch(run_id='bootstrap-failure', email='a@example.com', password='dummy')
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_credentials_for_run', return_value=('a@example.com', 'dummy', 'asia')),
+            patch.object(runner, '_run_windows_login', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', side_effect=RuntimeError('capture broke')),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_after_runner_action', return_value={'page_type': 'login_page'}),
+            patch.object(runner, 'audit', lambda event, **kwargs: events.append((event, kwargs))),
+        ):
+            result = runner.run_login_and_submit(dispatch, wait_launch_seconds=1)
+            status = json.loads(runner.artifact_paths('bootstrap-failure')['status'].read_text(encoding='utf-8'))
+        assert not (root / 'active_run.json').exists()
+    assert result['reason'] == 'catalog_runner_bootstrap_failed'
+    assert status['stage'] == 'session_bootstrap'
+    assert status['verified_logout']['verified'] is True
+    assert events[-1][0] == 'arsenal_catalog_update_runner_bootstrap_failed'
+
+
+def test_gateway_session_commands_set_rpc_deadlines_with_outer_buffer() -> None:
+    calls: list[tuple[list[str], int]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), int(kwargs['timeout'])))
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'result': {'key': 'agent:qqmanageragent:arsenal-catalog-update'}}), stderr='')
+
+    key = 'agent:qqmanageragent:arsenal-catalog-update'
+    with patch.object(openclaw_cli.subprocess, 'run', fake_run):
+        assert openclaw_cli.delete_session(key, agent_id='qqmanageragent')['key'] == key
+        assert openclaw_cli.reset_session(key, agent_id='qqmanageragent')['key'] == key
+
+    delete_command, delete_outer = calls[0]
+    reset_command, reset_outer = calls[1]
+    assert delete_command[delete_command.index('--timeout') + 1] == str(openclaw_cli.SESSION_DELETE_RPC_TIMEOUT_MS)
+    assert reset_command[reset_command.index('--timeout') + 1] == str(openclaw_cli.SESSION_RESET_RPC_TIMEOUT_MS)
+    assert delete_outer > openclaw_cli.SESSION_DELETE_RPC_TIMEOUT_MS / 1000
+    assert reset_outer > openclaw_cli.SESSION_RESET_RPC_TIMEOUT_MS / 1000
+
+
+def test_catalog_launch_claim_is_not_recreated_after_child_clears_it() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_id = 'child-cleans-before-parent-returns'
+
+        def child_cleanup(_command, **_kwargs):
+            runner.clear_active_run(run_id)
+            return SimpleNamespace(pid=12345)
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'START_CLAIM_LOCK_PATH', root / 'start_claim.lock'),
+            patch.object(runner, 'RUNTIME_CREDENTIAL_ROOT', root / 'runtime_credentials'),
+            patch.object(runner, 'MAINTENANCE_PAUSE_PATH', root / 'missing_maintenance_pause.json'),
+            patch.object(runner.subprocess, 'Popen', child_cleanup),
+        ):
+            result = runner.start_catalog_update(run_id=run_id, email='a@example.com', password='dummy')
+            assert result['started'] is True
+            assert runner.active_run_id() == ''
+
+
+def test_catalog_launch_spawn_error_clears_its_claim_and_writes_status() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_id = 'spawn-error-cleans-claim'
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'START_CLAIM_LOCK_PATH', root / 'start_claim.lock'),
+            patch.object(runner, 'RUNTIME_CREDENTIAL_ROOT', root / 'runtime_credentials'),
+            patch.object(runner, 'MAINTENANCE_PAUSE_PATH', root / 'missing_maintenance_pause.json'),
+            patch.object(runner.subprocess, 'Popen', side_effect=OSError('spawn failed')),
+        ):
+            result = runner.start_catalog_update(run_id=run_id, email='a@example.com', password='dummy')
+            status = json.loads(runner.artifact_paths(run_id)['status'].read_text(encoding='utf-8'))
+            assert runner.active_run_id() == ''
+    assert result == {'started': False, 'run_id': run_id, 'task_id': run_id,
+                      'submitted': False, 'reason': 'catalog_runner_spawn_failed'}
+    assert status['reason'] == 'catalog_runner_spawn_failed'
+    assert status['error_type'] == 'OSError'

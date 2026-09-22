@@ -10,6 +10,23 @@ from qq_agent_service.app.config_service import get_openclaw_cli_path
 
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 OPENCLAW_NODE_BIN_DIR = str(Path(os.environ.get('OPENCLAW_NODE_BIN_DIR') or '/home/leon/.nvm/versions/node/v24.18.0/bin').expanduser())
+# The delete can archive a large persistent session. Keep the CLI RPC deadline
+# explicit and let the Python watchdog outlive it so Gateway can return its own
+# structured timeout/error rather than being killed locally first.
+SESSION_DELETE_RPC_TIMEOUT_MS = 300_000
+SESSION_DELETE_SUBPROCESS_TIMEOUT_SECONDS = 330
+SESSION_RESET_RPC_TIMEOUT_MS = 60_000
+SESSION_RESET_SUBPROCESS_TIMEOUT_SECONDS = 75
+
+
+def _gateway_ok(response: dict) -> bool:
+    nested = response.get('result')
+    return response.get('ok') is True or (isinstance(nested, dict) and nested.get('ok') is True)
+
+
+def _gateway_result(response: dict) -> dict:
+    nested = response.get('result')
+    return nested if isinstance(nested, dict) else response
 
 
 def openclaw_cli_env() -> dict[str, str]:
@@ -23,18 +40,15 @@ def openclaw_cli_env() -> dict[str, str]:
     return env
 
 
-def reset_session(session_key: str, *, agent_id: str, timeout_seconds: int = 15) -> None:
+def reset_session(session_key: str, *, agent_id: str, timeout_seconds: int = SESSION_RESET_SUBPROCESS_TIMEOUT_SECONDS) -> dict:
     key = str(session_key or '').strip()
     owner = str(agent_id or '').strip()
     if not key or not owner:
         raise RuntimeError('gateway_session_reset_invalid_arguments')
     proc = subprocess.run(
-        [
-            OPENCLAW_BIN,
-            'gateway', 'call', 'sessions.reset',
-            '--params', json.dumps({'key': key, 'agentId': owner}, separators=(',', ':')),
-            '--json',
-        ],
+        [OPENCLAW_BIN, 'gateway', 'call', 'sessions.reset',
+         '--params', json.dumps({'key': key, 'agentId': owner}, separators=(',', ':')),
+         '--timeout', str(SESSION_RESET_RPC_TIMEOUT_MS), '--json'],
         env=openclaw_cli_env(), capture_output=True, text=True,
         timeout=max(1, int(timeout_seconds)), check=False,
     )
@@ -42,15 +56,43 @@ def reset_session(session_key: str, *, agent_id: str, timeout_seconds: int = 15)
         response = json.loads(proc.stdout or '{}')
     except json.JSONDecodeError:
         response = {}
-    if proc.returncode != 0 or response.get('ok') is not True:
-        detail = str((response.get('error') or {}).get('message') or proc.stderr or proc.stdout or 'gateway_sessions_reset_failed')
+    result = _gateway_result(response)
+    if proc.returncode != 0 or not _gateway_ok(response):
+        error = response.get('error') if isinstance(response.get('error'), dict) else result.get('error') if isinstance(result.get('error'), dict) else {}
+        detail = str(error.get('message') or proc.stderr or proc.stdout or 'gateway_sessions_reset_failed')
         raise RuntimeError(f'gateway_sessions_reset_failed:{detail[:300]}')
-    returned_key = response.get('key')
-    if returned_key is None and isinstance(response.get('result'), dict):
-        returned_key = response['result'].get('key')
+    returned_key = result.get('key')
     if returned_key is not None and str(returned_key) != key:
         raise RuntimeError('gateway_sessions_reset_key_mismatch')
-    return response
+    return result
+
+
+def delete_session(session_key: str, *, agent_id: str, timeout_seconds: int = SESSION_DELETE_SUBPROCESS_TIMEOUT_SECONDS) -> dict:
+    """Delete one Gateway session; an already-missing session is idempotent."""
+    key = str(session_key or '').strip()
+    owner = str(agent_id or '').strip()
+    if not key or not owner:
+        raise RuntimeError('gateway_session_delete_invalid_arguments')
+    proc = subprocess.run(
+        [OPENCLAW_BIN, 'gateway', 'call', 'sessions.delete',
+         '--params', json.dumps({'key': key, 'agentId': owner}, separators=(',', ':')),
+         '--timeout', str(SESSION_DELETE_RPC_TIMEOUT_MS), '--json'],
+        env=openclaw_cli_env(), capture_output=True, text=True,
+        timeout=max(1, int(timeout_seconds)), check=False,
+    )
+    try:
+        response = json.loads(proc.stdout or '{}')
+    except json.JSONDecodeError:
+        response = {}
+    result = _gateway_result(response)
+    if proc.returncode == 0 and _gateway_ok(response):
+        return result
+    error = response.get('error') if isinstance(response.get('error'), dict) else result.get('error') if isinstance(result.get('error'), dict) else {}
+    detail = str(error.get('message') or proc.stderr or proc.stdout or 'gateway_sessions_delete_failed')
+    code = str(error.get('code') or '').lower()
+    if code in {'not_found', 'session_not_found', '404'} or 'not found' in detail.lower() or 'missing' in detail.lower():
+        return {'ok': True, 'key': key, 'missing': True}
+    raise RuntimeError(f'gateway_sessions_delete_failed:{detail[:300]}')
 
 
 def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds: int = 15) -> None:
