@@ -20,7 +20,7 @@ from qq_agent_service.app.arsenal_launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session, pin_memory_session_model
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import delete_session, reset_session, pin_memory_session_model
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
@@ -588,6 +588,9 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
     session_key = CATALOG_SESSION_KEY_PREFIX
+    # Reset alone can retain historical turns; this daily lane must begin from
+    # a genuinely empty fixed-key session before model pinning and submission.
+    delete_session(session_key, agent_id='qqmanageragent')
     reset_session(session_key, agent_id='qqmanageragent')
     pin_memory_session_model(session_key, CATALOG_MODEL_ID)
     payload = {
@@ -632,92 +635,91 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     }
 
 
+def _bootstrap_failure(paths: dict[str, Path], run_id: str, *, stage: str, exc: Exception, login_succeeded: bool) -> dict[str, Any]:
+    """Persist bootstrap failures and release only this run's active lock."""
+    logout: dict[str, Any] = {'attempted': False, 'verified': False}
+    if login_succeeded:
+        logout['attempted'] = True
+        try:
+            command = _command_for_action('logout_account', {'reason': 'bootstrap_failure_cleanup'})
+            _write_json(paths['command'], command)
+            proc = _run_windows_store_page_action(paths, paths['command'])
+            capture = _capture_after_runner_action(paths, action='logout_account')
+            _write_json(paths['page_fact'], capture)
+            logout.update(returncode=int(proc.returncode), verified=bool(proc.returncode == 0 and _logout_capture_verified(capture)))
+        except Exception as logout_exc:
+            logout['error'] = f'{logout_exc.__class__.__name__}: {str(logout_exc)[:240]}'
+    status = {
+        'run_id': run_id, 'task_type': TASK_TYPE, 'started': False, 'submitted': False,
+        'terminal': True, 'reason': 'catalog_runner_bootstrap_failed', 'stage': stage,
+        'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240],
+        'verified_logout': logout, 'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+    write_runner_status(paths['status'], status)
+    clear_active_run(run_id)
+    audit('arsenal_catalog_update_runner_bootstrap_failed', run_id=run_id, stage=stage,
+          error_type=exc.__class__.__name__, verified_logout=bool(logout.get('verified')))
+    return {'started': False, 'run_id': run_id, 'task_id': run_id, 'submitted': False,
+            'reason': status['reason'], 'stage': stage}
+
+
 def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
     run_id = str(dispatch.get('run_id') or '').strip()
     paths = artifact_paths(run_id)
     paths['task_root'].mkdir(parents=True, exist_ok=True)
-    account = dispatch.get('wotb_account') if isinstance(dispatch.get('wotb_account'), dict) else {}
-    server_hint = str(account.get('server') or DEFAULT_SERVER).strip().lower() or DEFAULT_SERVER
-    username, password, server = _credentials_for_run(run_id, server=server_hint)
-    safe_dispatch = build_dispatch(
-        run_id=run_id,
-        email=username,
-        password=password,
-        operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID),
-        server=server,
-    )
-    _write_json(paths['dispatch'], safe_dispatch)
-    set_active_run(run_id, paths)
+    try:
+        account = dispatch.get('wotb_account') if isinstance(dispatch.get('wotb_account'), dict) else {}
+        server_hint = str(account.get('server') or DEFAULT_SERVER).strip().lower() or DEFAULT_SERVER
+        username, password, server = _credentials_for_run(run_id, server=server_hint)
+        safe_dispatch = build_dispatch(run_id=run_id, email=username, password=password,
+            operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID), server=server)
+        _write_json(paths['dispatch'], safe_dispatch)
+        set_active_run(run_id, paths)
+    except Exception as exc:
+        return _bootstrap_failure(paths, run_id, stage='bootstrap', exc=exc, login_succeeded=False)
     if not username or not password:
-        status = {
-            'run_id': run_id,
-            'task_type': TASK_TYPE,
-            'started': False,
-            'submitted': False,
-            'reason': 'missing_arsenal_catalog_update_credentials',
-            'updated_at': datetime.now(timezone.utc).isoformat(),
-        }
-        write_runner_status(paths['status'], status)
-        clear_active_run(run_id)
-        audit('arsenal_catalog_update_runner_credentials_missing', run_id=run_id)
-        return {'started': False, 'run_id': run_id, 'task_id': run_id, 'submitted': False, 'reason': 'missing_arsenal_catalog_update_credentials'}
-
-    login = _run_windows_login(
-        username=username,
-        password=password,
-        target_server=server,
-        timing_path=paths['timing'],
-        wait_launch_seconds=wait_launch_seconds,
-        agent_review_path=paths['login_agent_review'],
-        launch_game=True,
-    )
+        return _bootstrap_failure(paths, run_id, stage='credentials', exc=RuntimeError('missing_arsenal_catalog_update_credentials'), login_succeeded=False)
+    try:
+        login = _run_windows_login(username=username, password=password, target_server=server,
+            timing_path=paths['timing'], wait_launch_seconds=wait_launch_seconds,
+            agent_review_path=paths['login_agent_review'], launch_game=True)
+    except Exception as exc:
+        return _bootstrap_failure(paths, run_id, stage='login', exc=exc, login_succeeded=False)
     if login.returncode != 0:
-        status = {
-            'run_id': run_id,
-            'task_type': TASK_TYPE,
-            'login_returncode': int(login.returncode),
-            'login_stdout_tail': login.stdout[-1000:],
-            'login_stderr_tail': login.stderr[-1000:],
-            'first_capture_ready': False,
-            'submitted': False,
-            'reason': 'login_failed',
-            'updated_at': datetime.now(timezone.utc).isoformat(),
-        }
+        status = {'run_id': run_id, 'task_type': TASK_TYPE, 'login_returncode': int(login.returncode),
+            'login_stdout_tail': login.stdout[-1000:], 'login_stderr_tail': login.stderr[-1000:],
+            'first_capture_ready': False, 'submitted': False, 'reason': 'login_failed',
+            'updated_at': datetime.now(timezone.utc).isoformat()}
         write_runner_status(paths['status'], status)
         clear_active_run(run_id)
         audit('arsenal_catalog_update_runner_login_failed', run_id=run_id, login_returncode=int(login.returncode))
-        return {
-            'started': True,
-            'run_id': run_id,
-            'task_id': run_id,
-            'login_returncode': int(login.returncode),
-            'submitted': False,
-            'reason': 'login_failed',
-        }
-
-    post_login = _capture_main_control_first_post_login_frame(safe_dispatch, paths)
-    capture = _post_login_observation_capture(post_login)
-    if not capture:
-        capture = _observe_current_page(paths)
-    _write_json(paths['page_fact'], capture)
-    status = {
-        'run_id': run_id,
-        'task_type': TASK_TYPE,
-        'login_returncode': int(login.returncode),
-        'login_stdout_tail': login.stdout[-1000:],
-        'login_stderr_tail': login.stderr[-1000:],
-        'first_capture_ready': bool(capture.get('screenshot_path') or capture.get('metadata_path')),
-        'main_control_first_capture': post_login,
-        'updated_at': datetime.now(timezone.utc).isoformat(),
-    }
-    submit: dict[str, Any] = {'submitted': False, 'reason': 'first_capture_not_ready'}
-    if status['first_capture_ready']:
+        return {'started': True, 'run_id': run_id, 'task_id': run_id, 'login_returncode': int(login.returncode), 'submitted': False, 'reason': 'login_failed'}
+    try:
+        post_login = _capture_main_control_first_post_login_frame(safe_dispatch, paths)
+        capture = _post_login_observation_capture(post_login) or _observe_current_page(paths)
+        _write_json(paths['page_fact'], capture)
+        status = {'run_id': run_id, 'task_type': TASK_TYPE, 'login_returncode': int(login.returncode),
+            'login_stdout_tail': login.stdout[-1000:], 'login_stderr_tail': login.stderr[-1000:],
+            'first_capture_ready': bool(capture.get('screenshot_path') or capture.get('metadata_path')),
+            'main_control_first_capture': post_login, 'updated_at': datetime.now(timezone.utc).isoformat()}
+        if not status['first_capture_ready']:
+            status.update(submitted=False, reason='first_capture_not_ready', terminal=True)
+            write_runner_status(paths['status'], status)
+            clear_active_run(run_id)
+            audit('arsenal_catalog_update_runner_capture_missing', run_id=run_id)
+            return {'started': True, 'run_id': run_id, 'task_id': run_id,
+                    'login_returncode': int(login.returncode), 'submitted': False,
+                    'reason': 'first_capture_not_ready'}
         submit = submit_catalog_session(safe_dispatch, capture)
         status['session'] = submit
-    write_runner_status(paths['status'], status)
-    audit('arsenal_catalog_update_runner_submitted', run_id=run_id, submitted=bool(submit.get('submitted')), reason=str(submit.get('reason') or ''))
-    return {'started': True, 'run_id': run_id, 'task_id': run_id, 'login_returncode': int(login.returncode), 'submitted': bool(submit.get('submitted')), 'session': submit}
-
+        status['submitted'] = bool(submit.get('submitted'))
+        write_runner_status(paths['status'], status)
+        audit('arsenal_catalog_update_runner_submitted', run_id=run_id, submitted=status['submitted'], reason=str(submit.get('reason') or ''))
+        if not status['submitted']:
+            clear_active_run(run_id)
+        return {'started': True, 'run_id': run_id, 'task_id': run_id, 'login_returncode': int(login.returncode), 'submitted': status['submitted'], 'session': submit}
+    except Exception as exc:
+        return _bootstrap_failure(paths, run_id, stage='session_bootstrap', exc=exc, login_succeeded=True)
 
 def _start_catalog_update_unclaimed(
     *,
@@ -763,17 +765,32 @@ def _start_catalog_update_unclaimed(
         '--wait-launch-seconds',
         str(int(wait_launch_seconds)),
     ]
-    with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(QQAGENT_ROOT),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            start_new_session=True,
-        )
+    # Claim ownership before spawning. The child may fail and clear this exact
+    # marker before Popen returns; never recreate it after the child can run.
     set_active_run(update_run_id, paths)
+    try:
+        with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(QQAGENT_ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                start_new_session=True,
+            )
+    except Exception as exc:
+        clear_active_run(update_run_id)
+        status = {
+            'run_id': update_run_id, 'task_type': TASK_TYPE, 'started': False,
+            'submitted': False, 'terminal': True, 'reason': 'catalog_runner_spawn_failed',
+            'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240],
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
+        write_runner_status(paths['status'], status)
+        audit('arsenal_catalog_update_runner_spawn_failed', run_id=update_run_id, error_type=exc.__class__.__name__)
+        return {'started': False, 'run_id': update_run_id, 'task_id': update_run_id,
+                'submitted': False, 'reason': 'catalog_runner_spawn_failed'}
     audit('arsenal_catalog_update_runner_started', run_id=update_run_id, pid=proc.pid)
     return {
         'started': True,
