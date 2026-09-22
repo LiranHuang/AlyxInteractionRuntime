@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
 from qq_agent_service.app import arsenal_launch_notice_gate as gate
 from qq_agent_service.app import arsenal_catalog_update_flow
@@ -37,6 +39,17 @@ def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000
         'screenshot_path': str(screenshot),
     })
     return grid
+
+
+def _prime_boundary_capture(paths: dict[str, Path], title: str) -> None:
+    screenshot = paths['store_scans'] / 'boundary.png'
+    screenshot.parent.mkdir(parents=True, exist_ok=True)
+    screenshot.write_bytes(b'fake-png')
+    runner._write_json(screenshot.with_suffix('.json'), {
+        'image_path': str(screenshot), 'image_size': [1816, 1290],
+        'ocr_words': [{'text': title, 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
+    })
+    runner._write_json(paths['page_fact'], {'page_type': 'shop_page', 'screenshot_path': str(screenshot)})
 
 
 def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, object]:
@@ -119,6 +132,171 @@ def test_canonical_boundary_uses_centered_large_ocr_heading_geometry() -> None:
     assert not runner._category_boundary_evidence(frame('黄金选择', 292, 959, 37), 'discount', 'end_of_results')
     assert not runner._category_boundary_evidence(frame('坦克恢复', 1255, 981, 34), 'tank', 'end_of_results')
     assert runner._category_boundary_evidence(frame('涂装', 981, 958, 63), 'container', 'end_of_results')
+
+
+def test_category_boundary_replays_same_frame_sidecar_ocr_and_fails_closed() -> None:
+    def write_slim_frame(paths: dict[str, Path], name: str, title: str, *, metadata_image: str | None = None,
+                         embedded_evidence: bool = False) -> None:
+        screenshot = paths['store_scans'] / f'{name}.png'
+        screenshot.parent.mkdir(parents=True, exist_ok=True)
+        screenshot.write_bytes(b'fake-png')
+        page_fact = {
+            'page_type': 'shop_page', 'screenshot_path': str(screenshot),
+            # This caller-controlled path must not select the metadata.
+            'metadata_path': str(paths['task_root'] / 'untrusted.json'),
+        }
+        if embedded_evidence:
+            page_fact.update({
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': title, 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+        runner._write_json(paths['page_fact'], page_fact)
+        runner._write_json(screenshot.with_suffix('.json'), {
+            'image_path': metadata_image or str(screenshot),
+            'image_size': [1815, 1290],
+            'ocr_words': [{'text': title, 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+        })
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'HOT_REQUIRED_DETAIL_PRODUCTS', frozenset()),
+            patch.object(
+                runner, '_completion_blocker',
+                side_effect=lambda current_paths, **_: '' if set(runner._load_scan_state(current_paths).get('completed_categories') or []) == set(runner.TARGET_CATEGORIES) else 'scan_incomplete',
+            ),
+            patch.object(runner, '_finalize_completed_catalog_run', return_value=({'ok': True}, None)),
+        ):
+            paths = runner.artifact_paths('sidecar-replay')
+            write_slim_frame(paths, 'hot-end', '优惠')
+            slim = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+            # Regression proof: the former compact-page-fact path cannot see OCR.
+            assert not runner._category_boundary_evidence(slim, 'hot', 'end_of_results')
+            assert runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            results = []
+            for category, title in (('hot', '优惠'), ('discount', '坦克'), ('tank', '集装箱'), ('container', '涂装')):
+                write_slim_frame(paths, f'{category}-end', title)
+                results.append(_run_catalog_action('category_complete', {
+                    'run_id': 'sidecar-replay', 'source_category': category,
+                    'boundary_status': 'end_of_results',
+                }))
+            assert [result['status'] for result in results] == [
+                'category_completed', 'category_completed', 'category_completed',
+                'catalog_applied_awaiting_logout',
+            ]
+            state = runner._load_scan_state(paths)
+            assert set(state['completed_categories']) == set(runner.TARGET_CATEGORIES)
+            assert 'current_category' not in state
+            history = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(paths['command_history'].glob('*.json'))]
+            assert [entry['result']['source_category'] for entry in history] == ['hot', 'discount', 'tank', 'container']
+            assert history[-1]['result']['status'] == 'catalog_applied_awaiting_logout'
+
+            write_slim_frame(paths, 'verified-embedded', '优惠', embedded_evidence=True)
+            assert runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            write_slim_frame(paths, 'missing-screenshot', '优惠', embedded_evidence=True)
+            (paths['store_scans'] / 'missing-screenshot.png').unlink()
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            write_slim_frame(paths, 'wrong-frame', '优惠', metadata_image=str(paths['store_scans'] / 'other.png'), embedded_evidence=True)
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+            wrong_metadata = paths['store_scans'] / 'wrong-frame.json'
+            wrong_metadata.write_text('{invalid-json', encoding='utf-8')
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+            wrong_metadata.unlink()
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            external_metadata = root / 'external-sidecar.json'
+            runner._write_json(external_metadata, {
+                'image_path': str(paths['store_scans'] / 'wrong-frame.png'),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            try:
+                wrong_metadata.symlink_to(external_metadata)
+            except (NotImplementedError, OSError):
+                pytest.skip('platform does not support test symlinks')
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            internal_target = paths['store_scans'] / 'internal-target.png'
+            internal_target.write_bytes(b'fake-png')
+            runner._write_json(internal_target.with_suffix('.json'), {
+                'image_path': str(internal_target), 'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            internal_screenshot_link = paths['store_scans'] / 'internal-screenshot-link.png'
+            internal_screenshot_link.symlink_to(internal_target)
+            runner._write_json(paths['page_fact'], {
+                'page_type': 'shop_page', 'screenshot_path': str(internal_screenshot_link),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            internal_screenshot = paths['store_scans'] / 'internal-sidecar.png'
+            internal_screenshot.write_bytes(b'fake-png')
+            internal_metadata_target = paths['store_scans'] / 'internal-sidecar-target.json'
+            runner._write_json(internal_metadata_target, {
+                'image_path': str(internal_screenshot), 'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            internal_screenshot.with_suffix('.json').symlink_to(internal_metadata_target)
+            runner._write_json(paths['page_fact'], {
+                'page_type': 'shop_page', 'screenshot_path': str(internal_screenshot),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+            nested_real = paths['store_scans'] / 'nested-real'
+            nested_real.mkdir()
+            nested_frame = nested_real / 'frame.png'
+            nested_frame.write_bytes(b'fake-png')
+            runner._write_json(nested_frame.with_suffix('.json'), {
+                'image_path': str(nested_frame), 'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            nested_link = paths['store_scans'] / 'nested-link'
+            nested_link.symlink_to(nested_real, target_is_directory=True)
+            nested_screenshot = nested_link / 'frame.png'
+            runner._write_json(paths['page_fact'], {
+                'page_type': 'shop_page', 'screenshot_path': str(nested_screenshot),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+            assert runner._direct_run_artifact_path(paths['task_root'], nested_link / 'frame.json') is None
+
+            external_screenshot = root / 'external-frame.png'
+            external_screenshot.write_bytes(b'fake-png')
+            runner._write_json(external_screenshot.with_suffix('.json'), {
+                'image_path': str(external_screenshot),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            escaped_screenshot = paths['store_scans'] / 'escaped-frame.png'
+            escaped_screenshot.symlink_to(external_screenshot)
+            runner._write_json(paths['page_fact'], {
+                'page_type': 'shop_page', 'screenshot_path': str(escaped_screenshot),
+                'image_size': [1815, 1290],
+                'ocr_words': [{'text': '优惠', 'left': 981, 'top': 966, 'width': 119, 'height': 60}],
+            })
+            assert not runner._category_boundary_evidence(runner._load_current_page_fact(paths), 'hot', 'end_of_results')
+
+
+def test_category_complete_reports_wrong_order_before_boundary_evidence() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('wrong-order')
+            runner._write_json(paths['page_fact'], {'page_type': 'shop_page'})
+            result = _run_catalog_action('category_complete', {
+                'run_id': 'wrong-order', 'source_category': 'discount',
+                'boundary_status': 'end_of_results',
+            })
+    assert result['status'] == 'category_complete_wrong_order'
 
 
 def test_waiting_capture_initial_shop_entry_has_no_current_category() -> None:
@@ -1254,7 +1432,7 @@ def test_hot_category_completion_requires_all_three_detail_recordings() -> None:
         ):
             paths = runner.artifact_paths('run-required-hot')
             runner._save_scan_state(paths, _verified_category_state('hot'))
-            runner._write_json(paths['page_fact'], heading)
+            _prime_boundary_capture(paths, '优惠')
             rejected = _run_catalog_action('category_complete', {
                 'run_id': 'run-required-hot', 'source_category': 'hot', 'boundary_status': 'end_of_results',
             })
@@ -1472,10 +1650,7 @@ def test_catalog_action_fourth_category_completion_finalizes_without_logout() ->
                     'usd_price': 1.99,
                 }],
             ))
-            runner._write_json(paths['page_fact'], {
-                'page_type': 'shop_page', 'image_size': [1816, 1290],
-                'ocr_words': [{'text': '涂装', 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
-            })
+            _prime_boundary_capture(paths, '涂装')
             result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
                 'source_category': 'container',
@@ -2065,10 +2240,7 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
                 'tank',
                 completed_categories=['hot', 'discount'],
             ))
-            runner._write_json(paths['page_fact'], {
-                'page_type': 'shop_page', 'image_size': [1816, 1290],
-                'ocr_words': [{'text': '集装箱', 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
-            })
+            _prime_boundary_capture(paths, '集装箱')
 
             result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2103,10 +2275,7 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
                 'container',
                 completed_categories=['hot', 'discount', 'tank'],
             ))
-            runner._write_json(paths['page_fact'], {
-                'page_type': 'shop_page', 'image_size': [1816, 1290],
-                'ocr_words': [{'text': '涂装', 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
-            })
+            _prime_boundary_capture(paths, '涂装')
             result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
                 'source_category': 'container',
@@ -2130,10 +2299,7 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
                 'container',
                 completed_categories=['hot', 'discount', 'tank'],
             ))
-            runner._write_json(paths['page_fact'], {
-                'page_type': 'shop_page', 'image_size': [1816, 1290],
-                'ocr_words': [{'text': '涂装', 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
-            })
+            _prime_boundary_capture(paths, '涂装')
 
             result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2396,10 +2562,7 @@ def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
                 category_scroll_counts={'discount': 1},
                 category_last_actions={'discount': 'scroll_store'},
             ))
-            runner._write_json(paths['page_fact'], {
-                'page_type': 'shop_page', 'image_size': [1816, 1290],
-                'ocr_words': [{'text': '坦克', 'left': 981, 'top': 958, 'width': 120, 'height': 63}],
-            })
+            _prime_boundary_capture(paths, '坦克')
 
             complete_result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
