@@ -28,7 +28,7 @@ PALOU_ITEM_PRICES: dict[str, int] = {
     'ball:normal': 10,
     'ball:advanced': 30,
     'ball:super': 60,
-    'ball:master': 150,
+    'ball:master': 999,
     'tm:40': 20,
     'tm:60': 40,
     'tm:90': 60,

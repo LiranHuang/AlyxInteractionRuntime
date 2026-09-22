@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
@@ -1076,7 +1077,7 @@ def _shop_rows() -> list[dict[str, str]]:
         {'section': '帕佬球', 'name': '帕佬球', 'meta': '捕捉40%｜逃跑30%', 'price': '10 帕佬币', 'desc': '基础捕捉球', 'tag': '球', 'owned': ''},
         {'section': '帕佬球', 'name': '高级帕佬球', 'meta': '捕捉60%｜逃跑20%', 'price': '30 帕佬币', 'desc': '更稳一点的捕捉球', 'tag': '球', 'owned': ''},
         {'section': '帕佬球', 'name': '超级帕佬球', 'meta': '捕捉80%｜逃跑10%', 'price': '60 帕佬币', 'desc': '高级捕捉球', 'tag': '球', 'owned': ''},
-        {'section': '帕佬球', 'name': '大师帕佬球', 'meta': '捕捉100%｜不可逃跑', 'price': '150 帕佬币', 'desc': '收服后永久封锁逃跑与赎身契', 'tag': '球', 'owned': ''},
+        {'section': '帕佬球', 'name': '大师帕佬球', 'meta': '捕捉100%｜不可逃跑', 'price': f'{PALOU_ITEM_PRICES["ball:master"]} 帕佬币', 'desc': '收服后永久封锁逃跑与赎身契', 'tag': '球', 'owned': ''},
         {'section': '道具', 'name': '初级经验秘药', 'meta': '+20exp', 'price': '50 帕佬币', 'desc': '帕佬经验增加 20 exp', 'tag': '道具', 'owned': ''},
         {'section': '道具', 'name': '赎身契', 'meta': '非大师球100%逃离', 'price': '300 帕佬币', 'desc': '解除主人关系，等级减半；大师球无效', 'tag': '道具', 'owned': ''},
         {'section': '道具', 'name': '防御立场', 'meta': '24h保护', 'price': '60 帕佬币', 'desc': '24h 内无法被捕捉', 'tag': '道具', 'owned': ''},

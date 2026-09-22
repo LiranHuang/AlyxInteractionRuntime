@@ -517,7 +517,9 @@ def test_shop_catalog_includes_palou_items() -> None:
     assert product and product['item_id'] == 'palou:tm:mowan:60' and product['price'] == 40
     assert asset_market.find_purchase_product('60技能机') is None
     product = asset_market.find_purchase_product('大师球')
-    assert product and product['item_id'] == 'palou:ball:master'
+    assert product and product['item_id'] == 'palou:ball:master' and product['price'] == 999
+    master_row = next(row for row in p._shop_rows() if row['name'] == '大师帕佬球')
+    assert master_row['price'] == '999 帕佬币'
     product = asset_market.find_purchase_product('赎身契')
     assert product and product['item_id'] == 'palou:item:release_contract' and product['price'] == 300
     product = asset_market.find_purchase_product('初级经验秘药')
