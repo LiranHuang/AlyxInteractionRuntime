@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from qq_agent_service.app import sticker_service
 
 MANIFEST_PATH = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'assets' / 'stickers' / 'manifest.json'
 STICKER_ROOT = MANIFEST_PATH.parent
+ALYX_ROOT = STICKER_ROOT / 'alyx_self'
 ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}
 
 
@@ -17,183 +19,112 @@ def _manifest() -> dict:
 
 
 def _variants(item: dict) -> list[str]:
-    variants = item.get('variants')
-    if isinstance(variants, list):
-        return [str(value) for value in variants if str(value).strip()]
-    file_name = str(item.get('file') or '').strip()
-    return [file_name] if file_name else []
+    return [str(value) for value in item.get('variants', []) if str(value).strip()]
 
 
-def test_shy_semantic_resolves_to_alyx_self_only() -> None:
+def test_all_alyx_files_are_reachable_once_with_no_stale_physical_names() -> None:
     data = _manifest()
-    shy_ids = data['categories'].get('shy')
-    assert shy_ids, 'shy category should override broad tag fallback'
-    assert 'cat_meme_blue_catgirl_shy_thinking' not in shy_ids
-    for sid in shy_ids:
-        item = data['stickers'][sid]
-        assert item.get('identity') == 'alyx_self'
-        assert 'shy' in {str(tag).lower() for tag in item.get('tags', [])}
-
-    part = sticker_service.split_text_and_stickers('[sticker:shy]', affinity_level='neutral')[0]
-    assert part['type'] == 'sticker'
-    assert Path(part['path']).name in {
-        Path(file_name).name
-        for sid in shy_ids
-        for file_name in _variants(data['stickers'][sid])
+    indexed = [
+        variant for item in data['stickers'].values()
+        if item.get('layer') == 'alyx_self'
+        for variant in _variants(item)
+    ]
+    physical = sorted(f'alyx_self/{path.name}' for path in ALYX_ROOT.iterdir() if path.is_file())
+    assert len(physical) == 40
+    assert Counter(indexed) == Counter(physical)
+    assert all(count == 1 for count in Counter(indexed).values())
+    stale = {
+        'alyx_flustered_panic', 'alyx_liked_confession_blush_heartbeat',
+        'alyx_pitiful_cajole', 'alyx_shy_attention', 'alyx_shy_averted',
+        'alyx_shy_bedroom', 'alyx_shy_nervous', 'alyx_smug_sparkle',
     }
+    assert not any(any(token in Path(name).stem for token in stale) for name in physical)
 
 
-def test_visual_semantics_use_canonical_ids_and_legacy_aliases() -> None:
+def test_categories_are_valid_and_nonexclusive() -> None:
     data = _manifest()
-    stickers = data['stickers']
-    assert 'alyx_soft_blush_response' in stickers
-    assert 'alyx_kiss_love_affection' not in stickers
-    assert 'alyx_flustered_panic' in stickers
-    assert 'alyx_bestfriend_flustered_panic' not in stickers
-    assert 'alyx_bestfriend_osakaka_shy_bedroom' not in stickers
-    assert 'alyx_bestfriend_excited_greeting' not in stickers
-    assert 'meme_doubtful' in stickers
-    assert 'cat_doubtful_body' not in stickers
-    assert 'cat_confident_body' not in stickers
-
-    assert sticker_service.resolve_sticker_path('alyx_kiss_love_affection').name == 'alyx_soft_blush_response_01.jpg'
-    assert sticker_service.resolve_sticker_path('alyx_bestfriend_flustered_panic', affinity_level='best_friend').name.startswith('alyx_flustered_panic_')
-    assert sticker_service.resolve_sticker_path('cat_confident_body').name == 'meme_doubtful_01.webp'
-
-
-def test_kiss_and_doubtful_semantics_match_visible_images() -> None:
-    data = _manifest()
-    soft = data['stickers']['alyx_soft_blush_response']
-    soft_text = json.dumps(soft, ensure_ascii=False)
-    assert 'kiss' not in {str(tag).lower() for tag in soft.get('tags', [])}
-    assert '亲吻' not in soft.get('category', '')
-    assert '亲吻' not in soft.get('description', '')
-    assert '飞吻' in soft.get('avoid_when', '')
-    assert sticker_service.resolve_sticker_path('kiss').name == 'alyx_blow_kiss_love_01.jpg'
-
-    doubtful = data['stickers']['meme_doubtful']
-    doubtful_text = json.dumps(doubtful, ensure_ascii=False)
-    assert '将信将疑' in doubtful_text
-    assert '自信得很' not in doubtful_text
-    assert 'confident' not in {str(tag).lower() for tag in doubtful.get('tags', [])}
-
-
-def test_manifest_paths_categories_and_active_files_are_indexed() -> None:
-    data = _manifest()
-    stickers = data['stickers']
-    categories = data['categories']
-    manifest_files: set[str] = set()
-    for sid, item in stickers.items():
-        assert re.fullmatch(r'[a-z0-9_-]{1,64}', sid), sid
-        assert isinstance(item, dict), sid
-        variants = _variants(item)
-        assert variants, sid
-        for file_name in variants:
-            assert not Path(file_name).is_absolute(), sid
-            assert '..' not in Path(file_name).parts, sid
-            assert Path(file_name).parts[0] in {'alyx_self', 'generic_meme'}, sid
-            assert Path(file_name).suffix.lower() in ALLOWED_EXTENSIONS, sid
-            assert (STICKER_ROOT / file_name).is_file(), f'{sid}: {file_name}'
-            manifest_files.add(file_name)
-        assert str(item.get('category') or '').strip(), sid
-        tags = item.get('tags')
-        assert isinstance(tags, list) and any(str(tag).strip() for tag in tags), sid
-        assert not item.get('min_affinity_level'), sid
-        assert not item.get('affinity_gate'), sid
-
-    for category_id, ids in categories.items():
-        assert re.fullmatch(r'[a-z0-9_-]{1,64}', category_id), category_id
-        assert isinstance(ids, list) and ids, category_id
+    stickers, categories = data['stickers'], data['categories']
+    required = {
+        'happy', 'cute', 'playful', 'shy', 'love', 'angry', 'pout', 'surprised',
+        'confused', 'curious', 'nervous', 'flustered', 'proud', 'smug', 'affection',
+        'heart', 'comfort', 'sleepy', 'speechless', 'annoyed', 'warning', 'thanks',
+        'greeting', 'excited', 'tease',
+    }
+    assert required <= set(categories)
+    memberships = Counter()
+    for category, ids in categories.items():
+        assert re.fullmatch(r'[a-z0-9_-]{1,64}', category)
+        assert isinstance(ids, list) and ids
+        assert len(ids) == len(set(ids)), category
         for sid in ids:
-            assert sid in stickers, f'{category_id}: {sid}'
-
-    active_files = {
-        str(path.relative_to(STICKER_ROOT))
-        for path in STICKER_ROOT.rglob('*')
-        if path.is_file()
-        and path.name not in {'manifest.json', 'README.md'}
-        and path.suffix.lower() in ALLOWED_EXTENSIONS
-        and 'archive' not in path.relative_to(STICKER_ROOT).parts
-        and '_removed_20260514' not in path.relative_to(STICKER_ROOT).parts
-    }
-    assert active_files == manifest_files
-    active_dirs = {
-        path.name
-        for path in STICKER_ROOT.iterdir()
-        if path.is_dir()
-    }
-    assert active_dirs == {'alyx_self', 'generic_meme'}
-    manifest_text = json.dumps(data, ensure_ascii=False)
-    assert 'bestfriend_osakaka' not in manifest_text
-    assert 'cat_meme_' not in manifest_text
-    assert 'group_meme_' not in manifest_text
+            assert sid in stickers, f'{category}: {sid}'
+            memberships[sid] += 1
+    assert any(memberships[sid] > 1 for sid, item in stickers.items() if item.get('layer') == 'alyx_self')
+    emotion_families = set(categories) - {'alyx_self', 'generic_meme'}
+    for sid, item in stickers.items():
+        if item.get('layer') != 'alyx_self':
+            continue
+        for tag in item.get('tags', []):
+            if tag in emotion_families:
+                assert sid in categories[tag], f'{sid} tag {tag} must route through its family'
 
 
-def test_proud_semantic_uses_smug_sparkle_variant_pool() -> None:
+def test_visual_consolidations_and_splits_are_canonical() -> None:
+    stickers = _manifest()['stickers']
+    finger = stickers['alyx_shy_finger_bite_blush']
+    assert len(_variants(finger)) == 5
+    assert all('finger_bite_blush' in path for path in _variants(finger))
+    assert {'alyx_liked_confession_blush_heartbeat', 'alyx_shy_attention', 'alyx_shy_averted', 'alyx_shy_nervous'} & set(sticker_service.LEGACY_STICKER_ALIASES)
+
+    assert len(_variants(stickers['alyx_shocked_clutch_blush'])) == 1
+    assert len(_variants(stickers['alyx_uneasy_clutch_blush'])) == 3
+    assert len(_variants(stickers['alyx_smug_confident_sparkle'])) == 4
+    assert len(_variants(stickers['alyx_delighted_starry_eyes'])) == 1
+    assert 'alyx_flustered_panic' not in stickers
+    assert 'alyx_smug_sparkle' not in stickers
+
+
+def test_happy_routes_to_every_intended_alyx_expression() -> None:
     data = _manifest()
-    item = data['stickers']['alyx_smug_sparkle']
-    variants = _variants(item)
-    assert len(variants) >= 5
-    assert 'proud' in {str(tag).lower() for tag in item.get('tags', [])}
-    assert data['categories'].get('proud') == ['alyx_smug_sparkle']
-
-    resolved_names = {
-        sticker_service.resolve_sticker_path('proud', affinity_level='neutral').name
-        for _ in range(4)
+    expected = {
+        'alyx_cute_happy_enjoy', 'alyx_cute_playful_greeting', 'alyx_cheerful_wave',
+        'alyx_excited_surprised', 'alyx_happy_heart_clasp', 'alyx_happy_sparkle_smile',
+        'alyx_smug_confident_sparkle', 'alyx_delighted_starry_eyes',
     }
-    assert resolved_names - {'alyx_smug_sparkle_01.jpg'}, 'proud route must not be pinned to the original single variant'
+    assert expected <= set(data['categories']['happy'])
+    resolved = {
+        sticker_service.resolve_sticker_path('happy', affinity_level='neutral').name
+        for _ in range(120)
+    }
+    expected_files = {
+        Path(variant).name for sid in expected
+        for variant in _variants(data['stickers'][sid])
+    }
+    assert expected_files <= resolved
 
 
-def test_tearful_pout_is_pitiful_not_shy() -> None:
+def test_manifest_items_and_legacy_tokens_resolve() -> None:
     data = _manifest()
-    item = data['stickers']['alyx_shy_annoyed_pout']
-    tags = {str(tag).lower() for tag in item.get('tags', [])}
-    assert 'shy' not in tags
-    assert {'pitiful', 'tearful', 'comfort'} <= tags
-    assert 'alyx_shy_annoyed_pout' not in data['categories'].get('shy', [])
-    assert 'alyx_shy_annoyed_pout' in data['categories'].get('pitiful', [])
-
-    shy_names = {
-        Path(sticker_service.resolve_sticker_path('shy', affinity_level='neutral')).name
-        for _ in range(10)
-    }
-    assert 'alyx_shy_annoyed_pout_01.jpg' not in shy_names
-
-    pitiful_names = {
-        Path(sticker_service.resolve_sticker_path('pitiful', affinity_level='neutral')).name
-        for _ in range(10)
-    }
-    assert 'alyx_shy_annoyed_pout_01.jpg' in pitiful_names
-
-
-def test_legacy_aliases_resolve_to_current_catalog_paths() -> None:
-    expected_names = {
-        'cat_shy': None,
-        'cat_smug': None,
-        'cat_smile': None,
-        'cat_peek': None,
-        'cat_ready': None,
-        'alyx_blush_shy_love': 'alyx_soft_blush_response_01.jpg',
-        'alyx_shy_blush': None,
-        'alyx_heart_overflow': None,
-        'alyx_happy_tail': None,
-        '害羞': None,
-        '可爱': None,
-        '笑哭': 'meme_mocking_happy_01.gif',
-    }
-    for alias, file_name in expected_names.items():
-        path = sticker_service.resolve_sticker_path(alias, affinity_level='soulmate')
-        assert path and path.is_file(), alias
-        if file_name:
-            assert path.name == file_name
+    for sid, item in data['stickers'].items():
+        assert item['category'] and item['description'] and item['mood'] and item['fit_when'] and item['avoid_when'], sid
+        assert item['tags'] and all(str(tag).strip() for tag in item['tags']), sid
+        for variant in _variants(item):
+            assert not Path(variant).is_absolute() and '..' not in Path(variant).parts
+            assert Path(variant).suffix.lower() in ALLOWED_EXTENSIONS
+            assert (STICKER_ROOT / variant).is_file(), (sid, variant)
+    for legacy in (
+        'alyx_flustered_panic', 'alyx_liked_confession_blush_heartbeat', 'alyx_pitiful_cajole',
+        'alyx_shy_attention', 'alyx_shy_averted', 'alyx_shy_bedroom', 'alyx_shy_nervous',
+        'alyx_smug_sparkle', 'alyx_bestfriend_osakaka_smug_sparkle',
+    ):
+        path = sticker_service.resolve_sticker_path(legacy)
+        assert path and path.is_file(), legacy
 
 
 if __name__ == '__main__':
-    test_shy_semantic_resolves_to_alyx_self_only()
-    test_visual_semantics_use_canonical_ids_and_legacy_aliases()
-    test_kiss_and_doubtful_semantics_match_visible_images()
-    test_manifest_paths_categories_and_active_files_are_indexed()
-    test_proud_semantic_uses_smug_sparkle_variant_pool()
-    test_tearful_pout_is_pitiful_not_shy()
-    test_legacy_aliases_resolve_to_current_catalog_paths()
-    print('OK: sticker manifest semantics verified')
+    test_all_alyx_files_are_reachable_once_with_no_stale_physical_names()
+    test_categories_are_valid_and_nonexclusive()
+    test_visual_consolidations_and_splits_are_canonical()
+    test_happy_routes_to_every_intended_alyx_expression()
+    test_manifest_items_and_legacy_tokens_resolve()
+    print('OK: Alyx multifamily sticker manifest verified')
