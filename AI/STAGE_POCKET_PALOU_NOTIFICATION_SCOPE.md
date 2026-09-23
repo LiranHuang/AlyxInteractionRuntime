@@ -1,13 +1,12 @@
-# Pocket Palou Group Notification Scope
+# Pocket Palou Group Scope
 
 - Status: completed
-- Base revision: `2523bd31c085368ecaed27009816891cbdd72b6f`
-- Goal: disable unsolicited Pocket Palou notifications in QQ group `1138387946` while preserving interactive Pocket Palou commands there.
-- Continuation base: Pocket Palou is enabled for the group; legendary ranking, gym-success, and work-completion paths can emit proactive group messages.
-- True target surfaces: `qq_agent_service/config/config.yaml`, `plugins/pocket_palou/runtime.py`, and focused Pocket Palou tests.
-- Allowed support surface: existing `pocket_palou_notifications` group feature flag semantics; no new service, scheduler, or state owner.
-- Forbidden substitute: disabling the entire `pocket_palou` feature, muting unrelated QQAgent notices, or changing other groups.
-- Compatibility: groups without an explicit notification flag retain existing notification behavior.
-- Acceptance: group `1138387946` keeps `pocket_palou: true`, has notifications explicitly disabled, and receives none of the three proactive Pocket Palou notification types; other enabled groups remain unchanged; tests and runtime health pass.
-- Verification: canonical merge `4793be5be58a869200dc4de964139d870121ac98`; 59 focused tests pass; runtime config probe reports commands enabled, target notifications disabled, and control-group notifications enabled; independent review passed all three notification paths; canonical `scripts/restart.sh` returned healthy services on ports 18910 and 18916.
-- Lifecycle: completed stage artifact retained as project evidence.
+- Base revision: `0a74e3fb7e013be14a2f41da7f6dd2c3a0897b23`
+- Supersedes: the mistaken dual-list notification scope recorded here previously.
+- Goal: `pocket_palou` is the sole group-membership and feature authority for both Pocket Palou gameplay and every Pocket Palou notification.
+- Target: group `1138387946` has `pocket_palou: false`; it receives no gym-success, legendary, or work-completion messages and cannot use Pocket Palou commands.
+- Canonical runtime path: gym-success and legendary announcements target only `get_groups_for_feature(FEATURE_NAME)`; work completion directly verifies `is_feature_enabled(group_id, FEATURE_NAME)` before sending saved-group work results.
+- Forbidden substitute: a notification-only feature/key/helper, a second target list, or any unrelated group configuration change.
+- Acceptance: the target is absent from `get_groups_for_feature('pocket_palou')`; an enabled control group remains eligible for gameplay and all three notification paths; focused tests prove the removed authority has no runtime symbol or config key.
+- Verification: `python3 -m pytest -q scripts/test_runtime_group_config.py scripts/test_pocket_palou.py` passes (58 tests); the runtime config probe confirms the target is disabled and absent while control group `111840729` remains enabled and present.
+- Lifecycle: retain this stage anchor as the single-authority scope record after verification and canonical commit.

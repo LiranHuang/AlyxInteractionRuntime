@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.pocket_palou import runtime as pocket_palou
 
 
@@ -16,13 +16,20 @@ def test_group_766842021_is_allowed_and_has_enabled_local_games():
     assert is_feature_enabled('766842021', 'niuniu_duel') is True
 
 
-def test_pocket_palou_notification_flag_defaults_to_command_feature(monkeypatch):
-    monkeypatch.setattr(pocket_palou, 'get_group_config', lambda _gid: {'enabled': True, 'features': {'pocket_palou': True}})
-    monkeypatch.setattr(pocket_palou, 'is_feature_enabled', lambda _gid, feature: feature == 'pocket_palou')
-    assert pocket_palou.is_pocket_palou_notification_enabled('enabled-by-legacy-default') is True
+def test_arc_group_is_excluded_by_the_single_pocket_palou_feature_authority():
+    target_group_id = '1138387946'
+    control_group_id = '111840729'
+    notification_key = 'pocket_palou' + '_notifications'
+    notification_helper = 'is_pocket_palou' + '_notification_enabled'
 
+    target = get_group_config(target_group_id)
+    enabled_groups = get_groups_for_feature(pocket_palou.FEATURE_NAME)
 
-def test_pocket_palou_notification_flag_can_suppress_without_disabling_commands(monkeypatch):
-    monkeypatch.setattr(pocket_palou, 'get_group_config', lambda _gid: {'enabled': True, 'features': {'pocket_palou': True, 'pocket_palou_notifications': False}})
-    assert pocket_palou.is_pocket_palou_notification_enabled('1138387946') is False
-    assert pocket_palou.is_feature_enabled('1138387946', 'pocket_palou') is True
+    assert target['features']['pocket_palou'] is False
+    assert notification_key not in target['features']
+    assert is_feature_enabled(target_group_id, pocket_palou.FEATURE_NAME) is False
+    assert target_group_id not in enabled_groups
+    assert is_feature_enabled(control_group_id, pocket_palou.FEATURE_NAME) is True
+    assert control_group_id in enabled_groups
+    assert pocket_palou.try_handle('帕佬帮助', {'scene': 'group', 'group_id': target_group_id, 'user_id': 'u1'}) is None
+    assert not hasattr(pocket_palou, notification_helper)

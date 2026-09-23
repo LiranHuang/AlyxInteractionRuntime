@@ -596,15 +596,16 @@ def test_legendary_announcement_tick_uses_beijing_daily_and_signature_gate() -> 
             _restore_state(old_state)
 
 
-def test_legendary_announcement_suppresses_target_group_only() -> None:
+def test_legendary_announcement_uses_single_feature_group_targets() -> None:
     with tempfile.TemporaryDirectory() as td:
         old_state = _patch_state(Path(td))
         old_inv, _stock, _grants = _patch_inventory()
-        old_groups = p.get_groups_for_feature
-        old_notifications = p.is_pocket_palou_notification_enabled
         try:
-            p.get_groups_for_feature = lambda _feature: ['1138387946', '111840729']
-            p.is_pocket_palou_notification_enabled = lambda gid: str(gid) != '1138387946'
+            target_group_id = '1138387946'
+            control_group_id = '111840729'
+            expected_groups = p.get_groups_for_feature(p.FEATURE_NAME)
+            assert target_group_id not in expected_groups
+            assert control_group_id in expected_groups
             with p._StateLock():
                 data = p._load_unlocked()
                 trainer = p._user(data, 'u1', '甲')
@@ -616,12 +617,11 @@ def test_legendary_announcement_suppresses_target_group_only() -> None:
                 p._save_unlocked(data)
             sent: list[str] = []
             result = p.legendary_announcement_tick(send_func=lambda gid, _text, **_kwargs: sent.append(gid) or {'success': True})
-            assert result['sent'] == 1
-            assert sent == ['111840729']
-            assert '1138387946' not in result['groups']
+            assert result['sent'] == len(expected_groups)
+            assert sent == expected_groups
+            assert target_group_id not in result['groups']
+            assert control_group_id in result['groups']
         finally:
-            p.get_groups_for_feature = old_groups
-            p.is_pocket_palou_notification_enabled = old_notifications
             _restore_inventory(old_inv)
             _restore_state(old_state)
 
@@ -946,13 +946,12 @@ def test_work_completion_tick_settles_and_sends_group_reminder() -> None:
             _restore_state(old_state)
 
 
-def test_work_completion_suppresses_target_group_but_settles() -> None:
+def test_work_completion_suppresses_disabled_group_but_settles() -> None:
     with tempfile.TemporaryDirectory() as td:
         old_state = _patch_state(Path(td))
         old_inv, _stock, _grants = _patch_inventory()
-        old_notifications = p.is_pocket_palou_notification_enabled
         try:
-            p.is_pocket_palou_notification_enabled = lambda gid: str(gid) != '1138387946'
+            assert p.is_feature_enabled('1138387946', p.FEATURE_NAME) is False
             with p._StateLock():
                 data = p._load_unlocked()
                 trainer = p._user(data, 'u1', '甲')
@@ -971,7 +970,6 @@ def test_work_completion_suppresses_target_group_but_settles() -> None:
             assert data['users']['u1']['palou_coins'] == 130
             assert 'work_until' not in data['users']['u2']
         finally:
-            p.is_pocket_palou_notification_enabled = old_notifications
             _restore_inventory(old_inv)
             _restore_state(old_state)
 
@@ -1516,16 +1514,15 @@ def test_gym_success_sends_global_announcement_after_state_save() -> None:
         old_state = _patch_state(Path(td))
         old_inv, _stock, _grants = _patch_inventory()
         old_gate = p.is_feature_enabled
-        old_groups = p.get_groups_for_feature
-        old_notifications = p.is_pocket_palou_notification_enabled
         old_send = p.send_group_text
         old_art = p._gym_leader_art_path
         old_rng = p.random.SystemRandom
         sent: list[tuple[str, str, dict]] = []
         try:
             p.is_feature_enabled = lambda _group_id, _feature: True
-            p.get_groups_for_feature = lambda _feature: ['g1', '1138387946', 'g2']
-            p.is_pocket_palou_notification_enabled = lambda gid: str(gid) != '1138387946'
+            expected_groups = p.get_groups_for_feature(p.FEATURE_NAME)
+            assert '1138387946' not in expected_groups
+            assert '111840729' in expected_groups
             p.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True}
             p._gym_leader_art_path = lambda _gym: ''
             p.random.SystemRandom = lambda: LowRng()
@@ -1545,8 +1542,9 @@ def test_gym_success_sends_global_announcement_after_state_save() -> None:
             assert '回复“确认”进入馆长战' in start
             result = p.try_handle('确认', {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'display_name': '甲', 'message_segments': []})
             assert isinstance(result, dict) and '挑战成功' in str(result.get('reply'))
-            assert [row[0] for row in sent] == ['g1', 'g2']
+            assert [row[0] for row in sent] == expected_groups
             assert '1138387946' not in [row[0] for row in sent]
+            assert '111840729' in [row[0] for row in sent]
             assert all('帕佬道馆全局通告' in row[1] for row in sent)
             assert all('甲 通关 魔丸幼稚园道馆' in row[1] for row in sent)
             assert all(row[2]['source'] == 'pocket_palou_gym_success_announcement' for row in sent)
@@ -1557,8 +1555,6 @@ def test_gym_success_sends_global_announcement_after_state_save() -> None:
             p.random.SystemRandom = old_rng
             p._gym_leader_art_path = old_art
             p.send_group_text = old_send
-            p.get_groups_for_feature = old_groups
-            p.is_pocket_palou_notification_enabled = old_notifications
             p.is_feature_enabled = old_gate
             _restore_inventory(old_inv)
             _restore_state(old_state)
