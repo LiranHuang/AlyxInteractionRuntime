@@ -95,7 +95,13 @@ def delete_session(session_key: str, *, agent_id: str, timeout_seconds: int = SE
     raise RuntimeError(f'gateway_sessions_delete_failed:{detail[:300]}')
 
 
-def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds: int = 15) -> None:
+def pin_memory_session_model(
+    session_key: str,
+    model_id: str,
+    *,
+    thinking_level: str | None = None,
+    timeout_seconds: int = 15,
+) -> None:
     """Lock a QQMA L2/L3 session in Gateway before it can execute a turn.
 
     QQAgent's local pin file is only a status mirror. Gateway's session store
@@ -109,6 +115,10 @@ def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds
         raise RuntimeError('qqma_memory_model_pin_invalid_arguments')
     if not model.startswith('openai/'):
         raise RuntimeError(f'qqma_memory_model_pin_invalid_model:{model}')
+    thinking = str(thinking_level or '').strip() or None
+    params = {'key': key, 'model': model}
+    if thinking is not None:
+        params['thinkingLevel'] = thinking
     proc = subprocess.run(
         [
             OPENCLAW_BIN,
@@ -116,7 +126,7 @@ def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds
             'call',
             'sessions.patch',
             '--params',
-            json.dumps({'key': key, 'model': model}, separators=(',', ':')),
+            json.dumps(params, separators=(',', ':')),
             '--json',
         ],
         env=openclaw_cli_env(),
@@ -138,10 +148,16 @@ def pin_memory_session_model(session_key: str, model_id: str, *, timeout_seconds
     from qq_agent_service.app.config_service import set_session_model_override
     if not set_session_model_override(key, model, source='system'):
         raise RuntimeError('qqma_memory_model_pin_local_mirror_failed')
-    assert_memory_session_model(key, model)
+    assert_memory_session_model(key, model, thinking_level=thinking)
 
 
-def assert_memory_session_model(session_key: str, model_id: str, *, timeout_seconds: int = 15) -> None:
+def assert_memory_session_model(
+    session_key: str,
+    model_id: str,
+    *,
+    thinking_level: str | None = None,
+    timeout_seconds: int = 15,
+) -> None:
     """Reject a memory turn if Gateway no longer holds its required model."""
     key = str(session_key or '').strip()
     provider, _, model = str(model_id or '').strip().partition('/')
@@ -169,6 +185,12 @@ def assert_memory_session_model(session_key: str, model_id: str, *, timeout_seco
     if proc.returncode != 0 or not isinstance(entry, dict):
         detail = proc.stderr or proc.stdout or 'gateway_session_lookup_failed'
         raise RuntimeError(f'qqma_memory_model_verify_failed:{str(detail)[:300]}')
-    if entry.get('modelProvider') != provider or entry.get('model') != model:
+    thinking = str(thinking_level or '').strip() or None
+    model_mismatch = entry.get('modelProvider') != provider or entry.get('model') != model
+    thinking_mismatch = thinking is not None and entry.get('thinkingLevel') != thinking
+    if model_mismatch or thinking_mismatch:
         actual = f"{entry.get('modelProvider') or '?'}:{entry.get('model') or '?'}"
-        raise RuntimeError(f'qqma_memory_model_mismatch:required={model_id},actual={actual}')
+        if thinking is not None:
+            actual += f"/thinking={entry.get('thinkingLevel') or '?'}"
+        required = f'{model_id}/thinking={thinking}' if thinking is not None else model_id
+        raise RuntimeError(f'qqma_memory_model_mismatch:required={required},actual={actual}')

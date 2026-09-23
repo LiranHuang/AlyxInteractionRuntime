@@ -83,6 +83,9 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'runner executes and returns fresh screenshots/tool guidance' in main_control_prompt
     assert len(main_control_prompt) < 420
     assert 'Product-card handling has exactly three branches' in catalog_prompt
+    assert 'title-above-price scan contract' in catalog_prompt
+    assert 'bottom title with no visible price area below it must scroll_store before rejudging' in catalog_prompt
+    assert 'no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first' not in catalog_prompt
     assert 'coordinate_click' in catalog_prompt
     assert 'close_page' not in catalog_prompt
     assert 'back_to_shop' not in catalog_prompt

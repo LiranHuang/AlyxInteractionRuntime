@@ -58,9 +58,11 @@ TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIE
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
-# Stable direct QQManagerAgent main-control lane; reset before each run.
-CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update'
-CATALOG_MODEL_ID = 'openai/gpt-5.6-luna'
+# Stable versioned direct QQManagerAgent main-control lane; reset before each run.
+# The legacy unversioned key is permanently retained because its archive is too large to delete.
+CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update-v2'
+CATALOG_MODEL_ID = 'openai/gpt-5.6-terra'
+CATALOG_THINKING_LEVEL = 'medium'
 CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
 CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
@@ -563,7 +565,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
         '3) Classify the newest frame first. A task/news/product/push popup must be resolved before any shop action: if its offer price visibly contains the literal $ character, open/record that USD offer and then use coordinate_click on the newest-frame visible X; otherwise use coordinate_click on that visible X immediately. Until the popup is closed, never click or scroll the page behind it. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
         '4) Before each scroll/category action, use newest screenshot to confirm rail and visible central title; this is model judgment. Scan with scroll_store wheel_delta=-1800. Only the next canonical centered large heading (hot→优惠, discount→坦克, tank→集装箱, container→涂装) permits category_complete; 黄金选择 is not a boundary. Missing evidence means scroll_store.',
-        '5) Before each scroll, inspect every visible card. USD means the visible price text contains the literal $ character; no $ means it is not USD. A gold icon, gold amount, or any numeric price without $ is non-USD and must never be opened or recorded. Title-only means a complete title with no visible price marker at all; a title paired with gold or a number without $ is not title-only. Then decide: title+$ not recorded this run and not an exact ordinary catalog match => open detail; complete title-only card => open detail to confirm; recorded this run or exact ordinary catalog match => skip, except hot 优选礼包/独家特供/必备礼包 which must always open detail and be recorded; family or ambiguous card without a clear non-USD marker => open detail; free/other non-cash => skip; only an incomplete or occluded title may be revealed by scrolling.',
+        '5) Inspect cards before scroll. Layout: title above content/price; only below-title status belongs to that title; price above belongs to the previous card. Complete = title plus own below-title status visible. Bottom-clipped/occluded => scroll_store; not uncertain currency, never open. Detail only for: (1) complete below-title $ card not recorded/exact ordinary match; (2) complete below-title area has no clear $/gold/free/non-cash; (3) unresolved family/multiple-spec ambiguity without clear non-cash. Else skip/mark observed. Mandatory refresh: after completeness and own below-title $ confirmation, hot 优选礼包/独家特供/必备礼包 each open+record once/run even on exact match; never override completeness, attribution, or non-cash exclusion.',
         '6) QQMA submits one complete recording schema from the detail page: ordinary uses title+USD with optional contents/labels/time; all_visible uses product_title="xx系列", empty parent price, and complete family_members; paged_next uses complete family_members. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY.',
         f'run_id: {dispatch.get("run_id")}',
@@ -592,7 +594,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     # a genuinely empty fixed-key session before model pinning and submission.
     delete_session(session_key, agent_id='qqmanageragent')
     reset_session(session_key, agent_id='qqmanageragent')
-    pin_memory_session_model(session_key, CATALOG_MODEL_ID)
+    pin_memory_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
     payload = {
         'task_type': TASK_TYPE,
         'run_id': run_id,
