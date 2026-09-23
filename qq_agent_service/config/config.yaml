@@ -263,6 +263,7 @@ groups:
         deer_checkin: true
         niuniu_duel: true
         pocket_palou: true
+        pocket_palou_notifications: false
 roles:
   leaders: []
   deputies: []

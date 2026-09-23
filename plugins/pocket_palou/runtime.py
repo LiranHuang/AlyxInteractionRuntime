@@ -15,7 +15,7 @@ from typing import Any
 
 from qq_agent_service.app.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
+from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.napcat_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
@@ -45,6 +45,7 @@ GYM_LEADER_ASSET_DIR = GYM_ASSET_DIR / 'gym_leaders'
 GYM_BADGE_ASSET_DIR = GYM_ASSET_DIR / 'gym_badges'
 
 FEATURE_NAME = 'pocket_palou'
+NOTIFICATION_FEATURE_NAME = 'pocket_palou_notifications'
 GLOBAL_GROUP_ID = '__global__'
 MASTER_USER_IDS: set[str] = set()
 MAX_LEVEL = 50
@@ -83,6 +84,22 @@ BALLS: dict[str, dict[str, Any]] = {
 _LIVE_IDENTITY_CACHE_LOCK = threading.RLock()
 _GROUP_MEMBER_IDENTITY_CACHE: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
 _STRANGER_IDENTITY_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def is_pocket_palou_notification_enabled(group_id: str | int | None) -> bool:
+    """Return whether proactive Pocket Palou messages may target this group.
+
+    The explicit notification feature is an opt-out-compatible extension of the
+    existing Pocket Palou feature: absent notification keys preserve legacy
+    behavior, while an explicit false suppresses only proactive messages.
+    """
+    cfg = get_group_config(group_id)
+    features = cfg.get('features') if isinstance(cfg, dict) else None
+    if isinstance(features, dict) and NOTIFICATION_FEATURE_NAME in features:
+        return bool(cfg.get('enabled', False) and features[NOTIFICATION_FEATURE_NAME])
+    return is_feature_enabled(group_id, FEATURE_NAME)
+
+
 BALL_ORDER = ('normal', 'advanced', 'super', 'master')
 BALL_ALIASES = {
     '帕佬球': 'normal',
@@ -1991,7 +2008,7 @@ def _send_gym_success_announcement(
     failed = 0
     for gid in get_groups_for_feature(FEATURE_NAME):
         target_group_id = str(gid or '').strip()
-        if not target_group_id:
+        if not target_group_id or not is_pocket_palou_notification_enabled(target_group_id):
             continue
         try:
             result = sender(
@@ -2331,6 +2348,8 @@ def work_completion_tick(*, dry_run: bool = False, send_func: Any | None = None)
     sent = 0
     failed = 0
     for row in due:
+        if not is_pocket_palou_notification_enabled(row['group_id']):
+            continue
         try:
             result = sender(
                 row['group_id'],
@@ -2469,7 +2488,11 @@ def _legendary_update_announcement_text(data: dict[str, Any], group_id: str, pre
 
 
 def legendary_announcement_tick(*, dry_run: bool = False, send_func: Any | None = None) -> dict[str, Any]:
-    groups = get_groups_for_feature(FEATURE_NAME)
+    groups = [
+        str(group_id)
+        for group_id in get_groups_for_feature(FEATURE_NAME)
+        if is_pocket_palou_notification_enabled(group_id)
+    ]
     checked = 0
     due: list[dict[str, str]] = []
     now = _now()
