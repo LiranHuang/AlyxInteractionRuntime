@@ -2732,11 +2732,20 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'use coordinate_click on that visible X immediately',
         'never click or scroll the page behind it',
         'visible central title', 'boundary', 'wheel_delta=-1800',
-        'USD means the visible price text contains the literal $ character',
-        'no $ means it is not USD', 'any numeric price without $ is non-USD',
-        'must never be opened or recorded', 'is not title-only',
-        'title+$ not recorded this run', 'complete title-only card',
-        'only an incomplete or occluded title',
+        'Layout: title above content/price',
+        'only below-title status belongs to that title',
+        'price above belongs to the previous card',
+        'Complete = title plus own below-title status visible',
+        'Bottom-clipped/occluded => scroll_store',
+        'not uncertain currency, never open',
+        'Detail only for:',
+        '(1) complete below-title $ card not recorded/exact ordinary match',
+        '(2) complete below-title area has no clear $/gold/free/non-cash',
+        '(3) unresolved family/multiple-spec ambiguity',
+        'Else skip/mark observed',
+        'Mandatory refresh',
+        'hot 优选礼包/独家特供/必备礼包 each open+record once/run',
+        'never override completeness, attribution, or non-cash exclusion',
         'QQMA submits one complete recording schema',
         'all_visible', 'product_title="xx系列"', 'paged_next',
         'verified logout', 'NO_REPLY',
@@ -2752,7 +2761,10 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     assert 'backend OCR gate' not in text
     assert len(text) <= 3500
     assert text.count('One QQMA turn:') == 1
-    assert text.count('USD means the visible price text contains the literal $ character') == 1
+    assert text.count('price above belongs to the previous card') == 1
+    assert text.count('Detail only for:') == 1
+    assert text.count('Mandatory refresh') == 1
+    assert text.count('hot 优选礼包/独家特供/必备礼包 each open+record once/run') == 1
     assert text.count('popup must be resolved before any shop action') == 1
     forbidden = [
         'Arsenal movement contract:', '商品卡处理只有四类',
@@ -3003,8 +3015,8 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
     def fake_reset(key, *, agent_id):
         events.append(('reset', key, agent_id))
 
-    def fake_pin(key, model):
-        events.append(('pin', key, model))
+    def fake_pin(key, model, *, thinking_level=None):
+        events.append(('pin', key, model, thinking_level))
 
     def fake_generate_reply(payload, *, timeout_seconds):
         events.append(('generate', payload['model']))
@@ -3018,12 +3030,16 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
         )
 
     key = runner.CATALOG_SESSION_KEY_PREFIX
-    assert events == [('delete', key, 'qqmanageragent'), ('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID), ('generate', runner.CATALOG_MODEL_ID)]
+    assert key == 'agent:qqmanageragent:arsenal-catalog-update-v2'
+    assert key != 'agent:qqmanageragent:arsenal-catalog-update'
+    # The official delete/reset/pin lifecycle must target only the new fixed lane.
+    assert events == [('delete', key, 'qqmanageragent'), ('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID, 'medium'), ('generate', runner.CATALOG_MODEL_ID)]
     assert result['submitted'] is False
     assert result['reason'] == 'persistent_unavailable'
     assert calls[0][0]['disable_route_polling'] is True
     assert calls[0][0]['persistent_session_key'] == key
-    assert calls[0][0]['model'] == 'openai/gpt-5.6-luna'
+    assert calls[0][0]['model'] == 'openai/gpt-5.6-terra'
+    assert runner.CATALOG_THINKING_LEVEL == 'medium'
     assert result['session_key'] == key
 
 
@@ -3031,11 +3047,38 @@ def test_gateway_reset_rejects_wrong_returned_key() -> None:
     response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': 'wrong'}), stderr='')
     with patch.object(openclaw_cli.subprocess, 'run', return_value=response):
         try:
-            openclaw_cli.reset_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')
+            openclaw_cli.reset_session('agent:qqmanageragent:arsenal-catalog-update-v2', agent_id='qqmanageragent')
         except RuntimeError as exc:
             assert str(exc) == 'gateway_sessions_reset_key_mismatch'
         else:
             raise AssertionError('wrong reset key must fail closed')
+
+
+def test_gateway_pin_persists_and_verifies_model_and_thinking_level() -> None:
+    key = 'agent:qqmanageragent:test-pin'
+    patch_response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True}), stderr='')
+    list_response = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({'sessions': [{'key': key, 'modelProvider': 'openai', 'model': 'gpt-5.6-terra', 'thinkingLevel': 'medium'}]}),
+        stderr='',
+    )
+    with patch.object(openclaw_cli.subprocess, 'run', side_effect=[patch_response, list_response]) as run, \
+         patch('qq_agent_service.app.config_service.set_session_model_override', return_value=True):
+        openclaw_cli.pin_memory_session_model(key, 'openai/gpt-5.6-terra', thinking_level='medium')
+
+    # The CLI receives params as the argument immediately following --params.
+    command = run.call_args_list[0].args[0]
+    params = json.loads(command[command.index('--params') + 1])
+    assert params == {'key': key, 'model': 'openai/gpt-5.6-terra', 'thinkingLevel': 'medium'}
+    list_command = run.call_args_list[1].args[0]
+    assert json.loads(list_command[list_command.index('--params') + 1])['agentId'] == 'qqmanageragent'
+
+
+def test_recharge_legacy_direct_image_pin_symbols_are_removed() -> None:
+    assert not hasattr(qqma_recharge_dispatcher, '_pin_recharge_session_direct_image_model')
+    assert not hasattr(qqma_recharge_dispatcher, 'RECHARGE_DIRECT_IMAGE_PROVIDER')
+    assert not hasattr(qqma_recharge_dispatcher, 'RECHARGE_DIRECT_IMAGE_MODEL')
+    assert not hasattr(qqma_recharge_dispatcher, 'OPENCLAW_QQMA_SESSIONS_PATH')
 
 
 def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
@@ -3250,7 +3293,7 @@ def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None
     assert catalog_keys == {runner.CATALOG_SESSION_KEY_PREFIX}
     assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
     assert catalog_keys != recharge_keys
-    assert runner.CATALOG_SESSION_KEY_PREFIX == 'agent:qqmanageragent:arsenal-catalog-update'
+    assert runner.CATALOG_SESSION_KEY_PREFIX == 'agent:qqmanageragent:arsenal-catalog-update-v2'
     assert openclaw_persistent_backend._conversation_lane_for_payload({
         'task_type': 'arsenal_catalog_update_dispatch',
         'run_id': 'catalog-a',
