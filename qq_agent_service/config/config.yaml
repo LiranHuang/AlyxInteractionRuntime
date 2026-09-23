@@ -262,8 +262,7 @@ groups:
         zombie_base: true
         deer_checkin: true
         niuniu_duel: true
-        pocket_palou: true
-        pocket_palou_notifications: false
+        pocket_palou: false
 roles:
   leaders: []
   deputies: []
