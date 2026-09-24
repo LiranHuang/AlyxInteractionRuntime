@@ -235,7 +235,7 @@ groups:
         zombie_base: false
         deer_checkin: true
         niuniu_duel: true
-        pocket_palou: true
+        pocket_palou: false
     '1138387946':
       name: ARC群
       type: unknown
