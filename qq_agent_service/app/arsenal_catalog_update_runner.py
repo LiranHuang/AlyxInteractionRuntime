@@ -59,7 +59,6 @@ DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
 # Stable versioned direct QQManagerAgent main-control lane; reset before each run.
-# The legacy unversioned key is permanently retained because its archive is too large to delete.
 CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update-v2'
 CATALOG_MODEL_ID = 'openai/gpt-5.6-terra'
 CATALOG_THINKING_LEVEL = 'medium'
@@ -74,7 +73,6 @@ GRID_JSON_VISIBILITY_RETRY_DELAY_SECONDS = 0.15
 SHOP_CATEGORY_RAIL_GRID_COLUMNS = frozenset({1, 2, 3})
 # These hot-category bundles are contractual detail checks, not ordinary exact-match skips.
 HOT_REQUIRED_DETAIL_PRODUCTS = frozenset({'优选礼包', '独家特供', '必备礼包'})
-NEXT_CANONICAL_CATEGORY_TITLE = {'hot': '优惠', 'discount': '坦克', 'tank': '集装箱', 'container': '涂装'}
 
 
 def utc_run_id(now: float | None = None) -> str:
@@ -474,7 +472,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
         + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE + ' '
         'Only scan product cards inside the current target category: 当红爆款 / 优惠 / 坦克 / 集装箱. '
-        'category_complete with boundary_status=end_of_results is allowed only when backend confirms the next canonical title in the newest screenshot (hot→优惠, discount→坦克, tank→集装箱, container→涂装); product names never count. Large heading required; do not open product details. '
+        'When a clearly non-target title or section is visible, category_complete the prior target category with boundary_status=end_of_results; do not click the non-target area; do not open product details. '
     )
     if scan_progress.get('required_recovery_action') == 'page_exit':
         guidance += ' Recovery gate is active: call exactly one same-frame coordinate_click using only its grid_cell; every other action is blocked.'
@@ -564,8 +562,8 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
         '2) Use only the newest returned image/grid for page classification and same-frame grid_cell choices; never reuse an older frame.',
         '3) Classify the newest frame first. A task/news/product/push popup must be resolved before any shop action: if its offer price visibly contains the literal $ character, open/record that USD offer and then use coordinate_click on the newest-frame visible X; otherwise use coordinate_click on that visible X immediately. Until the popup is closed, never click or scroll the page behind it. From garage/lobby click only the currently visible shop cart; scan hot -> discount -> tank -> container. Switch only via the newest-frame visible left-rail target control, then reclassify and verify the central category title plus orange-highlighted current section. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' Until verified, never scroll products or click cards; exit/reacquire if wrong section or resource page.',
-        '4) Before each scroll/category action, use newest screenshot to confirm rail and visible central title; this is model judgment. Scan with scroll_store wheel_delta=-1800. Only the next canonical centered large heading (hot→优惠, discount→坦克, tank→集装箱, container→涂装) permits category_complete; 黄金选择 is not a boundary. Missing evidence means scroll_store.',
-        '5) Inspect cards before scroll. Layout: title above content/price; only below-title status belongs to that title; price above belongs to the previous card. Complete = title plus own below-title status visible. Bottom-clipped/occluded => scroll_store; not uncertain currency, never open. Detail only for: (1) complete below-title $ card not recorded/exact ordinary match; (2) complete below-title area has no clear $/gold/free/non-cash; (3) unresolved family/multiple-spec ambiguity without clear non-cash. Else skip/mark observed. Mandatory refresh: after completeness and own below-title $ confirmation, hot 优选礼包/独家特供/必备礼包 each open+record once/run even on exact match; never override completeness, attribution, or non-cash exclusion.',
+        '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment. Scan forward with scroll_store wheel_delta=-1800. A non-target title/section is a boundary and means end_of_results: do not click it; call category_complete with the visible title/section as reason.',
+        '5) Before each scroll, inspect every visible card. Price product_title下=本品；product_title上=前品。USD means the visible price text contains the literal $ character; no $ means it is not USD. A gold icon, gold amount, or any numeric price without $ is non-USD and must never be opened or recorded. Title-only means a complete title with no visible price marker at all; a title paired with gold or a number without $ is not title-only. Then decide: title+$ not recorded this run and not an exact ordinary catalog match => open detail; complete title-only card => open detail to confirm; recorded this run or exact ordinary catalog match => skip; family or ambiguous card without a clear non-USD marker => open detail; free/other non-cash => skip; only an incomplete or occluded title may be revealed by scrolling. Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录。',
         '6) QQMA submits one complete recording schema from the detail page: ordinary uses title+USD with optional contents/labels/time; all_visible uses product_title="xx系列", empty parent price, and complete family_members; paged_next uses complete family_members. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY.',
         f'run_id: {dispatch.get("run_id")}',
@@ -590,8 +588,6 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
     session_key = CATALOG_SESSION_KEY_PREFIX
-    # Reset alone can retain historical turns; this daily lane must begin from
-    # a genuinely empty fixed-key session before model pinning and submission.
     delete_session(session_key, agent_id='qqmanageragent')
     reset_session(session_key, agent_id='qqmanageragent')
     pin_memory_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
@@ -927,82 +923,13 @@ def _current_bound_detail_capture(paths: dict[str, Path]) -> dict[str, Any]:
     return {}
 
 
-def _direct_run_artifact_path(task_root: Path, candidate: Path) -> Path | None:
-    """Resolve a direct regular artifact without traversing run-local links."""
-    try:
-        root = task_root.resolve()
-        relative = candidate.relative_to(root)
-        # Preserve lexical ownership: a syntactically in-root path that climbs
-        # with ``..`` is not an artifact path owned by this run.
-        if any(part in {'.', '..'} for part in relative.parts):
-            return None
-        current = root
-        for part in relative.parts:
-            current = current / part
-            # is_symlink uses lstat; inspect every descendant, not only the
-            # leaf, so a nested directory link cannot redirect the sidecar.
-            if current.is_symlink():
-                return None
-        if not candidate.is_file():
-            return None
-        resolved = candidate.resolve()
-        resolved.relative_to(root)
-        return resolved if resolved.is_file() else None
-    except (OSError, ValueError):
-        return None
-
-
 def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
     """Read the already-bound frame; result/error paths must not recapture."""
     try:
         value = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
     except Exception:
         return {}
-    if not isinstance(value, dict):
-        return {}
-    # Boundary evidence may only come from a verified same-frame sidecar. Do
-    # not let compact page_fact fields bypass that artifact binding on any
-    # failure path. Keep all unrelated page semantics intact.
-    sanitized = dict(value)
-    for key in (
-        'ocr_words', 'image_size', 'image_width', 'image_height',
-        'screenshot_width', 'screenshot_height', 'frame_width', 'frame_height',
-    ):
-        sanitized.pop(key, None)
-    # page_fact is deliberately compact.  Boundary OCR remains owned by this
-    # exact frame's capture sidecar, not by a caller-provided metadata path or
-    # a previous observation.  Derive the only eligible sidecar from the bound
-    # screenshot and reject it unless both artifacts are inside this run.
-    screenshot_path = str(value.get('screenshot_path') or value.get('image_path') or '').strip()
-    screenshot = _bound_local_path(screenshot_path)
-    task_root = paths.get('task_root')
-    if not screenshot or not task_root:
-        return sanitized
-    # Direct files only: lexical ownership and every descendant component
-    # must be link-free before either artifact is resolved or read.
-    metadata_path = screenshot.with_suffix('.json')
-    screenshot = _direct_run_artifact_path(task_root, screenshot)
-    metadata_path = _direct_run_artifact_path(task_root, metadata_path)
-    if not screenshot or not metadata_path:
-        return sanitized
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
-    except Exception:
-        return sanitized
-    metadata_screenshot = (
-        str(metadata.get('image_path') or metadata.get('screenshot_path') or '').strip()
-        if isinstance(metadata, dict) else ''
-    )
-    if not metadata_screenshot or not _same_artifact_identity(metadata_screenshot, screenshot_path):
-        return sanitized
-    # Only carry the boundary facts needed by this consumer.  The compact page
-    # fact remains the current-frame owner for all other semantics.
-    enriched = sanitized
-    if isinstance(metadata.get('ocr_words'), list):
-        enriched['ocr_words'] = metadata['ocr_words']
-    if metadata.get('image_size') is not None:
-        enriched['image_size'] = metadata['image_size']
-    return enriched
+    return value if isinstance(value, dict) else {}
 
 
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1230,6 +1157,11 @@ def _terminal_run_rejected_result(run_id: str, terminal_result: dict[str, Any], 
         'next_action': 'NO_REPLY',
         'tool_guidance': 'Do not call another tool for this terminal run. Output exactly NO_REPLY.',
     }
+
+
+def _grid_cell_row(value: object) -> int:
+    match = re.match(r'^\s*R(\d{1,2})C\d{1,2}(?::\d)?\s*$', str(value or ''), re.I)
+    return int(match.group(1)) if match else 0
 
 
 def _grid_cell_column(value: object) -> int:
@@ -1627,40 +1559,6 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
     state['category_last_actions'] = last_actions
 
 
-def _capture_contains_canonical_title(capture: dict[str, Any], title: str) -> bool:
-    """Accept only a large, centered canonical heading from this bound frame."""
-    if not isinstance(capture, dict) or not title or not isinstance(capture.get('ocr_words'), list):
-        return False
-    size = capture.get('image_size')
-    if isinstance(size, (list, tuple)) and len(size) >= 2:
-        frame_width, frame_height = float(size[0] or 0), float(size[1] or 0)
-    elif isinstance(size, dict):
-        frame_width = float(size.get('width') or size.get('w') or 0)
-        frame_height = float(size.get('height') or size.get('h') or 0)
-    else:
-        frame_width = float(capture.get('image_width') or capture.get('screenshot_width') or capture.get('frame_width') or 0)
-        frame_height = float(capture.get('image_height') or capture.get('screenshot_height') or capture.get('frame_height') or 0)
-    if frame_width <= 0 or frame_height <= 0:
-        return False
-    for word in capture['ocr_words']:
-        if not isinstance(word, dict) or str(word.get('text') or word.get('word') or '').strip() != title:
-            continue
-        x = float(word.get('x', word.get('left', 0)) or 0)
-        y = float(word.get('y', word.get('top', 0)) or 0)
-        width = float(word.get('width', word.get('w', 0)) or 0)
-        height = float(word.get('height', word.get('h', 0)) or 0)
-        center_x = (x + width / 2) / frame_width
-        center_y = (y + height / 2) / frame_height
-        if 0.40 <= center_x <= 0.65 and 0.65 <= center_y <= 0.98 and height / frame_height >= 0.04:
-            return True
-    return False
-
-
-def _category_boundary_evidence(capture: dict[str, Any], category: str, boundary_status: str) -> bool:
-    title = NEXT_CANONICAL_CATEGORY_TITLE.get(category, '')
-    return bool(title and _capture_contains_canonical_title(capture, title))
-
-
 def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run_id: str, completed_category: str, boundary_status: str, command: dict[str, Any]) -> dict[str, Any]:
     _mark_category_visited(state, completed_category)
     completed = set(state.get('completed_categories') or [])
@@ -1917,13 +1815,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
             return result
-        if not _category_boundary_evidence(_load_current_page_fact(paths), source_category, boundary_status):
-            result = {'ok': False, 'status': 'canonical_next_category_title_required', 'run_id': run_id, 'terminal': False,
-                      'source_category': source_category, 'reason': f'current frame must visibly contain canonical next category title: {NEXT_CANONICAL_CATEGORY_TITLE.get(source_category, "")}',
-                      'required_action': 'scroll_store'}
-            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
-            write_runner_status(paths['status'], result)
-            return result
         if source_category == 'hot':
             required = HOT_REQUIRED_DETAIL_PRODUCTS
             summaries = arsenal_catalog_update_recording.recorded_run_product_summaries(run_id)
@@ -1936,7 +1827,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 write_runner_status(paths['status'], result)
                 return result
         return _category_boundary_result(
-            paths, state, run_id, source_category, str(payload.get('boundary_status') or ''),
+            paths,
+            state,
+            run_id,
+            source_category,
+            str(payload.get('boundary_status') or ''),
             {'action': action, 'agent_decision': payload},
         )
 
@@ -2006,6 +1901,24 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         grid_blocker = _coordinate_grid_blocker(paths, payload)
         if grid_blocker:
             return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
+        if target_type == 'product_card' and _grid_cell_row(payload.get('grid_cell')) >= 15:
+            result = {
+                'ok': False,
+                'status': 'bottom_product_card_requires_scroll',
+                'run_id': run_id,
+                'action': action,
+                'reason': 'bottom/partially visible cards must be exposed with an explicit scroll_store action; backend will not rewrite a coordinate click',
+                'required_action': 'scroll_store',
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    _load_current_page_fact(paths),
+                    state=state,
+                    last_action=action,
+                    source_category=source_category,
+                ),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
         if target_type in {'family_next', 'family_previous'}:
             traversal_result = _bind_family_traversal_before_navigation(
                 paths, state, run_id, payload, _load_current_page_fact(paths), target_type,
