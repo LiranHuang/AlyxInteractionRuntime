@@ -62,70 +62,6 @@ const openAiCompatToolCallWithCommentary = {
   ],
 };
 
-const messageToolInterimTranscript = {
-  messages: [
-    {
-      id: 'message-tool-interim-1',
-      role: 'assistant',
-      timestamp: Date.now() - 650,
-      content: [{
-        type: 'toolCall',
-        id: 'call_message_1',
-        name: 'message',
-        arguments: { action: 'send', message: '开始验收喵，我先跑日期命令。' },
-      }],
-    },
-    {
-      role: 'toolResult',
-      toolName: 'message',
-      timestamp: Date.now() - 640,
-      content: [{ type: 'text', text: 'Queued visible reply to the current source conversation via internal-ui.' }],
-      details: {
-        sourceReplyDeliveryMode: 'message_tool_only',
-        sourceReplySink: 'internal-ui',
-        message: '开始验收喵，我先跑日期命令。',
-        sourceReply: { text: '开始验收喵，我先跑日期命令。' },
-      },
-    },
-    {
-      id: 'message-tool-interim-2',
-      role: 'assistant',
-      timestamp: Date.now() - 630,
-      content: [{
-        type: 'toolCall',
-        id: 'call_bash_1',
-        name: 'bash',
-        arguments: { command: 'date +%F' },
-      }],
-    },
-    { role: 'toolResult', timestamp: Date.now() - 620, content: [{ type: 'text', text: '2026-07-01' }] },
-    {
-      id: 'message-tool-interim-3',
-      role: 'assistant',
-      timestamp: Date.now() - 610,
-      content: [{
-        type: 'toolCall',
-        id: 'call_message_2',
-        name: 'message',
-        arguments: { action: 'send', message: '日期结果是 2026-07-01，继续执行标记命令。' },
-      }],
-    },
-    {
-      role: 'toolResult',
-      toolName: 'message',
-      timestamp: Date.now() - 600,
-      content: [{ type: 'text', text: 'Queued visible reply to the current source conversation via internal-ui.' }],
-      details: {
-        sourceReplyDeliveryMode: 'message_tool_only',
-        sourceReplySink: 'internal-ui',
-        message: '日期结果是 2026-07-01，继续执行标记命令。',
-        sourceReply: { text: '日期结果是 2026-07-01，继续执行标记命令。' },
-      },
-    },
-    ...finalAssistantJson.messages,
-  ],
-};
-
 const toolImageThenFinalJson = {
   messages: [
     { role: 'assistant', timestamp: Date.now() - 500, content: [{ type: 'toolCall', name: 'image_generate', arguments: {} }] },
@@ -313,19 +249,6 @@ if (compatCommentaryOutputs.some((item) => item.text.includes('date +%F') || ite
   throw new Error(`tool call internals leaked from commentary output: ${JSON.stringify(compatCommentaryOutputs)}`);
 }
 
-const messageToolInterimOutputs = collectAssistantOutputs(messageToolInterimTranscript, 0);
-const messageToolInterimCount = messageToolInterimOutputs.filter((item) => item.output_type === 'assistant_interim').length;
-if (
-  messageToolInterimCount > 2 ||
-  !messageToolInterimOutputs.some((item) => item.output_type === 'assistant_interim' && item.text.includes('开始验收喵')) ||
-  !messageToolInterimOutputs.some((item) => item.output_type === 'assistant_interim' && item.text.includes('日期结果是 2026-07-01')) ||
-  messageToolInterimOutputs.some((item) => item.text.includes('Queued visible reply')) ||
-  messageToolInterimOutputs.some((item) => item.text.includes('date +%F')) ||
-  !messageToolInterimOutputs.some((item) => item.text.includes('审计流失败主人'))
-) {
-  throw new Error(`message tool interim replies were not extracted cleanly: ${JSON.stringify(messageToolInterimOutputs)}`);
-}
-
 const messageToolResultWithoutSourceReply = collectAssistantOutputs({
   messages: [
     {
@@ -445,8 +368,8 @@ await runFlow(async (method, params) => {
   source_reply_delivery_mode: 'message_tool_only',
 });
 
-if (visibleReplyCalls[0]?.sourceReplyDeliveryMode !== 'message_tool_only') {
-  throw new Error(`runFlow did not forward sourceReplyDeliveryMode: ${JSON.stringify(visibleReplyCalls)}`);
+if (visibleReplyCalls[0]?.sourceReplyDeliveryMode !== undefined) {
+  throw new Error(`runFlow forwarded retired sourceReplyDeliveryMode: ${JSON.stringify(visibleReplyCalls)}`);
 }
 
 console.log('OK: QQMA worker submit-only and mirror extraction verified');
