@@ -260,7 +260,7 @@ if __name__ == '__main__':
     test_normal_qqma_turn_does_not_enable_ambient_tools()
     test_capability_wording_does_not_enable_unrelated_tool_calls()
     test_gateway_worker_cannot_forward_message_tool_only_mode()
-test_segmented_reply_wording_does_not_enable_message_tool_or_clawhub()
+    test_segmented_reply_wording_does_not_enable_message_tool_or_clawhub()
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
     test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist()
