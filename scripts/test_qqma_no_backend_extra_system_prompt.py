@@ -51,17 +51,15 @@ def test_capability_wording_does_not_enable_unrelated_tool_calls() -> None:
     assert 'tools_allow' not in req
 
 
-def test_segmented_reply_test_request_keeps_message_tool_interim_contract() -> None:
+def test_segmented_reply_wording_does_not_enable_message_tool_or_clawhub() -> None:
     payload = {
         'task_type': 'chat',
         'current_user_message': '测试一下，你现在分段回复我消息，包括两个短回复+一个final answer',
         'current_speaker': {'user_id': '534612161'},
     }
     req = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
-    prompt = req['extra_system_prompt']
-    assert req['source_reply_delivery_mode'] == 'message_tool_only'
-    assert 'explicitly asks to test or use segmented replies' in prompt
-    assert 'call message(action="send") for the requested short replies even when no other tool is needed' in prompt
+    assert 'source_reply_delivery_mode' not in req
+    assert 'extra_system_prompt' not in req
 
 
 def test_machine_tasks_keep_narrow_system_prompt() -> None:
@@ -256,7 +254,7 @@ if __name__ == '__main__':
     test_image_qqma_turn_is_final_reply_only()
     test_normal_qqma_turn_does_not_enable_ambient_tools()
     test_capability_wording_does_not_enable_unrelated_tool_calls()
-    test_segmented_reply_test_request_keeps_message_tool_interim_contract()
+    test_segmented_reply_wording_does_not_enable_message_tool_or_clawhub()
     test_machine_tasks_keep_narrow_system_prompt()
     test_recharge_payload_bypasses_normal_context_wrapping()
     test_recharge_main_control_worker_request_uses_real_internal_tool_allowlist()

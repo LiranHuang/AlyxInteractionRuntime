@@ -46,20 +46,9 @@ QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '按 AGENTS.md「QQMA Group Moderation Policy」执行：QQMA 基于当前/近期完整上下文自主判断；明确证据显示持续挑衅/辱骂 Alyx 或 LeonYellow，或群内倒垃圾式骂人/持续人身攻击，输出适当 `moderation_actions`；证据不足或普通争执不动作。\n'
     '普通 @/proactive tick 同能力；不做入口关键词、攻击检测、计数器预判；动作仅为请求，执行结果由执行层校验；无动作省略或空数组。'
 )
-QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT = (
-    'QQMA dual-output contract for natural-language turns that use tools: '
-    'before the first non-message tool call, send a short visible plain-text progress reply by calling message(action="send"). '
-    'If the current user explicitly asks to test or use segmented replies, short replies, progress replies, or interim replies, call message(action="send") for the requested short replies even when no other tool is needed. '
-    'During one user turn, send at most two interim replies total: one key confirmation before work starts and, only when useful, one key progress/result report before a later major phase. '
-    'Do not send an interim reply before every tool call or every small check. '
-    'These interim replies must be generated for the current request, not fixed canned phrases, and must not be JSON. '
-    'Do not send the final answer with the message tool. '
-    'Only after all needed tool results are complete may the final assistant message be emitted, and that final message must be exactly one valid QQMA JSON object. '
-    'Never claim an interim/progress reply was sent unless the corresponding message(action="send") tool call succeeded.'
-)
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-image-placeholder-v2'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
-    f'{QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT}\n{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
+    f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
 
 
@@ -1273,41 +1262,11 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             'After all four target categories are complete, return to garage/login first with coordinate_click on the visible upper-left X or back arrow; only call logout_account after lobby/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
         )
-    if _requires_final_reply_only(payload):
-        return ''
-    # Normal QQMA chat rules live in QQManagerAgent/AGENTS.md plus the foreground
-    # worker message context. Keep only the tool-call interim contract here
-    # because OpenClaw treats extraSystemPrompt as the strongest place to shape
-    # the assistant message that contains tool calls.
-    return QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT if _needs_tool_interim_contract(payload) else ''
-
-
-_TOOL_INTENT_MARKERS = (
-    '分段回复', '短回复', '进度回复', 'interim reply',
-)
-
-
-def _needs_tool_interim_contract(payload: dict[str, Any]) -> bool:
-    if (
-        payload.get('arsenal_qqa_tool')
-        or bool(payload.get('knowledge_native_tool_expected'))
-        or str(payload.get('task_type') or '') == 'knowledge_native'
-    ):
-        return True
-    # Do not turn a normal mention of tools/capabilities into permission to
-    # invoke the agent's ambient tool inventory. The sole normal-chat exception
-    # is an explicit QQ delivery-format request handled by this narrow contract.
-    text = str(
-        payload.get('current_user_message')
-        or payload.get('content')
-        or payload.get('user_input_with_ids')
-        or ''
-    )
-    return any(marker in text for marker in _TOOL_INTENT_MARKERS)
-
-
-def _uses_message_tool_interim_delivery(payload: dict[str, Any]) -> bool:
-    return not _requires_final_reply_only(payload) and _needs_tool_interim_contract(payload)
+    # QQAgent's session mirror is the only QQ outbound owner. Never opt this
+    # internal gateway turn into OpenClaw's generic message-tool delivery path;
+    # that path also exposes Control UI capability recommendations (ClawHub),
+    # which are not a QQMA capability.
+    return ''
 
 
 def _join_request_review_context_lines(payload: dict) -> list[str]:
@@ -1578,8 +1537,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     requested_model = str(payload.get('model') or '').strip()
     if requested_model:
         req['model'] = requested_model
-    if _uses_message_tool_interim_delivery(prompt_payload):
-        req['source_reply_delivery_mode'] = 'message_tool_only'
     extra_system_prompt = _extra_system_prompt_for_payload(prompt_payload)
     if extra_system_prompt:
         req['extra_system_prompt'] = extra_system_prompt
