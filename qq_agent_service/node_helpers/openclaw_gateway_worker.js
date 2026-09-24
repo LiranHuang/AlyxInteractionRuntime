@@ -357,19 +357,6 @@ function collectToolCallItems(msg) {
   return items;
 }
 
-function extractMessageToolReplyText(msg) {
-  const replies = [];
-  for (const item of collectToolCallItems(msg)) {
-    if (toolCallName(item) !== 'message') continue;
-    const args = toolCallArguments(item);
-    const action = String(args.action || '').trim();
-    if (action && action !== 'send' && action !== 'reply') continue;
-    const text = String(args.message || args.text || args.content || '').trim();
-    if (text) replies.push(text);
-  }
-  return replies.join('\n\n').trim();
-}
-
 function toolResultName(msg) {
   if (!msg || typeof msg !== 'object') return '';
   return String(msg.toolName || msg.tool_name || msg.name || msg.tool || '').trim();
@@ -378,38 +365,6 @@ function toolResultName(msg) {
 function toolResultCallId(msg) {
   if (!msg || typeof msg !== 'object') return '';
   return String(msg.toolCallId || msg.tool_call_id || msg.toolUseId || msg.tool_use_id || '').trim();
-}
-
-function extractSourceReplyText(value) {
-  if (!value || typeof value !== 'object') return '';
-  const sourceReply = value.sourceReply || value.source_reply;
-  if (sourceReply && typeof sourceReply === 'object') {
-    const nested = String(sourceReply.message || sourceReply.text || sourceReply.content || '').trim();
-    if (nested) return nested;
-  }
-  const deliveryMode = String(value.sourceReplyDeliveryMode || value.source_reply_delivery_mode || '').trim();
-  if (deliveryMode === 'message_tool_only') {
-    const direct = String(value.message || value.text || value.content || '').trim();
-    if (direct) return direct;
-  }
-  const payload = value.payload;
-  if (payload && typeof payload === 'object') {
-    const nested = extractSourceReplyText(payload);
-    if (nested) return nested;
-  }
-  return '';
-}
-
-function extractMessageToolResultReplyText(msg) {
-  if (!messageLooksToolResult(msg) || toolResultName(msg) !== 'message') return '';
-  const fromDetails = extractSourceReplyText(msg.details);
-  if (fromDetails) return fromDetails;
-  const content = Array.isArray(msg.content) ? msg.content : [];
-  for (const item of content) {
-    const fromItem = extractSourceReplyText(item);
-    if (fromItem) return fromItem;
-  }
-  return '';
 }
 
 function collectToolResultAttachedMediaDirectives(msg, out = []) {
@@ -692,11 +647,6 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   const messages = Array.isArray(sess?.messages) ? sess.messages : [];
   const fallbackRunIds = Array.isArray(opts?.activeRunIds) ? opts.activeRunIds : [];
   const turnRunIds = buildTurnRunIdMap(messages, opts?.activeRunContexts);
-  const deliveredMessageToolReplies = new Set(
-    messages
-      .map((msg) => stripMediaDirectives(extractMessageToolResultReplyText(msg)))
-      .filter(Boolean)
-  );
   const out = [];
   let pendingGeneratedMediaPaths = [];
   let pendingImageGenerationToolCall = false;
@@ -710,15 +660,14 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
       }
       pendingImageGenerationToolCall = false;
       if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
-        const sourceReplyText = stripMediaDirectives(extractMessageToolResultReplyText(msg));
         out.push({
-          id: stableOutputId(msg, sourceReplyText || '__tool_activity__', timestampMs, i),
-          text: sourceReplyText || 'NO_REPLY',
+          id: stableOutputId(msg, '__tool_activity__', timestampMs, i),
+          text: 'NO_REPLY',
           timestamp_ms: timestampMs,
           run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
           tool_call_id: toolResultCallId(msg),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
-          output_type: sourceReplyText ? 'assistant_interim' : 'tool_activity',
+          output_type: 'tool_activity',
         });
       }
       continue;
@@ -727,16 +676,15 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
     if (!authorOk) continue;
     if (messageHasToolCall(msg)) {
       pendingImageGenerationToolCall = collectToolCallItems(msg).some((item) => isImageGenerationToolName(toolCallName(item)));
-      const rawInterimText = stripMediaDirectives(extractAssistantRawText(msg) || extractMessageToolReplyText(msg));
-      const toolCallAlreadyDelivered = rawInterimText && deliveredMessageToolReplies.has(rawInterimText);
+      const rawInterimText = stripMediaDirectives(extractAssistantRawText(msg));
       if (timestampMs && timestampMs > Number(afterTimestampMs || 0)) {
         out.push({
           id: stableOutputId(msg, rawInterimText || '__assistant_tool_activity__', timestampMs, i),
-          text: toolCallAlreadyDelivered ? 'NO_REPLY' : (rawInterimText || 'NO_REPLY'),
+          text: rawInterimText || 'NO_REPLY',
           timestamp_ms: timestampMs,
           run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
           role: String(msg?.role || msg?.author || msg?.sender || ''),
-          output_type: rawInterimText && !toolCallAlreadyDelivered ? 'assistant_interim' : 'tool_activity',
+          output_type: rawInterimText ? 'assistant_interim' : 'tool_activity',
         });
       }
       continue;
