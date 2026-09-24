@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
-    QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT,
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _build_worker_request,
     _extra_system_prompt_for_payload,
@@ -146,7 +145,7 @@ def main() -> None:
     arsenal_message = _message_text_for_payload(arsenal_payload)
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
 
-    assert knowledge_system == QQMA_AUTONOMOUS_TOOL_INTERIM_SYSTEM_PROMPT, 'native knowledge requests retain the narrow tool contract'
+    assert knowledge_system == '', 'native knowledge requests must not opt into generic message-tool delivery'
     assert group_system == '', 'normal group chat must not advertise the ambient tool inventory'
     assert 'extra_system_prompt' not in worker_req, 'normal worker request must not carry a tool trigger prompt'
     assert 'source_reply_delivery_mode' not in worker_req, 'normal worker request must not enable OpenClaw visible reply tool mode'

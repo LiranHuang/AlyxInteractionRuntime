@@ -1215,9 +1215,6 @@ export async function runFlow(caller, req) {
       session_key: sessionKey,
     });
   }
-  if (String(req.source_reply_delivery_mode || '') === 'message_tool_only') {
-    agentParams.sourceReplyDeliveryMode = 'message_tool_only';
-  }
   try {
     const msg = String(req.message || '');
     const retiredMemoryPromptArtifacts = [
