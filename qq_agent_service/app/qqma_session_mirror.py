@@ -57,6 +57,9 @@ INTERNAL_DELIVERY_STATUS_PREFIXES = (
 GATEWAY_INJECTED_RUNTIME_ERROR_MARKERS = (
     'auth refresh request timed out after',
 )
+_CLAWHUB_NO_MATCH_FALLBACK_RE = re.compile(
+    r'^No official ClawHub plugin match was returned for (?:“[^”\r\n]*”|"[^"\r\n]*")\. Try a more specific capability name\.$'
+)
 
 
 def _is_internal_delivery_status(text: str) -> bool:
@@ -77,6 +80,11 @@ def _looks_like_gateway_injected_runtime_error(output: dict[str, Any], text: str
         api = str(output.get('api') or '').strip().lower()
         return provider == 'openclaw' or model == 'gateway-injected' or 'openclaw' in api
     return False
+
+
+def _is_clawhub_no_match_fallback(text: str) -> bool:
+    """Match only OpenClaw's exact user-visible ClawHub no-match fallback."""
+    return bool(_CLAWHUB_NO_MATCH_FALLBACK_RE.fullmatch(str(text or '').strip()))
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
@@ -855,6 +863,25 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         trace_id = str((turn_context or {}).get('trace_id') or request_payload.get('trace_id') or '').strip()
         submitted_at_ms = int((turn_context or {}).get('submitted_at_ms') or 0)
         raw_text = str(output.get('text') or output.get('reply') or '').strip()
+        if _is_clawhub_no_match_fallback(raw_text):
+            # OpenClaw can persist this infrastructure fallback as an assistant
+            # output after an incidental clawhub.query. Dedupe it without
+            # advancing the timestamp or resolving its run: a legitimate final
+            # reply for the same active run may arrive afterwards.
+            _mark_nonterminal_output_seen(route_key, output_id)
+            audit(
+                'qqma_mirror_clawhub_fallback_suppressed',
+                route_key=route_key,
+                scene=scene,
+                group_id=safe_group_id(route.get('group_id', '')),
+                user_id=safe_user_id(route.get('user_id', '')),
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                output_type=str(output.get('output_type') or '').strip(),
+                run_id=str(output.get('run_id') or '').strip(),
+            )
+            continue
         if not output_run_id and raw_text:
             _, preliminary_metadata = _normalized_output(output)
             turn_context = _turn_context_for_terminal_metadata(

@@ -695,6 +695,206 @@ def test_private_duplicate_signature_suppresses_before_affinity_and_send():
 
 
 
+def test_mirror_suppresses_empty_clawhub_no_match_fallback_without_completing_active_run():
+    old_post = mirror._post_json
+    old_private_send = mirror.send_private_reply
+    old_group_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_mark = mirror.mark_route_run_terminal
+    old_typing = mirror._send_private_typing_status
+    old_audit = mirror.audit
+    private_sends = []
+    group_sends = []
+    cursor_calls = []
+    complete_calls = []
+    mark_calls = []
+    typing_calls = []
+    events = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-private',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_state': 'pending',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-1'],
+        'qqma_final_delivery_by_run': {
+            'run-1': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-clawhub-empty',
+            'timestamp_ms': 200,
+            'output_type': 'assistant_final',
+            'run_id': 'run-1',
+            'text': 'No official ClawHub plugin match was returned for “”. Try a more specific capability name.',
+        }]}
+        mirror.send_private_reply = lambda *a, **k: private_sends.append((a, k)) or {'success': True}
+        mirror.send_group_reply = lambda *a, **k: group_sends.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.complete_route_runs = lambda *a, **k: complete_calls.append((a, k))
+        mirror.mark_route_run_terminal = lambda *a, **k: mark_calls.append((a, k))
+        mirror._send_private_typing_status = lambda *a, **k: typing_calls.append((a, k)) or True
+        mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_private_send
+        mirror.send_group_reply = old_group_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.mark_route_run_terminal = old_mark
+        mirror._send_private_typing_status = old_typing
+        mirror.audit = old_audit
+    assert private_sends == []
+    assert group_sends == []
+    assert cursor_calls == [(('private:1',), {'output_id': 'out-clawhub-empty', 'timestamp_ms': 0})]
+    assert complete_calls == []
+    assert mark_calls == []
+    assert len(typing_calls) == 1
+    assert [event for event, _payload in events].count('qqma_mirror_clawhub_fallback_suppressed') == 1
+
+
+def test_mirror_suppresses_nonempty_clawhub_no_match_fallback_in_group():
+    old_post = mirror._post_json
+    old_private_send = mirror.send_private_reply
+    old_group_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_complete = mirror.complete_route_runs
+    old_mark = mirror.mark_route_run_terminal
+    old_audit = mirror.audit
+    private_sends = []
+    group_sends = []
+    cursor_calls = []
+    complete_calls = []
+    mark_calls = []
+    events = []
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess-group',
+        'scene': 'group',
+        'group_id': '123',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-1'],
+        'qqma_final_delivery_by_run': {
+            'run-1': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-clawhub-placeholder',
+            'timestamp_ms': 200,
+            'output_type': 'assistant_final',
+            'run_id': 'run-1',
+            'text': 'No official ClawHub plugin match was returned for “placeholder”. Try a more specific capability name.',
+        }]}
+        mirror.send_private_reply = lambda *a, **k: private_sends.append((a, k)) or {'success': True}
+        mirror.send_group_reply = lambda *a, **k: group_sends.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.complete_route_runs = lambda *a, **k: complete_calls.append((a, k))
+        mirror.mark_route_run_terminal = lambda *a, **k: mark_calls.append((a, k))
+        mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_private_send
+        mirror.send_group_reply = old_group_send
+        mirror.update_route_cursor = old_cursor
+        mirror.complete_route_runs = old_complete
+        mirror.mark_route_run_terminal = old_mark
+        mirror.audit = old_audit
+    assert private_sends == []
+    assert group_sends == []
+    assert cursor_calls == [(('group:123',), {'output_id': 'out-clawhub-placeholder', 'timestamp_ms': 0})]
+    assert complete_calls == []
+    assert mark_calls == []
+    assert [event for event, _payload in events].count('qqma_mirror_clawhub_fallback_suppressed') == 1
+
+
+def test_mirror_keeps_normal_interim_and_json_final_delivery_after_clawhub_suppression():
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_claim_interim = mirror.claim_route_interim_delivery
+    old_claim_signature = mirror.claim_route_delivery_signature
+    old_apply_profile = mirror._apply_output_profile_metadata
+    old_complete = mirror.complete_route_runs
+    old_mark = mirror.mark_route_run_terminal
+    sends = []
+    cursor_calls = []
+    complete_calls = []
+    mark_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-private',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-1'],
+        'qqma_final_delivery_by_run': {
+            'run-1': {'required': True, 'status': 'pending', 'deadline_ms': 9_999_999_999_999},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [
+            {
+                'id': 'out-interim',
+                'timestamp_ms': 200,
+                'output_type': 'assistant_interim',
+                'run_id': 'run-1',
+                'text': '正在查询喵。',
+            },
+            {
+                'id': 'out-final',
+                'timestamp_ms': 300,
+                'output_type': 'assistant_final',
+                'run_id': 'run-1',
+                'text': '{"user_id":"1","reply":"正常最终回复","safety":"ok"}',
+            },
+        ]}
+        mirror.send_private_reply = lambda *a, **k: sends.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.claim_route_interim_delivery = lambda *a, **k: True
+        mirror.claim_route_delivery_signature = lambda *a, **k: True
+        mirror._apply_output_profile_metadata = lambda *a, **k: {'scene': {}, 'affinity': {}}
+        mirror.complete_route_runs = lambda *a, **k: complete_calls.append((a, k))
+        mirror.mark_route_run_terminal = lambda *a, **k: mark_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 2
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.claim_route_interim_delivery = old_claim_interim
+        mirror.claim_route_delivery_signature = old_claim_signature
+        mirror._apply_output_profile_metadata = old_apply_profile
+        mirror.complete_route_runs = old_complete
+        mirror.mark_route_run_terminal = old_mark
+    assert [call[0][1] for call in sends] == ['正在查询喵。', '正常最终回复']
+    assert cursor_calls == [
+        (('private:1',), {'output_id': 'out-interim', 'timestamp_ms': 200}),
+        (('private:1',), {'output_id': 'out-final', 'timestamp_ms': 300}),
+    ]
+    assert mark_calls == [(('private:1', ['run-1']), {'status': 'final_delivered', 'output_id': 'out-final'})]
+    assert complete_calls == [(('private:1', ['run-1']), {})]
+    assert mirror._is_clawhub_no_match_fallback(
+        'No official ClawHub plugin match was returned for "placeholder". Try a more specific capability name.'
+    ) is True
+    assert mirror._is_clawhub_no_match_fallback(
+        'No official ClawHub plugin match was returned for “placeholder”.'
+    ) is False
+    assert mirror._is_clawhub_no_match_fallback(
+        'No official ClawHub plugin match was returned for “placeholder”. Try a more specific capability query.'
+    ) is False
+
+
 def test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp():
     old_active = mirror.active_routes
     old_expire = mirror.expire_pending_routes_without_final
@@ -956,6 +1156,9 @@ if __name__ == '__main__':
     test_mirror_suppresses_nonactive_run_backlog_final_output()
     test_mirror_suppresses_expired_active_run_final_output()
     test_private_duplicate_signature_suppresses_before_affinity_and_send()
+    test_mirror_suppresses_empty_clawhub_no_match_fallback_without_completing_active_run()
+    test_mirror_suppresses_nonempty_clawhub_no_match_fallback_in_group()
+    test_mirror_keeps_normal_interim_and_json_final_delivery_after_clawhub_suppression()
     test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     test_mirror_passes_active_run_contexts_to_worker()
     test_mirror_does_not_poll_inactive_main_routes()
