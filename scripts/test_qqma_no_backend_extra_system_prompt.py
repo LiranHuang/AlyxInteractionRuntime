@@ -104,6 +104,7 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'target_type=shop_category' not in catalog_prompt
     assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' not in catalog_prompt
     assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt
+    assert 'NO_REPLY' not in catalog_prompt
 
 
 def test_recharge_payload_bypasses_normal_context_wrapping() -> None:

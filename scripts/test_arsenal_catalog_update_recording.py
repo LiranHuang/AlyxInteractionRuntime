@@ -1346,7 +1346,8 @@ def test_catalog_action_rejects_actions_after_terminal_history() -> None:
                 'reason': 'duplicate abort',
             })
             assert repeated_abort['status'] == 'terminal_run_rejected'
-            assert repeated_abort['next_action'] == 'NO_REPLY'
+            assert 'next_action' not in repeated_abort
+            assert 'tool_guidance' not in repeated_abort
             assert len(list(paths['command_history'].glob('*.json'))) == 1
 
 
@@ -2443,12 +2444,13 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录',
         'QQMA submits one complete recording schema',
         'all_visible', 'product_title="xx系列"', 'paged_next',
-        'verified logout', 'NO_REPLY',
+        'verified logout',
         '降落伞吊箱=活动优惠（非四个商店扫描目标）',
         '禁止把降落伞吊箱当作当红爆款',
         '闪光切面钻石=当红爆款/hot',
     ]
     assert all(phrase in text for phrase in required)
+    assert 'NO_REPLY' not in text
     assert text.count('降落伞吊箱=活动优惠') == 1
     assert '降落伞吊箱=当红爆款' not in text
     assert 'otherwise only scroll_store' not in text

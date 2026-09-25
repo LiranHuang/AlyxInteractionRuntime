@@ -565,7 +565,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '4) Before each scroll or category action, QQMA uses the newest screenshot to confirm the left-rail orange selection and visible central title/category title; this is model judgment. Scan forward with scroll_store wheel_delta=-1800. A non-target title/section is a boundary and means end_of_results: do not click it; call category_complete with the visible title/section as reason.',
         '5) Before each scroll, inspect every visible card. Price product_title下=本品；product_title上=前品。USD means the visible price text contains the literal $ character; no $ means it is not USD. A gold icon, gold amount, or any numeric price without $ is non-USD and must never be opened or recorded. Title-only means a complete title with no visible price marker at all; a title paired with gold or a number without $ is not title-only. Then decide: title+$ not recorded this run and not an exact ordinary catalog match => open detail; complete title-only card => open detail to confirm; recorded this run or exact ordinary catalog match => skip; family or ambiguous card without a clear non-USD marker => open detail; free/other non-cash => skip; only an incomplete or occluded title may be revealed by scrolling. Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录。',
         '6) QQMA submits one complete recording schema from the detail page: ordinary uses title+USD with optional contents/labels/time; all_visible uses product_title="xx系列", empty parent price, and complete family_members; paged_next uses complete family_members. Never enter payment.',
-        '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only terminal=true ends the turn; report exactly NO_REPLY.',
+        '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
         f'first_grid_image: {overlay}',
@@ -1154,8 +1154,6 @@ def _terminal_run_rejected_result(run_id: str, terminal_result: dict[str, Any], 
         'terminal_status': str(terminal_result.get('status') or ''),
         'rejected_action': str(action or ''),
         'reason': 'run already reached terminal state; start a new run_id before sending more catalog actions',
-        'next_action': 'NO_REPLY',
-        'tool_guidance': 'Do not call another tool for this terminal run. Output exactly NO_REPLY.',
     }
 
 

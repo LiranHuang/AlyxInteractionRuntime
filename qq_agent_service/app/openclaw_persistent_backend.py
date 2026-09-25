@@ -1260,7 +1260,7 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             f'{shop_category_contract} '
             'For each of 当红爆款/优惠/坦克/集装箱, QQMA visually confirms the selected category, then scans forward with scroll_store wheel_delta=-1800. category_complete is accepted only when current-frame OCR words show the next canonical centered large heading (当红爆款→优惠→坦克→集装箱→涂装); 黄金选择 or any product name is never a boundary. Missing heading evidence requires scroll_store. '
             'After all four target categories are complete, return to garage/login first with coordinate_click on the visible upper-left X or back arrow; only call logout_account after lobby/login is visible. '
-            'Use the scan contract only; enumerate visible catalog items, not single-product order search; output exactly NO_REPLY when terminal.'
+            'Use the scan contract only; enumerate visible catalog items, not single-product order search.'
         )
     # QQAgent's session mirror is the only QQ outbound owner. Never opt this
     # internal gateway turn into OpenClaw's generic message-tool delivery path;
