@@ -84,7 +84,9 @@ def test_non_at_team_match_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at team handled'}
 
         team_match.try_handle = fake_try_handle
-        result = non_at_group_commands.route('组队', _ctx('组队'))
+        ctx = _ctx('组队')
+        ctx['_plugin_dispatch_named'] = lambda name, content, context: TeamMatchPlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, context)).to_legacy() if name == 'team_match' else None
+        result = non_at_group_commands.route('组队', ctx)
         assert result is not None
         assert result['reply'] == 'non-at team handled'
         assert result['non_at_handler'] == 'team_match'

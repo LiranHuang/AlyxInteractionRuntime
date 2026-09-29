@@ -32,79 +32,80 @@ class PluginHost:
     plugins: list[LoadedPlugin] = field(default_factory=list)
 
     def load(self) -> None:
-        loaded: list[LoadedPlugin] = []
+        """Load every enabled configured plugin exactly once, in configured priority order."""
+        loaded = list(self.plugins)
+        loaded_names = {str(getattr(getattr(item, 'manifest', None), 'name', getattr(item, 'name', ''))) for item in loaded}
         for manifest in self.manifests:
-            if not manifest.enabled:
-                continue
-            module = importlib.import_module(manifest.module)
-            factory = getattr(module, manifest.factory)
-            plugin_services = PluginServices(
-                config=manifest.config,
-                state_dir=Path(manifest.state_dir) if manifest.state_dir else self.services.state_dir,
-                logger=self.services.logger,
-                transport=self.services.transport,
-                backend=self.services.backend,
-                storage=self.services.storage,
-                scheduler=self.services.scheduler,
-                media=self.services.media,
-                economy=self.services.economy,
-                memory=self.services.memory,
-                multimodal=self.services.multimodal,
-            )
-            plugin = factory(manifest.config, plugin_services)
-            setup = getattr(plugin, 'setup', None)
-            if callable(setup):
-                setup(plugin_services)
-            loaded.append(LoadedPlugin(manifest=manifest, instance=plugin))
+            if manifest.enabled and manifest.name not in loaded_names:
+                loaded.append(self._load_manifest(manifest))
+                loaded_names.add(manifest.name)
         loaded.sort(key=lambda item: item.priority)
         self.plugins = loaded
 
-    def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
-        """Dispatch only to a loaded, enabled configured plugin by name."""
-        if not self.plugins:
-            self.load()
-        target = str(name or '').strip()
-        for loaded in self.plugins:
-            if not loaded.manifest.enabled or loaded.manifest.name != target:
-                continue
-            handler = getattr(loaded.instance, 'on_message', None)
-            if not callable(handler):
-                break
-            try:
-                result = handler(context)
-            except Exception as exc:
-                self.services.audit('plugin_dispatch_error', plugin=loaded.name, error_type=exc.__class__.__name__, error=str(exc)[:300])
-                break
-            if result is None:
-                break
-            if not isinstance(result, PluginResult):
-                result = PluginResult.from_legacy(result, plugin=loaded.name)
-            if not result.plugin:
-                result.plugin = loaded.name
-            if result.type != PluginResultType.PASS:
-                self.services.audit(
-                    'plugin_dispatch_handled',
-                    plugin=loaded.name,
-                    result_type=result.type.value,
-                    message_id=context.message_id,
-                    group_id=context.group_id,
-                    user_id=context.user_id,
-                    reason=result.reason,
-                )
-                return result
-            break
-        self.services.audit(
-            'plugin_dispatch_passed',
-            message_id=context.message_id,
-            group_id=context.group_id,
-            user_id=context.user_id,
-            reason='named_plugin_not_handled',
+    def _load_manifest(self, manifest: PluginManifest) -> LoadedPlugin:
+        module = importlib.import_module(manifest.module)
+        factory = getattr(module, manifest.factory)
+        plugin_services = PluginServices(
+            config=manifest.config,
+            state_dir=Path(manifest.state_dir) if manifest.state_dir else self.services.state_dir,
+            logger=self.services.logger, transport=self.services.transport, backend=self.services.backend,
+            storage=self.services.storage, scheduler=self.services.scheduler, media=self.services.media,
+            economy=self.services.economy, memory=self.services.memory, multimodal=self.services.multimodal,
         )
+        plugin = factory(manifest.config, plugin_services)
+        setup = getattr(plugin, 'setup', None)
+        if callable(setup):
+            setup(plugin_services)
+        return LoadedPlugin(manifest=manifest, instance=plugin)
+
+    def get_plugin(self, name: str) -> Any | None:
+        """Target-load one enabled configured plugin without loading the full chain."""
+        target = str(name or '').strip()
+        if not target:
+            return None
+        for loaded in self.plugins:
+            if loaded.manifest.enabled and loaded.manifest.name == target:
+                return loaded.instance
+        manifest = next((item for item in self.manifests if item.enabled and item.name == target), None)
+        if manifest is None:
+            return None
+        loaded = self._load_manifest(manifest)
+        self.plugins.append(loaded)
+        self.plugins.sort(key=lambda item: item.priority)
+        return loaded.instance
+
+    def get_service(self, name: str) -> Any | None:
+        """Return a plugin-owned typed service with target-only lazy loading."""
+        plugin = self.get_plugin(name)
+        if plugin is None:
+            return None
+        return getattr(plugin, 'service', plugin)
+
+    def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
+        """Dispatch only to the named enabled configured plugin; missing targets PASS."""
+        target = str(name or '').strip()
+        plugin = self.get_plugin(target)
+        if plugin is not None:
+            handler = getattr(plugin, 'on_message', None)
+            if callable(handler):
+                try:
+                    result = handler(context)
+                except Exception as exc:
+                    self.services.audit('plugin_dispatch_error', plugin=target, error_type=exc.__class__.__name__, error=str(exc)[:300])
+                else:
+                    if result is not None:
+                        if not isinstance(result, PluginResult):
+                            result = PluginResult.from_legacy(result, plugin=target)
+                        if not result.plugin:
+                            result.plugin = target
+                        if result.type != PluginResultType.PASS:
+                            self.services.audit('plugin_dispatch_handled', plugin=target, result_type=result.type.value, message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason=result.reason)
+                            return result
+        self.services.audit('plugin_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='named_plugin_not_handled')
         return PluginResult.pass_(reason='named_plugin_not_handled')
 
     def dispatch_message(self, context: PluginContext) -> PluginResult:
-        if not self.plugins:
-            self.load()
+        self.load()
         for loaded in self.plugins:
             handler = getattr(loaded.instance, 'on_message', None)
             if not callable(handler):
@@ -121,23 +122,9 @@ class PluginHost:
             if not result.plugin:
                 result.plugin = loaded.name
             if result.type != PluginResultType.PASS:
-                self.services.audit(
-                    'plugin_dispatch_handled',
-                    plugin=loaded.name,
-                    result_type=result.type.value,
-                    message_id=context.message_id,
-                    group_id=context.group_id,
-                    user_id=context.user_id,
-                    reason=result.reason,
-                )
+                self.services.audit('plugin_dispatch_handled', plugin=loaded.name, result_type=result.type.value, message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason=result.reason)
                 return result
-        self.services.audit(
-            'plugin_dispatch_passed',
-            message_id=context.message_id,
-            group_id=context.group_id,
-            user_id=context.user_id,
-            reason='no_plugin_handled',
-        )
+        self.services.audit('plugin_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='no_plugin_handled')
         return PluginResult.pass_(reason='no_plugin_handled')
 
 
@@ -159,6 +146,9 @@ class PluginRuntime:
 
     def dispatch_message(self, context: PluginContext) -> PluginResult:
         return self.host().dispatch_message(context)
+
+    def get_service(self, name: str) -> Any | None:
+        return self.host().get_service(name)
 
     def dispatch_legacy(self, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_message(PluginContext.from_legacy(content, context))

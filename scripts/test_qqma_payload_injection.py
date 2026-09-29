@@ -10,6 +10,7 @@ from qq_agent_service.app.openclaw_persistent_backend import (
     _extra_system_prompt_for_payload,
     _message_text_for_payload,
 )
+from qq_agent_service.app import router
 from qq_agent_service.app.router import _build_qqma_prompt_payload
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
 
@@ -185,7 +186,11 @@ def main() -> None:
     assert generic_tool.get('recommended_command') == '军火库'
     assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
     assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
-    with patch('qq_agent_service.app.router.ironblood_arsenal.match_explicit_product_names', return_value=[{'name': '进阶战令'}]):
+    class ArsenalService:
+        def match_explicit_product_names(self, *_args, **_kwargs):
+            return [{'name': '进阶战令'}]
+
+    with patch.object(router, '_plugin_service', lambda name: ArsenalService() if name == 'arsenal' else None):
         built_product_payload, _product_ctx = _build_qqma_prompt_payload(
             base_payload={'task_type': 'chat', 'message_id': 'build-product-001'},
             task_type='chat',

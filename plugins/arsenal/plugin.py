@@ -64,6 +64,20 @@ def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
     return bool(re.search(r'(铁血军火库|军火库|代充|充值功勋|功勋充值)', text))
 
 
+class ArsenalRouteService:
+    def match_explicit_product_names(self, text: str, user_id: str) -> list[dict[str, Any]]:
+        return ironblood_arsenal.match_explicit_product_names(text, user_id)
+
+    def is_passthrough_chat(self, user_id: str | None) -> bool:
+        return bool(ironblood_arsenal.is_passthrough_chat(user_id))
+
+    def private_main_menu(self, user_id: str | None) -> dict[str, Any]:
+        return {
+            'reply': ironblood_arsenal.private_main_menu_reply(),
+            'auto_chat': ironblood_arsenal.activate_private_main_menu_chat(user_id),
+        }
+
+
 class ArsenalPlugin:
     name = 'arsenal'
     priority = 35
@@ -71,6 +85,7 @@ class ArsenalPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = ArsenalRouteService()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services

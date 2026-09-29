@@ -22,6 +22,43 @@ def _looks_like_wotb(text: str, context: dict[str, Any]) -> bool:
     return bool(wotb_runtime._looks_like_wotb_command(text, context))  # noqa: SLF001
 
 
+class WotbRouteService:
+    """Typed WOTB boundary used by ingress before general dispatch."""
+    def binding_for_user(self, user_id: str | None) -> dict[str, Any] | None:
+        uid = str(user_id or '').strip()
+        if not uid:
+            return None
+        bindings = wotb_runtime._load_bindings()  # noqa: SLF001
+        bucket = bindings.get('global') if isinstance(bindings, dict) else {}
+        item = bucket.get(uid) if isinstance(bucket, dict) else None
+        return item if isinstance(item, dict) else None
+
+    def is_identity_bypass_command_text(self, text: str) -> bool:
+        return bool(wotb_runtime.is_identity_bypass_command_text(text))
+
+    def chat_gate_identity_check(self, context: dict[str, Any], content: str = '') -> dict[str, Any]:
+        return wotb_runtime.chat_gate_wotb_identity_check(context, content)
+
+    def handle_priority(self, content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        result = wotb_runtime.maybe_handle_unbind_command(content, context)
+        if isinstance(result, dict) and result.get('handled'):
+            return result
+        result = wotb_runtime.maybe_handle_auto_bind_confirmation(content, context)
+        return result if isinstance(result, dict) and result.get('handled') else None
+
+    def looks_like_command(self, text: str, context: dict[str, Any]) -> bool:
+        return bool(wotb_runtime._looks_like_wotb_command(text, context))  # noqa: SLF001
+
+    def extract_game_id_candidates_from_card(self, text: str) -> list[str]:
+        return wotb_runtime.extract_game_id_candidates_from_card(text)
+
+    def start_news_watcher(self, config: dict[str, Any]) -> None:
+        wotb_runtime.start_news_watcher(config)
+
+    def stop_news_watcher(self) -> None:
+        wotb_runtime.stop_news_watcher()
+
+
 class WotbPlugin:
     name = 'wotb'
     priority = 30
@@ -29,6 +66,7 @@ class WotbPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = WotbRouteService()
         self._apply_runtime_config()
 
     def setup(self, services: PluginServices) -> None:

@@ -26,7 +26,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
-from qq_agent_service.app.manager_core import classify_task_type, get_help_reply, is_persona_question, parse_help_command
+from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
@@ -51,9 +51,6 @@ from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter
 from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
-from plugins.arsenal import runtime as ironblood_arsenal
-from plugins.team_match import runtime as team_match
-from plugins.wotb import runtime as wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -77,6 +74,13 @@ def plugin_runtime() -> PluginRuntime:
 
 def _route_plugins(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     return _PLUGIN_RUNTIME.dispatch_legacy(content, context)
+
+def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    return _PLUGIN_RUNTIME.dispatch_named_legacy(name, content, context)
+
+
+def _plugin_service(name: str) -> Any | None:
+    return _PLUGIN_RUNTIME.get_service(name)
 
 
 def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:
@@ -431,14 +435,11 @@ def _role_label(user_id: str | None) -> str:
 
 
 def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
-    uid = str(user_id or '').strip()
-    if not uid:
+    service = _plugin_service('wotb')
+    if service is None:
         return None
     try:
-        bindings = wotb_stats._load_bindings()  # type: ignore[attr-defined]
-        global_bucket = bindings.get('global') if isinstance(bindings.get('global'), dict) else {}
-        item = global_bucket.get(uid)
-        return item if isinstance(item, dict) else None
+        return service.binding_for_user(user_id)
     except Exception:
         return None
 
@@ -596,7 +597,8 @@ def _arsenal_qqa_tool_context(
     normalized_scene = str(scene or ('group' if str(group_id or '').strip() else 'private'))
     products = []
     if normalized_scene == 'private':
-        products = ironblood_arsenal.match_explicit_product_names(current_text, str(user_id or ''))
+        arsenal = _plugin_service('arsenal')
+        products = arsenal.match_explicit_product_names(current_text, str(user_id or '')) if arsenal is not None else []
     if products:
         return {
             'enabled': True,
@@ -1573,9 +1575,8 @@ def _is_group_card_audit_command(content: str, message_segments: list[dict] | No
 
 
 def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
-    text = _strip_mentions(content, message_segments).strip()
-    parsed = parse_help_command(text)
-    return bool(parsed.get('is_help'))
+    service = _plugin_service('help')
+    return bool(service is not None and service.is_help_command(_strip_mentions(content, message_segments).strip()))
 
 
 def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> bool:
@@ -1584,7 +1585,8 @@ def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> b
         return True
     if _is_help_command(content, message_segments):
         return True
-    if wotb_stats.is_identity_bypass_command_text(text):
+    service = _plugin_service('wotb')
+    if service is not None and service.is_identity_bypass_command_text(text):
         return True
     if parse_acl_command(text)[0]:
         return True
@@ -2283,7 +2285,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if chat_gate_enabled and observed_non_at and not bypass_hit:
         audit_events.append({'event_type': 'chat_gate_identity_skipped_for_observed_non_at', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
     if chat_gate_enabled and not bypass_hit and not observed_non_at:
-        gate = wotb_stats.chat_gate_wotb_identity_check({
+        wotb_service = _plugin_service('wotb')
+        if wotb_service is None:
+            _PLUGIN_RUNTIME.services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
+            return '身份验证服务暂不可用，请稍后再试。', audit_events
+        gate = wotb_service.chat_gate_identity_check({
             'scene': scene,
             'user_id': str(user_id or ''),
             'group_id': str(group_id or ''),
@@ -2412,14 +2418,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if refusal_category:
             audit_events.append({'event_type': 'qqma_group_session_c_refusal_no_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': refusal_category, 'route': 'observed_non_at'}})
             return '__NO_REPLY__', audit_events
-        team_match_keyword_hit = team_match.is_team_match_keyword_message(cleaned, {
+        team_service = _plugin_service('team_match')
+        team_match_keyword_hit = bool(team_service is not None and team_service.is_keyword_message(cleaned, {
             'scene': scene,
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(message_id or ''),
-        })
+        }))
         if team_match_keyword_hit:
-            direct_team_match = team_match.try_handle(cleaned, {
+            direct_team_match = _route_named_plugin('team_match', cleaned, {
                 'recent': recent,
                 'scene': scene,
                 'user_id': str(user_id or ''),
@@ -2493,11 +2500,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events
-        help_reply, help_kind = get_help_reply(cleaned, user_id)
-        if help_reply:
-            audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'help', 'kind': help_kind, 'message_id': str(message_id or '')}})
-            _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
-            return help_reply, audit_events
+        if _is_help_command(cleaned, message_segments):
+            help_reply = _route_named_plugin('help', cleaned, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': message_id})
+            reply_text = str(help_reply.get('reply') or '') if isinstance(help_reply, dict) else str(help_reply or '')
+            audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'help', 'message_id': str(message_id or '')}})
+            if reply_text:
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+            return reply_text or '__NO_REPLY__', audit_events
         skill_reply = _route_plugins(cleaned, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
         if isinstance(skill_reply, dict) and skill_reply.get('handled'):
             reply_text = str(skill_reply.get('reply') or '')
@@ -2645,46 +2654,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     is_at_bot = has_bot_mention
 
-    unbind_direct = wotb_stats.maybe_handle_unbind_command(content, {
-        'scene': scene,
-        'user_id': str(user_id or ''),
-        'group_id': str(group_id or ''),
-        'display_name': display_name,
-        'sender_card': sender_card,
-        'nickname': nickname,
-        'sender_title': sender_title,
-        'raw_text': raw_text,
-        'media': media or {},
-        'message_segments': message_segments or [],
-        'message_id': message_id,
-        'timestamp': timestamp,
-        'content': content,
-        'dry_run': dry_run,
-    })
-    if isinstance(unbind_direct, dict) and unbind_direct.get('handled'):
-        reply_text = str(unbind_direct.get('reply') or '')
-        if reply_text:
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-        return reply_text, audit_events
-
-    auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(content, {
-        'scene': scene,
-        'user_id': str(user_id or ''),
-        'group_id': str(group_id or ''),
-        'display_name': display_name,
-        'sender_card': sender_card,
-        'nickname': nickname,
-        'sender_title': sender_title,
-        'raw_text': raw_text,
-        'media': media or {},
-        'message_segments': message_segments or [],
-        'message_id': message_id,
-        'timestamp': timestamp,
-        'content': content,
-        'dry_run': dry_run,
-    })
-    if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
-        reply_text = str(auto_bind_confirm.get('reply') or '')
+    wotb_context = {
+        'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
+        'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title,
+        'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [],
+        'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run,
+    }
+    wotb_service = _plugin_service('wotb')
+    priority_wotb = wotb_service.handle_priority(content, wotb_context) if wotb_service is not None else None
+    if isinstance(priority_wotb, dict) and priority_wotb.get('handled'):
+        reply_text = str(priority_wotb.get('reply') or '')
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
@@ -2695,7 +2674,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     # otherwise an explicit bot-at causes a valid binding command to miss this
     # route and leak into generic chat.
     wotb_command_text = _strip_mentions(str(raw_text or content or ''), message_segments).strip()
-    if wotb_stats._looks_like_wotb_command(wotb_command_text, {  # noqa: SLF001
+    if wotb_service is not None and wotb_service.looks_like_command(wotb_command_text, {
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
@@ -2712,7 +2691,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'dry_run': dry_run,
     }):
         audit_events.append({'event_type': 'wotb_hard_route_triggered', 'payload': {'content': wotb_command_text[:120], 'message_id': str(message_id or '')}})
-        direct_wotb = _route_plugins(wotb_command_text, {
+        direct_wotb = _route_named_plugin('wotb', wotb_command_text, {
             'recent': recent,
             'scene': scene,
             'user_id': str(user_id or ''),
@@ -2740,13 +2719,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             _append_conversation_turn(user_id, group_id, 'assistant', direct_wotb)
             return direct_wotb, audit_events
 
-    if not persona_intent:
-        help_reply, help_kind = get_help_reply(content, user_id)
-        if help_reply:
-            audit_events.append({'event_type': 'help_path_hit', 'payload': {'kind': help_kind}})
-            audit_events.append({'event_type': 'help_path_reply', 'payload': {'kind': help_kind, 'reply': help_reply[:200]}})
-            _append_conversation_turn(user_id, group_id, 'assistant', help_reply)
-            return help_reply, audit_events
+    if not persona_intent and _is_help_command(content, message_segments):
+        help_reply = _route_named_plugin('help', content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': message_id})
+        reply_text = str(help_reply.get('reply') or '') if isinstance(help_reply, dict) else str(help_reply or '')
+        audit_events.append({'event_type': 'help_path_hit', 'payload': {}})
+        if reply_text:
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+        return reply_text, audit_events
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
@@ -2782,9 +2761,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'direct_chat'}})
         return qqma_access_blocked_reply(), audit_events
 
-    if scene == 'private' and not ironblood_arsenal.is_passthrough_chat(user_id):
-        menu_reply = ironblood_arsenal.private_main_menu_reply()
-        auto_chat = ironblood_arsenal.activate_private_main_menu_chat(user_id)
+    arsenal_service = _plugin_service('arsenal')
+    if scene == 'private' and arsenal_service is not None and not arsenal_service.is_passthrough_chat(user_id):
+        private_menu = arsenal_service.private_main_menu(user_id)
+        menu_reply = str(private_menu.get('reply') or '')
+        auto_chat = private_menu.get('auto_chat')
         audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
         _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
         proactive_ret = _submit_private_main_menu_proactive_qqma(
@@ -2829,7 +2810,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal_category, 'route': 'direct_mention'}})
         _append_conversation_turn(user_id, group_id, 'assistant', GROUP_SESSION_C_REFUSAL_REPLY)
         return GROUP_SESSION_C_REFUSAL_REPLY, audit_events
-    if scene == 'private' and ironblood_arsenal.is_passthrough_chat(user_id) and not dry_run:
+    if scene == 'private' and arsenal_service is not None and arsenal_service.is_passthrough_chat(user_id) and not dry_run:
         private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)
         qqma_quota_info = private_quota_info
         payload_preview['qqma_access_context'] = (private_quota_info or {}).get('access_context') if isinstance(private_quota_info, dict) else {}

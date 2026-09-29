@@ -6,6 +6,12 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.help import runtime
 
 
+class HelpRouteService:
+    def is_help_command(self, text: str) -> bool:
+        from qq_agent_service.app.manager_core import parse_help_command
+        return bool(parse_help_command(str(text or '').strip()).get('is_help'))
+
+
 class HelpPlugin:
     name = 'help'
     priority = 56
@@ -13,6 +19,7 @@ class HelpPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = HelpRouteService()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services

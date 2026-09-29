@@ -137,8 +137,12 @@ def test_match_success_uses_at_segments_not_literal_at_text() -> None:
 def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None:
     from qq_agent_service.app import router as app_router
 
-    with patch.object(app_router.team_match, 'is_team_match_keyword_message', return_value=True), \
-         patch.object(app_router.team_match, 'try_handle', return_value={'handled': True, 'action': 'active_join', 'reply': ''}) as direct_handle, \
+    class TeamService:
+        def is_keyword_message(self, *_args, **_kwargs):
+            return True
+
+    with patch.object(app_router, '_plugin_service', lambda name: TeamService() if name == 'team_match' else None), \
+         patch.object(app_router, '_route_named_plugin', return_value={'handled': True, 'action': 'active_join', 'reply': ''}) as direct_handle, \
          patch.object(app_router, 'append_group_memory', lambda *args, **kwargs: None), \
          patch.object(app_router, 'update_user_seen', lambda *args, **kwargs: None), \
          patch.object(app_router, '_append_conversation_turn', lambda *args, **kwargs: None), \

@@ -136,8 +136,14 @@ def test_qqbot_self_mention_bind_command_enters_wotb_hard_route(monkeypatch) -> 
         seen.append(('route', text))
         return {'handled': True, 'reply': 'BOUND'}
 
-    monkeypatch.setattr(router.wotb_stats, '_looks_like_wotb_command', fake_looks)
-    monkeypatch.setattr(router, '_route_plugins', fake_route)
+    class WotbService:
+        def handle_priority(self, *_args, **_kwargs):
+            return None
+        def looks_like_command(self, text, context):
+            return fake_looks(text, context)
+
+    monkeypatch.setattr(router, '_plugin_service', lambda name: WotbService() if name == 'wotb' else None)
+    monkeypatch.setattr(router, '_route_named_plugin', lambda _name, text, context: fake_route(text, context))
     monkeypatch.setattr(router, 'update_user_seen', lambda *args, **kwargs: None)
     monkeypatch.setattr(router, '_bot_self_id', lambda: '2267236706')
     reply, events = router.handle_message(
