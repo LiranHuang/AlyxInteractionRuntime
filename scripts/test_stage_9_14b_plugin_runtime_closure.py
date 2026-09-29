@@ -72,7 +72,41 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         assert 'get_help_reply' not in source and 'parse_help_command' not in source, path
 
 
+def test_injection_gate_service_exception_stays_closed_before_local_route() -> None:
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == '_wotb_gate_for_non_at_injection_command')
+
+    class RaisingWotbService:
+        def chat_gate_identity_check(self, _context, _content):
+            raise RuntimeError('gate dependency unavailable')
+
+    class InjectionClassifier:
+        @staticmethod
+        def is_injection_command_text(_content, _context):
+            return True
+
+    events: list[str] = []
+    namespace = {
+        'Any': object,
+        'is_feature_enabled': lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate',
+        'niuniu_duel': InjectionClassifier(),
+        '_plugin_route_service': lambda name: RaisingWotbService() if name == 'wotb' else None,
+        'audit': lambda event, payload: events.append(event),
+    }
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(ROOT / 'app/main.py'), 'exec'), namespace)
+    result = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
+    downstream_called = False
+    if not bool((result or {}).get('handled')):
+        downstream_called = True
+    assert result and result['handled'] is True
+    assert result['reason'] == 'wotb_service_error_gate_closed'
+    assert not downstream_called
+    assert 'wotb_chat_gate_before_non_at_injection_failed' in events
+    assert 'wotb_service_error_gate_closed' in events
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_active_ingress_has_no_direct_route_runtime_owner()
+    test_injection_gate_service_exception_stays_closed_before_local_route()
     print('OK: Stage 9.14b PluginRuntime closure passed')

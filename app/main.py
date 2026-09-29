@@ -2080,11 +2080,18 @@ def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[st
         return None
     if not niuniu_duel.is_injection_command_text(clean_content, context):
         return None
-    service = _plugin_route_service('wotb')
-    if service is None:
-        audit('wotb_service_unavailable_gate_closed', {'group_id': group_id, 'user_id': str(context.get('user_id') or '')})
-        return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
-    gate = service.chat_gate_identity_check(context, clean_content)
+    try:
+        service = _plugin_route_service('wotb')
+        if service is None:
+            audit('wotb_service_unavailable_gate_closed', {'group_id': group_id, 'user_id': str(context.get('user_id') or '')})
+            return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
+        gate = service.chat_gate_identity_check(context, clean_content)
+    except Exception as exc:
+        payload = {'group_id': group_id, 'user_id': str(context.get('user_id') or ''), 'message_id': str(context.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
+        # Keep the legacy failure audit while recording that enforcement denied the route.
+        audit('wotb_chat_gate_before_non_at_injection_failed', payload)
+        audit('wotb_service_error_gate_closed', payload)
+        return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}
     if not bool(gate.get('allowed', False)):
         return {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}
     return {'handled': False, 'reason': 'wotb_chat_gate_before_non_at_injection'}
