@@ -295,7 +295,7 @@ Rollback:
 - Disable the affected learning plugin entry and fall back to old modules if still present.
 - Do not restore learning logic into command plugins or `group_games`.
 
-## Stage 6 - Memory Plugin - Management Boundary Verified; Runtime Prompt Migration Pending
+## Stage 6 - Memory Plugin - Management Boundary and Runtime Prompt Migration Completed
 
 Scope:
 
@@ -304,7 +304,7 @@ Scope:
 - Keep the existing `qqma_memory_v2` build, recall, dedupe, and prompt injection implementation in place during this Stage 6 pass.
 - Enable prompt-facing L2 hybrid recall with `QQMA_L2_RECALL_BACKEND=qqma_hybrid_v2` after online validation.
 - Preserve message forwarding semantics: L2/L3 recall is assembled with the original message, memory build/extract/refine requests skip recall and forward the original message alone, and rewrite mode recalls with the rewritten query while preserving the original user message.
-- Keep prompt assembly call-site migration out of Stage 6; code verification shows `openclaw_persistent_backend` still calls the `qqma_memory_v2` assemblers directly, so this remains a Stage 9 deep-migration blocker rather than a completed Stage 6 item.
+- The later Stage 9 migration moved prompt assembly and L1 consumption behind `MemoryService`; current runtime callers no longer import the implementation assemblers directly.
 - QQA Core should expose a memory service boundary, not own memory policy.
 
 Acceptance:
@@ -320,7 +320,7 @@ Acceptance:
 Current local status:
 
 - Completed: `MemoryService`, `plugins/memory`, plugin config, owner-only status/recall/inspect/audit commands, admin schema, plugin chain regression, online restart, and the management-boundary memory plugin tests.
-- Remaining blocker: move `openclaw_persistent_backend` prompt assembly call sites behind `MemoryService` during Stage 9 deep migration. Code still imports and calls `assemble_front_prompt`, `assemble_qqma_tick_memory_prompt`, and `mark_l1_prompt_injected_everywhere` directly, and the runtime prompt injection regression currently fails when the default L2 backend resolves to `dual_debug` instead of `qqma_hybrid_v2`.
+- Completed later in Stage 9: `openclaw_persistent_backend` routes front/tick prompt assembly and L1 consumption through `MemoryService`; the former direct implementation imports are absent.
 
 Rollback:
 
@@ -390,7 +390,7 @@ Rollback:
 
 ## Stage 9 - Plugin Deep Migration
 
-Status: completed locally through Stage 9.13. All configured feature handlers and event workflows have canonical plugin owners, and the compatibility bridge has been removed, memory prompt/tick/L1 consumption is behind `MemoryService`, and the Stage 10 entry gate has passed.
+Status: completed locally through Stage 9.13; Stage 9.14a adds the named-dispatch canary. All configured feature handlers and event workflows have canonical plugin owners, and the compatibility bridge has been removed, memory prompt/tick/L1 consumption is behind `MemoryService`, and the Stage 10 entry gate has passed.
 
 Scope:
 
@@ -415,6 +415,7 @@ Deep migration order:
 11. Completed locally: join review/welcome, non-at business commands, proactive scheduling, and moderation business actions now live under `plugins/join_workflows`, `plugins/non_at_business`, `plugins/proactive`, and `plugins/moderation`; old app/skill paths are compatibility aliases where retained.
 12. Completed locally: front prompt, tick prompt, and L1 prompt-consumption ownership now runs through `MemoryService`; runtime callers no longer import the tick assembler or consumption implementation directly.
 13. Completed locally: `legacy_skills` owns zero handlers, configured plugin load/priority and canonical-owner scans pass, focused plugin/join/non-at/ACL/memory regressions pass, and the runtime restart/real-chain verification passed. Stage 10 is now unblocked.
+14. Stage 9.14a: the router early `all_members_counter` hook now uses `PluginRuntime` named dispatch to the loaded, enabled configured plugin instance; missing or disabled names PASS without importing or calling its runtime directly.
 
 Compatibility cleanup completed on 2026-09-12: all tracked callers now import canonical plugin runtimes or public service boundaries; `qq_agent_service/skills`, `plugins/legacy_skills`, `plugins/wotb_query`, and the temporary meme/moderation/proactive app aliases have been removed. Compatibility wording in items 1-11 above describes the historical migration sequence, not the current filesystem.
 
