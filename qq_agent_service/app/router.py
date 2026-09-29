@@ -51,7 +51,6 @@ from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter
 from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
-from plugins.all_members_counter import runtime as all_members_counter
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.team_match import runtime as team_match
 from plugins.wotb import runtime as wotb_stats
@@ -2308,7 +2307,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         elif str(gate.get('warn') or '').strip():
             audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
 
-    pre_all_members = all_members_counter.try_handle(content, {
+    pre_all_members = _PLUGIN_RUNTIME.dispatch_named_legacy('all_members_counter', content, {
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),

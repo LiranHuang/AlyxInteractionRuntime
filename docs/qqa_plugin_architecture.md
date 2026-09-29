@@ -20,7 +20,7 @@ Plugins return one of these result types:
 
 ## Current Runtime Boundary
 
-`qq_agent_service/app/router.py` owns one process-local `qqa_core.PluginRuntime` and dispatches directly through it. The former `qq_agent_service/skills/router.py` compatibility shim has been removed after all tracked callers migrated. Plugin configuration is mandatory and fails closed when missing, malformed, empty, or duplicated. The configured chain starts with `wotb`, then `economy`, `arsenal`, the peer game/workflow plugins, and ends with `help`, `join_workflows`, `non_at_business`, `proactive`, and `moderation`.
+`qq_agent_service/app/router.py` owns one process-local `qqa_core.PluginRuntime` and dispatches directly through it. Stage 9.14a routes the early `all_members_counter` hook through named dispatch to its loaded, enabled configured owner; a missing or disabled name passes without a direct-runtime fallback. The former `qq_agent_service/skills/router.py` compatibility shim has been removed after all tracked callers migrated. Plugin configuration is mandatory and fails closed when missing, malformed, empty, or duplicated. The configured chain starts with `wotb`, then `economy`, `arsenal`, the peer game/workflow plugins, and ends with `help`, `join_workflows`, `non_at_business`, `proactive`, and `moderation`.
 
 Each plugin owns its group scope. The core should provide common identity and group metadata, but feature availability should be configured per plugin through `scope.default`, `scope.enabled_groups`, and optional `scope.disabled_groups`. For example, WOTB may be enabled only in tank-related groups, while niuniu, economy, or multimodal companion can have different allowed groups.
 

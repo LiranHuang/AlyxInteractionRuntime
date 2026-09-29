@@ -59,6 +59,49 @@ class PluginHost:
         loaded.sort(key=lambda item: item.priority)
         self.plugins = loaded
 
+    def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
+        """Dispatch only to a loaded, enabled configured plugin by name."""
+        if not self.plugins:
+            self.load()
+        target = str(name or '').strip()
+        for loaded in self.plugins:
+            if not loaded.manifest.enabled or loaded.manifest.name != target:
+                continue
+            handler = getattr(loaded.instance, 'on_message', None)
+            if not callable(handler):
+                break
+            try:
+                result = handler(context)
+            except Exception as exc:
+                self.services.audit('plugin_dispatch_error', plugin=loaded.name, error_type=exc.__class__.__name__, error=str(exc)[:300])
+                break
+            if result is None:
+                break
+            if not isinstance(result, PluginResult):
+                result = PluginResult.from_legacy(result, plugin=loaded.name)
+            if not result.plugin:
+                result.plugin = loaded.name
+            if result.type != PluginResultType.PASS:
+                self.services.audit(
+                    'plugin_dispatch_handled',
+                    plugin=loaded.name,
+                    result_type=result.type.value,
+                    message_id=context.message_id,
+                    group_id=context.group_id,
+                    user_id=context.user_id,
+                    reason=result.reason,
+                )
+                return result
+            break
+        self.services.audit(
+            'plugin_dispatch_passed',
+            message_id=context.message_id,
+            group_id=context.group_id,
+            user_id=context.user_id,
+            reason='named_plugin_not_handled',
+        )
+        return PluginResult.pass_(reason='named_plugin_not_handled')
+
     def dispatch_message(self, context: PluginContext) -> PluginResult:
         if not self.plugins:
             self.load()
@@ -111,11 +154,18 @@ class PluginRuntime:
             self._host = build_default_plugin_host(self.config_path, services=self.services)
         return self._host
 
+    def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
+        return self.host().dispatch_named_message(name, context)
+
     def dispatch_message(self, context: PluginContext) -> PluginResult:
         return self.host().dispatch_message(context)
 
     def dispatch_legacy(self, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_message(PluginContext.from_legacy(content, context))
+        return result.to_legacy()
+
+    def dispatch_named_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+        result = self.dispatch_named_message(name, PluginContext.from_legacy(content, context))
         return result.to_legacy()
 
     def reset(self) -> None:
