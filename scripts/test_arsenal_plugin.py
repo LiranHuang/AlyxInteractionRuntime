@@ -69,7 +69,9 @@ def test_non_at_arsenal_uses_top_level_plugin_boundary() -> None:
     original_try_handle = ironblood_arsenal.try_handle
     try:
         ironblood_arsenal.try_handle = lambda content, context=None: {'handled': True, 'reply': 'non-at arsenal handled'}
-        result = non_at_group_commands.route('军火库', _ctx('军火库'))
+        ctx = _ctx('军火库')
+        ctx['_plugin_dispatch_named'] = lambda name, content, context: ArsenalPlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, context)).to_legacy() if name == 'arsenal' else None
+        result = non_at_group_commands.route('军火库', ctx)
         assert result is not None
         assert result['reply'] == 'non-at arsenal handled'
         assert result['non_at_handler'] == 'arsenal'

@@ -18,24 +18,17 @@ from plugins.join_request_admin import runtime as join_request_admin
 from plugins.pdf_reader import runtime as pdf_reader
 from plugins.ping import runtime as ping
 from plugins.summarize import runtime as summarize
-from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.deer import runtime as deer_checkin
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
 from plugins.farm import runtime as ironblood_farm
-from plugins.help import runtime as help_command
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.pocket_palou import runtime as pocket_palou
 from plugins.title import runtime as title_customization
 from plugins.weekly_legion_report import runtime as weekly_legion_report
-from plugins.wotb import runtime as wotb_stats
 from plugins.zombie import runtime as zombie_base
 
 Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
-
-
-def _wotb_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    return wotb_stats.try_handle(content, context)
 
 
 def _economy_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
@@ -46,17 +39,6 @@ def _economy_plugin_try_handle(content: str, context: dict[str, Any] | None = No
         audit(event_type, **payload)
 
     plugin = EconomyPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _arsenal_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.arsenal.plugin import ArsenalPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = ArsenalPlugin(services=PluginServices(logger=_audit))
     return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
 
 
@@ -112,17 +94,6 @@ def _farm_plugin_try_handle(content: str, context: dict[str, Any] | None = None)
         audit(event_type, **payload)
 
     plugin = FarmPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _team_match_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.team_match.plugin import TeamMatchPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = TeamMatchPlugin(services=PluginServices(logger=_audit))
     return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
 
 
@@ -270,29 +241,19 @@ def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) 
     return None
 
 
+def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    dispatcher = (context or {}).get('_plugin_dispatch_named')
+    return dispatcher(name, content, context) if callable(dispatcher) else None
+
+
 def _safe_arsenal_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    text = str(content or '').strip()
-    user_id = str((context or {}).get('user_id') or '').strip()
-    session = ironblood_arsenal._session(user_id) if user_id else None
-    if session and str(session.get('step') or '') in {'arsenal_menu', 'product', 'shop_front', 'shop_front_series'} and (text in {'#', '0'} or text.isdigit()):
-        return ironblood_arsenal.try_handle(text, context)
-    exact_commands = {
-        '铁血军火库', '军火库', '铁血军火库指令', '军火库指令',
-        '查看商品', '军火库商品', '金币商品', '金币/金券', '我的订单', '查看我的订单',
-        '订单帮助', '军火库帮助', '功勋充值',
-    }
-    prefixes = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单')
-    if text in exact_commands:
-        return ironblood_arsenal.try_handle(text, context)
-    if text.startswith(prefixes):
-        return ironblood_arsenal.try_handle(text, context)
-    return None
+    return _configured_named_plugin('arsenal', content, context)
 
 
 _HANDLERS: tuple[dict[str, Any], ...] = (
     {
         'name': 'help',
-        'handler': help_command.try_handle,
+        'handler': lambda content, context: _configured_named_plugin('help', content, context),
         'source': 'help_non_at',
         'reason': 'help_non_at',
         'mention_sender': True,
@@ -313,7 +274,7 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'arsenal',
-        'handler': _arsenal_plugin_try_handle,
+        'handler': _safe_arsenal_try_handle,
         'source': 'arsenal_non_at',
         'reason': 'arsenal',
         'mention_sender': True,
@@ -355,7 +316,7 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'team_match',
-        'handler': _team_match_plugin_try_handle,
+        'handler': lambda content, context: _configured_named_plugin('team_match', content, context),
         'source': 'team_match_non_at',
         'reason': 'team_match',
         'extract_leading_mentions': True,
@@ -401,7 +362,7 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'wotb',
-        'handler': _wotb_plugin_try_handle,
+        'handler': lambda content, context: _configured_named_plugin('wotb', content, context),
         'source': 'wotb_non_at',
         'reason': 'wotb_non_at',
         'mention_sender': True,

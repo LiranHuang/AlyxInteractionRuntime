@@ -54,12 +54,8 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
-from qq_agent_service.app.wotb_blitzstars_client import search_player_by_nickname  # type: ignore
-from plugins.wotb.runtime import extract_game_id_candidates_from_card, resolve_wotb_player  # type: ignore
-from plugins.team_match import runtime as team_match  # type: ignore
 from plugins.meme_learning import runtime as meme_learning  # type: ignore
 from plugins.niuniu import runtime as niuniu_duel  # type: ignore
-from plugins.wotb import runtime as wotb_stats  # type: ignore
 from plugins.non_at_business.runtime import route as non_at_group_route  # type: ignore
 from plugins.join_workflows import review as join_request_review, card_rename as join_card_rename, welcome as join_welcome  # type: ignore
 from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
@@ -96,6 +92,14 @@ NAPCAT_CFG = yaml.safe_load(get_napcat_adapter_config_path().read_text(encoding=
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
+
+
+def _plugin_route_service(name: str):
+    return plugin_runtime().get_service(name)
+
+
+def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
+    return plugin_runtime().dispatch_named_legacy(name, content, context)
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
 MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS = 300
@@ -798,7 +802,9 @@ async def _startup_weekly_auto_finalize() -> None:
             auth_header=str(napcat_auth.get('header_name') or 'Authorization'),
             auth_token=str(napcat_auth.get('token') or ''),
         )
-    wotb_stats.start_news_watcher(_wotb_news_cfg())
+    service = _plugin_route_service('wotb')
+    if service is not None:
+        service.start_news_watcher(_wotb_news_cfg())
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -810,7 +816,9 @@ async def _shutdown_weekly_auto_finalize() -> None:
     weekly_legion_report.stop_background_workflows()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
-    wotb_stats.stop_news_watcher()
+    service = _plugin_route_service('wotb')
+    if service is not None:
+        service.stop_news_watcher()
     stop_qqma_mirror_listener()
     qqma_proactive_scheduler.stop()
     audit('weekly_auto_finalize_stopped', {})
@@ -1233,7 +1241,8 @@ def parse_join_request_comment(text: str) -> dict[str, Any]:
     division = str(m.group(1) if m else '').strip()
     if division in {'HHC', '总部'}:
         division = 'HHC总部'
-    cands = extract_game_id_candidates_from_card(raw)
+    service = _plugin_route_service('wotb')
+    cands = service.extract_game_id_candidates_from_card(raw) if service is not None else []
     gid = ''
     for c in cands:
         if len(c) >= 3 and re.fullmatch(r'[A-Za-z0-9_-]{3,32}', c or ''):
@@ -2071,7 +2080,18 @@ def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[st
         return None
     if not niuniu_duel.is_injection_command_text(clean_content, context):
         return None
-    gate = wotb_stats.chat_gate_wotb_identity_check(context, clean_content)
+    try:
+        service = _plugin_route_service('wotb')
+        if service is None:
+            audit('wotb_service_unavailable_gate_closed', {'group_id': group_id, 'user_id': str(context.get('user_id') or '')})
+            return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
+        gate = service.chat_gate_identity_check(context, clean_content)
+    except Exception as exc:
+        payload = {'group_id': group_id, 'user_id': str(context.get('user_id') or ''), 'message_id': str(context.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
+        # Keep the legacy failure audit while recording that enforcement denied the route.
+        audit('wotb_chat_gate_before_non_at_injection_failed', payload)
+        audit('wotb_service_error_gate_closed', payload)
+        return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}
     if not bool(gate.get('allowed', False)):
         return {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}
     return {'handled': False, 'reason': 'wotb_chat_gate_before_non_at_injection'}
@@ -2873,6 +2893,7 @@ async def napcat_webhook(request: Request):
             'dry_run': staging_outbound_dry_run(),
             '_ingress_started_at': float(ingress_started_at or 0.0),
             'transport': ingress_transport,
+            '_plugin_dispatch_named': _dispatch_named_plugin,
         }
         if metadata.get('napcat_account_generation') is not None:
             tm_ctx['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
@@ -2910,31 +2931,21 @@ async def napcat_webhook(request: Request):
                 })
                 return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
             try:
-                auto_bind_confirm = wotb_stats.maybe_handle_auto_bind_confirmation(clean_content, tm_ctx)
+                service = _plugin_route_service('wotb')
+                auto_bind_confirm = service.handle_priority(clean_content, tm_ctx) if service is not None else None
                 if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
-                    audit('wotb_auto_bind_confirm_non_at_detected', {
-                        'group_id': tm_ctx['group_id'],
-                        'user_id': tm_ctx['user_id'],
-                        'message_id': tm_ctx['message_id'],
-                        'content_preview': str(clean_content or '')[:80],
-                    })
+                    audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
                     reply_text = str(auto_bind_confirm.get('reply') or '').strip()
                     if reply_text:
-                        reply_context = _observed_quote_reply_context(
-                            envelope,
-                            user_id=str(user_id or ''),
-                            display_name=str(display_name or ''),
-                            sender_card=str(sender_card or ''),
-                            nickname=str(nickname or ''),
-                            ingress_started_at=ingress_started_at,
-                            source='wotb_auto_bind_confirm_non_at',
-                        )
+                        reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source='wotb_auto_bind_confirm_non_at')
                         send_group_text(str(group_id or ''), reply_text, source='wotb_auto_bind_confirm_non_at', context=reply_context, mention_sender=False)
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
             except Exception as exc:
                 audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
-                team_match.maybe_process_team_match_due_tasks(tm_ctx)
+                service = _plugin_route_service('team_match')
+                if service is not None:
+                    service.process_due_tasks(tm_ctx)
             except Exception as exc:
                 audit('team_match_due_task_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
@@ -2985,7 +2996,8 @@ async def napcat_webhook(request: Request):
             except Exception as exc:
                 audit('non_at_group_command_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
-                if team_match.is_team_match_keyword_message(clean_content, tm_ctx):
+                service = _plugin_route_service('team_match')
+                if service is not None and service.is_keyword_message(clean_content, tm_ctx):
                     audit('team_match_non_at_forwarding_to_qqma', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:120]})
             except Exception as exc:
                 audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
@@ -3083,12 +3095,13 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
     team_match_keyword_hit = False
     try:
-        team_match_keyword_hit = team_match.is_team_match_keyword_message(text, {
+        service = _plugin_route_service('team_match')
+        team_match_keyword_hit = bool(service is not None and service.is_keyword_message(text, {
             'scene': scene,
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
-        })
+        }))
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
     effective_group_memory_recorded = bool(group_memory_recorded)

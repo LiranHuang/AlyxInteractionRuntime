@@ -9,6 +9,14 @@ from plugins.team_match import runtime as team_match
 TEAM_MATCH_HANDLER_KEY = 'plugins.team_match.runtime.try_handle'
 
 
+class TeamMatchRouteService:
+    def is_keyword_message(self, text: str, context: dict[str, Any] | None = None) -> bool:
+        return bool(team_match.is_team_match_keyword_message(text, context or {}))
+
+    def process_due_tasks(self, context: dict[str, Any]) -> Any:
+        return team_match.maybe_process_team_match_due_tasks(context)
+
+
 class TeamMatchPlugin:
     name = 'team_match'
     priority = 43
@@ -16,6 +24,7 @@ class TeamMatchPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = TeamMatchRouteService()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
