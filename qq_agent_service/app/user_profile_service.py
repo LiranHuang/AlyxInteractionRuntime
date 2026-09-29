@@ -3417,7 +3417,7 @@ def get_affinity_status_text(user_id: str, *, include_score: bool = False, displ
     profile = load_user_profile(str(user_id or ''))
     aff = _ensure_affinity(profile)
     relationship = _relationship_state(aff)
-    profile_impressions = _profile_item_status_impressions(profile, limit=5)
+    profile_impressions = _profile_item_status_impressions(profile, limit=10)
     uid = str(profile.get('user_id', '') or user_id or '')
     cap = _affinity_score_cap(uid)
     score = int(aff.get('affinity_score', aff.get('score', 50)) or 50)

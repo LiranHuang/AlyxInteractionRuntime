@@ -482,6 +482,34 @@ def test_profile_maintainer_marks_existing_conflicting_duplicates() -> None:
 
 
 
+
+def test_affinity_status_displays_top_ten_ranked_impressions() -> None:
+    with ProfileTemp():
+        profile = ups.load_user_profile('10020')
+        profile['profile_items'] = [
+            {
+                'id': f'impression-{rank}',
+                'category': 'relationship_fact',
+                'text': f'排序印象{rank}',
+                'confidence': (100 - rank) / 100,
+                'importance': 100 - rank,
+                'status': 'active',
+                'evidence_count': 1,
+                'updated_at': f'2026-06-01T00:00:{rank:02d}+02:00',
+            }
+            for rank in range(1, 12)
+        ]
+        ups.save_user_profile(profile)
+
+        status = ups.get_affinity_status_text('10020')
+        impression_line = next(line for line in status.splitlines() if line.startswith('【印象】'))
+
+        assert impression_line.count('；') == 9
+        for rank in range(1, 11):
+            assert f'排序印象{rank}（{(100 - rank) / 100:.2f}）' in impression_line
+        assert '排序印象11' not in impression_line
+        assert impression_line.index('排序印象1（0.99）') < impression_line.index('排序印象10（0.90）')
+
 def test_affinity_status_tags_use_profile_items_only() -> None:
     with ProfileTemp():
         profile = ups.load_user_profile('10013')
