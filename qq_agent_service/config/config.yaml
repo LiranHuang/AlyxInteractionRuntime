@@ -154,7 +154,7 @@ groups:
         join_card_rename: false
         join_welcome: false
         niuniu_duel: true
-        pocket_palou: true
+        pocket_palou: false
     '321734968':
       name: 军火库群
       type: unknown
