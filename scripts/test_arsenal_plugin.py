@@ -11,8 +11,9 @@ sys.path.insert(0, str(ROOT))
 from plugins.arsenal.plugin import ARSENAL_HANDLER_KEY, ArsenalPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.app import arsenal_orders  # noqa: E402
+from qq_agent_service.app import arsenal_orders, wotb_binding  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal
+from plugins.wotb import runtime as wotb_stats
 from plugins.non_at_business import runtime as non_at_group_commands
 from qq_agent_service.app import router as router  # noqa: E402
 
@@ -115,6 +116,111 @@ def test_arsenal_plugin_claims_private_payment_digit_session() -> None:
                 setattr(arsenal_orders, name, value)
 
 
+def test_arsenal_plugin_claims_private_main_menu_controls_from_qqma_chat() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        old_paths = {
+            'ARSENAL_DIR': arsenal_orders.ARSENAL_DIR,
+            'SESSIONS_PATH': arsenal_orders.SESSIONS_PATH,
+            'LOCK_PATH': arsenal_orders.LOCK_PATH,
+        }
+        try:
+            root = Path(tmp)
+            arsenal_orders.ARSENAL_DIR = root
+            arsenal_orders.SESSIONS_PATH = root / 'user_sessions.json'
+            arsenal_orders.LOCK_PATH = root / 'orders.lock'
+            original_try_handle = ironblood_arsenal.try_handle
+            calls = []
+            try:
+                def fake_try_handle(content, context=None):
+                    calls.append(content)
+                    return {'handled': True, 'reply': f'主菜单已处理：{content}', 'action': 'private_main_menu'}
+
+                ironblood_arsenal.try_handle = fake_try_handle
+                plugin = ArsenalPlugin(config={}, services=PluginServices())
+                for command in ('1', '6', '13', '0', '#', '88'):
+                    arsenal_orders.set_session('10001', {'step': 'qqma_chat'})
+                    context = PluginContext.from_legacy(
+                        command,
+                        {**_ctx(command), 'scene': 'private', 'group_id': '', 'user_id': '10001'},
+                    )
+                    result = plugin.on_message(context)
+                    assert result.type.value == 'REPLY', (command, result.to_legacy())
+                    assert result.plugin == 'arsenal'
+                    assert result.reply == f'主菜单已处理：{command}'
+                assert calls == ['1', '6', '13', '0', '#', '88']
+
+                arsenal_orders.set_session('10001', {'step': 'qqma_chat'})
+                prose = PluginContext.from_legacy(
+                    '今天打得怎么样',
+                    {**_ctx('今天打得怎么样'), 'scene': 'private', 'group_id': '', 'user_id': '10001'},
+                )
+                prose_result = plugin.on_message(prose)
+                assert prose_result.type.value == 'PASS'
+
+                return_session = {'step': 'arsenal_menu', 'updated_at': '2999-01-01T00:00:00+00:00'}
+                for command in ('1', '6', '13'):
+                    arsenal_orders.set_session('10001', {'step': 'qqma_chat', 'return_session': return_session})
+                    context = PluginContext.from_legacy(
+                        command,
+                        {**_ctx(command), 'scene': 'private', 'group_id': '', 'user_id': '10001'},
+                    )
+                    result = plugin.on_message(context)
+                    assert result.type.value == 'PASS', (command, result.to_legacy())
+                assert calls == ['1', '6', '13', '0', '#', '88']
+            finally:
+                ironblood_arsenal.try_handle = original_try_handle
+        finally:
+            for name, value in old_paths.items():
+                setattr(arsenal_orders, name, value)
+
+
+def test_arsenal_plugin_real_private_chat_entry_handles_missing_binding() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        old_order_paths = {
+            'ARSENAL_DIR': arsenal_orders.ARSENAL_DIR,
+            'SESSIONS_PATH': arsenal_orders.SESSIONS_PATH,
+            'LOCK_PATH': arsenal_orders.LOCK_PATH,
+        }
+        old_bindings_path = wotb_stats.BINDINGS_PATH
+        old_binding_env = dict(wotb_binding._ENV)  # noqa: SLF001
+        try:
+            root = Path(tmp)
+            arsenal_orders.ARSENAL_DIR = root
+            arsenal_orders.SESSIONS_PATH = root / 'user_sessions.json'
+            arsenal_orders.LOCK_PATH = root / 'orders.lock'
+            wotb_stats.BINDINGS_PATH = root / 'wotb_bindings.json'
+            env_without_legacy_scope_helper = {
+                key: value for key, value in vars(wotb_stats).items() if key != '_get_scope_bindings'
+            }
+            wotb_binding.configure(env_without_legacy_scope_helper)
+            arsenal_orders.set_session('10001', {'step': 'qqma_chat'})
+            plugin = ArsenalPlugin(config={}, services=PluginServices())
+            context = PluginContext.from_legacy(
+                '1',
+                {**_ctx('1'), 'scene': 'private', 'group_id': '', 'user_id': '10001'},
+            )
+            result = plugin.on_message(context)
+            assert result.type.value == 'REPLY', result.to_legacy()
+            assert result.plugin == 'arsenal'
+            assert '绑定 WOTB 账号' in result.reply
+
+            arsenal_orders.set_session('10001', {'step': 'qqma_chat'})
+            arsenal_context = PluginContext.from_legacy(
+                '6',
+                {**_ctx('6'), 'scene': 'private', 'group_id': '', 'user_id': '10001'},
+            )
+            arsenal_result = plugin.on_message(arsenal_context)
+            assert arsenal_result.type.value == 'REPLY', arsenal_result.to_legacy()
+            assert arsenal_result.plugin == 'arsenal'
+            assert '【铁血军火库】' in arsenal_result.reply
+            assert (arsenal_orders.get_session('10001') or {}).get('step') == 'arsenal_menu'
+        finally:
+            wotb_binding.configure(old_binding_env)
+            wotb_stats.BINDINGS_PATH = old_bindings_path
+            for name, value in old_order_paths.items():
+                setattr(arsenal_orders, name, value)
+
+
 def test_arsenal_plugin_claims_private_credentials_session_text() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         old_paths = {
@@ -171,6 +277,8 @@ if __name__ == '__main__':
     test_economy_does_not_claim_arsenal_commands()
     test_non_at_arsenal_uses_top_level_plugin_boundary()
     test_arsenal_plugin_claims_private_payment_digit_session()
+    test_arsenal_plugin_claims_private_main_menu_controls_from_qqma_chat()
+    test_arsenal_plugin_real_private_chat_entry_handles_missing_binding()
     test_arsenal_plugin_claims_private_credentials_session_text()
     test_arsenal_admin_schema()
     print('OK: arsenal plugin verified')

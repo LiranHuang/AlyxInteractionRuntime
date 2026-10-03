@@ -40,6 +40,13 @@ def _has_arsenal_session(user_id: str, text: str) -> bool:
     except Exception:
         return False
     step = str((session or {}).get('step') or '')
+    if step == 'qqma_chat':
+        if text in {'#', '0', '88'}:
+            return True
+        return (
+            ironblood_arsenal._active_return_session((session or {}).get('return_session')) is None  # noqa: SLF001
+            and text in ironblood_arsenal.PRIVATE_MAIN_MENU_DIGITS
+        )
     if step not in ARSENAL_PRIVATE_SESSION_STEPS:
         return False
     if step in ARSENAL_FREEFORM_PRIVATE_SESSION_STEPS:

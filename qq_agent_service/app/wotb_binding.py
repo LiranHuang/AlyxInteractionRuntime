@@ -9,7 +9,7 @@ from qq_agent_service.app import wotb_resolver
 _ENV: dict[str, Any] = {}
 _OWN_NAMES = {
     'configure', '_inject', '_ENV', '_OWN_NAMES',
-    '_load_bindings', '_save_bindings', 'has_user_binding', '_bind_account',
+    '_load_bindings', '_save_bindings', '_get_scope_bindings', 'has_user_binding', '_bind_account',
     '_unbind_self', '_unbind_target', '_finalize_bind_candidate',
     '_select_unambiguous_bind_candidate',
     '_clear_auto_pending_for_user',
@@ -49,6 +49,16 @@ def _load_bindings() -> dict[str, Any]:
             if not prev or curr_ts >= prev_ts:
                 merged[str(user_id)] = binding
     return {GLOBAL_BINDINGS_KEY: merged}
+
+def _get_scope_bindings(context: dict[str, Any] | None) -> dict[str, Any]:
+    _inject()
+    bindings = _load_bindings()
+    scope = str(globals().get('GLOBAL_BINDINGS_KEY') or '__global__')
+    bucket = bindings.setdefault(scope, {})
+    if not isinstance(bucket, dict):
+        bucket = {}
+        bindings[scope] = bucket
+    return bucket
 
 def has_user_binding(context: dict[str, Any] | None, user_id: str | None) -> bool:
     _inject()
