@@ -23,7 +23,7 @@ class Patch:
 
 def _cfg() -> dict:
     return {
-        'scope': {'default': 'disabled', 'enabled_groups': ['111840729', '1072756612', '572532390', '894271601', '766842021'], 'disabled_groups': []},
+        'scope': {'default': 'disabled', 'enabled_groups': ['111840729', '1072756612', '572532390', '766842021'], 'disabled_groups': []},
         'timezone': 'Asia/Shanghai',
         'schedule': {'morning': '08:30', 'noon': '12:30', 'evening': '20:30'},
         'catchup_window_minutes': 180,
@@ -38,17 +38,17 @@ def test_whitelist_and_three_slots_claim_once() -> None:
     state: dict = {}
     morning_bj = datetime(2026, 10, 4, 0, 30, tzinfo=timezone.utc).timestamp()
     claims = runtime._due_claims(_cfg(), morning_bj, state)
-    assert [item['group_id'] for item in claims] == ['111840729', '1072756612', '572532390', '894271601', '766842021']
-    assert [item['slot'] for item in claims] == ['morning', 'morning', 'morning', 'morning', 'morning']
+    assert [item['group_id'] for item in claims] == ['111840729', '1072756612', '572532390', '766842021']
+    assert [item['slot'] for item in claims] == ['morning', 'morning', 'morning', 'morning']
     assert runtime._due_claims(_cfg(), morning_bj + 60, state) == []
 
     noon_bj = datetime(2026, 10, 4, 4, 30, tzinfo=timezone.utc).timestamp()
     noon = runtime._due_claims(_cfg(), noon_bj, state)
-    assert [item['slot'] for item in noon] == ['noon', 'noon', 'noon', 'noon', 'noon']
+    assert [item['slot'] for item in noon] == ['noon', 'noon', 'noon', 'noon']
 
     evening_bj = datetime(2026, 10, 4, 12, 30, tzinfo=timezone.utc).timestamp()
     evening = runtime._due_claims(_cfg(), evening_bj, state)
-    assert [item['slot'] for item in evening] == ['evening', 'evening', 'evening', 'evening', 'evening']
+    assert [item['slot'] for item in evening] == ['evening', 'evening', 'evening', 'evening']
 
 
 def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
