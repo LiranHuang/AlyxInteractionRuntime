@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generate a grid overlay for Steam WOTB visual pointing.
+"""Generate a source-coordinate grid overlay for Steam WOTB visual pointing.
 
-This is an offline planning aid. It reads an image and writes a copy with a
-grid overlay plus JSON cell coordinates. It does not control the pointer.
+This offline planning aid never changes the source coordinate system: returned
+cell rectangles and centers are relative to the unpadded input raster.  The
+rendered image adds dark top/left gutters solely for readable row/column labels;
+the source image begins at that visual padding offset.  It does not control the
+pointer.
 """
 
 from __future__ import annotations
@@ -14,6 +17,9 @@ from pathlib import Path
 
 DEFAULT_GRID_ROWS = 16
 DEFAULT_GRID_COLS = 24
+GUTTER_BACKGROUND = (18, 23, 32)
+GRID_LINE = (255, 220, 0, 72)
+HEADER_TEXT = (255, 232, 126)
 
 
 @dataclass
@@ -57,7 +63,46 @@ def build_cells(width: int, height: int, rows: int, cols: int) -> list[GridCell]
     return cells
 
 
+def _load_readable_font(image_font: object, pixel_size: int) -> object:
+    """Use a scalable installed font when possible, with Pillow's fallback."""
+    candidates = (
+        "DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+    )
+    for candidate in candidates:
+        try:
+            return image_font.truetype(candidate, size=pixel_size)
+        except (OSError, IOError):
+            continue
+    return image_font.load_default()
+
+
+def _label_font_size(width: int, height: int, rows: int, cols: int) -> int:
+    """Keep four-character headers legible without entering a source cell."""
+    cell_width = width / cols
+    cell_height = height / rows
+    return max(12, min(24, round(min(cell_width * 0.34, cell_height * 0.44))))
+
+
+def _text_size(draw: object, label: str, font: object) -> tuple[int, int]:
+    left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+    return right - left, bottom - top
+
+
+def _draw_centered_text(draw: object, center: tuple[int, int], label: str, font: object) -> None:
+    text_width, text_height = _text_size(draw, label, font)
+    draw.text(
+        (round(center[0] - text_width / 2), round(center[1] - text_height / 2)),
+        label,
+        fill=HEADER_TEXT,
+        font=font,
+    )
+
+
 def draw_overlay(source: Path, output: Path, rows: int, cols: int) -> tuple[list[GridCell], list[str]]:
+    """Render labels outside the source raster while returning source coordinates."""
     blockers: list[str] = []
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -71,17 +116,44 @@ def draw_overlay(source: Path, output: Path, rows: int, cols: int) -> tuple[list
 
     width, height = image.size
     cells = build_cells(width, height, rows, cols)
-    draw = ImageDraw.Draw(image, "RGBA")
+    font = _load_readable_font(ImageFont, _label_font_size(width, height, rows, cols))
+    measurement = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    row_label_width, _ = _text_size(measurement, f"R{rows:02d}", font)
+    _, col_label_height = _text_size(measurement, f"C{cols:02d}", font)
+    # Padding changes only display-space.  Every GridCell remains source-relative.
+    left_gutter = max(row_label_width + 16, 40)
+    top_gutter = max(col_label_height + 16, 32)
+    overlay = Image.new("RGB", (width + left_gutter, height + top_gutter), GUTTER_BACKGROUND)
+    overlay.paste(image, (left_gutter, top_gutter))
+    draw = ImageDraw.Draw(overlay, "RGBA")
 
-    for cell in cells:
-        left, top, cell_width, cell_height = cell.rect
-        right = left + cell_width
-        bottom = top + cell_height
-        draw.rectangle((left, top, right, bottom), outline=(255, 220, 0, 180), width=1)
-        draw.text((left + 4, top + 4), cell.id, fill=(255, 220, 0, 230), font=ImageFont.load_default())
+    # Draw each internal source boundary exactly once; headers never enter cells.
+    for col in range(1, cols):
+        x = left_gutter + round(col * width / cols)
+        draw.line((x, top_gutter, x, top_gutter + height - 1), fill=GRID_LINE, width=1)
+    for row in range(1, rows):
+        y = top_gutter + round(row * height / rows)
+        draw.line((left_gutter, y, left_gutter + width - 1, y), fill=GRID_LINE, width=1)
+
+    for row in range(rows):
+        _, top, _, cell_height = cells[row * cols].rect
+        _draw_centered_text(
+            draw,
+            (left_gutter // 2, top_gutter + top + round(cell_height / 2)),
+            f"R{row + 1:02d}",
+            font,
+        )
+    for col in range(cols):
+        left, _, cell_width, _ = cells[col].rect
+        _draw_centered_text(
+            draw,
+            (left_gutter + left + round(cell_width / 2), top_gutter // 2),
+            f"C{col + 1:02d}",
+            font,
+        )
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    image.save(output)
+    overlay.save(output)
     return cells, blockers
 
 

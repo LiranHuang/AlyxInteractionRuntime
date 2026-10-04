@@ -1760,6 +1760,11 @@ def _observe_current_page(
     target_product_name: object = "",
     enrich_with_ocr: bool = True,
 ) -> dict[str, Any]:
+    # Arsenal exposes raw frames to its controller. Its runner maintains a
+    # separate private OCR ledger; shared OCR enrichment must never classify
+    # the controller's page or supply navigation decisions.
+    if bool(paths.get('_catalog_model_only_evidence')):
+        enrich_with_ocr = False
     observe_started_at = time.time()
     observe_monotonic_started = time.perf_counter()
     wait_pre_capture_stabilize(POST_ACTION_CAPTURE_DELAY_SECONDS, sleep_fn=time.sleep)

@@ -320,39 +320,19 @@ def _product_price_label(product: dict[str, Any]) -> str:
 
 
 def _shop_front_product_section(product: dict[str, Any]) -> str:
-    category = arsenal_catalog.frontend_category(product)
-    sku = str(product.get('sku') or '').strip()
-    if category == 'push':
-        return 'push'
-    if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
-        return 'tank_container'
-    if category == 'gold':
-        return 'gold_other'
-    return 'pass_bundle'
+    return arsenal_catalog.product_category(product)
 
 
 def _shop_front_entry_section(entry: dict[str, Any], product: dict[str, Any] | None) -> str:
     entry_type = str(entry.get('type') or '').strip()
     if entry_type == 'product' and product:
         return _shop_front_product_section(product)
-    if entry_type == 'series':
-        category = str(entry.get('frontend_category') or entry.get('category') or '').strip()
-        if category:
-            return _shop_front_product_section({'frontend_category': category, 'category': category})
-        if str(entry.get('series_key') or '').strip() == 'fortune_machine':
-            return 'pass_bundle'
-        return 'tank_container'
-    return 'gold_other'
+    return arsenal_catalog.product_category(entry)
 
 
 def _shop_front_menu(user_id: str = '') -> str:
     lines = ['【铁血军火库｜精选商品】']
-    grouped: dict[str, list[tuple[dict[str, Any], dict[str, Any] | None]]] = {
-        'push': [],
-        'pass_bundle': [],
-        'tank_container': [],
-        'gold_other': [],
-    }
+    grouped: dict[str, list[tuple[dict[str, Any], dict[str, Any] | None]]] = {}
     for entry in arsenal_catalog.shop_front_entries():
         entry_type = str(entry.get('type') or '').strip()
         product: dict[str, Any] | None = None
@@ -361,20 +341,15 @@ def _shop_front_menu(user_id: str = '') -> str:
             if not product or not arsenal_catalog.product_is_available(product):
                 continue
             product = _product_for_user(user_id, product)
-        grouped[_shop_front_entry_section(entry, product)].append((entry, product))
-    section_titles = (
-        ('push', '--推送--'),
-        ('pass_bundle', '--战令/礼包--'),
-        ('tank_container', '--坦克/集装箱--'),
-        ('gold_other', '--金币/其他--'),
-    )
-    for section_key, section_title in section_titles:
+        grouped.setdefault(_shop_front_entry_section(entry, product), []).append((entry, product))
+    for section_key in sorted(grouped, key=arsenal_catalog.category_sort_index):
         rows = grouped[section_key]
         if not rows:
             continue
         if lines[-1] != '':
             lines.append('')
-        lines.append(section_title)
+        # Merit recharge is a service entry, not another product taxonomy.
+        lines.append(f'--{arsenal_catalog.category_label(section_key) if section_key else "服务"}--')
         for entry, product in rows:
             slot = int(entry.get('slot') or 0)
             entry_type = str(entry.get('type') or '').strip()

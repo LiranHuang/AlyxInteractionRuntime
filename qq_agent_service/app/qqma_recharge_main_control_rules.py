@@ -35,7 +35,7 @@ QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
     'rail_icon_identity: 禁止按图标序号、栏目总数或纵向位置推断栏目。只按形状识别：'
-    '降落伞吊箱=活动优惠（非四个商店扫描目标），禁止把降落伞吊箱当作当红爆款；闪光切面钻石=当红爆款/hot；'
+    '降落伞吊箱=活动优惠/activity_offer，禁止把降落伞吊箱当作当红爆款；闪光切面钻石=当红爆款/hot；'
     '重叠百分比便签=优惠/discount；坦克剪影=坦克/tank；立方盒子=集装箱/container。'
     '哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；金币、奖杯、徽章等其他形状均不得冒充目标栏目。'
 )

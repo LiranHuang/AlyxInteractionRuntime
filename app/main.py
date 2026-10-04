@@ -64,11 +64,15 @@ from qq_agent_service.app.newcomer_followup import active_item as active_newcome
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
 # Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
 from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner  # type: ignore
+from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner, arsenal_session_lifecycle  # type: ignore
 
 
 _ARSENAL_EXPIRY_SWEEP_TASK: asyncio.Task[None] | None = None
-from qq_agent_service.app.arsenal_launch_notice_gate import handle_message as handle_arsenal_launch_notice_gate  # type: ignore
+from qq_agent_service.app.arsenal_launch_notice_gate import (  # type: ignore
+    handle_message as handle_arsenal_launch_notice_gate,
+    start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
+    stop_auto_dispatch_timer as stop_arsenal_launch_notice_timer,
+)
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
@@ -274,9 +278,8 @@ async def internal_recording_product(request: Request):
             arsenal_catalog_update_runner.validate_recording_product_against_current_detail(active_catalog_run_id, payload)
             if active_catalog_run_id else {'ok': True}
         )
-        result = gate if not gate.get('ok') else arsenal_catalog_update_recording.record_product(payload)
-        if gate.get('status') == 'family_recording_required':
-            result.setdefault('run_id', active_catalog_run_id)
+        result = gate if not gate.get('ok') or gate.get('recording_pending') else arsenal_catalog_update_recording.record_product(payload)
+        result.setdefault('run_id', active_catalog_run_id)
         result = arsenal_catalog_update_runner.recording_product_tool_result(result)
     except ValueError as exc:
         result = arsenal_catalog_update_runner.recording_product_tool_result({
@@ -772,6 +775,10 @@ async def _stop_arsenal_expiry_sweeper() -> None:
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
     await _start_arsenal_expiry_sweeper()
+    arsenal_session_lifecycle.start_coordinator()
+    # The notice timer only sweeps persisted gate deadlines; it does not run
+    # the multi-minute proactive workflow.
+    start_arsenal_launch_notice_timer()
     try:
         weekly_result = weekly_legion_report.start_background_workflows()
         audit('weekly_report_plugin_background_started', weekly_result)
@@ -812,6 +819,8 @@ async def _startup_weekly_auto_finalize() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
+    stop_arsenal_launch_notice_timer()
+    arsenal_session_lifecycle.stop_coordinator()
     await _stop_arsenal_expiry_sweeper()
     weekly_legion_report.stop_background_workflows()
     SYSTEM_REQUEST_POLL_STOP.set()
@@ -2225,7 +2234,15 @@ async def health():
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         ).get('after', mirror_status)
-    return {'status': 'ok', 'service': 'qqagent-unified', 'qqma_mirror_listener': mirror_status}
+    lifecycle_status = arsenal_session_lifecycle.coordinator_status()
+    if not bool(lifecycle_status.get('alive')):
+        lifecycle_status = arsenal_session_lifecycle.ensure_coordinator().get('after', lifecycle_status)
+    return {
+        'status': 'ok',
+        'service': 'qqagent-unified',
+        'qqma_mirror_listener': mirror_status,
+        'arsenal_session_lifecycle': lifecycle_status,
+    }
 
 
 @app.get('/static/weekly_reports/{file_path:path}')

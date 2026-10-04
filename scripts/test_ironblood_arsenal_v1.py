@@ -3586,16 +3586,16 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert_handled(route('军火库'), '铁血军火库')
         front = assert_handled(route('1'), '【铁血军火库｜精选商品】')
         assert '请选择商品分类' not in front, front
-        assert front.index('--战令/礼包--') < front.index('--坦克/集装箱--') < front.index('--金币/其他--'), front
+        assert front.index('--优惠--') < front.index('--坦克--') < front.index('--金币/金券--') < front.index('--集装箱--') < front.index('--限时礼包--'), front
         assert '1. 【进阶战令】¥38' in front, front
         assert '【必备礼包】' not in front, front
         assert 'Titan JPanther II 集装箱 系列' not in front, front
         assert '陌生人小队系列' not in front, front
-        assert '7. 【占卜机系列】' in front, front
-        assert front.index('3. 【必备礼包订阅】¥53') < front.index('--坦克/集装箱--') < front.index('7. 【占卜机系列】') < front.index('--金币/其他--'), front
-        assert '14. 【金币/金券】' in front, front
-        assert '2. 【订阅资】¥27' in front, front
-        assert '3. 【必备礼包订阅】¥53' in front, front
+        assert '【占卜机系列】' in front, front
+        assert front.index('--集装箱--') < front.index('【占卜机系列】') < front.index('--限时礼包--') < front.index('【必备礼包订阅】'), front
+        assert '【金币/金券】' in front, front
+        assert '【订阅资】¥27' in front, front
+        assert '【必备礼包订阅】¥55' in front, front
         assert '5天每日奖励；金币 3,750；活动代币 x25；黑色集装箱 x6；金色集装箱 x1；蓝色集装箱 x1' in front, front
         assert '商品收录标准：军火库优先录入金币:人民币比率≥50的礼包' in front, front
 
@@ -3610,23 +3610,23 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         fortune = assert_handled(route(str(fortune_entry['slot'])), '【占卜机系列】')
         assert '1. 占卜机 x1｜¥11' in fortune, fortune
         assert '2. 占卜机 x3｜¥22' in fortune, fortune
-        assert '3. 占卜机 x5｜¥53' in fortune, fortune
-        assert '4. 占卜机 x7｜¥58' in fortune, fortune
-        assert '5. 占卜机 x10｜¥100' in fortune, fortune
-        assert '6. 占卜机 x20｜¥180' in fortune, fortune
-        assert '7. 占卜机 x50｜¥400' in fortune, fortune
+        assert '3. 占卜机 x5｜¥55' in fortune, fortune
+        assert '4. 占卜机 x7｜¥61' in fortune, fortune
+        assert '5. 占卜机 x10｜¥110' in fortune, fortune
+        assert '6. 占卜机 x20｜¥198' in fortune, fortune
+        assert '7. 占卜机 x50｜¥440' in fortune, fortune
         selected = assert_handled(route('1'), '占卜机 x1')
         assert 'MEDIA:/tmp/fortune_machine_series.jpg' in selected, selected
 
 
 def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_PRICE_FORMULA_CEILING == 20.0
-    assert arsenal_catalog.FIXED_USD_PRICE_K == 67 / 13
-    assert arsenal_catalog.FIXED_USD_PRICE_D == 25 / 13
-    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.154
+    assert arsenal_catalog.FIXED_USD_PRICE_K == 104 / 19
+    assert arsenal_catalog.FIXED_USD_PRICE_D == 10 / 19
+    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.5
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
     assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v5'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v7'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3640,29 +3640,32 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_standard_cny(238) == 35.99
     assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
-    # Anchor points and the strict boundary use the direct price formula.
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 38
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 105
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 103
+    # The linear portion ends before USD 20; USD 20 and above use the 5.5 rate.
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1) == 6
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 44
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 110
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 110
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 110
+    assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 5.5
     # Preserve Python's final int(round(...)) semantics.
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == int(round((67 / 13) * 7.1 + 25 / 13))
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 5.154))
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == int(round((104 / 19) * 7.1 + 10 / 19))
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 5.5))
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 33
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49
     assert arsenal_catalog.usd_price_from_eur(23.99) == 19.99
-    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 105
+    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 110
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(23.99) == 17.99
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(32.99) == 24.74
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(None) is None
 
 
-def test_shop_front_series_uses_frontend_category_over_ingame_discount_tag():
+def test_shop_front_series_uses_backend_category_ignoring_legacy_frontend_tag():
     assert ironblood_arsenal._shop_front_entry_section(
         {'type': 'series', 'series_key': 'awesome_container', 'category': 'discount', 'frontend_category': 'container'},
         None,
-    ) == 'tank_container'
+    ) == 'discount'
 
 
 def test_shop_front_series_collapses_repeated_contents_once():
@@ -4093,18 +4096,21 @@ def test_shop_front_self_heals_when_only_static_entries_remain() -> None:
         entries = arsenal_catalog.shop_front_entries()
 
         assert [entry.get('series_key') or entry.get('sku') or entry.get('type') for entry in entries] == [
-            'spht集装箱',
+            'spht_x1',
+            'spht_x10',
             'gold',
             'merit_recharge',
         ]
         assert not any(str(entry.get('sku') or '') in {'premium_7d', 'resource_pack'} for entry in entries), entries
         series_entries = [entry for entry in entries if str(entry.get('type') or '') == 'series']
-        assert len(series_entries) == 1, entries
+        assert len(series_entries) == 0, entries
         front = ironblood_arsenal._shop_front_menu('heal-user')
         assert '“超赞！”集装箱系列' not in front, front
-        assert 'SPHT集装箱系列' in front, front
-        assert '--坦克/集装箱--' in front, front
+        assert 'SPHT集装箱 x1' in front and 'SPHT集装箱 x10' in front, front
+        assert '--优惠--' in front and '--坦克--' in front, front
+        assert '--集装箱--' not in front, front
         assert '金币/金券' in front, front
+        assert arsenal_catalog._shop_front_needs_live_catalog_rebuild(arsenal_catalog.shop_front_entries()) is False
 
 
 def test_shop_front_self_heals_when_live_products_exist_only_in_canonical_product_store() -> None:
@@ -4212,7 +4218,8 @@ def test_shop_front_self_heals_when_series_were_split_into_products() -> None:
         entries = arsenal_catalog.shop_front_entries()
 
         assert [entry.get('series_key') or entry.get('sku') or entry.get('type') for entry in entries] == [
-            'spht集装箱',
+            'spht_x1',
+            'spht_x10',
             'gold',
             'merit_recharge',
         ]
@@ -5622,8 +5629,8 @@ def test_live_shop_front_slots_are_the_product_update_sequence_contract():
     assert lorraine['name'] == 'Lorraine 40 t'
     assert lorraine['category'] == 'discount'
     assert lorraine['usd_price'] == 8.99
-    assert lorraine['base_price_cny'] == arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 48
-    assert '【Lorraine 40 t】¥48' in menu
+    assert lorraine['base_price_cny'] == arsenal_catalog.fixed_recharge_price_cny_from_usd(8.99) == 53
+    assert '【Lorraine 40 t】¥53' in menu
 
     kame_rows = arsenal_catalog.shop_front_series_products('kame_container_20260803')
     assert [row['base_price_cny'] for row in kame_rows] == [22, 58, 77, 125, 175, 325]

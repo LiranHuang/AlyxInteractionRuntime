@@ -14,7 +14,7 @@ TELEGRAM_API_BASE = 'https://api.telegram.org'
 CALLBACK_PREFIX = 'ars:v1'
 PAGE_SIZE = 8
 PRIVATE_CHAT_TYPES = {'private'}
-MAIN_CATEGORIES = ('hot', 'discount', 'push', 'tank', 'gold', 'container', 'premium')
+MAIN_CATEGORIES = arsenal_catalog.CATEGORY_ORDER
 
 
 class TelegramRechargeError(ValueError):
@@ -66,17 +66,13 @@ def _format_cny(value: Any) -> str:
     return f'{amount:.2f}'.rstrip('0').rstrip('.')
 
 
-def _frontend_category(product: dict[str, Any]) -> str:
-    return arsenal_catalog.frontend_category(product)
-
-
 def _available_products_for_category(category: str) -> list[dict[str, Any]]:
     key = str(category or '').strip()
     products = []
     for product in arsenal_catalog.list_products():
         if not arsenal_catalog.product_is_available(product):
             continue
-        if _frontend_category(product) == key or str(product.get('category') or '').strip() == key:
+        if arsenal_catalog.product_category(product) == key:
             products.append(product)
     return sorted(products, key=lambda row: (float(row.get('base_price_cny') or 0), str(row.get('name') or '')))
 
@@ -148,7 +144,7 @@ def render_product_detail(sku: str) -> dict[str, Any]:
             'reply_markup': _keyboard([[_button('返回军火库', _callback('menu'))]]),
         }
     name = str(product.get('name') or sku).strip()
-    category = arsenal_catalog.category_label(_frontend_category(product))
+    category = arsenal_catalog.category_label(arsenal_catalog.product_category(product))
     price = _format_cny(product.get('base_price_cny'))
     lines = [
         f'【{name}】',
@@ -163,7 +159,7 @@ def render_product_detail(sku: str) -> dict[str, Any]:
         lines.extend(['', f'内容：{summary}'])
     rows = [
         [_button('下单', _callback('buy', str(product.get('sku') or sku)))],
-        [_button('返回列表', _callback('cat', _frontend_category(product), 1)), _button('联系客服', _callback('support'))],
+        [_button('返回列表', _callback('cat', arsenal_catalog.product_category(product), 1)), _button('联系客服', _callback('support'))],
     ]
     return {'text': '\n'.join(lines), 'reply_markup': _keyboard(rows)}
 

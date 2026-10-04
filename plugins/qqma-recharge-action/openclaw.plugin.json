@@ -46,9 +46,11 @@
   },
   "toolMetadata": {
     "qqma_recharge_action": {
+      "replaySafe": true,
       "optional": true
     },
     "arsenal_catalog_action": {
+      "replaySafe": true,
       "optional": true
     }
   }

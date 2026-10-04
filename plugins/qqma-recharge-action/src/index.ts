@@ -33,78 +33,96 @@ const RECHARGE_PAGE_TYPE = Type.Union([
 ]);
 const REASON = Type.String({ minLength: 1, description: "Same-frame evidence and semantic intent: shop entry/category/product/buy/authorize/page exit." });
 const MOVEMENT_COMMON = { page_type: RECHARGE_PAGE_TYPE, reason: REASON };
-const COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), ...MOVEMENT_COMMON, grid_cell: Type.String({ minLength: 1, description: "same-frame grid_cell from the latest capture" }) }, { additionalProperties: false });
+const GRID_CELL_DESCRIPTION = "Choose a same-frame grid_cell from the newest grid image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry.";
+const COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), ...MOVEMENT_COMMON, grid_cell: Type.String({ minLength: 1, description: GRID_CELL_DESCRIPTION }) }, { additionalProperties: false });
 const WAITING = Type.Object({ action: Type.Literal("waiting"), ...MOVEMENT_COMMON }, { additionalProperties: false });
 const LOGOUT = Type.Object({ action: Type.Literal("logout_account"), ...MOVEMENT_COMMON }, { additionalProperties: false });
 const SHOP_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: Type.Literal(-1800), reason: REASON }, { additionalProperties: false });
 const PAYMENT_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("payment_page"), wheel_delta: Type.Number({ minimum: -480, maximum: 480 }), precise_scroll: Type.Optional(Type.Boolean()), reason: REASON }, { additionalProperties: false });
 const ABORT = Type.Object({ action: Type.Literal("abort_with_report"), report: Type.Record(Type.String(), Type.Unknown()), terminal_status: Type.String(), reason: REASON }, { additionalProperties: false });
-export const ACTION_PARAMETERS = Type.Union([WAITING, COORDINATE_CLICK, SHOP_SCROLL, PAYMENT_SCROLL, LOGOUT, ABORT], { description: "Canonical QQMA recharge action: model supplies only page_type/grid_cell/wheel_delta/precise_scroll/reason; backend binds identity, grid and routing." });
+const CLOSED_RECHARGE_ACTION_PARAMETERS = Type.Union([WAITING, COORDINATE_CLICK, SHOP_SCROLL, PAYMENT_SCROLL, LOGOUT, ABORT]);
+// Keep per-action fields closed through the same provider projection as catalog actions.
+export const ACTION_PARAMETERS = Type.Object({
+  action: Type.String({ enum: ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"] }),
+  reason: REASON,
+}, {
+  additionalProperties: true,
+  allOf: [CLOSED_RECHARGE_ACTION_PARAMETERS],
+  description: "Canonical QQMA recharge action: each closed action owns only its specified fields; backend binds identity, grid and routing.",
+});
+
+// All recording branches share the same evidence standard for reward names.
+const PRODUCT_CONTENTS = Type.Optional(Type.Array(Type.String(), {
+  description: "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers.",
+}));
+
+const REMAINING_DELIST_TIME = Type.String({
+  description: "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime.",
+});
 
 const FAMILY_MEMBER_PARAMETERS = Type.Object({
-  title: Type.String({ description: "Exact visible child-product title." }),
-  price_text: Type.String({ description: "Exact visible child-product USD price." }),
-  contents: Type.Array(Type.String(), { description: "Visible contents for this child product only." }),
-  labels: Type.Array(Type.String(), { description: "Visible labels for this child product only." }),
-  remaining_delist_time: Type.String({ description: "Visible delist time for this child product, or empty." }),
-  screenshot_path: Type.Optional(Type.String({ description: "For paged_next, backend-observed member screenshot path; for all_visible, omit and backend binds the current detail screenshot." })),
+  title: Type.String({ description: "Visible member title. For quantity selectors, combine the detail's shared product name with that selector's exact quantity (for example, Brennos集装箱 x3); never reuse the selected x1 title for every member." }),
+  price_text: Type.String({ pattern: "\\$", description: "Exact visible child-product USD price." }),
+  contents: PRODUCT_CONTENTS,
+  labels: Type.Optional(Type.Array(Type.String(), { description: "Visible labels for this child product only." })),
+  remaining_delist_time: REMAINING_DELIST_TIME,
 }, { additionalProperties: false });
 
-export const RECORDING_PRODUCT_PARAMETERS = Type.Object({
-  run_id: Type.String({
-    description: "Arsenal catalog update run id from the dispatch.",
-  }),
+const USD_PRICE = Type.String({ pattern: "\\$", description: "Exact visible USD price." });
+const ALL_VISIBLE_PARENT_PRICE = Type.Literal("", { description: "Omit this parent price, or use empty string; member prices belong in family_members." });
+const DETAIL_FACTS = {
   product_title: Type.String({
-    description: "For a single product, the exact latest detail title. For all_visible, use the current detail's series title ending in 系列; do not copy an entry-card title.",
+    minLength: 1,
+    description: "Exact current-detail title; never copy an entry-card title.",
   }),
-  labels: Type.Array(Type.String(), {
+  labels: Type.Optional(Type.Array(Type.String(), {
     description: "Visible labels/tags on the detail page.",
-  }),
-  contents: Type.Array(Type.String(), {
-    description: "Visible product contents/reward lines from the detail page only. Do not put discount labels, remaining-count labels, delist timers, or generic store-item descriptions here. Use an empty array only when no real content lines are visible.",
-  }),
-  price_text: Type.Optional(Type.String({
-    description: "Required for an ordinary product and for paged_next: exact current-detail USD price. Optional/empty for all_visible; child prices belong only in family_members. Gold/non-USD and stale payloads are rejected; paged_next requires an explicit 下一个/上一个 label control.",
   })),
-  is_family_product: Type.Boolean({
-    description: "True only when the detail page clearly shows a family/series product.",
-  }),
-  family_display_mode: Type.Optional(Type.Union([Type.Literal("all_visible"), Type.Literal("paged_next")], {
-    description: "Family display contract: all_visible means every member/spec/price is already visible and no family control, price, or purchase button may be clicked; paged_next means one member per page and only an explicit 下一个/上一个 control may navigate.",
-  })),
-  family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
-    minItems: 1,
-    description: "Non-empty exact family members. all_visible requires every visible member title/price here and binds them to the current detail screenshot; paged_next members must exactly match the backend-observed closed traversal.",
-  }),
-  remaining_delist_time: Type.String({
-    description: "Visible remaining delist time, or empty string if none is visible.",
-  }),
-  source_category: Type.String({
-    enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
-    description: "Category where this product was observed.",
-  }),
+  contents: PRODUCT_CONTENTS,
+  remaining_delist_time: REMAINING_DELIST_TIME,
+  reason: Type.String({ minLength: 1, description: "Concise current-detail evidence for this recording." }),
+};
+
+const RECORDING_ORDINARY_PARAMETERS = Type.Object({
+  action: Type.Literal("recording_product"),
+  ...DETAIL_FACTS,
+  price_text: USD_PRICE,
+  is_family_product: Type.Literal(false),
 }, {
   additionalProperties: false,
-  allOf: [
-    {
-      if: { required: ["is_family_product", "family_display_mode"], properties: { is_family_product: { const: true }, family_display_mode: { const: "all_visible" } } },
-      then: {
-        required: ["product_title", "family_members"],
-        properties: {
-          product_title: { type: "string", pattern: "系列\\s*$" },
-          family_members: { type: "array", minItems: 1 },
-        },
-      },
-    },
-    {
-      if: { required: ["is_family_product"], properties: { is_family_product: { const: false } } },
-      then: { required: ["price_text"] },
-    },
-    {
-      if: { required: ["family_display_mode"], properties: { family_display_mode: { const: "paged_next" } } },
-      then: { required: ["price_text", "family_members"] },
-    },
-  ],
+});
+
+const RECORDING_ALL_VISIBLE_PARAMETERS = Type.Object({
+  action: Type.Literal("recording_product"),
+  ...DETAIL_FACTS,
+  product_title: Type.String({ minLength: 1, pattern: "系列\\s*$", description: "Family label derived from the visible shared product name plus 系列, without the selected quantity suffix. The screen need not literally show 系列; member titles and USD prices must remain visible facts." }),
+  is_family_product: Type.Literal(true),
+  family_display_mode: Type.Literal("all_visible"),
+  family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
+    minItems: 1,
+    description: "Every currently visible family member, each with an exact title and USD price.",
+  }),
+  price_text: Type.Optional(ALL_VISIBLE_PARENT_PRICE),
+}, { additionalProperties: false });
+
+const RECORDING_PAGED_NEXT_PARAMETERS = Type.Object({
+  action: Type.Literal("recording_product"),
+  ...DETAIL_FACTS,
+  price_text: USD_PRICE,
+  is_family_product: Type.Literal(true),
+  family_display_mode: Type.Literal("paged_next", {
+    description: "Record only the current member on every detail page; the backend binds each screenshot and collects the family. Use ordinary coordinate_click on the visible next/previous control in one consistent direction. Continue until recording returns recorded=true after revisiting the first member following another distinct member. An unchanged member is a missed click, not traversal completion; follow Click recovery. Never submit family_members or screenshot paths for paged_next.",
+  }),
+}, { additionalProperties: false });
+
+// This is the public recording_product schema and the exact branch embedded in
+// arsenal_catalog_action. No parallel fact-only schema can drift from it.
+export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
+  RECORDING_ORDINARY_PARAMETERS,
+  RECORDING_ALL_VISIBLE_PARAMETERS,
+  RECORDING_PAGED_NEXT_PARAMETERS,
+], {
+  description: "Choose the recording branch from the WHOLE current detail image, including its bottom offer selectors, not just the selected title. Multiple quantity/variant buttons with their USD prices visible together => is_family_product=true, family_display_mode=all_visible: submit EVERY visible USD option once in family_members, pairing each quantity/title with its own price; omit gold/free options. A default x1 title or a previously recorded selected member does not make the whole family ordinary or complete. Do not click offer buttons merely to rename the selected title, and do not close/reopen the card to collect these already-visible options. Next/previous controls with member prices revealed one page at a time => is_family_product=true, family_display_mode=paged_next; follow that branch's traversal contract. Only a single USD offer with no uncollected USD variants uses is_family_product=false. If the offer layout is unclear, refresh/reinspect before recording; never guess ordinary to bypass family collection. In reason identify the visible layout and the USD options covered. OCR does not choose this branch.",
 });
 
 export const ARSENAL_PAGE_TYPE_VALUES = [
@@ -137,102 +155,70 @@ const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
   description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
 });
 
-export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
-  action: Type.String({
-    enum: [
-      "waiting",
-      "coordinate_click",
-      "scroll_store",
-      "category_complete",
-      "recording_product",
-      "logout_account",
-      "abort_scan",
-    ],
-    description: "Action for catalog scanning only: move through pages, inspect product cards/details, mark category boundaries, or record the current product detail with recording_product.",
-  }),
-  page_type: Type.Optional(ARSENAL_PAGE_TYPE_PARAMETER),
-  grid_cell: Type.Optional(Type.String({
-    description: "Same-frame grid cell id from the latest capture. The backend binds the capture and infers catalog routing from canonical scan state.",
-  })),
-  family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")], { description: "Only for coordinate_click on a detail page. Pair the explicit direction with the same-frame grid_cell from the current detail frame; never infer this from reason text." })),
-  wheel_delta: Type.Optional(Type.Number({
-    const: -1800,
-    description: "Canonical catalog scroll delta. Must be exactly -1800.",
-  })),
-  source_category: Type.Optional(Type.String({
-    enum: ["当红爆款", "优惠", "坦克", "集装箱", "popup", "hot", "discount", "tank", "container"],
-    description: "Canonical category fact used only by category_complete or recording_product actions."
-  })),
-  product_title: Type.Optional(Type.String({
-    description: "Visible product card or detail title when available for recording and scan-state facts."
-  })),
-  visible_product_title: Type.Optional(Type.String({
-    description: "Alias for product_title when reading a visible product card.",
-  })),
-  price_text: Type.Optional(Type.String({
-    description: "Visible product card price when present. For recording_product, ordinary and paged_next require the exact current-detail USD price; all_visible may leave top-level price_text empty because child prices belong in family_members. Leave empty for product_card when the card has no price marker, an occluded/partial price, or uncertain USD/gold/free status; those cards must be opened for detail-page USD confirmation. Skip only clear gold/free/non-cash card markers.",
-  })),
-  labels: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.labels),
-  contents: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.contents),
-  is_family_product: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.is_family_product),
-  family_display_mode: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_display_mode),
-  family_members: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.family_members),
-  remaining_delist_time: Type.Optional(RECORDING_PRODUCT_PARAMETERS.properties.remaining_delist_time),
-  boundary_status: Type.Optional(Type.String({
-    enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products"],
-    description: "Boundary evidence for category_complete after scanning forward. Completion is valid only when the newest frame visibly shows the next canonical centered large section heading: 当红爆款→优惠→坦克→集装箱→涂装. Product-card titles never count as section boundaries.",
-  })),
-  reason: Type.String({
-    minLength: 1,
-    description: "Required concise explanation of the current screenshot evidence and why QQMA chose this action. Never leave blank.",
-  }),
-  waiting: Type.Optional(Type.Boolean()),
+const CATALOG_GRID_CELL_DESCRIPTION = GRID_CELL_DESCRIPTION + " Use the grid_cell_selection image. If the control cannot be located confidently, follow Click recovery: refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination. coordinate_click is for visible UI controls; open_product_detail declares the selected shop product.";
+const CATALOG_GRID_CELL = Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: CATALOG_GRID_CELL_DESCRIPTION });
+const CATALOG_REASON = Type.String({ minLength: 1, description: "Concise current-frame evidence for this action." });
+const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });
+const CATALOG_COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, grid_cell: CATALOG_GRID_CELL, reason: CATALOG_REASON }, { additionalProperties: false });
+const CATALOG_OPEN_PRODUCT_DETAIL = Type.Object({
+  action: Type.Literal("open_product_detail"),
+  page_type: Type.Literal("shop_page"),
+  grid_cell: CATALOG_GRID_CELL,
+  product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
+  price_text: Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$", description: "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped. If the price or currency is clipped, offscreen, or ambiguous, use scroll_store or reframe; do not open." }),
+  reason: CATALOG_REASON,
 }, {
   additionalProperties: false,
-  allOf: [
-    {
-      if: { properties: { action: { const: "coordinate_click" } } },
-      then: Type.Object({
-        action: Type.Literal("coordinate_click"),
-        page_type: ARSENAL_PAGE_TYPE_PARAMETER,
-        grid_cell: Type.String(),
-        family_navigation_direction: Type.Optional(Type.Union([Type.Literal("family_next"), Type.Literal("family_previous")])),
-        product_title: Type.Optional(Type.String()),
-        visible_product_title: Type.Optional(Type.String()),
-        price_text: Type.Optional(Type.String()),
-        labels: Type.Optional(Type.Array(Type.String())),
-        contents: Type.Optional(Type.Array(Type.String())),
-        remaining_delist_time: Type.Optional(Type.String()),
-        reason: Type.String({ minLength: 1 }),
-      }, { additionalProperties: false }),
-    },
-    {
-      if: { properties: { action: { const: "scroll_store" } } },
-      then: Type.Object({
-        action: Type.Literal("scroll_store"),
-        page_type: Type.Literal("shop_page"),
-        wheel_delta: Type.Number({ const: -1800 }),
-        reason: Type.String({ minLength: 1 }),
-      }, { additionalProperties: false }),
-    },
-    {
-      if: { properties: { action: { const: "waiting" } } },
-      then: Type.Object({
-        action: Type.Literal("waiting"),
-        page_type: ARSENAL_PAGE_TYPE_PARAMETER,
-        reason: Type.String({ minLength: 1 }),
-      }, { additionalProperties: false }),
-    },
-    {
-      if: { properties: { action: { const: "category_complete" } } },
-      then: Type.Object({
-        action: Type.Literal("category_complete"),
-        source_category: Type.String({ minLength: 1 }),
-        boundary_status: Type.String({ enum: ["bottom", "end_of_results", "duplicate_page", "next_category_visible", "bottom_or_repeated_screen", "repeated_screen", "no_new_products"] }),
-        reason: Type.String({ minLength: 1 }),
-      }, { additionalProperties: false }),
-    },
-  ],
+  description: "Open one physical product card only after price_text has same-frame USD evidence. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label does not make a previously inspected gold-only family a new USD offer.",
+});
+const CATALOG_WAITING = Type.Object({ action: Type.Literal("waiting"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: CATALOG_REASON }, { additionalProperties: false });
+const CATALOG_LOGOUT = Type.Object({ action: Type.Literal("logout_account"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: CATALOG_REASON }, { additionalProperties: false });
+const CATALOG_SCROLL_DELTA = Type.Union([
+  Type.Integer({ minimum: -1800, maximum: -1 }),
+  Type.Integer({ minimum: 1, maximum: 1800 }),
+], {
+  description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Use a small positive reverse scroll only to reveal a clipped title or recover the current card association; the model owns direction from the newest frame.",
+});
+const CATALOG_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: CATALOG_SCROLL_DELTA, reason: CATALOG_REASON }, { additionalProperties: false });
+const CATALOG_BOUNDARY_GRID_CELL = Type.String({
+  pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+  description: "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell.",
+});
+const CATALOG_NEXT_CATEGORY_BOUNDARY_STATUS = Type.Literal("next_category_visible", {
+  description: "next_category_visible requires a DIFFERENT central SECTION heading named in reason and located by boundary_grid_cell. source_category is the section just scanned even if scrolling auto-highlights the next rail; completion comes before next-category navigation.",
+});
+const CATALOG_OTHER_BOUNDARY_STATUS = Type.String({
+  enum: ["bottom", "end_of_results", "duplicate_page", "bottom_or_repeated_screen", "repeated_screen"],
+  description: "All bottom/end/repeated variants require a successful forward scroll at the current position and a visible end or unchanged content after that EXECUTED forward scroll. A clipped lower card, blank right columns, known/required products complete, an empty ledger, waiting/rejected calls, or a reverse scroll are never boundary evidence.",
+});
+const CATALOG_BOUNDARY_REASON = Type.String({ minLength: 1, description: "Name the actual visible boundary and explain coverage of current-section cards. For next_category_visible, name the heading at boundary_grid_cell and confirm every current-section USD card above it is finished; do not claim completion from a clipped card, blank column, ledger state, waiting/rejection, or reverse scroll." });
+const CATALOG_CATEGORY_COMPLETE = Type.Union([
+  Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_NEXT_CATEGORY_BOUNDARY_STATUS, boundary_grid_cell: CATALOG_BOUNDARY_GRID_CELL, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
+  Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_OTHER_BOUNDARY_STATUS, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
+]);
+const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: CATALOG_REASON }, { additionalProperties: false });
+
+const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
+  CATALOG_WAITING,
+  CATALOG_COORDINATE_CLICK,
+  CATALOG_OPEN_PRODUCT_DETAIL,
+  CATALOG_SCROLL,
+  CATALOG_CATEGORY_COMPLETE,
+  RECORDING_PRODUCT_PARAMETERS,
+  CATALOG_LOGOUT,
+  CATALOG_ABORT,
+], { description: "Closed catalog actions. The backend owns identity, routing, page ledger, and traversal state." });
+
+// OpenClaw's provider normalizer flattens only root anyOf/oneOf schemas.
+// Keep the closed union as the single validator in allOf, while the root object
+// makes the action menu and reason visible to model-facing OpenAI projections.
+export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
+  action: Type.String({ enum: ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"] }),
+  reason: Type.String({ minLength: 1, description: "Required concise current-frame or current-detail evidence." }),
+}, {
+  additionalProperties: true,
+  allOf: [CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS],
+  description: "Closed catalog action request. The allOf branch enforces each action's exact fields; backend identity, routing, page ledger, and traversal state remain private.",
 });
 
 function jsonObject(value: unknown): JsonObject | null {
@@ -242,7 +228,18 @@ function jsonObject(value: unknown): JsonObject | null {
 function bridgeTextPayload(result: JsonObject): JsonObject {
   const bridge = jsonObject(result._openclaw_tool_result_bridge);
   const textPayload = jsonObject(bridge?.text_payload);
-  if (textPayload) return textPayload;
+  if (textPayload) {
+    // Screenshot guidance is not the action outcome. Preserve model-owned
+    // evidence and rejection facts without leaking raw capture/OCR internals.
+    const payload = { ...textPayload };
+    for (const field of [
+      "ok", "status", "action", "terminal", "recorded", "source_category",
+      "reason", "message", "required_action", "disposition", "unresolved_backend_usd_ledger", "family_traversal_complete", "executed", "skipped_click", "recovery_hint",
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(result, field)) payload[field] = result[field];
+    }
+    return payload;
+  }
   return result;
 }
 
@@ -289,6 +286,11 @@ async function buildRechargeToolResult(result: JsonObject): Promise<{
     if (index === 0) {
       content.push({ type: "text", text: JSON.stringify(bridgeTextPayload(result), null, 2) });
     }
+    // Preserve the backend's image identity through the native-content adapter.
+    // Guidance names these roles; unlabelled adjacent images erase that binding.
+    if (typeof image.role === "string" && image.role) {
+      content.push({ type: "text", text: JSON.stringify({ image_index: index + 1, role: image.role }) });
+    }
     const imageBytes = await readFile(imagePath);
     content.push({
       type: "image",
@@ -315,6 +317,7 @@ export default defineToolPlugin({
         return {
           name: TOOL_NAME,
           label: "QQMA Recharge Action",
+          catalogMode: "direct-only",
           description: "Execute exactly one bounded QQAgent recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
           parameters: ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {
@@ -342,6 +345,7 @@ export default defineToolPlugin({
         return {
           name: ARSENAL_CATALOG_TOOL_NAME,
           label: "Arsenal Catalog Action",
+          catalogMode: "direct-only",
           description: "Execute one bounded WOTB arsenal catalog scan action and return a fresh screenshot for catalog enumeration.",
           parameters: ARSENAL_CATALOG_ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {

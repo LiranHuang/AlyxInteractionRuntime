@@ -1160,6 +1160,7 @@ def _session_uses_direct_image_model(session_key: str) -> bool:
 def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
     attachment_facts = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
+    catalog_dispatch = str(payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch'
     facts: list[dict[str, Any]] = []
     for item in [*source_facts, *attachment_facts]:
         if not isinstance(item, dict) or not str(item.get('path') or '').strip():
@@ -1168,8 +1169,12 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if fact_type and fact_type != 'qq_chat_image_path':
             continue
         facts.append(item)
-        if len(facts) >= 4:
+        if not catalog_dispatch and len(facts) >= 4:
             break
+    if catalog_dispatch:
+        # The runner owns the visual contract: exactly its newest grid overlay
+        # reaches the model, never the raw or clean evidence capture.
+        return [item for item in facts if str(item.get('role') or '') == 'grid_cell_selection'][-1:]
     return facts
 
 
@@ -1249,17 +1254,18 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
             return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
         return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
     if task_type == 'arsenal_catalog_update_dispatch':
-        shop_category_contract = 'Arsenal movement contract: every arsenal_catalog_action variant requires a non-empty reason explaining the current screenshot evidence and why QQMA chose it. waiting accepts action+page_type+reason; coordinate_click accepts action+page_type+grid_cell+reason; scroll_store accepts action+page_type+wheel_delta=-1800+reason. page_type is the actual QQMA page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid and resolves routing from the QQMA page fact before generic capture.page_type.'
+        shop_category_contract = 'Arsenal action contract: every arsenal_catalog_action variant requires a non-empty reason explaining current screenshot evidence. Follow each tool variant schema for its fields; coordinate_click is for non-product controls including the model-selected rail, open_product_detail is the only shop product-card action, and neither declares an inventory. scroll_store preserves the model-selected nonzero integer wheel_delta within [-1800,1800]. page_type is the actual QQMA page class classified from the newest image; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid, maintains its private ledger and owns canonical scan order.'
         return (
-            'Arsenal catalog update loop only. Inspect attached screenshots with native vision and call tools directly. '
+            'Arsenal catalog update loop only. The single attached newest same-frame grid image is the only visual input: read visible product text, quantities, page state, and coordinates from it. Call tools directly. '
             'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
-            'Use arsenal_catalog_action for coordinate_click, scroll_store, category_complete, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields. '
-            'Product-card handling has exactly three branches under the injected title-above-price scan contract: clear below-title USD card -> click detail and follow the injected recording contract; clear below-title gold/free/non-cash card -> skip; otherwise, a bottom title with no visible price area below it must scroll_store before rejudging, while another unclear card opens detail first. Family facts remain inside recording_product. '
+            'Follow the task/tool-result Click recovery contract: a missed click or nonterminal backend rejection does not end the task; try a different safe strategy in this same turn. '
+            'Use arsenal_catalog_action for coordinate_click, open_product_detail, scroll_store, category_complete, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
+            'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
             'For catalog-listed products already represented in canonical scan state, the backend skips opening detail, except 当红爆款的优选礼包、独家特供、必备礼包：these three require an actual detail open and recording on every run. '
-            'Every action reason must state the visible evidence and intended outcome; a reason is audit metadata, not a substitute for recording_product. Do not claim a USD detail was recorded in a reason field; recording is complete only after calling arsenal_catalog_action(action=recording_product). '
+            'Every action reason must state the visible evidence and intended outcome. Follow the tool schema grid_cell grounding contract for each current-frame control; it is the sole coordinate-reading rule. A reason is not a substitute for recording_product. '
             f'{shop_category_contract} '
-            'For each of 当红爆款/优惠/坦克/集装箱, QQMA visually confirms the selected category, then scans forward with scroll_store wheel_delta=-1800. category_complete is accepted only when current-frame OCR words show the next canonical centered large heading (当红爆款→优惠→坦克→集装箱→涂装); 黄金选择 or any product name is never a boundary. Missing heading evidence requires scroll_store. '
-            'After all four target categories are complete, return to garage/login first with coordinate_click on the visible upper-left X or back arrow; only call logout_account after lobby/login is visible. '
+            'Follow the task-provided target category order starting with 活动优惠. For each category, QQMA visually confirms the orange-selected rail icon and central category title. Normally scan forward with wheel_delta=-1800 after checking current USD cards. Use small negative steps to reveal clipped prices or small positive steps (e.g. +240) to recover titles clipped above, then re-read that frame. Reverse recovery remains available while the ledger is unresolved. A newly visible bottom heading outside this category is its boundary; product-card titles never count. Follow category_complete schema for actual boundary evidence; after reverse recovery resume forward scanning. Required products recorded or an empty ledger does not establish an end, and a clipped last card means further scanning is needed. '
+            'Record pre-shop USD popup details before closing; follow the task popup refusal contract. After all target categories are complete, return using coordinate_click on the newest-frame visible exit control; only call logout_account after garage/login is visible. '
             'Use the scan contract only; enumerate visible catalog items, not single-product order search.'
         )
     # QQAgent's session mirror is the only QQ outbound owner. Never opt this
@@ -1520,7 +1526,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'content': message_text,
         'task_type': str(payload.get('task_type', '') or 'chat'),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
-        'source_facts': prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else [],
+        'source_facts': image_facts if str(prompt_payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch' else (prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else []),
         'timeout_seconds': int(cfg.get('timeout_seconds', timeout_seconds) or timeout_seconds),
         'system_presence_enabled': system_presence_enabled,
         'system_presence_reason': system_presence_reason,
@@ -1902,6 +1908,24 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
     run_id_for_turn = str(parsed.get('run_id') or '')
     if run_id_for_turn:
+        if str(payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch':
+            try:
+                from qq_agent_service.app import arsenal_session_lifecycle
+                arsenal_session_lifecycle.mark_turn_submitted(
+                    str(payload.get('run_id') or '').strip(),
+                    run_id_for_turn,
+                )
+            except Exception as exc:
+                # The turn is already accepted. Keep route observation alive so
+                # recovery evidence is not lost, while the lifecycle lease stays
+                # fail-closed for operator repair.
+                _log('arsenal_session_lifecycle_turn_bind_failed', {
+                    'session_key': session_key,
+                    'run_id': run_id_for_turn,
+                    'arsenal_run_id': str(payload.get('run_id') or '').strip(),
+                    'error_type': exc.__class__.__name__,
+                    'error_message': str(exc)[:240],
+                })
         reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
         if _requires_final_reply_only(payload):
             reply_delivery = dict(reply_delivery)

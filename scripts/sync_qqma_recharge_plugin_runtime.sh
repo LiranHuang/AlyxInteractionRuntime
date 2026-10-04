@@ -4,20 +4,58 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="${ROOT}/plugins/qqma-recharge-action"
 OPENCLAW_PACKAGE_DIR=""
+OPENCLAW_NODE_BIN=""
 
-while IFS= read -r openclaw_command; do
-  candidate_package_dir="$(dirname "$(readlink -f "${openclaw_command}")")"
-  if node -e 'const p = require(process.argv[1]); process.exit(p.name === "openclaw" ? 0 : 1)' \
-    "${candidate_package_dir}/package.json" 2>/dev/null; then
-    OPENCLAW_PACKAGE_DIR="${candidate_package_dir}"
-    break
+SERVICE_EXEC="$(systemctl --user show openclaw-gateway.service -p ExecStart --value 2>/dev/null || true)"
+if [[ -n "${SERVICE_EXEC}" ]]; then
+  OPENCLAW_NODE_BIN="$(printf '%s\n' "${SERVICE_EXEC}" | sed -n 's/.*path=\([^ ;]*\).*/\1/p')"
+  OPENCLAW_ENTRY="$(printf '%s\n' "${SERVICE_EXEC}" | sed -n 's/.*argv\[\]=[^ ]* \([^ ]*\/openclaw\/dist\/index\.js\).*/\1/p')"
+  if [[ -n "${OPENCLAW_ENTRY}" ]]; then
+    candidate_package_dir="$(dirname "$(dirname "${OPENCLAW_ENTRY}")")"
+    if python3 -c 'import json,sys; p=json.load(open(sys.argv[1], encoding="utf-8")); raise SystemExit(0 if p.get("name") == "openclaw" else 1)' \
+      "${candidate_package_dir}/package.json" 2>/dev/null; then
+      OPENCLAW_PACKAGE_DIR="${candidate_package_dir}"
+    fi
   fi
-done < <(type -aP openclaw)
+fi
 
 if [[ -z "${OPENCLAW_PACKAGE_DIR}" ]]; then
+  while IFS= read -r openclaw_command; do
+    for candidate_package_dir in \
+      "$(dirname "$(readlink -f "${openclaw_command}")")" \
+      "$(dirname "${openclaw_command}")/node_modules/openclaw"; do
+      if python3 -c 'import json,sys; p=json.load(open(sys.argv[1], encoding="utf-8")); raise SystemExit(0 if p.get("name") == "openclaw" else 1)' \
+        "${candidate_package_dir}/package.json" 2>/dev/null; then
+        OPENCLAW_PACKAGE_DIR="$(cd "${candidate_package_dir}" && pwd)"
+        OPENCLAW_NODE_BIN="$(dirname "${openclaw_command}")/node"
+        break 2
+      fi
+    done
+  done < <(type -aP openclaw)
+fi
+
+if [[ -z "${OPENCLAW_PACKAGE_DIR}" || -z "${OPENCLAW_NODE_BIN}" || ! -x "${OPENCLAW_NODE_BIN}" ]]; then
   echo "Unable to resolve the active OpenClaw package" >&2
   exit 1
 fi
+
+OPENCLAW_BIN_DIR="$(dirname "${OPENCLAW_NODE_BIN}")"
+OPENCLAW_CLI="${OPENCLAW_BIN_DIR}/openclaw"
+NPM_CLI="${OPENCLAW_BIN_DIR}/npm"
+if [[ ! -x "${OPENCLAW_CLI}" || ! -x "${NPM_CLI}" ]]; then
+  echo "Unable to resolve the active OpenClaw CLI toolchain" >&2
+  exit 1
+fi
+export PATH="${OPENCLAW_BIN_DIR}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+python3 "${ROOT}/scripts/ensure_openclaw_plugin_replay_safety.py" \
+  --package-dir "${OPENCLAW_PACKAGE_DIR}"
+python3 "${ROOT}/scripts/ensure_openclaw_managed_flow_context_compaction.py" \
+  --package-dir "${OPENCLAW_PACKAGE_DIR}"
+python3 "${ROOT}/scripts/ensure_openclaw_session_identity_snapshot.py" \
+  --package-dir "${OPENCLAW_PACKAGE_DIR}"
+python3 "${ROOT}/scripts/ensure_openclaw_agent_validation_handoff.py" \
+  --package-dir "${OPENCLAW_PACKAGE_DIR}"
 
 cd "${PLUGIN_DIR}"
 
@@ -32,13 +70,13 @@ if [[ -e node_modules/openclaw && ! -L node_modules/openclaw ]]; then
   exit 1
 fi
 ln -sfn "${OPENCLAW_PACKAGE_DIR}" node_modules/openclaw
-npm ls --depth=0
-npm test
-npm run build
-openclaw plugins validate --entry ./dist/index.js
+"${NPM_CLI}" ls --depth=0
+"${NPM_CLI}" test
+"${NPM_CLI}" run build
+"${OPENCLAW_CLI}" plugins validate --entry ./dist/index.js
 
 INSTALL_DIR="$(
-  openclaw plugins inspect qqma-recharge-action --runtime --json \
+  "${OPENCLAW_CLI}" plugins inspect qqma-recharge-action --runtime --json \
     | python3 -c 'import json,sys; data=json.load(sys.stdin); print((((data.get("plugin") or {}).get("rootDir")) or ((data.get("install") or {}).get("installPath")) or ""))'
 )"
 
@@ -88,8 +126,8 @@ fi
 rm -rf "${PREVIOUS_DIST}"
 trap - EXIT
 
-openclaw plugins doctor
-openclaw plugins inspect qqma-recharge-action --runtime --json \
+"${OPENCLAW_CLI}" plugins doctor
+"${OPENCLAW_CLI}" plugins inspect qqma-recharge-action --runtime --json \
   | python3 -c 'import json,sys; data=json.load(sys.stdin); tools=set(((data.get("plugin") or {}).get("toolNames") or [])); imported=bool((data.get("plugin") or {}).get("imported")); raise SystemExit(0 if imported and tools == {"qqma_recharge_action","arsenal_catalog_action"} else 1)'
 
 echo "qqma-recharge-action verified and installed: qqma_recharge_action arsenal_catalog_action"

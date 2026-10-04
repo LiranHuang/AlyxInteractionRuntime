@@ -1,6 +1,6 @@
-"""Two-phase approval gate for Arsenal launch notices.
+"""Run-scoped approval and auto-dispatch gate for Arsenal launch notices.
 
-This module is the sole owner of launch-notice preview/approval delivery.
+This module is the sole owner of preview, reply approval, and timed delivery.
 """
 from __future__ import annotations
 
@@ -9,23 +9,34 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .audit_logger import audit
-from .outbound_service import send_group_reply
+from .napcat_account_runtime import read_napcat_account_state
+from .napcat_client import get_napcat_client
+from .outbound_service import _split_media_directives, send_group_reply
 
 PREVIEW_GROUP_ID = '1072756612'
 APPROVER_USER_ID = '534612161'
 REMAINING_GROUP_IDS = ('111840729', '1051881741', '572532390')
 APPROVAL_TEXT = '确认上架'
 CANCEL_TEXT = '取消上架'
+AUTO_DISPATCH_SECONDS = 30 * 60
+SWEEP_INTERVAL_SECONDS = 30
+RECEIPT_HISTORY_COUNT = 40
+RECEIPT_GRACE_SECONDS = 90
+RECEIPT_FALLBACK_WINDOW_SECONDS = 150
 GATE_ROOT = Path(__file__).resolve().parents[1] / 'state' / 'merit' / 'arsenal_launch_notice_gate'
 PENDING_PATH = GATE_ROOT / 'pending.json'
 LOCK_PATH = GATE_ROOT / 'gate.lock'
-EXPIRY_SECONDS = 24 * 60 * 60
+
+_TIMER_STOP = threading.Event()
+_TIMER_THREAD: threading.Thread | None = None
+_PROCESS_LOCK = threading.RLock()
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
@@ -41,30 +52,91 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
 def _locked():
     class _Lock:
         def __enter__(self):
-            LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-            self.fh = LOCK_PATH.open('a+', encoding='utf-8')
-            fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+            _PROCESS_LOCK.acquire()
+            try:
+                LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+                self.fh = LOCK_PATH.open('a+', encoding='utf-8')
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+            except Exception:
+                _PROCESS_LOCK.release()
+                raise
             return self
+
         def __exit__(self, *_):
-            fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
-            self.fh.close()
+            try:
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+                self.fh.close()
+            finally:
+                _PROCESS_LOCK.release()
     return _Lock()
-
-
-def _load() -> dict[str, Any] | None:
-    try:
-        value = json.loads(PENDING_PATH.read_text(encoding='utf-8'))
-        return value if isinstance(value, dict) else None
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _save(value: dict[str, Any]) -> None:
-    _atomic_json(PENDING_PATH, value)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _epoch() -> float:
+    return time.time()
+
+
+def _iso_from_epoch(value: float) -> str:
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
+
+
+def _epoch_from_iso(value: Any) -> float:
+    try:
+        return datetime.fromisoformat(str(value or '')).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _preview_message(notice: str) -> str:
+    return '[预览待确认]\n' + str(notice).rstrip() + '\n\n534612161 回复本消息“确认上架”立即发送，回复“取消上架”取消；30分钟内无回复将自动发送。'
+
+
+def _load_store() -> dict[str, Any]:
+    """Read v2 storage, migrating the old singleton to manual-only safely."""
+    try:
+        value = json.loads(PENDING_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 2, 'gates': {}}
+    except (OSError, ValueError, TypeError) as exc:
+        return {'version': 2, 'gates': {}, '_storage_error': f'{type(exc).__name__}'}
+    if isinstance(value, dict) and value.get('version') == 2 and isinstance(value.get('gates'), dict):
+        recovered = False
+        for state in value['gates'].values():
+            if not isinstance(state, dict):
+                continue
+            deliveries = state.get('remaining_deliveries') if isinstance(state.get('remaining_deliveries'), dict) else {}
+            for entry in deliveries.values():
+                if isinstance(entry, dict) and entry.get('status') == 'sending':
+                    entry['status'] = 'unknown'
+                    entry['recovery_reason'] = 'process_interrupted_after_send_claim'
+                    entry['updated_at'] = _now()
+                    recovered = True
+            if recovered:
+                state['unknown_group_ids'] = [group for group, entry in deliveries.items() if isinstance(entry, dict) and entry.get('status') == 'unknown']
+                if state.get('unknown_group_ids') and state.get('status') == 'dispatching':
+                    state['status'] = 'failed'
+        if recovered:
+            value['_recovery_required'] = True
+        return value
+    # Legacy previews never promised automatic delivery. Keep them manual only.
+    if isinstance(value, dict) and str(value.get('run_id') or '').strip():
+        legacy = dict(value)
+        legacy['legacy_manual_only'] = True
+        legacy['auto_dispatch_enabled'] = False
+        legacy.pop('auto_dispatch_at_epoch', None)
+        return {'version': 2, '_migration_required': True, 'migrated_at': _now(), 'gates': {str(legacy['run_id']): legacy}}
+    return {'version': 2, 'gates': {}, '_storage_error': 'unexpected_schema'}
+
+
+def _save_store(store: dict[str, Any]) -> None:
+    store.pop('_migration_required', None)
+    store.pop('_recovery_required', None)
+    store['version'] = 2
+    store.setdefault('gates', {})
+    _atomic_json(PENDING_PATH, store)
 
 
 def _text_normalized(value: str) -> str:
@@ -76,8 +148,7 @@ def _message_text_and_reply(body: dict[str, Any]) -> tuple[str, str, bool]:
     if not isinstance(segments, list):
         segments = body.get('message_segments')
     if not isinstance(segments, list):
-        raw = body.get('raw_message')
-        return str(raw or ''), '', True
+        return str(body.get('raw_message') or ''), '', True
     text: list[str] = []
     reply_id = ''
     valid = True
@@ -91,8 +162,6 @@ def _message_text_and_reply(body: dict[str, Any]) -> tuple[str, str, bool]:
             text.append(str(data.get('text') or ''))
         elif kind == 'reply':
             reply_id = str(data.get('id') or data.get('message_id') or '').strip()
-        elif kind in {'at', 'face'}:
-            valid = False
         else:
             valid = False
     return ''.join(text), reply_id, valid
@@ -113,8 +182,11 @@ def _delivery_entry(group_id: str, result: dict[str, Any], *, status: str) -> di
     return {'group_id': group_id, 'status': status, 'message_id': _message_id(result), 'result': result, 'updated_at': _now()}
 
 
+def _delivery_unknown(result: dict[str, Any]) -> bool:
+    return bool(result.get('delivery_status_unknown')) or str(result.get('delivery_status') or '').strip().lower() == 'unknown'
+
+
 def _sync_delivery(state: dict[str, Any]) -> None:
-    """Mirror terminal gate state into the run artifact, not only pending.json."""
     path = str(state.get('delivery_path') or '').strip()
     if not path:
         return
@@ -125,36 +197,231 @@ def _sync_delivery(state: dict[str, Any]) -> None:
         existing = {}
     if not isinstance(existing, dict):
         existing = {}
-    existing.update({
-        'run_id': state.get('run_id'), 'status': state.get('status'),
-        'sent': state.get('status') == 'sent',
-        'pending_approval': state.get('status') == 'pending',
-        'failed_group_ids': list(state.get('failed_group_ids') or []),
-        'delivery_path': path, 'updated_at': _now(),
-    })
+    existing.update({'run_id': state.get('run_id'), 'status': state.get('status'), 'sent': state.get('status') == 'sent',
+                     'ok': state.get('status') in {'pending', 'paused', 'approved', 'cancelled', 'sent'},
+                     'pending_approval': state.get('status') == 'pending', 'failed_group_ids': list(state.get('failed_group_ids') or []),
+                     'unknown_group_ids': list(state.get('unknown_group_ids') or []),
+                     'preview_delivery': dict(state.get('preview_delivery') or {}),
+                     'preview_message_id': state.get('preview_message_id', ''),
+                     'preview_sent_at_epoch': state.get('preview_sent_at_epoch', 0),
+                     'auto_dispatch_at_epoch': state.get('auto_dispatch_at_epoch', 0),
+                     'delivery_path': path, 'updated_at': _now()})
     _atomic_json(target, existing)
 
 
-def _dispatch_locked(state: dict[str, Any]) -> dict[str, Any]:
-    # A dispatching state is never implicitly re-run. resume_dispatch is explicit.
-    for gid in REMAINING_GROUP_IDS:
-        entry = state['remaining_deliveries'].get(gid) if isinstance(state.get('remaining_deliveries'), dict) else None
-        if isinstance(entry, dict) and entry.get('status') in {'sent', 'unknown'}:
+def _remaining_groups(state: dict[str, Any]) -> tuple[str, ...]:
+    targets = state.get('target_group_ids')
+    if isinstance(targets, list) and all(str(item).strip() for item in targets):
+        return tuple(str(item).strip() for item in targets)
+    return REMAINING_GROUP_IDS
+
+
+def _save_gate(store: dict[str, Any], state: dict[str, Any]) -> None:
+    store.setdefault('gates', {})[str(state['run_id'])] = state
+    _save_store(store)
+
+
+def _dispatch_locked(store: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """Persist each target claim before sending; unknown delivery is manual-only."""
+    deliveries = state.setdefault('remaining_deliveries', {})
+    for gid in _remaining_groups(state):
+        entry = deliveries.get(gid) if isinstance(deliveries.get(gid), dict) else {}
+        if entry.get('status') in {'sent', 'unknown'}:
             continue
+        deliveries[gid] = {'group_id': gid, 'status': 'sending', 'updated_at': _now()}
+        _save_gate(store, state)
         result = send_group_reply(gid, str(state.get('notice_content') or ''), source='ironblood_arsenal_launch_notice', context={'run_id': state.get('run_id'), 'group_id': gid}, dedupe_ttl_seconds=86400)
-        ok = bool(result.get('success')) or str(result.get('reason') or '') == 'duplicate_suppressed'
-        state['remaining_deliveries'][gid] = _delivery_entry(gid, result, status='sent' if ok else 'failed')
-        state['failed_group_ids'] = [g for g, item in state['remaining_deliveries'].items() if item.get('status') == 'failed']
-        _save(state)
-    state['status'] = 'sent' if not state.get('failed_group_ids') else 'failed'
+        message_id = _message_id(result)
+        if bool(result.get('success')) and message_id:
+            status = 'sent'
+        elif _delivery_unknown(result) or bool(result.get('success')) or str(result.get('reason') or '') == 'duplicate_suppressed':
+            status = 'unknown'
+        else:
+            status = 'failed'
+        deliveries[gid] = _delivery_entry(gid, result, status=status)
+        state['failed_group_ids'] = [group for group, item in deliveries.items() if item.get('status') == 'failed']
+        state['unknown_group_ids'] = [group for group, item in deliveries.items() if item.get('status') == 'unknown']
+        _save_gate(store, state)
+    state['status'] = 'sent' if not state.get('failed_group_ids') and not state.get('unknown_group_ids') else 'failed'
     state['completed_at'] = _now()
-    _save(state)
+    _save_gate(store, state)
     _sync_delivery(state)
     return state
 
 
+def _preview_success(result: dict[str, Any]) -> bool:
+    return bool(result.get('success')) and bool(_message_id(result))
+
+
+def _persisted_preview_confirmed(state: dict[str, Any]) -> bool:
+    delivery = state.get('preview_delivery') if isinstance(state.get('preview_delivery'), dict) else {}
+    return delivery.get('status') == 'sent' and bool(str(state.get('preview_message_id') or '').strip())
+
+
+def _receipt_text(message: dict[str, Any]) -> str:
+    segments = message.get('message') if isinstance(message.get('message'), list) else message.get('message_segments')
+    if isinstance(segments, list):
+        return ''.join(str((item.get('data') or {}).get('text') or '') for item in segments
+                       if isinstance(item, dict) and str(item.get('type') or '').strip().lower() == 'text').strip()
+    for key in ('raw_message', 'message'):
+        value = message.get(key)
+        if isinstance(value, str):
+            return value.strip()
+    return ''
+
+
+def _receipt_image_count(message: dict[str, Any]) -> int | None:
+    if isinstance(message.get('image_count'), int):
+        return int(message['image_count'])
+    segments = message.get('message') if isinstance(message.get('message'), list) else message.get('message_segments')
+    if not isinstance(segments, list):
+        return None
+    return sum(1 for item in segments if isinstance(item, dict) and str(item.get('type') or '').strip().lower() == 'image')
+
+
+def _receipt_message_id(message: dict[str, Any]) -> str:
+    return str(message.get('message_id') or message.get('id') or '').strip()
+
+
+def _receipt_window(state: dict[str, Any]) -> tuple[float, float]:
+    delivery = state.get('preview_delivery') if isinstance(state.get('preview_delivery'), dict) else {}
+    result = delivery.get('result') if isinstance(delivery.get('result'), dict) else {}
+    finished = float(state.get('preview_request_finished_at_epoch') or 0) or _epoch_from_iso(state.get('created_at'))
+    elapsed = max(float(result.get('outbound_elapsed_ms') or 0) / 1000.0, 0.0)
+    started = float(state.get('preview_request_started_at_epoch') or 0)
+    if started <= 0 and finished > 0:
+        started = max(finished - elapsed, 0.0)
+    if started <= 0:
+        return 0.0, 0.0
+    return started, max(finished + RECEIPT_GRACE_SECONDS, started + max(elapsed + RECEIPT_GRACE_SECONDS, RECEIPT_FALLBACK_WINDOW_SECONDS))
+
+
+def _receipt_expectation(state: dict[str, Any]) -> tuple[str, int]:
+    preview = str(state.get('preview_receipt_text') or '')
+    image_count = state.get('preview_expected_image_count')
+    if not preview or not isinstance(image_count, int):
+        preview, images, _audio = _split_media_directives(_preview_message(str(state.get('notice_content') or '')))
+        image_count = len(images)
+    return preview.strip(), int(image_count)
+
+
+def _receipt_matches(message: dict[str, Any], state: dict[str, Any], *, active_self_id: str, requested_reply_id: str = '') -> bool:
+    message_id = _receipt_message_id(message)
+    if not message_id or (requested_reply_id and message_id != requested_reply_id):
+        return False
+    if str(message.get('message_type') or '').strip() != 'group' or str(message.get('group_id') or '').strip() != PREVIEW_GROUP_ID:
+        return False
+    sender = message.get('sender') if isinstance(message.get('sender'), dict) else {}
+    if not active_self_id or str(sender.get('user_id') or '').strip() != active_self_id:
+        return False
+    when = float(message.get('time') or 0)
+    lower, upper = _receipt_window(state)
+    expected_text, expected_images = _receipt_expectation(state)
+    return bool(lower and lower <= when <= upper and _receipt_text(message) == expected_text
+                and _receipt_image_count(message) == expected_images)
+
+
+def _history_messages(result: dict[str, Any]) -> list[dict[str, Any]]:
+    body = result.get('body') if isinstance(result.get('body'), dict) else {}
+    data = body.get('data') if isinstance(body.get('data'), dict) else body
+    messages = data.get('messages') if isinstance(data, dict) else []
+    return [item for item in messages if isinstance(item, dict)] if isinstance(messages, list) else []
+
+
+def _historical_master_reply(history: list[dict[str, Any]], *, preview_message_id: str, receipt_time: float,
+                             ignore_inbound_message_id: str = '') -> tuple[str, str]:
+    """Return cancellation or pause for a master reply that predates recovery."""
+    replies: list[tuple[float, str, bool]] = []
+    for item in history:
+        if ignore_inbound_message_id and _receipt_message_id(item) == ignore_inbound_message_id:
+            continue
+        if (str(item.get('message_type') or '').strip() != 'group'
+                or str(item.get('group_id') or '').strip() != PREVIEW_GROUP_ID
+                or float(item.get('time') or 0) < receipt_time):
+            continue
+        sender = item.get('sender') if isinstance(item.get('sender'), dict) else {}
+        if str(sender.get('user_id') or '').strip() != APPROVER_USER_ID:
+            continue
+        text, reply_id, valid = _message_text_and_reply(item)
+        if reply_id != preview_message_id:
+            continue
+        replies.append((float(item.get('time') or 0), _text_normalized(text), valid))
+    if any(valid and text == CANCEL_TEXT for _when, text, valid in replies):
+        return 'cancelled', 'historical_master_cancelled'
+    if not replies:
+        return '', ''
+    _when, latest_text, latest_valid = max(replies, key=lambda item: item[0])
+    if latest_valid and latest_text == APPROVAL_TEXT:
+        return 'paused', 'historical_master_approved_requires_no_resend'
+    return 'paused', 'historical_master_reply_paused_auto_dispatch'
+
+
+def _reconcile_unknown_previews_locked(store: dict[str, Any], *, requested_reply_id: str = '',
+                                       ignore_inbound_message_id: str = '') -> list[str]:
+    """Promote only one fully verified official preview receipt; never resend."""
+    active_self_id = str(read_napcat_account_state().get('active_self_id') or '').strip()
+    if not active_self_id:
+        return []
+    unknown = [state for state in store.get('gates', {}).values()
+               if isinstance(state, dict)
+               and state.get('status') in {'failed', 'preview_sending'}
+               and isinstance(state.get('preview_delivery'), dict)
+               and state['preview_delivery'].get('status') in {'unknown', 'sending'}]
+    if not unknown:
+        return []
+    try:
+        history_result = get_napcat_client().call_api('get_group_msg_history', {'group_id': int(PREVIEW_GROUP_ID), 'count': RECEIPT_HISTORY_COUNT}, timeout=12)
+    except Exception:
+        return []
+    if not bool(history_result.get('ok')):
+        return []
+    history = _history_messages(history_result)
+    reconciled: list[str] = []
+    for state in unknown:
+        candidates = [item for item in history if _receipt_matches(item, state, active_self_id=active_self_id, requested_reply_id=requested_reply_id)]
+        if len(candidates) != 1:
+            continue
+        message_id = _receipt_message_id(candidates[0])
+        try:
+            detail_result = get_napcat_client().get_msg(message_id)
+        except Exception:
+            continue
+        if not bool(detail_result.get('ok')):
+            continue
+        detail_body = detail_result.get('body') if isinstance(detail_result.get('body'), dict) else {}
+        detail = detail_body.get('data') if isinstance(detail_body.get('data'), dict) else detail_body
+        if not isinstance(detail, dict) or not _receipt_matches(detail, state, active_self_id=active_self_id, requested_reply_id=message_id):
+            continue
+        sent_epoch = float(detail.get('time') or 0)
+        state['preview_message_id'] = message_id
+        state['preview_delivery'] = _delivery_entry(PREVIEW_GROUP_ID, {'success': True, 'message_id': message_id, 'receipt_reconciled': True}, status='sent')
+        state['preview_sent_at'] = _iso_from_epoch(sent_epoch)
+        state['preview_sent_at_epoch'] = sent_epoch
+        state['auto_dispatch_enabled'] = True
+        state['auto_dispatch_at_epoch'] = sent_epoch + AUTO_DISPATCH_SECONDS
+        state['status'] = 'pending'
+        state['receipt_reconciled_at'] = _now()
+        state['failed_group_ids'] = [group for group in state.get('failed_group_ids', []) if group != PREVIEW_GROUP_ID]
+        state['unknown_group_ids'] = [group for group in state.get('unknown_group_ids', []) if group != PREVIEW_GROUP_ID]
+        historical_status, historical_reason = _historical_master_reply(
+            history, preview_message_id=message_id, receipt_time=sent_epoch,
+            ignore_inbound_message_id=ignore_inbound_message_id)
+        if historical_status:
+            state['status'] = historical_status
+            state['auto_dispatch_enabled'] = False
+            state['historical_master_reply_reason'] = historical_reason
+            state['historical_master_reply_at_recovery'] = _now()
+            if historical_reason == 'historical_master_approved_requires_no_resend':
+                state['approved_at'] = state.get('approved_at') or _now()
+                state['status'] = 'approved'
+        _save_gate(store, state)
+        _sync_delivery(state)
+        reconciled.append(str(state.get('run_id') or ''))
+    return reconciled
+
+
 def prepare_preview(*, paths: dict[str, Path], run_id: str, notice: str, added_skus: list[str], notice_groups: int = 0) -> dict[str, Any]:
-    """Persist one pending gate and send exactly one preview to the preview group."""
+    """Send a run-scoped preview; successful previews auto-dispatch in 30 minutes."""
     clean_skus = [str(x).strip() for x in added_skus if str(x).strip()]
     if not clean_skus:
         return {'ok': True, 'sent': False, 'pending_approval': False, 'reason': 'no_added_skus'}
@@ -162,69 +429,176 @@ def prepare_preview(*, paths: dict[str, Path], run_id: str, notice: str, added_s
     notice_path.parent.mkdir(parents=True, exist_ok=True)
     notice_path.write_text(str(notice), encoding='utf-8')
     digest = hashlib.sha256(str(notice).encode('utf-8')).hexdigest()
-    preview = '[预览待确认]\n' + str(notice).rstrip() + '\n\n534612161 回复本消息发送 确认上架 / 取消上架'
+    preview = _preview_message(str(notice))
+    preview_text, preview_images, _preview_audio = _split_media_directives(preview)
     with _locked():
-        old = _load()
-        if old and old.get('status') == 'pending' and str(old.get('run_id') or '') != str(run_id):
-            return {'ok': False, 'sent': False, 'pending_approval': False, 'run_id': run_id, 'reason': 'another_pending_gate'}
-        if old and str(old.get('run_id') or '') == str(run_id) and old.get('status') in {'pending', 'dispatching', 'sent'}:
-            return {'ok': True, 'sent': False, 'pending_approval': old.get('status') == 'pending', 'run_id': run_id, 'reason': 'already_prepared'}
-        delivery = send_group_reply(PREVIEW_GROUP_ID, preview, source='ironblood_arsenal_launch_notice_preview', context={'run_id': run_id, 'group_id': PREVIEW_GROUP_ID}, dedupe_ttl_seconds=86400)
+        store = _load_store()
+        if store.get('_storage_error'):
+            return {'ok': False, 'sent': False, 'pending_approval': False, 'run_id': run_id, 'reason': 'gate_storage_invalid'}
+        existing = store['gates'].get(str(run_id))
+        if isinstance(existing, dict):
+            preview_delivery = existing.get('preview_delivery') if isinstance(existing.get('preview_delivery'), dict) else {}
+            preview_retryable = existing.get('status') == 'failed' and preview_delivery.get('status') == 'failed'
+            if not preview_retryable:
+                # Cancellation and target delivery history are terminal run
+                # facts. Only a preview that definitely did not deliver can be
+                # retried with the same run id.
+                return {'ok': existing.get('status') != 'failed', 'sent': False,
+                        'pending_approval': existing.get('status') == 'pending', 'run_id': run_id,
+                        'reason': 'already_prepared'}
+        request_started = _epoch()
         state: dict[str, Any] = {
-            'run_id': str(run_id), 'notice_path': str(notice_path), 'notice_sha256': digest,
-            'notice_content': str(notice), 'added_skus': clean_skus, 'notice_group_count': notice_groups,
-            'preview_message_id': _message_id(delivery), 'preview_delivery': _delivery_entry(PREVIEW_GROUP_ID, delivery, status='sent' if delivery.get('success') else 'failed'),
-            'status': 'pending' if delivery.get('success') else 'failed', 'approver': '', 'inbound_message_id': '',
+            'run_id': str(run_id), 'notice_path': str(notice_path), 'notice_sha256': digest, 'notice_content': str(notice),
+            'added_skus': clean_skus, 'notice_group_count': notice_groups, 'target_group_ids': list(REMAINING_GROUP_IDS),
+            'preview_message_id': '', 'preview_delivery': {'group_id': PREVIEW_GROUP_ID, 'status': 'sending', 'updated_at': _now()},
+            'preview_receipt_text': preview_text, 'preview_expected_image_count': len(preview_images),
+            'preview_request_started_at_epoch': request_started, 'status': 'preview_sending', 'approver': '', 'inbound_message_id': '',
             'remaining_deliveries': {gid: {'group_id': gid, 'status': 'pending'} for gid in REMAINING_GROUP_IDS},
-            'delivery_path': str(paths.get('launch_notice_delivery') or ''),
-            'failed_group_ids': [] if delivery.get('success') else [PREVIEW_GROUP_ID], 'created_at': _now(), 'expires_at': time.time() + EXPIRY_SECONDS,
+            'delivery_path': str(paths.get('launch_notice_delivery') or ''), 'failed_group_ids': [], 'unknown_group_ids': [],
+            'preview_sent_at': '', 'preview_sent_at_epoch': 0.0, 'auto_dispatch_enabled': False, 'auto_dispatch_at_epoch': 0.0, 'created_at': _now(),
         }
-        _save(state)
-    return {'ok': bool(delivery.get('success')), 'sent': False, 'pending_approval': bool(delivery.get('success')), 'run_id': run_id, 'added_skus': clean_skus, 'preview_message_id': state['preview_message_id'], 'preview_delivery': state['preview_delivery'], 'status': state['status']}
+        _save_gate(store, state)
+        delivery = send_group_reply(PREVIEW_GROUP_ID, preview, source='ironblood_arsenal_launch_notice_preview', context={'run_id': run_id, 'group_id': PREVIEW_GROUP_ID}, dedupe_ttl_seconds=86400)
+        preview_ok = _preview_success(delivery)
+        preview_status = 'sent' if preview_ok else ('unknown' if _delivery_unknown(delivery) or bool(delivery.get('success')) else 'failed')
+        sent_at = _epoch() if preview_ok else 0.0
+        state.update({
+            'preview_message_id': _message_id(delivery), 'preview_delivery': _delivery_entry(PREVIEW_GROUP_ID, delivery, status=preview_status),
+            'preview_request_finished_at_epoch': _epoch(), 'status': 'pending' if preview_ok else 'failed',
+            'failed_group_ids': [] if preview_status != 'failed' else [PREVIEW_GROUP_ID], 'unknown_group_ids': [] if preview_status != 'unknown' else [PREVIEW_GROUP_ID],
+            'preview_sent_at': _now() if preview_ok else '', 'preview_sent_at_epoch': sent_at,
+            'auto_dispatch_enabled': preview_ok, 'auto_dispatch_at_epoch': sent_at + AUTO_DISPATCH_SECONDS if preview_ok else 0.0,
+        })
+        _save_gate(store, state)
+    return {'ok': preview_ok, 'sent': False, 'pending_approval': preview_ok, 'run_id': run_id, 'added_skus': clean_skus,
+            'preview_message_id': state['preview_message_id'], 'preview_delivery': state['preview_delivery'], 'status': state['status']}
+
+
+def _find_reply_gate(store: dict[str, Any], reply_id: str) -> dict[str, Any] | None:
+    for state in store.get('gates', {}).values():
+        if isinstance(state, dict) and state.get('status') in {'pending', 'paused'} and str(state.get('preview_message_id') or '') == reply_id:
+            return state
+    return None
 
 
 def handle_message(body: dict[str, Any]) -> dict[str, Any]:
-    """Consume only a matching approval/cancellation reply; otherwise leave routing untouched."""
+    """Handle a master reply to one preview; any such reply pauses auto-send."""
     if not isinstance(body, dict) or str(body.get('message_type') or '') != 'group':
         return {'handled': False, 'reason': 'not_group'}
     gid, uid = str(body.get('group_id') or '').strip(), str(body.get('user_id') or '').strip()
     text, reply_id, valid = _message_text_and_reply(body)
-    command = _text_normalized(text)
+    if gid != PREVIEW_GROUP_ID or uid != APPROVER_USER_ID or not reply_id:
+        return {'handled': False, 'reason': 'gate_mismatch'}
     with _locked():
-        state = _load()
-        if not state or state.get('status') != 'pending':
+        store = _load_store()
+        if store.get('_storage_error'):
+            return {'handled': False, 'reason': 'gate_storage_invalid'}
+        if store.get('_recovery_required') or store.get('_migration_required'):
+            _save_store(store)
+        _reconcile_unknown_previews_locked(
+            store, requested_reply_id=reply_id,
+            ignore_inbound_message_id=str(body.get('message_id') or ''))
+        state = _find_reply_gate(store, reply_id)
+        if state is None:
             return {'handled': False, 'reason': 'no_pending'}
-        if float(state.get('expires_at') or 0) < time.time():
-            state['status'] = 'cancelled'; state['cancelled_at'] = _now(); _save(state)
-            return {'handled': False, 'reason': 'expired'}
-        if gid != PREVIEW_GROUP_ID or uid != APPROVER_USER_ID or not valid or reply_id != str(state.get('preview_message_id') or '') or command not in {APPROVAL_TEXT, CANCEL_TEXT}:
-            return {'handled': False, 'reason': 'gate_mismatch'}
-        state['approver'] = uid; state['inbound_message_id'] = str(body.get('message_id') or '')
-        if command == CANCEL_TEXT:
-            state['status'] = 'cancelled'; state['cancelled_at'] = _now(); _save(state); _sync_delivery(state)
+        state['approver'] = uid; state['inbound_message_id'] = str(body.get('message_id') or ''); state['reply_received_at'] = _now(); state['auto_dispatch_enabled'] = False
+        command = _text_normalized(text)
+        if valid and command == CANCEL_TEXT:
+            state['status'] = 'cancelled'; state['cancelled_at'] = _now(); _save_gate(store, state); _sync_delivery(state)
             return {'handled': True, 'status': 'cancelled', 'delivery_path': state.get('delivery_path', '')}
-        state['status'] = 'dispatching'; state['approved_at'] = _now(); _save(state)
-        result = _dispatch_locked(state)
-        return {'handled': True, 'status': result['status'], 'failed_group_ids': result.get('failed_group_ids', [])}
+        if valid and command == APPROVAL_TEXT:
+            state['status'] = 'dispatching'; state['approved_at'] = _now(); _save_gate(store, state)
+            result = _dispatch_locked(store, state)
+            return {'handled': True, 'status': result['status'], 'failed_group_ids': result.get('failed_group_ids', [])}
+        state['status'] = 'paused'; state['paused_at'] = _now(); _save_gate(store, state); _sync_delivery(state)
+        return {'handled': True, 'status': 'paused', 'reason': 'master_reply_paused_auto_dispatch'}
+
+
+def sweep_due_gates(*, now_epoch: float | None = None) -> dict[str, Any]:
+    """Claim and dispatch due previews; safe to call after restart or from timer."""
+    now = _epoch() if now_epoch is None else float(now_epoch)
+    dispatched: list[str] = []
+    with _locked():
+        store = _load_store()
+        if store.get('_storage_error'):
+            return {'ok': False, 'reason': 'gate_storage_invalid', 'dispatched_run_ids': []}
+        if store.get('_recovery_required') or store.get('_migration_required'):
+            _save_store(store)
+        reconciled = _reconcile_unknown_previews_locked(store)
+        for state in list(store.get('gates', {}).values()):
+            if not isinstance(state, dict) or state.get('status') not in {'pending', 'approved'}:
+                continue
+            if not _persisted_preview_confirmed(state):
+                continue
+            if state.get('status') == 'pending':
+                if not bool(state.get('auto_dispatch_enabled')) or bool(state.get('legacy_manual_only')):
+                    continue
+                due = float(state.get('auto_dispatch_at_epoch') or 0)
+                if due <= 0 or due > now:
+                    continue
+            elif not state.get('approved_at'):
+                continue
+            state['status'] = 'dispatching'; state['auto_dispatch_claimed_at'] = _now(); _save_gate(store, state)
+            _dispatch_locked(store, state); dispatched.append(str(state.get('run_id') or ''))
+    return {'ok': True, 'reconciled_preview_run_ids': reconciled, 'dispatched_run_ids': dispatched}
 
 
 def resume_dispatch(run_id: str) -> dict[str, Any]:
-    """Explicit recovery for a process that died after entering dispatching."""
+    """Explicitly retry only failed, not unknown, target deliveries for this run."""
     with _locked():
-        state = _load()
-        if not state or str(state.get('run_id') or '') != str(run_id) or state.get('status') not in {'dispatching', 'failed'}:
+        store = _load_store()
+        if store.get('_storage_error'):
+            return {'ok': False, 'reason': 'gate_storage_invalid'}
+        if store.get('_recovery_required') or store.get('_migration_required'):
+            _save_store(store)
+        state = store.get('gates', {}).get(str(run_id))
+        if not isinstance(state, dict) or state.get('status') not in {'dispatching', 'failed'}:
             return {'ok': False, 'reason': 'not_resumable'}
-        state['status'] = 'dispatching'
-        _save(state)
-        return _dispatch_locked(state)
+        if not _persisted_preview_confirmed(state):
+            return {'ok': False, 'reason': 'preview_not_confirmed'}
+        if not state.get('approved_at') and not state.get('auto_dispatch_claimed_at'):
+            return {'ok': False, 'reason': 'dispatch_not_authorized'}
+        if state.get('unknown_group_ids'):
+            return {'ok': False, 'reason': 'manual_resolution_required'}
+        state['status'] = 'dispatching'; _save_gate(store, state)
+        result = _dispatch_locked(store, state)
+        return {'ok': True, 'status': result['status'], 'failed_group_ids': result.get('failed_group_ids', [])}
 
 
 def active_pending() -> dict[str, Any] | None:
     with _locked():
-        state = _load()
-        return state if state and state.get('status') == 'pending' else None
+        store = _load_store()
+        pending = [state for state in store.get('gates', {}).values() if isinstance(state, dict) and state.get('status') == 'pending']
+        return pending[0] if pending else None
 
 
-# Descriptive aliases kept on the canonical owner for callers/tests.
+def _timer_main() -> None:
+    while not _TIMER_STOP.is_set():
+        try:
+            sweep_due_gates()
+        except Exception as exc:
+            audit('arsenal_launch_notice_timer_failed', error=f'{type(exc).__name__}: {str(exc)[:240]}')
+        _TIMER_STOP.wait(SWEEP_INTERVAL_SECONDS)
+
+
+def start_auto_dispatch_timer() -> None:
+    global _TIMER_THREAD
+    if _TIMER_THREAD is not None and _TIMER_THREAD.is_alive():
+        return
+    _TIMER_STOP.clear()
+    _TIMER_THREAD = threading.Thread(target=_timer_main, name='arsenal-launch-notice-timer', daemon=True)
+    _TIMER_THREAD.start()
+    audit('arsenal_launch_notice_timer_started', interval_seconds=SWEEP_INTERVAL_SECONDS)
+
+
+def stop_auto_dispatch_timer() -> None:
+    global _TIMER_THREAD
+    _TIMER_STOP.set()
+    if _TIMER_THREAD is not None:
+        _TIMER_THREAD.join(timeout=2)
+    _TIMER_THREAD = None
+    audit('arsenal_launch_notice_timer_stopped')
+
+
 prepare_launch_notice_preview = prepare_preview
 handle_inbound_message = handle_message

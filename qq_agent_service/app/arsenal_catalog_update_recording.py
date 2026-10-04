@@ -18,10 +18,14 @@ RUNS_ROOT = RECORDING_ROOT / 'runs'
 STATE_PATH = RECORDING_ROOT / 'scheduler.json'
 ARSENAL_PRODUCT_IMAGE_ROOT = STATE_DIR / 'arsenal' / 'images'
 PRODUCT_IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
-TARGET_SOURCE_CATEGORIES = ('hot', 'discount', 'tank', 'container')
-PUSH_SOURCE_CATEGORY = 'popup'
+ACTIVITY_OFFER_SOURCE_CATEGORY = 'activity_offer'
+TARGET_SOURCE_CATEGORIES = (ACTIVITY_OFFER_SOURCE_CATEGORY, 'hot', 'discount', 'tank', 'container')
+PUSH_SOURCE_CATEGORY = 'push'
+PUSH_EXPIRY_DAYS = 5
 RECORDED_SOURCE_CATEGORIES = (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
 SOURCE_CATEGORY_ALIASES = {
+    '活动优惠': ACTIVITY_OFFER_SOURCE_CATEGORY,
+    ACTIVITY_OFFER_SOURCE_CATEGORY: ACTIVITY_OFFER_SOURCE_CATEGORY,
     '当红爆款': 'hot',
     'hot': 'hot',
     '优惠': 'discount',
@@ -30,8 +34,9 @@ SOURCE_CATEGORY_ALIASES = {
     'tank': 'tank',
     '集装箱': 'container',
     'container': 'container',
-    'popup': 'popup',
-    'push': PUSH_SOURCE_CATEGORY,
+    # popup is a backward-compatible input alias; persisted records use push.
+    'popup': PUSH_SOURCE_CATEGORY,
+    PUSH_SOURCE_CATEGORY: PUSH_SOURCE_CATEGORY,
     '推送': PUSH_SOURCE_CATEGORY,
 }
 GOLD_PRICE_RE = re.compile(r'(?:金币|金幣|gold|金券|票券|^\s*[\d,\s]+\s*$)', re.I)
@@ -68,6 +73,49 @@ def _safe_id(value: Any, default: str = 'run') -> str:
 
 def _source_category(value: Any) -> str:
     return SOURCE_CATEGORY_ALIASES.get(str(value or '').strip(), '')
+
+
+def _push_expires_at(recorded_at: Any) -> str:
+    """Return the fixed push lifetime from the persisted observation time."""
+    text = str(recorded_at or '').strip()
+    if not text:
+        return ''
+    try:
+        observed_at = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    return (observed_at + timedelta(days=PUSH_EXPIRY_DAYS)).isoformat(timespec='seconds')
+
+
+def _recorded_at_base(recorded_at: Any) -> datetime | None:
+    """Return the persisted observation instant in the countdown timezone.
+
+    New records always write ``recorded_at`` before deriving a countdown.
+    Legacy records lacking or corrupting that anchor remain readable but
+    deliberately do not derive a fresh expiry during apply or replay.
+    """
+    text = str(recorded_at or '').strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(BEIJING_TZ)
+
+
+def _is_expired_at(value: Any, *, now: datetime) -> bool:
+    try:
+        expires = datetime.fromisoformat(str(value or '').strip().replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=now.tzinfo or BEIJING_TZ)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=expires.tzinfo)
+    return expires <= now
 
 
 def bind_catalog_run(payload: dict[str, Any], *, active_run_id: str) -> dict[str, Any]:
@@ -136,7 +184,7 @@ MAX_FAMILY_NAVIGATION_COUNT = 24
 def normalize_family_member(value: Any, *, allow_missing_screenshot: bool = False) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(value, dict):
         return None, 'family_member_must_be_object'
-    if allow_missing_screenshot and not {'title', 'price_text', 'contents', 'labels', 'remaining_delist_time'}.issubset(value):
+    if allow_missing_screenshot and not {'title', 'price_text'}.issubset(value):
         return None, 'family_member_required_fields_missing'
     title = str(value.get('title') or value.get('product_title') or '').strip()
     if not title:
@@ -144,6 +192,10 @@ def normalize_family_member(value: Any, *, allow_missing_screenshot: bool = Fals
     price_text = str(value.get('price_text') or value.get('price') or '').strip()
     if _price_fact(price_text) is None:
         return None, 'family_member_invalid_price'
+    if 'remaining_delist_time' not in value:
+        return None, 'family_member_remaining_delist_time_required'
+    if not isinstance(value.get('remaining_delist_time'), str):
+        return None, 'family_member_remaining_delist_time_must_be_string'
     screenshot_path = _recorded_screenshot_path(
         value.get('screenshot_path') or value.get('detail_screenshot_path') or value.get('image_path')
     )
@@ -164,6 +216,10 @@ def normalize_family_member(value: Any, *, allow_missing_screenshot: bool = Fals
         ],
         'remaining_delist_time': str(value.get('remaining_delist_time') or '').strip(),
         'screenshot_path': screenshot_path,
+        # These fields are written by the backend for paged members.  They
+        # survive final aggregation so apply can never extend a countdown.
+        'recorded_at': str(value.get('recorded_at') or '').strip(),
+        'expires_at': str(value.get('expires_at') or '').strip(),
     }, ''
 
 
@@ -370,22 +426,24 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
 
 
 def _category_for_product(source_category: str, title: str, labels: list[str]) -> str:
+    # The bound scan category is evidence; names and reward labels are not
+    # navigation or display categories.
+    source_category = _source_category(source_category)
     if source_category == PUSH_SOURCE_CATEGORY:
         return 'push'
-    text = ' '.join([title, *labels])
-    if any(token in text for token in ('坦克', '战车', 'Tank', 'tank')):
-        return 'tank'
-    if '集装箱' in text or 'container' in text.casefold():
-        return 'container'
     if source_category in TARGET_SOURCE_CATEGORIES:
         return source_category
-    return 'discount'
+    raise ValueError('invalid_source_category')
 
 
 def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     title = str(payload.get('product_title') or '').strip()
     if not title:
         return None, 'missing_product_title'
+    if 'remaining_delist_time' not in payload:
+        return None, 'remaining_delist_time_required'
+    if not isinstance(payload.get('remaining_delist_time'), str):
+        return None, 'remaining_delist_time_must_be_string'
     is_family = bool(payload.get('is_family_product'))
     family_display_mode = str(payload.get('family_display_mode') or '').strip()
     all_visible = is_family and family_display_mode == 'all_visible'
@@ -431,12 +489,38 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         return None, 'family_members_for_non_family'
     run_id = _safe_id(payload.get('run_id') or payload.get('task_id') or time.strftime('manual-%Y%m%dT%H%M%SZ', time.gmtime()))
     remaining_delist_time = str(payload.get('remaining_delist_time') or '').strip()
+    observed_at = beijing_now()
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=BEIJING_TZ)
+    recorded_at = observed_at.astimezone(timezone.utc).isoformat(timespec='seconds')
     expires_at = str(
         payload.get('expires_at')
         or payload.get('delist_at')
         or payload.get('delist_date')
         or ''
-    ).strip() or _expires_at_from_delist_text(remaining_delist_time)
+    ).strip() or _expires_at_from_delist_text(remaining_delist_time, now=observed_at)
+    if source_category == PUSH_SOURCE_CATEGORY:
+        # A popup has no scan-category completion lifecycle.  Its expiry is
+        # fixed when observed, never when an already-recorded run is applied.
+        expires_at = _push_expires_at(recorded_at)
+    if is_family:
+        for member in family_members:
+            # Paged members are recorded on separate frames.  Retain the
+            # original backend anchor when finalising their aggregated record;
+            # all-visible members are observed together on this frame.
+            member_recorded_at = str(member.get('recorded_at') or '').strip() if family_display_mode == 'paged_next' else ''
+            if not member_recorded_at:
+                member_recorded_at = recorded_at
+            member['recorded_at'] = member_recorded_at
+            member_observed_at = _recorded_at_base(member_recorded_at)
+            member['expires_at'] = (
+                _push_expires_at(member_recorded_at)
+                if source_category == PUSH_SOURCE_CATEGORY
+                else (
+                    _expires_at_from_delist_text(member.get('remaining_delist_time'), now=member_observed_at)
+                    if member_observed_at is not None else ''
+                )
+            )
     record = {
         'run_id': run_id,
         'product_title': title,
@@ -455,7 +539,7 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         'family_members': family_members,
         'remaining_delist_time': remaining_delist_time,
         'source_category': source_category,
-        'recorded_at': datetime.now(timezone.utc).isoformat(),
+        'recorded_at': recorded_at,
     }
     if is_family and family_display_mode == 'all_visible':
         bound_screenshot = str(record.get('detail_screenshot_path') or '').strip()
@@ -520,6 +604,10 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
         'run_id': record['run_id'],
         'record_count': len(records),
         'product_title': record['product_title'],
+        # Private runner reconciliation uses the committed record, not OCR or
+        # the pre-commit request. The tool bridge does not expose these fields.
+        'confirmed_price_text': record['price_text'],
+        'confirmed_family_members': record['family_members'],
         'source_category': record['source_category'],
         'expires_at': record.get('expires_at') or '',
     }
@@ -537,20 +625,35 @@ def recorded_source_categories(run_id: str) -> list[str]:
     return sorted(categories)
 
 
-def run_already_recorded_product(run_id: str, *, product_title: Any, price_text: Any) -> bool:
-    """Return whether this run already recorded the same visible title and cash price."""
+def run_already_recorded_product(run_id: str, *, product_title: Any, price_text: Any,
+                                 source_category: Any = '') -> bool:
+    """Return whether this run committed the same category/title/cash-price fact.
+
+    Family records own their member facts, so a prior committed family member
+    is also a positive private match.  This function deliberately has no OCR
+    role: callers must supply an exact candidate before asking this question.
+    """
     title = re.sub(r'\s+', ' ', str(product_title or '').strip()).casefold()
     price = _price_fact(price_text)
-    if not title or price is None:
+    category = _source_category(source_category) if str(source_category or '').strip() else ''
+    if not title or price is None or (category and category not in RECORDED_SOURCE_CATEGORIES):
         return False
     data = _read_json(_record_path(run_id), {})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
     for item in records:
         if not isinstance(item, dict):
             continue
+        if category and _source_category(item.get('source_category')) != category:
+            continue
         recorded_title = re.sub(r'\s+', ' ', str(item.get('product_title') or '').strip()).casefold()
         if recorded_title == title and _price_matches(item.get('price_text'), price_text):
             return True
+        for member in item.get('family_members') if isinstance(item.get('family_members'), list) else []:
+            if not isinstance(member, dict):
+                continue
+            member_title = re.sub(r'\s+', ' ', str(member.get('title') or '').strip()).casefold()
+            if member_title == title and _price_matches(member.get('price_text'), price_text):
+                return True
     return False
 
 
@@ -571,21 +674,22 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
     title = str(product_title or '').strip()
     price = _price_fact(price_text)
     category = _source_category(source_category)
-    if not title or price is None or category not in TARGET_SOURCE_CATEGORIES:
+    if not title or price is None or category not in RECORDED_SOURCE_CATEGORIES:
         return None
     usd = float(price.get('usd_price') or 0)
     eur = price.get('eur_price')
     products = arsenal_catalog.shop_front_config().get('products')
     if not isinstance(products, list):
         return None
+    matches: list[dict[str, Any]] = []
     for item in products:
         if not isinstance(item, dict):
             continue
         if str(item.get('status') or 'available') == 'retired':
             continue
-        if str(item.get('category') or '').strip() != category:
+        if _source_category(item.get('category')) != category:
             continue
-        if str(item.get('name') or '').strip() != title:
+        if _normalize_title(item.get('name')) != _normalize_title(title):
             continue
         try:
             item_usd = float(item.get('usd_price') or 0)
@@ -597,10 +701,11 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
             except (TypeError, ValueError):
                 item_eur = 0
             if item_eur and abs(item_eur - float(eur)) < 0.005:
-                return dict(item)
+                matches.append(dict(item))
+                continue
         if abs(item_usd - usd) < 0.005:
-            return dict(item)
-    return None
+            matches.append(dict(item))
+    return matches[0] if len(matches) == 1 else None
 
 
 def known_product_summary(*, categories: tuple[str, ...] = TARGET_SOURCE_CATEGORIES) -> list[dict[str, Any]]:
@@ -697,7 +802,6 @@ def _recorded_product_row(
         'sku': sku,
         'name': title,
         'category': category,
-        'frontend_category': category,
         'ingame_shop_category_hint': category,
         'shop_category_candidates': [category],
         'source_price_currency': source_price_currency,
@@ -737,12 +841,23 @@ def _recorded_product_row(
 
 def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     title = str(record.get('product_title') or '').strip()
-    source_category = str(record.get('source_category') or '').strip()
+    source_category = _source_category(record.get('source_category'))
     labels = [str(item or '').strip() for item in record.get('labels') if str(item or '').strip()] if isinstance(record.get('labels'), list) else []
     explicit_contents = [str(item or '').strip() for item in record.get('contents') if str(item or '').strip()] if isinstance(record.get('contents'), list) else []
     detail_screenshot_path = _recorded_screenshot_path(record.get('detail_screenshot_path'))
     remaining_delist_time = str(record.get('remaining_delist_time') or '').strip()
+    recorded_at = str(record.get('recorded_at') or '').strip()
     expires_at = str(record.get('expires_at') or '').strip()
+    recorded_base = _recorded_at_base(recorded_at)
+    if not expires_at and recorded_base is not None and source_category != PUSH_SOURCE_CATEGORY:
+        # Legacy persisted records may predate the durable expiry field.  Bind
+        # their one compatibility conversion to their saved observation time,
+        # never the time of a subsequent apply or replay.
+        expires_at = _expires_at_from_delist_text(remaining_delist_time, now=recorded_base)
+    if source_category == PUSH_SOURCE_CATEGORY:
+        # Preserve the original observation deadline for old and repeated
+        # applies; never derive a fresh five-day period at apply time.
+        expires_at = _push_expires_at(record.get('recorded_at')) or expires_at
     family_members = record.get('family_members') if isinstance(record.get('family_members'), list) else []
     if bool(record.get('is_family_product')) and family_members:
         rows: list[dict[str, Any]] = []
@@ -764,7 +879,18 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 ]
                 member_screenshot = _recorded_screenshot_path(member.get('screenshot_path'))
                 member_remaining = str(member.get('remaining_delist_time') or '').strip()
-                member_expires_at = _expires_at_from_delist_text(member_remaining) or expires_at
+                member_recorded_at = str(member.get('recorded_at') or recorded_at).strip()
+                member_expires_at = str(member.get('expires_at') or '').strip()
+                if source_category == PUSH_SOURCE_CATEGORY:
+                    member_expires_at = _push_expires_at(member_recorded_at) or expires_at
+                elif not member_expires_at:
+                    member_recorded_base = _recorded_at_base(member_recorded_at)
+                    if member_recorded_base is not None:
+                        # Each structured member owns its countdown evidence.
+                        # Empty/unparseable text must not borrow another
+                        # member's or the family's deadline.
+                        member_expires_at = _expires_at_from_delist_text(
+                            member_remaining, now=member_recorded_base)
             else:
                 member_title = _record_member_title(member)
                 member_price = _price_fact(member)
@@ -821,8 +947,11 @@ def _identity_key(product: dict[str, Any]) -> tuple[str, str, float]:
     )
 
 
-def _global_identity_key(product: dict[str, Any]) -> tuple[str, float]:
+def _global_identity_key(product: dict[str, Any]) -> tuple[str, str, float]:
+    """Keep push lifetime records isolated from the shared shop-card identity."""
+    lifecycle = PUSH_SOURCE_CATEGORY if str(product.get('category') or '').strip() == PUSH_SOURCE_CATEGORY else 'shop'
     return (
+        lifecycle,
         _normalize_title(product.get('name')),
         round(_float_price(product.get('usd_price')), 2),
     )
@@ -874,9 +1003,77 @@ def _family_presence_key(product: dict[str, Any]) -> tuple[str, str]:
     return ('', '')
 
 
+_FAMILY_METADATA_KEYS = ('series_key', 'family_key', 'family_label', 'family_name')
+_TERMINAL_QUANTITY_RE = re.compile(r'\s*[x×]\s*(\d+)\s*$', re.I)
+
+
+def _quantity_title_base(value: Any) -> tuple[str, int] | None:
+    """Return only an exact terminal xN product identity; never infer one."""
+    text = str(value or '').strip()
+    match = _TERMINAL_QUANTITY_RE.search(text)
+    if not match:
+        return None
+    try:
+        quantity = int(match.group(1))
+    except (TypeError, ValueError):
+        return None
+    base = _normalize_title(text[:match.start()])
+    return (base, quantity) if base and quantity > 0 else None
+
+
+def _hydrate_legacy_family_metadata(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Repair only unambiguous legacy xN rows from an explicit sibling group."""
+    hydrated = [dict(product) for product in products]
+    for index, product in enumerate(hydrated):
+        if _family_presence_key(product) != ('', ''):
+            continue
+        category = str(product.get('category') or '').strip()
+        target_identity = _quantity_title_base(product.get('name'))
+        if not category or target_identity is None:
+            continue
+        title_base, _ = target_identity
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for sibling in hydrated:
+            if str(sibling.get('category') or '').strip() != category:
+                continue
+            sibling_identity = _quantity_title_base(sibling.get('name'))
+            series_key = str(sibling.get('series_key') or '').strip()
+            if not series_key or sibling_identity is None or sibling_identity[0] != title_base:
+                continue
+            groups.setdefault(series_key, []).append(sibling)
+        eligible = [
+            siblings for siblings in groups.values()
+            if len({_quantity_title_base(sibling.get('name'))[1] for sibling in siblings if _quantity_title_base(sibling.get('name'))}) >= 2
+        ]
+        if len(groups) != 1 or len(eligible) != 1:
+            continue
+        metadata: dict[str, Any] = {}
+        for key in _FAMILY_METADATA_KEYS:
+            values = {str(sibling.get(key) or '').strip() for sibling in eligible[0] if str(sibling.get(key) or '').strip()}
+            if len(values) == 1:
+                metadata[key] = next(iter(values))
+        if metadata:
+            hydrated[index].update(metadata)
+    return hydrated
+
+
 def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    """Own the expires_at/remaining_delist_time pair during catalog merges."""
-    row = dict(incoming)
+    """Merge fresh detail facts while owning the complete delist-timer pair."""
+    row = dict(existing)
+    row.update(incoming)
+    if (
+        str(existing.get('category') or '').strip() == PUSH_SOURCE_CATEGORY
+        and str(incoming.get('category') or '').strip() == PUSH_SOURCE_CATEGORY
+        and str(existing.get('expires_at') or '').strip()
+    ):
+        # A push is one popup lifecycle: later replays or duplicate captures
+        # may enrich facts, but never restart its original five-day clock.
+        row['expires_at'] = existing['expires_at']
+        if existing.get('expired_at') not in (None, ''):
+            row['expired_at'] = existing['expired_at']
+        if str(existing.get('status') or 'available') != 'available':
+            row['status'] = existing['status']
+        return row
     remaining = str(incoming.get('remaining_delist_time') or '').strip()
     expires = str(incoming.get('expires_at') or '').strip()
     if not remaining and not expires:
@@ -884,12 +1081,11 @@ def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, A
             if key in existing and existing.get(key) not in (None, ''):
                 row[key] = existing[key]
         return row
-    # A fresh remaining timer is the primary fact; always derive its expiry
-    # counterpart so the pair cannot drift. Explicit expiry alone clears the
-    # display string rather than leaving stale countdown text behind.
+    # New records carry an expiry anchored at their observation time.  Do not
+    # derive it during apply: replay must never lengthen an offer's lifetime.
     if remaining:
         row['remaining_delist_time'] = remaining
-        row['expires_at'] = expires or _expires_at_from_delist_text(remaining)
+        row['expires_at'] = expires
         row.pop('expired_at', None)
     else:
         row['remaining_delist_time'] = ''
@@ -899,21 +1095,25 @@ def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, A
 
 
 def _refresh_observed_existing_product(product: dict[str, Any], *, now_iso: str) -> dict[str, Any]:
-    # observed_existing_skus is an explicit fresh-observation writeback: clear
-    # the complete timer pair atomically so stale countdown text cannot survive.
+    # A known-card skip is only presence evidence.  It cannot extend or erase
+    # a still-valid detail countdown.  A stale already-expired timer, however,
+    # is contradicted by this positive observation and becomes an explicit
+    # empty placeholder until a later detail recording supplies a new timer.
     row = dict(product)
     row['status'] = 'available'
     row['updated_at'] = now_iso
     row['last_observed_existing_at'] = now_iso
-    row.pop('expires_at', None)
-    row.pop('expired_at', None)
-    row.pop('remaining_delist_time', None)
+    observed_at = _recorded_at_base(now_iso) or beijing_now()
+    if _is_expired_at(row.get('expires_at'), now=observed_at):
+        row.pop('expires_at', None)
+        row.pop('expired_at', None)
+        row['remaining_delist_time'] = ''
     return row
 
 
 def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, float]] = set()
+    seen: set[tuple[str, str, float]] = set()
     removed_skus: list[str] = []
     for product in products:
         category = str(product.get('category') or '').strip()
@@ -956,19 +1156,17 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     now_iso = beijing_iso()
     payload = arsenal_catalog.shop_front_config()
     products = payload.get('products') if isinstance(payload.get('products'), list) else []
-    existing = [dict(item) for item in products if isinstance(item, dict)]
+    existing = _hydrate_legacy_family_metadata([dict(item) for item in products if isinstance(item, dict)])
     existing_by_sku = {str(item.get('sku') or '').strip(): item for item in existing if str(item.get('sku') or '').strip()}
     existing_by_identity: dict[tuple[str, str, float], str] = {}
-    existing_by_global_identity: dict[tuple[str, float], str] = {}
+    existing_by_global_identity: dict[tuple[str, str, float], str] = {}
     for item in existing:
         sku = str(item.get('sku') or '').strip()
         if sku and str(item.get('status') or 'available') != 'retired':
             existing_by_identity.setdefault(_identity_key(item), sku)
             existing_by_global_identity.setdefault(_global_identity_key(item), sku)
     recorded_products: dict[str, dict[str, Any]] = {}
-    recorded_by_global_identity: dict[tuple[str, float], str] = {}
-    filtered_existing_skus: list[str] = []
-    filtered_existing_keys: list[str] = []
+    recorded_by_global_identity: dict[tuple[str, str, float], str] = {}
     record_source_categories = set(categories)
     record_source_categories.add(PUSH_SOURCE_CATEGORY)
     for item in records:
@@ -991,19 +1189,14 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
                 existing_product = existing_by_sku.get(matched_sku) or recorded_products.get(matched_sku) or {}
                 product = _preserve_existing_family_metadata(product, existing_product)
                 product['sku'] = matched_sku
-                # Existing products are filtered at finalization unless the
-                # completed detail record carries a fresh timer update.
-                if not str(product.get('remaining_delist_time') or '').strip() and not str(product.get('expires_at') or '').strip():
-                    filtered_existing_skus.append(matched_sku)
-                    filtered_existing_keys.append(f'{_normalize_title(product.get("name"))}|{_float_price(product.get("usd_price")):.2f}')
-                    # Keep a matched existing entry live for category pruning;
-                    # filtering means no write, not disappearance.
-                    continue
+                # A submitted detail is fresh evidence even without a timer.
+                # Known-card skips arrive separately as observed_existing_skus;
+                # matching identity here deduplicates the SKU, not its facts.
             recorded_products[str(product.get('sku') or '')] = product
             recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
-    seen_live_skus: set[str] = set(observed_existing) | set(filtered_existing_skus)
+    seen_live_skus: set[str] = set(observed_existing)
     observed_existing_categories = {
         str(existing_by_sku[sku].get('category') or '').strip()
         for sku in observed_existing
@@ -1051,22 +1244,18 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
-    # A SKU has one finalization outcome: a later fresh timed update wins over
-    # an earlier filtered observation in the same run.
-    filtered_existing_skus = [sku for sku in filtered_existing_skus if sku not in set(updated_skus)]
-    filtered_existing_keys = [key for key in filtered_existing_keys if not any(key.startswith(f'{_normalize_title(product.get("name"))}|{_float_price(product.get("usd_price")):.2f}') for product in next_products if str(product.get('sku') or '') in set(updated_skus))]
+    # A completed scan is a bounded observation, not proof that every omitted
+    # card was delisted.  Keep unobserved products pending review; only the
+    # catalog's explicit expiry/manual-retirement paths remove them.
     removed_skus: list[str] = []
+    retained_unobserved_skus: list[str] = []
     categories_set = set(categories)
-    retained_products: list[dict[str, Any]] = []
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
-        if category in categories_set and status != 'retired' and sku and sku not in seen_live_skus:
-            removed_skus.append(sku)
-            continue
-        retained_products.append(product)
-    next_products = retained_products
+        if category in categories_set and status == 'available' and sku and sku not in seen_live_skus:
+            retained_unobserved_skus.append(sku)
     payload['products'] = next_products
     payload['last_recording_product_run'] = {
         'run_id': _safe_id(run_id),
@@ -1074,11 +1263,12 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'scanned_categories': list(categories),
         'record_count': len(records),
         'removed_skus': removed_skus,
+        'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
-        'filtered_existing_skus': sorted(set(filtered_existing_skus)),
-        'filtered_existing_keys': sorted(set(filtered_existing_keys)),
+        'filtered_existing_skus': [],
+        'filtered_existing_keys': [],
         'observed_existing_skus': sorted(observed_existing),
     }
     arsenal_catalog._write_shop_front_payload(payload)
@@ -1089,10 +1279,11 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'run_id': _safe_id(run_id),
         'record_count': len(records),
         'removed_skus': removed_skus,
+        'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
-        'filtered_existing_skus': sorted(set(filtered_existing_skus)),
-        'filtered_existing_keys': sorted(set(filtered_existing_keys)),
+        'filtered_existing_skus': [],
+        'filtered_existing_keys': [],
         'product_count': final_product_count,
     }

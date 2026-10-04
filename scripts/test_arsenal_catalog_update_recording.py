@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
 from qq_agent_service.app import arsenal_launch_notice_gate as gate
 from qq_agent_service.app import arsenal_catalog_update_flow
@@ -18,6 +20,15 @@ from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispa
 from qq_agent_service.app import openclaw_persistent_backend
 from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 from plugins.arsenal import runtime as ironblood_arsenal
+
+
+@pytest.fixture(autouse=True)
+def _isolate_arsenal_session_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / 'session_lifecycle'
+    monkeypatch.setattr(runner.arsenal_session_lifecycle, 'LIFECYCLE_ROOT', root)
+    monkeypatch.setattr(runner.arsenal_session_lifecycle, 'LEASE_PATH', root / 'fixed_session_lease.json')
+    monkeypatch.setattr(runner.arsenal_session_lifecycle, 'LOCK_PATH', root / 'coordinator.lock')
+    monkeypatch.setattr(runner.arsenal_session_lifecycle, 'ACTIVE_RUN_PATH', tmp_path / 'active_run.json')
 
 
 
@@ -36,18 +47,23 @@ def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000
         'page_type': 'shop_page',
         'screenshot_path': str(screenshot),
     })
+    runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+        'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [],
+    })
     return grid
 
 
 def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, object]:
     request = dict(payload)
     request.setdefault('reason', f'test evidence for {action}')
-    if action in {'coordinate_click', 'scroll_store', 'waiting'}:
+    if action in {'coordinate_click', 'open_product_detail', 'scroll_store', 'waiting'}:
         request.setdefault('page_type', 'shop_page')
+    if action == 'logout_account':
+        request.setdefault('page_type', 'garage_page')
     if action == 'coordinate_click' and request.get('target_type') in {'shop_entry', 'page_exit'}:
         request['page_type'] = 'garage_page'
     if action == 'scroll_store':
-        request['wheel_delta'] = -1800
+        request.setdefault('wheel_delta', -1800)
     return runner.run_catalog_action(action, request)
 
 
@@ -55,13 +71,26 @@ def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, ob
 
 def _verified_category_state(category: str, **extra: object) -> dict[str, object]:
     completed = list(extra.pop('completed_categories', []) or [])
+    if category != 'activity_offer' and 'activity_offer' not in completed:
+        completed.insert(0, 'activity_offer')
     state = {
         'current_category': category,
         'completed_categories': completed,
         'visited_categories': sorted(set([category, *completed])),
+        # Legacy completion fixtures represent a scanned category; tests of
+        # missing/reverse movement override this execution provenance explicitly.
+        'category_last_scroll_delta': {category: -1800},
     }
     state.update(extra)
     return state
+
+
+def _selected_product(
+    paths: dict[str, Path], *, category: str, title: str, price_text: str,
+    grid_cell: str, disposition: str = 'requires_detail',
+) -> dict[str, str]:
+    # Model declares only the selected product, never a viewport inventory.
+    return {'product_title': title, 'price_text': price_text}
 
 
 def _waiting_for_qqma_capture() -> dict[str, object]:
@@ -74,37 +103,47 @@ def _waiting_for_qqma_capture() -> dict[str, object]:
     }
 
 
-def test_family_paged_traversal_ledger_init_advance_flip_duplicate_limit_and_close() -> None:
+def test_family_recording_observations_distinguish_miss_from_closed_cycle() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
             paths = runner.artifact_paths('family-ledger')
-            capture = {'page_type': 'product_detail_page', 'screenshot_path': str(root / 'frame.png')}
-            first = {'product_title': '成员A', 'price_text': '$1.00', 'contents': [], 'labels': []}
-            second = {'product_title': '成员B', 'price_text': '$2.00', 'contents': [], 'labels': []}
-            assert runner._bind_family_traversal_before_navigation(paths, {}, 'family-ledger', first, capture, 'family_next') is None
-            state = runner._load_scan_state(paths)
-            assert len(state['family_traversal']['observed_members']) == 1
-            switched_capture = {**capture, 'screenshot_path': str(root / 'uncontrolled-family.png')}
-            frame_mismatch = runner._bind_family_traversal_before_navigation(
-                paths, state, 'family-ledger', second, switched_capture, 'family_next')
-            assert frame_mismatch['status'] == 'family_traversal_frame_mismatch'
-            assert runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next') is None
-            state = runner._load_scan_state(paths)
-            assert state['family_traversal']['navigation_count'] == 2
-            flipped = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', {'product_title': '成员C', 'price_text': '$3.00'}, capture, 'family_previous')
-            assert flipped['status'] == 'family_traversal_direction_changed'
-            duplicate = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', second, capture, 'family_next')
-            assert duplicate['status'] == 'family_traversal_duplicate_member'
-            state['family_traversal']['navigation_count'] = 24
-            runner._save_scan_state(paths, state)
-            limited = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', {'product_title': '成员C', 'price_text': '$3.00'}, capture, 'family_next')
-            assert limited['status'] == 'family_traversal_limit_exceeded'
-            state['family_traversal']['navigation_count'] = 1
-            runner._save_scan_state(paths, state)
-            closed = runner._bind_family_traversal_before_navigation(paths, state, 'family-ledger', first, capture, 'family_next')
-            assert closed['status'] == 'family_traversal_complete'
-            assert closed['family_traversal_complete'] is True
+            first = {'title': '成员A', 'price_text': '$1.00', 'contents': [], 'labels': [], 'screenshot_path': 'a.png'}
+            second = {**first, 'title': '成员B', 'price_text': '$2.00', 'screenshot_path': 'b.png'}
+            record = {}
+            collect = lambda member: runner._collect_paged_family_recording(paths, 'family-ledger', record, member)
+            assert collect(first)['recording_pending'] is True
+            assert collect(first)['status'] == 'family_recording_same_frame'
+            assert collect({**first, 'screenshot_path': 'miss.png'})['status'] == 'family_member_unchanged'
+            assert len(runner._load_scan_state(paths)['family_traversal']['observed_members']) == 1
+            assert collect({**first, 'screenshot_path': 'miss-again.png'})['status'] == 'family_navigation_retry_exhausted'
+            assert collect(second)['recording_pending'] is True
+            assert collect({**first, 'screenshot_path': 'returned-a.png'}) == {'ok': True}
+            assert record['family_members'] == [first, second]
+
+
+def test_family_recording_rejects_nonfirst_cycles_and_member_limit() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('family-limit')
+        member = lambda title: {'title': title, 'price_text': '$1.00', 'screenshot_path': title + '.png'}
+        for title in ('A', 'B', 'C'):
+            assert runner._collect_paged_family_recording(paths, 'family-limit', {}, member(title))['ok']
+        repeated_b = {**member('B'), 'screenshot_path': 'new-b.png'}
+        assert runner._collect_paged_family_recording(paths, 'family-limit', {}, repeated_b)['status'] == 'family_recording_ambiguous_cycle'
+        with patch.object(recording, 'MAX_FAMILY_NAVIGATION_COUNT', 3):
+            assert runner._collect_paged_family_recording(paths, 'family-limit', {}, member('D'))['status'] == 'family_traversal_limit_exceeded'
+        incomplete_record = {}
+        assert runner._collect_paged_family_recording(paths, 'family-limit', incomplete_record, {**member('A'), 'screenshot_path': 'back-a.png'})['ok'] is False
+        assert 'family_members' not in incomplete_record
+        assert runner._load_scan_state(paths)['family_traversal']['unrecorded_member']['title'] == 'D'
+        corrected_b = {**member('B'), 'screenshot_path': 'D.png'}
+        correction = runner._collect_paged_family_recording(paths, 'family-limit', {}, corrected_b)
+        assert correction['status'] == 'family_recording_ambiguous_cycle'
+        assert correction['required_action'] == 'coordinate_click'
+        assert 'unrecorded_member' not in runner._load_scan_state(paths)['family_traversal']
+        complete_record = {}
+        assert runner._collect_paged_family_recording(paths, 'family-limit', complete_record, {**member('A'), 'screenshot_path': 'verified-back-a.png'})['ok'] is True
+        assert len(complete_record['family_members']) == 3
 
 
 def test_waiting_capture_initial_shop_entry_has_no_current_category() -> None:
@@ -116,7 +155,7 @@ def test_waiting_capture_initial_shop_entry_has_no_current_category() -> None:
 
 
 def test_waiting_capture_after_hot_completion_switches_to_discount() -> None:
-    state = {'current_category': 'hot', 'completed_categories': ['hot']}
+    state = {'current_category': 'hot', 'completed_categories': ['activity_offer', 'hot']}
     resolved = runner._resolve_catalog_semantics(
         'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R03C02'}, state,
         _waiting_for_qqma_capture(),
@@ -157,7 +196,7 @@ def test_completed_lobby_coordinate_click_routes_to_page_exit() -> None:
 def test_incomplete_lobby_coordinate_click_remains_shop_entry() -> None:
     resolved = runner._resolve_catalog_semantics(
         'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R01C01'},
-        {'completed_categories': ['hot']},
+        {'completed_categories': ['activity_offer', 'hot']},
         {'page_type': 'lobby_page'},
     )
     assert resolved['target_type'] == 'shop_entry'
@@ -263,7 +302,7 @@ def test_popup_recording_products_enter_push_shop_front_section() -> None:
             assert result['added_skus'] == ['wotb_auto_push_注意_超级优惠_usd']
             product = arsenal_catalog.shop_front_config()['products'][0]
             assert product['category'] == 'push'
-            assert product['frontend_category'] == 'push'
+            assert 'frontend_category' not in product
             assert product['ingame_shop_category_hint'] == 'push'
             assert product['show_in_shop_front'] is True
             entries = arsenal_catalog.shop_front_entries()
@@ -276,16 +315,51 @@ def test_popup_recording_products_enter_push_shop_front_section() -> None:
 
 
 def test_catalog_update_target_categories_keep_push_as_pre_shop_popup_only() -> None:
-    assert runner.TARGET_CATEGORIES == ('hot', 'discount', 'tank', 'container')
-    assert runner.TARGET_CATEGORY_LABELS == ('当红爆款', '优惠', '坦克', '集装箱')
+    assert runner.TARGET_CATEGORIES == ('activity_offer', 'hot', 'discount', 'tank', 'container')
+    assert runner.TARGET_CATEGORY_LABELS == ('活动优惠', '当红爆款', '优惠', '坦克', '集装箱')
 
     dispatch = runner.build_dispatch(
         run_id='arsenal-catalog-update-test',
         email='test@example.com',
         password='dummy-password',
     )
-    assert dispatch['catalog_update']['target_categories'] == ['hot', 'discount', 'tank', 'container']
-    assert dispatch['catalog_update']['target_category_labels'] == ['当红爆款', '优惠', '坦克', '集装箱']
+    assert dispatch['catalog_update']['target_categories'] == ['activity_offer', 'hot', 'discount', 'tank', 'container']
+    assert dispatch['catalog_update']['target_category_labels'] == ['活动优惠', '当红爆款', '优惠', '坦克', '集装箱']
+
+
+def test_pre_shop_popup_recording_binds_current_frame_to_push_without_a_card_click() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('popup-frame')
+        grid = _prime_current_grid(paths)
+        current = runner._load_current_page_fact(paths)
+        grid_payload = json.loads(grid.read_text(encoding='utf-8'))
+        grid_payload['source_image'] = current['screenshot_path']
+        runner._write_json(grid, grid_payload)
+        current['page_type'] = 'waiting_for_judgment'
+        current['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+        runner._write_json(paths['page_fact'], current)
+        payload = {'product_title': '新边界', 'price_text': '$9.99',
+                   'is_family_product': False, 'remaining_delist_time': '',
+                   'reason': 'one USD popup offer visible'}
+        result = runner.validate_recording_product_against_current_detail('popup-frame', payload)
+        assert result['ok'] is True, result
+        assert payload['source_category'] == 'push'
+        assert payload['detail_screenshot_path'] == current['screenshot_path']
+        assert runner._load_scan_state(paths) == {}
+        assert not paths['last_product_detail_capture'].exists()
+
+
+def test_shop_phase_cannot_fall_back_to_push_when_detail_binding_is_missing() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('shop-frame')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, _verified_category_state('activity_offer'))
+        payload = {'product_title': '新边界', 'price_text': '$9.99',
+                   'is_family_product': False, 'reason': 'one USD offer visible'}
+        result = runner.validate_recording_product_against_current_detail('shop-frame', payload)
+        assert result['ok'] is False
+        assert result['reason'] == 'current_detail_capture_required'
+        assert 'source_category' not in payload
 
 
 def test_catalog_update_dispatch_artifact_redacts_login_credentials() -> None:
@@ -333,7 +407,7 @@ def test_push_recording_aliases_enter_push_shop_front_section() -> None:
                     'source_category': source_category,
                 })
                 assert recorded['ok'] is True
-                assert recorded['source_category'] == 'popup'
+                assert recorded['source_category'] == 'push'
 
                 result = recording.apply_recorded_run(
                     f'run-push-alias-{source_category}',
@@ -343,7 +417,7 @@ def test_push_recording_aliases_enter_push_shop_front_section() -> None:
                 assert result['added_skus'] == ['wotb_auto_push_注意_超级优惠_usd']
                 product = arsenal_catalog.shop_front_config()['products'][0]
                 assert product['category'] == 'push'
-                assert product['frontend_category'] == 'push'
+                assert 'frontend_category' not in product
                 assert product['ingame_shop_category_hint'] == 'push'
                 assert ironblood_arsenal._shop_front_menu('test-user').count('--推送--') == 1
 
@@ -363,7 +437,7 @@ def test_recording_product_requires_family_members() -> None:
     assert result['reason'] == 'family_display_mode_required'
 
 
-def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> None:
+def test_apply_recorded_run_retains_scanned_products_not_seen_in_update_for_review() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -396,15 +470,17 @@ def test_apply_recorded_run_removes_scanned_products_not_seen_in_update() -> Non
             })
             assert recorded['ok'] is True
             result = recording.apply_recorded_run('run-1', scanned_categories=['discount'])
-            assert result['removed_skus'] == ['old_discount']
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['old_discount']
             assert result['added_skus'] == ['wotb_auto_discount_新优惠礼包_usd']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'keep_gold', 'wotb_auto_discount_新优惠礼包_usd'}
+            assert {item['sku'] for item in products} == {'old_discount', 'keep_gold', 'wotb_auto_discount_新优惠礼包_usd'}
+            assert arsenal_catalog.shop_front_config()['last_recording_product_run']['retained_unobserved_skus'] == ['old_discount']
             added = next(item for item in products if item['sku'] == 'wotb_auto_discount_新优惠礼包_usd')
             assert added['contents'] == ['500金币', '1天高级账号']
 
 
-def test_apply_recorded_run_empty_scanned_category_prunes_missing_products() -> None:
+def test_apply_recorded_run_empty_scanned_category_retains_missing_products_for_review() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -424,18 +500,19 @@ def test_apply_recorded_run_empty_scanned_category_prunes_missing_products() -> 
         with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
             result = recording.apply_recorded_run('run-empty-container', scanned_categories=['container'])
             assert result['ok'] is True
-            assert result['removed_skus'] == ['old_container']
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['old_container']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'keep_tank'}
+            assert {item['sku'] for item in products} == {'old_container', 'keep_tank'}
 
 
 def test_fresh_delist_timer_replaces_expired_at_in_merged_row() -> None:
     merged = recording._merge_existing_delist_timer(
         {'sku': 'sku-1', 'expired_at': 'old', 'expires_at': 'old'},
-        {'sku': 'sku-1', 'remaining_delist_time': '1天2时30分'},
+        {'sku': 'sku-1', 'remaining_delist_time': '1天2时30分', 'expires_at': '2030-01-02T02:30:00+08:00'},
     )
     assert merged['remaining_delist_time'] == '1天2时30分'
-    assert merged['expires_at'] != 'old'
+    assert merged['expires_at'] == '2030-01-02T02:30:00+08:00'
     assert 'expired_at' not in merged
 
 
@@ -464,6 +541,144 @@ def test_recorded_detail_delist_timer_sets_expires_at_for_sweep() -> None:
             assert result['added_skus'] == ['wotb_auto_discount_限时礼包_usd']
             product = arsenal_catalog.shop_front_config()['products'][0]
             assert product['expires_at'] == (fixed_now + timedelta(days=1, hours=2, minutes=30)).isoformat()
+
+
+def test_recording_requires_string_remaining_delist_time_but_allows_empty() -> None:
+    base = {
+        'run_id': 'remaining-required', 'product_title': '限时礼包', 'price_text': '$5.99',
+        'is_family_product': False, 'source_category': 'discount',
+    }
+    assert recording.validate_record(base)[1] == 'remaining_delist_time_required'
+    assert recording.validate_record({**base, 'remaining_delist_time': 5})[1] == 'remaining_delist_time_must_be_string'
+    record, reason = recording.validate_record({**base, 'remaining_delist_time': ''})
+    assert reason == ''
+    assert record and record['remaining_delist_time'] == ''
+
+    family = {
+        'run_id': 'family-remaining-required', 'product_title': '限时系列', 'price_text': '',
+        'is_family_product': True, 'family_display_mode': 'all_visible', 'remaining_delist_time': '',
+        'source_category': 'discount', 'family_members': [{'title': '限时礼包 x1', 'price_text': '$5.99'}],
+    }
+    assert recording.validate_record(family)[1] == 'family_member_remaining_delist_time_required'
+    family['family_members'][0]['remaining_delist_time'] = 5
+    assert recording.validate_record(family)[1] == 'family_member_remaining_delist_time_must_be_string'
+    family['family_members'][0]['remaining_delist_time'] = ''
+    assert recording.validate_record(family)[1] == ''
+
+
+def test_family_member_deadlines_anchor_to_each_recorded_observation_and_replay() -> None:
+    first = datetime(2026, 10, 4, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
+    second = datetime(2026, 10, 5, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
+    payload = {
+        'run_id': 'family-anchored-expiry', 'product_title': '限时系列', 'price_text': '',
+        'is_family_product': True, 'family_display_mode': 'paged_next', 'remaining_delist_time': '',
+        'source_category': 'discount',
+        'family_members': [
+            {'title': '限时礼包 x1', 'price_text': '$5.99', 'remaining_delist_time': '1天',
+             'recorded_at': first.astimezone(ZoneInfo('UTC')).isoformat(timespec='seconds')},
+            {'title': '限时礼包 x5', 'price_text': '$9.99', 'remaining_delist_time': '2天',
+             'recorded_at': second.astimezone(ZoneInfo('UTC')).isoformat(timespec='seconds')},
+        ],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text('{"version":1,"updated_at":"","products":[],"entries":[]}\n', encoding='utf-8')
+        with (
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(recording, 'beijing_now', lambda: datetime(2026, 11, 1, tzinfo=ZoneInfo('Asia/Shanghai'))),
+        ):
+            assert recording.record_product(payload)['ok']
+            saved = json.loads(recording._record_path('family-anchored-expiry').read_text(encoding='utf-8'))['records'][0]
+            members = saved['family_members']
+            assert members[0]['expires_at'] == (first + timedelta(days=1)).isoformat()
+            assert members[1]['expires_at'] == (second + timedelta(days=2)).isoformat()
+            assert recording.apply_recorded_run('family-anchored-expiry', scanned_categories=['discount'])['ok']
+            expires_before = {row['name']: row['expires_at'] for row in arsenal_catalog.shop_front_config()['products']}
+            assert recording.apply_recorded_run('family-anchored-expiry', scanned_categories=['discount'])['ok']
+            assert {row['name']: row['expires_at'] for row in arsenal_catalog.shop_front_config()['products']} == expires_before
+
+
+def test_family_member_unknown_timer_never_inherits_parent_deadline() -> None:
+    observed = datetime(2026, 10, 4, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
+    for mode in ('all_visible', 'paged_next'):
+        for unknown_timer in ('', '未显示'):
+            payload = {
+                'run_id': 'family-unknown-expiry', 'product_title': '限时系列',
+                'price_text': '', 'source_category': 'discount',
+                'is_family_product': True, 'family_display_mode': mode,
+                'remaining_delist_time': '2天',
+                'family_members': [
+                    {'title': '未知期限档位', 'price_text': '$5.99',
+                     'remaining_delist_time': unknown_timer},
+                    {'title': '已知期限档位', 'price_text': '$9.99',
+                     'remaining_delist_time': '1天'},
+                ],
+            }
+            with patch.object(recording, 'beijing_now', return_value=observed):
+                record, error = recording.validate_record(payload)
+            assert not error, error
+            assert record['expires_at'] == (observed + timedelta(days=2)).isoformat()
+            assert record['family_members'][0]['expires_at'] == ''
+            with patch.object(recording, 'beijing_now', return_value=observed + timedelta(days=10)):
+                for _ in range(2):
+                    rows = recording._products_from_record(record)
+                    assert rows[0]['remaining_delist_time'] == unknown_timer
+                    assert 'expires_at' not in rows[0]
+                    assert rows[1]['expires_at'] == (observed + timedelta(days=1)).isoformat()
+
+
+def test_known_skip_preserves_future_timer_but_clears_stale_timer_on_positive_observation() -> None:
+    now = datetime(2026, 10, 4, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
+    future = (now + timedelta(days=1)).isoformat()
+    stale = (now - timedelta(seconds=1)).isoformat()
+    future_row = recording._refresh_observed_existing_product(
+        {'sku': 'future', 'status': 'available', 'expires_at': future, 'remaining_delist_time': '1天'},
+        now_iso=now.isoformat(),
+    )
+    assert future_row['expires_at'] == future
+    assert future_row['remaining_delist_time'] == '1天'
+    stale_row = recording._refresh_observed_existing_product(
+        {'sku': 'stale', 'status': 'available', 'expires_at': stale, 'remaining_delist_time': '已过期'},
+        now_iso=now.isoformat(),
+    )
+    assert 'expires_at' not in stale_row
+    assert stale_row['remaining_delist_time'] == ''
+
+
+def test_legacy_persisted_records_without_the_new_required_field_stay_readable() -> None:
+    rows = recording._products_from_record({
+        'product_title': '旧记录礼包', 'source_category': 'discount', 'price_text': '$5.99',
+        'source_price_currency': 'USD', 'usd_price': 5.99,
+        'remaining_delist_time': '1天',
+    })
+    assert len(rows) == 1
+    assert rows[0]['remaining_delist_time'] == '1天'
+    assert 'expires_at' not in rows[0]
+
+
+def test_malformed_legacy_recorded_at_never_creates_or_extends_expiry_on_replay() -> None:
+    ordinary = {
+        'product_title': '损坏锚点礼包', 'source_category': 'discount', 'price_text': '$5.99',
+        'source_price_currency': 'USD', 'usd_price': 5.99,
+        'remaining_delist_time': '1天', 'recorded_at': 'not-an-iso-timestamp',
+    }
+    family = {
+        'product_title': '损坏锚点系列', 'source_category': 'discount', 'price_text': '',
+        'is_family_product': True, 'family_display_mode': 'paged_next',
+        'remaining_delist_time': '', 'recorded_at': 'also-not-an-iso-timestamp',
+        'family_members': [{
+            'title': '损坏锚点礼包 x1', 'price_text': '$5.99',
+            'remaining_delist_time': '1天', 'recorded_at': 'still-not-an-iso-timestamp',
+        }],
+    }
+    for record in (ordinary, family):
+        first = recording._products_from_record(record)
+        replay = recording._products_from_record(record)
+        assert len(first) == len(replay) == 1
+        assert 'expires_at' not in first[0]
+        assert 'expires_at' not in replay[0]
 
 
 def test_sweep_expired_products_removes_recorded_delist_product() -> None:
@@ -566,12 +781,57 @@ def test_apply_recorded_run_clears_old_generated_placeholder_contents_but_preser
                 'source_category': 'discount',
             })['ok'] is True
             result = recording.apply_recorded_run('run-existing-contents', scanned_categories=['hot', 'discount'])
-            assert result['updated_skus'] == ['placeholder_existing']
-            assert result['filtered_existing_skus'] == ['manual_existing']
-            assert result['filtered_existing_keys'] == ['进阶战令|6.99']
+            assert result['updated_skus'] == ['placeholder_existing', 'manual_existing']
+            assert result['filtered_existing_skus'] == []
+            assert result['filtered_existing_keys'] == []
             by_sku = {item['sku']: item for item in arsenal_catalog.shop_front_config()['products']}
             assert by_sku['placeholder_existing']['contents'] == []
             assert by_sku['manual_existing']['contents'] == ['解锁主要行动奖励，包含金币、高级账号、收藏战车、头像、涂装及主题资料背景']
+
+
+def test_apply_refreshes_same_price_details_without_timer_but_keeps_observation_only_contents() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        fresh = [
+            ('hot', '优选礼包', 2.99, ['“全收集！”集装箱 x1', '金币 250']),
+            ('hot', '独家特供', 1.99, ['Strv K集装箱 x3', '金币 500']),
+            ('hot', '必备礼包', 0.99, ['高级账号 1天', '银币 100000']),
+            ('discount', '普通礼包', 7.99, ['金币 2200']),
+        ]
+        products = [
+            {'sku': f'existing_{index}', 'name': title, 'category': category,
+             'status': 'available', 'usd_price': price, 'base_price_cny': 20,
+             'contents': ['旧奖励'], 'image_paths': ['/existing-detail.png']}
+            for index, (category, title, price, _) in enumerate(fresh)
+        ]
+        products.append({'sku': 'observed_only', 'name': '已知礼包', 'category': 'discount',
+                         'status': 'available', 'usd_price': 8.99, 'base_price_cny': 50,
+                         'contents': ['仅观察，不替换详情']})
+        shop_front.write_text(json.dumps({'version': 1, 'products': products, 'entries': []}), encoding='utf-8')
+        with (
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+        ):
+            for category, title, price, contents in fresh:
+                assert recording.record_product({
+                    'run_id': 'run-fresh-details', 'product_title': title,
+                    'source_category': category, 'price_text': f'${price:.2f}',
+                    'contents': contents, 'is_family_product': False,
+                    'labels': [], 'remaining_delist_time': '',
+                })['ok'] is True
+            result = recording.apply_recorded_run(
+                'run-fresh-details', scanned_categories=['hot', 'discount'],
+                observed_existing_skus=['observed_only'],
+            )
+            assert set(result['updated_skus']) == {f'existing_{index}' for index in range(4)}
+            assert result['added_skus'] == result['removed_skus'] == result['filtered_existing_skus'] == []
+            by_sku = {row['sku']: row for row in arsenal_catalog.shop_front_config()['products']}
+            assert len(by_sku) == 5
+            for index, (_, _, _, contents) in enumerate(fresh):
+                assert by_sku[f'existing_{index}']['contents'] == contents
+                assert by_sku[f'existing_{index}']['image_paths'] == ['/existing-detail.png']
+            assert by_sku['observed_only']['contents'] == ['仅观察，不替换详情']
 
 
 def test_apply_recorded_run_copies_detail_screenshot_to_product_image_paths() -> None:
@@ -777,9 +1037,10 @@ def test_apply_recorded_run_keeps_observed_existing_product() -> None:
         )
         with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
             result = recording.apply_recorded_run('run-1', scanned_categories=['discount'], observed_existing_skus=['old_discount'])
-            assert result['removed_skus'] == ['stale_discount']
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['stale_discount']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'old_discount'}
+            assert {item['sku'] for item in products} == {'old_discount', 'stale_discount'}
             assert 'expires_at' not in products[0]
             assert 'expired_at' not in products[0]
             assert 'remaining_delist_time' not in products[0]
@@ -814,7 +1075,7 @@ def test_apply_recorded_run_refreshes_observed_existing_expired_product() -> Non
             assert 'expires_at' not in product
             assert 'expired_at' not in product
             assert product['last_observed_existing_at']
-            assert 'remaining_delist_time' not in product
+            assert product['remaining_delist_time'] == ''
 
 
 def test_apply_recorded_run_keeps_observed_existing_family_products() -> None:
@@ -842,10 +1103,12 @@ def test_apply_recorded_run_keeps_observed_existing_family_products() -> None:
                 scanned_categories=['tank'],
                 observed_existing_skus=['latest_x5'],
             )
-            assert result['removed_skus'] == ['stale_tank']
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['stale_tank']
             products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'latest_x1', 'latest_x5', 'latest_x20'}
-            assert all('expires_at' not in item and 'expired_at' not in item and 'remaining_delist_time' not in item for item in products)
+            assert {item['sku'] for item in products} == {'latest_x1', 'latest_x5', 'latest_x20', 'stale_tank'}
+            assert all('expires_at' not in item and 'expired_at' not in item for item in products)
+            assert all(item.get('remaining_delist_time') == '' for item in products if item['sku'].startswith('latest_'))
 
 
 def _prime_completed_family(paths, *, title, price_text, source_category, members):
@@ -901,13 +1164,18 @@ def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus()
             })['ok'] is True
             result = recording.apply_recorded_run('run-family', scanned_categories=['discount'])
             assert result['removed_skus'] == []
-            assert result['updated_skus'] == []
-            assert result['filtered_existing_skus'] == ['kame_x1_existing']
-            assert result['added_skus'] == ['wotb_auto_container_kame高级集装箱_x3_usd']
+            assert result['updated_skus'] == ['kame_x1_existing']
+            assert result['filtered_existing_skus'] == []
+            assert result['added_skus'] == ['wotb_auto_discount_kame高级集装箱_x3_usd']
             products = arsenal_catalog.shop_front_config()['products']
             by_name = {item['name']: item for item in products}
             assert by_name['Kame高级集装箱 x1']['sku'] == 'kame_x1_existing'
             assert by_name['Kame高级集装箱 x3']['series_key'] == 'kame高级集装箱'
+            for name in ('Kame高级集装箱 x1', 'Kame高级集装箱 x3'):
+                assert by_name[name]['category'] == 'discount'
+                assert by_name[name]['ingame_shop_category_hint'] == 'discount'
+                assert by_name[name]['shop_category_candidates'] == ['discount']
+                assert 'frontend_category' not in by_name[name]
             assert '旧坦克' in by_name
 
 
@@ -997,11 +1265,13 @@ def test_apply_recorded_run_matches_existing_product_across_source_categories() 
             })['ok'] is True
             result = recording.apply_recorded_run('run-cross-category', scanned_categories=['tank'])
             assert result['added_skus'] == []
-            assert result['updated_skus'] == []
-            assert result['filtered_existing_skus'] == ['existing_121b']
+            assert result['updated_skus'] == ['existing_121b']
+            assert result['filtered_existing_skus'] == []
             products = arsenal_catalog.shop_front_config()['products']
             assert [item['sku'] for item in products] == ['existing_121b']
-            assert products[0]['category'] == 'discount'
+            assert products[0]['category'] == 'tank'
+            assert products[0]['ingame_shop_category_hint'] == 'tank'
+            assert products[0]['contents'] == ['121B', '附件 x1']
 
 
 def test_apply_recorded_run_collapses_same_family_seen_in_discount_and_container() -> None:
@@ -1097,7 +1367,9 @@ def test_apply_recorded_run_prunes_existing_cross_category_duplicates() -> None:
             assert result['deduped_skus'] == ['duplicate_tank_121b']
             products = arsenal_catalog.shop_front_config()['products']
             assert [item['sku'] for item in products] == ['existing_discount_121b']
-            assert products[0]['category'] == 'discount'
+            assert products[0]['category'] == 'tank'
+            assert products[0]['ingame_shop_category_hint'] == 'tank'
+            assert products[0]['shop_category_candidates'] == ['tank']
 
 
 def test_catalog_update_logout_requires_completed_categories_before_apply() -> None:
@@ -1108,11 +1380,11 @@ def test_catalog_update_logout_requires_completed_categories_before_apply() -> N
         fake_paths['task_root'] = root
         fake_paths['scan_state'] = root / 'scan_state.json'
         with patch.object(recording, 'RUNS_ROOT', root / 'runs'):
-            runner._save_scan_state(fake_paths, {'completed_categories': ['hot', 'discount', 'tank']})
-            assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank']}, fake_paths) is False
+            runner._save_scan_state(fake_paths, {'completed_categories': ['activity_offer', 'hot', 'discount', 'tank']})
+            assert runner._completion_ready({'completed_categories': ['activity_offer', 'hot', 'discount', 'tank']}, fake_paths) is False
             assert runner._completion_blocker(fake_paths, run_id='run-1') == 'scan_incomplete'
-            runner._save_scan_state(fake_paths, {'completed_categories': ['hot', 'discount', 'tank', 'container']})
-            assert runner._completion_ready({'completed_categories': ['hot', 'discount', 'tank', 'container']}, fake_paths, run_id='run-1') is False
+            runner._save_scan_state(fake_paths, {'completed_categories': ['activity_offer', 'hot', 'discount', 'tank', 'container']})
+            assert runner._completion_ready({'completed_categories': ['activity_offer', 'hot', 'discount', 'tank', 'container']}, fake_paths, run_id='run-1') is False
             assert runner._completion_blocker(fake_paths, run_id='run-1') == 'no_recorded_products'
 
 
@@ -1123,7 +1395,7 @@ def test_catalog_update_logout_allows_completed_category_without_usd_product() -
         fake_paths = dict(paths)
         fake_paths['task_root'] = root
         fake_paths['scan_state'] = root / 'scan_state.json'
-        runner._save_scan_state(fake_paths, {'completed_categories': ['hot', 'discount', 'tank', 'container']})
+        runner._save_scan_state(fake_paths, {'completed_categories': ['activity_offer', 'hot', 'discount', 'tank', 'container']})
         with patch.object(recording, 'RUNS_ROOT', root / 'runs'):
             for category, title in [('hot', '优选礼包'), ('hot', '独家特供'), ('hot', '必备礼包'), ('discount', 'discount product'), ('tank', 'tank product')]:
                 assert recording.record_product({
@@ -1135,7 +1407,7 @@ def test_catalog_update_logout_allows_completed_category_without_usd_product() -
                     'remaining_delist_time': '',
                     'source_category': category,
                 })['ok'] is True
-            payload = {'completed_categories': ['hot', 'discount', 'tank', 'container']}
+            payload = {'completed_categories': ['activity_offer', 'hot', 'discount', 'tank', 'container']}
             assert runner._completion_ready(payload, fake_paths, run_id='run-1') is True
             assert runner._completion_blocker(fake_paths, run_id='run-1') == ''
 
@@ -1164,17 +1436,40 @@ def test_catalog_action_executes_existing_visible_product_card_without_scan_skip
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state('hot'))
-            result = _run_catalog_action('coordinate_click', {
+            _prime_current_grid(paths)
+            capture = runner._load_current_page_fact(paths)
+            capture['visual_grid'] = {'ok': True, 'grid_json': str(paths['store_scans'] / 'raw_observation_20260908T120000Z_qqma_grid.json')}
+            runner._write_json(paths['page_fact'], capture)
+            stale = runner._bind_product_detail_candidate(paths, capture, {'source_category': 'hot'})
+            runner._save_last_product_detail_capture(paths, {'source_category': 'hot'}, stale)
+            assert paths['last_product_detail_capture'].exists()
+            key = _selected_product(
+                paths, category='hot', title='热门礼包', price_text='$4.99',
+                grid_cell='R04C10', disposition='requires_detail',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-1',
-                'target_type': 'product_card',
-                'source_category': 'hot',
-                'product_title': '热门礼包',
-                'price_text': '$4.99',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R04C10',
+                **key,
             })
             assert result['status'] == 'existing_product_observed'
             assert result['skipped_click'] is True
+            assert result['executed'] is False and result['terminal'] is False
+            assert 'No detail click was executed' in result['recovery_hint']
+            assert not paths['last_product_detail_capture'].exists()
+            # A stale candidate cannot be revived by relabelling the unchanged
+            # shop capture as a detail after the known-card skip.
+            with patch.object(runner, '_observe_current_page', return_value=runner._load_current_page_fact(paths)):
+                refreshed = _run_catalog_action('waiting', {
+                    'run_id': 'run-1', 'page_type': 'product_detail_page',
+                    'reason': 'mislabelled unchanged shop as detail must not bind it',
+                })
+            assert refreshed['ok'] is True
+            assert not paths['last_product_detail_capture'].exists()
+            assert runner.validate_recording_product_against_current_detail('run-1', {
+                'product_title': '热门礼包', 'price_text': '$4.99', 'is_family_product': False,
+                'remaining_delist_time': '', 'reason': 'must remain shop after known skip',
+            })['reason'] == 'current_detail_capture_required'
             state = runner._load_scan_state(runner.artifact_paths('run-1'))
             assert state['observed_existing_products'][0]['sku'] == 'known_hot'
 
@@ -1190,21 +1485,24 @@ def test_catalog_action_executes_product_already_recorded_in_current_run() -> No
         ):
             paths = runner.artifact_paths('run-current-recorded')
             runner._save_scan_state(paths, _verified_category_state('container'))
-            result = _run_catalog_action('coordinate_click', {
+            _prime_current_grid(paths)
+            key = _selected_product(
+                paths, category='container', title='超级惊喜 x5', price_text='$24.99',
+                grid_cell='R06C10:1', disposition='requires_detail',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-current-recorded',
-                'target_type': 'product_card',
-                'source_category': 'container',
-                'product_title': '超级惊喜 x5',
-                'price_text': '$24.99',
-                'grid_json': str(_prime_current_grid(paths)),
                 'grid_cell': 'R06C10:1',
+                **key,
             })
 
             assert result['status'] == 'existing_product_already_recorded'
             assert result['skipped_click'] is True
+            assert result['executed'] is False and result['terminal'] is False
+            assert 'No detail click was executed' in result['recovery_hint']
 
 
-def test_catalog_action_executes_cross_category_existing_product_card_without_scan_skip() -> None:
+def test_catalog_action_does_not_skip_cross_category_same_title_and_price() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -1228,19 +1526,20 @@ def test_catalog_action_executes_cross_category_existing_product_card_without_sc
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state('container'))
-            result = _run_catalog_action('coordinate_click', {
+            _prime_current_grid(paths)
+            key = _selected_product(
+                paths, category='container', title='废土坦克集装箱 x20', price_text='$32.99',
+                grid_cell='R07C14', disposition='requires_detail',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-1',
-                'target_type': 'product_card',
-                'source_category': '集装箱',
-                'product_title': '废土坦克集装箱 x20',
-                'price_text': '$32.99',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R07C14',
+                **key,
             })
 
             assert result['status'] == 'store_page_action_executed'
             state = runner._load_scan_state(runner.artifact_paths('run-1'))
-            assert 'observed_existing_products' not in state
+            assert not state.get('observed_existing_products')
 
 
 def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
@@ -1252,7 +1551,8 @@ def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, {'current_category': 'hot', 'completed_categories': ['hot']})
+            runner._save_scan_state(paths, {'current_category': 'hot', 'completed_categories': ['activity_offer', 'hot'],
+                                            'category_last_scroll_delta': {'discount': -1800}})
             _prime_current_grid(runner.artifact_paths('run-1'))
             result = _run_catalog_action('coordinate_click', {
                 'run_id': 'run-1',
@@ -1262,8 +1562,10 @@ def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
             state = runner._load_scan_state(paths)
             assert state['current_category'] == 'discount'
             assert 'discount' in set(state.get('visited_categories') or [])
+            assert 'discount' not in state['category_last_scroll_delta']
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_does_not_count_failed_scroll_as_boundary_progress() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1315,7 +1617,60 @@ def test_catalog_action_does_not_mark_shop_entry_source_category_as_visited() ->
                 'grid_cell': 'R02C24',
             })
             assert result['status'] == 'store_page_action_executed'
-            assert runner._load_scan_state(runner.artifact_paths('run-1')) == {}
+            assert runner._load_scan_state(runner.artifact_paths('run-1'))['shop_entry_click_count'] == 1
+
+
+def test_catalog_action_rejects_exhausted_entry_cell_but_allows_another_route() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        movements: list[str] = []
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', lambda _paths, _command_path: movements.append('moved') or SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {
+                'page_type': 'waiting_for_judgment',
+                'screenshot_path': str(paths['store_scans'] / 'raw_observation_20260908T120000Z.png'),
+            }),
+        ):
+            paths = runner.artifact_paths('duplicate-shop-entry')
+            runner.set_active_run('duplicate-shop-entry', paths)
+            grid_path = _prime_current_grid(paths)
+            first = _run_catalog_action('coordinate_click', {
+                'run_id': 'duplicate-shop-entry', 'page_type': 'garage_page',
+                'grid_json': str(grid_path), 'grid_cell': 'R01C24',
+            })
+            second = _run_catalog_action('coordinate_click', {
+                'run_id': 'duplicate-shop-entry', 'page_type': 'garage_page',
+                'grid_json': str(grid_path), 'grid_cell': 'R01C24:2',
+            })
+            third = _run_catalog_action('coordinate_click', {
+                'run_id': 'duplicate-shop-entry', 'page_type': 'garage_page',
+                'grid_json': str(grid_path), 'grid_cell': 'R01C24:1',
+            })
+            assert (root / 'active.json').exists()
+            alternate = _run_catalog_action('coordinate_click', {
+                'run_id': 'duplicate-shop-entry', 'page_type': 'garage_page',
+                'grid_json': str(grid_path), 'grid_cell': 'R01C18',
+                'reason': 'latest image shows a different visible shop route',
+            })
+    assert first['ok'] is True
+    assert second['ok'] is True
+    assert second['terminal'] is False
+    assert third['status'] == 'shop_entry_retry_exhausted'
+    assert third['terminal'] is False
+    assert third['executed'] is False
+    assert alternate['ok'] is True
+    assert movements == ['moved', 'moved', 'moved']
+
+
+def test_catalog_bridge_exposes_no_backend_page_type_to_qqma() -> None:
+    with patch.object(runner, 'source_facts_for_capture', return_value=([], {'ok': True, 'rows': 16, 'cols': 24})):
+        bridge = runner.bridge_for_capture({'page_type': 'waiting_for_judgment'}, state={})
+    capture = bridge['text_payload']['page']['capture']
+    assert 'page_type' not in capture
+    assert capture['page_type_owner'] == 'qqma_current_image'
+    assert 'text has no page_type' in bridge['text_payload']['decision']['tool_guidance']
 
 
 def test_catalog_action_rejects_actions_after_terminal_history() -> None:
@@ -1351,6 +1706,223 @@ def test_catalog_action_rejects_actions_after_terminal_history() -> None:
             assert len(list(paths['command_history'].glob('*.json'))) == 1
 
 
+def test_inflight_action_cannot_revive_abort_terminal_or_apply_after_return() -> None:
+    """An abort may arrive while the prior Windows action is still returning."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner.arsenal_session_lifecycle, 'hold_run') as hold_run,
+            patch.object(runner, '_capture_after_runner_action', side_effect=AssertionError('late action must not capture')) as capture,
+            patch.object(runner, '_advance_ledger_viewport_generation') as advance_viewport,
+            patch.object(runner, '_finalize_completed_catalog_run') as finalize,
+        ):
+            paths = runner.artifact_paths('inflight-abort')
+            _prime_current_grid(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+
+            def complete_late_action(_paths, _command_path):
+                aborted = _run_catalog_action('abort_scan', {
+                    'run_id': 'inflight-abort',
+                    'reason': 'operator aborted while an action was in flight',
+                })
+                assert aborted['terminal'] is True
+                return SimpleNamespace(returncode=0, stdout='late-success', stderr='')
+
+            with patch.object(runner, '_run_windows_store_page_action', side_effect=complete_late_action):
+                result = _run_catalog_action('scroll_store', {
+                    'run_id': 'inflight-abort', 'page_type': 'shop_page', 'wheel_delta': -240,
+                })
+
+            assert result['status'] == 'aborted_by_qqma'
+            assert result['terminal'] is True
+            persisted = json.loads(paths['status'].read_text(encoding='utf-8'))
+            assert persisted['status'] == 'aborted_by_qqma'
+            assert persisted['terminal'] is True
+            stale_terminal = runner.write_runner_status(paths['status'], {
+                'run_id': 'inflight-abort', 'terminal': True, 'status': 'store_page_logout_verified',
+            })
+            assert stale_terminal['status'] == 'aborted_by_qqma'
+            assert json.loads(paths['status'].read_text(encoding='utf-8'))['status'] == 'aborted_by_qqma'
+            capture.assert_not_called()
+            advance_viewport.assert_not_called()
+            finalize.assert_not_called()
+            hold_run.assert_called_once()
+            history = [
+                json.loads(path.read_text(encoding='utf-8'))
+                for path in paths['command_history'].glob('*.json')
+            ]
+            late = [
+                item['result'] for item in history
+                if item['command'].get('action') == 'scroll_store'
+            ]
+            assert len(late) == 1
+            assert late[0]['status'] == 'late_action_result_discarded_after_terminal'
+            assert late[0]['terminal'] is False
+            assert late[0]['discarded_after_terminal'] is True
+
+
+def test_terminal_commit_lock_serializes_abort_against_a_stale_status_write() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        stale_entered = threading.Event()
+        release_stale = threading.Event()
+        abort_done = threading.Event()
+        errors: list[BaseException] = []
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('terminal-lock')
+            real_write = runner._write_runner_status
+
+            def delayed_write(path, payload):
+                if payload.get('status') == 'stale_nonterminal':
+                    stale_entered.set()
+                    assert release_stale.wait(timeout=2)
+                return real_write(path, payload)
+
+            def stale_commit() -> None:
+                try:
+                    runner.write_runner_status(paths['status'], {
+                        'run_id': 'terminal-lock', 'terminal': False, 'status': 'stale_nonterminal',
+                    })
+                except BaseException as exc:  # propagate thread failures to the assertion below
+                    errors.append(exc)
+
+            def abort_commit() -> None:
+                try:
+                    result = {
+                        'run_id': 'terminal-lock', 'terminal': True,
+                        'status': 'aborted_by_qqma', 'applied': False,
+                    }
+                    runner._append_command_history(paths, {'action': 'abort_with_report'}, result)
+                    runner.write_runner_status(paths['status'], result)
+                    abort_done.set()
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with patch.object(runner, '_write_runner_status', side_effect=delayed_write):
+                stale = threading.Thread(target=stale_commit)
+                stale.start()
+                assert stale_entered.wait(timeout=2)
+                abort = threading.Thread(target=abort_commit)
+                abort.start()
+                assert not abort_done.wait(timeout=.1)
+                release_stale.set()
+                stale.join(timeout=2)
+                abort.join(timeout=2)
+
+        assert not stale.is_alive() and not abort.is_alive()
+        assert not errors
+        persisted = json.loads(paths['status'].read_text(encoding='utf-8'))
+        assert persisted['status'] == 'aborted_by_qqma'
+        assert persisted['terminal'] is True
+
+
+def test_abort_during_capture_prevents_late_catalog_side_effects() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        capture_entered = threading.Event()
+        release_capture = threading.Event()
+        outcome: dict[str, object] = {}
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner.arsenal_session_lifecycle, 'hold_run'),
+            patch.object(runner, '_advance_ledger_viewport_generation') as advance_viewport,
+            patch.object(runner, '_finalize_completed_catalog_run') as finalize,
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+        ):
+            paths = runner.artifact_paths('abort-during-capture')
+            _prime_current_grid(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+
+            def blocked_capture(_paths, *, action):
+                capture_entered.set()
+                assert release_capture.wait(timeout=2)
+                return {'page_type': 'shop_page'}
+
+            def run_late_scroll() -> None:
+                outcome['result'] = _run_catalog_action('scroll_store', {
+                    'run_id': 'abort-during-capture', 'page_type': 'shop_page', 'wheel_delta': -240,
+                })
+
+            with patch.object(runner, '_capture_after_runner_action', side_effect=blocked_capture):
+                worker = threading.Thread(target=run_late_scroll)
+                worker.start()
+                assert capture_entered.wait(timeout=2)
+                aborted = _run_catalog_action('abort_scan', {
+                    'run_id': 'abort-during-capture', 'reason': 'operator stopped during capture',
+                })
+                assert aborted['terminal'] is True
+                release_capture.set()
+                worker.join(timeout=2)
+
+            assert not worker.is_alive()
+            result = outcome['result']
+            assert isinstance(result, dict) and result['status'] == 'aborted_by_qqma'
+            assert advance_viewport.call_count == 0
+            assert finalize.call_count == 0
+            history = [json.loads(path.read_text(encoding='utf-8')) for path in paths['command_history'].glob('*.json')]
+            late = [item['result'] for item in history if item['command'].get('action') == 'scroll_store']
+            assert late[0]['discarded_stage'] == 'after_capture'
+
+
+def test_final_catalog_commit_linearizes_abort_between_check_and_apply() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        apply_entered = threading.Event()
+        release_apply = threading.Event()
+        abort_done = threading.Event()
+        errors: list[BaseException] = []
+        outcome: dict[str, object] = {}
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'):
+            paths = runner.artifact_paths('commit-lock')
+
+            def blocked_finalize(_paths, _run_id):
+                apply_entered.set()
+                assert release_apply.wait(timeout=2)
+                return ({'ok': True, 'applied': True}, {'ok': True, 'sent': False})
+
+            def commit_business() -> None:
+                try:
+                    outcome['commit'] = runner._commit_final_catalog_business(paths, 'commit-lock')
+                except BaseException as exc:
+                    errors.append(exc)
+
+            def commit_abort() -> None:
+                try:
+                    terminal = {
+                        'run_id': 'commit-lock', 'terminal': True,
+                        'status': 'aborted_by_qqma', 'applied': False,
+                    }
+                    runner._append_command_history(paths, {'action': 'abort_with_report'}, terminal)
+                    runner.write_runner_status(paths['status'], terminal)
+                    abort_done.set()
+                except BaseException as exc:
+                    errors.append(exc)
+
+            with patch.object(runner, '_finalize_completed_catalog_run', side_effect=blocked_finalize) as finalize:
+                business = threading.Thread(target=commit_business)
+                business.start()
+                assert apply_entered.wait(timeout=2)
+                abort = threading.Thread(target=commit_abort)
+                abort.start()
+                assert not abort_done.wait(timeout=.1)
+                release_apply.set()
+                business.join(timeout=2)
+                abort.join(timeout=2)
+                assert not business.is_alive() and not abort.is_alive()
+                assert not errors
+                terminal, apply_result, _notice = outcome['commit']
+                assert terminal is None
+                assert apply_result == {'ok': True, 'applied': True}
+                assert finalize.call_count == 1
+
+                terminal, apply_result, notice = runner._commit_final_catalog_business(paths, 'commit-lock')
+                assert terminal and terminal['status'] == 'aborted_by_qqma'
+                assert apply_result is None and notice is None
+                assert finalize.call_count == 1
+
+
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_fourth_category_completion_finalizes_without_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1368,7 +1940,7 @@ def test_catalog_action_fourth_category_completion_finalizes_without_logout() ->
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
                 'container',
-                completed_categories=['hot', 'discount', 'tank'],
+                completed_categories=['activity_offer', 'hot', 'discount', 'tank'],
                 observed_existing_products=[{
                     'sku': 'known-hot',
                     'category': 'hot',
@@ -1462,9 +2034,13 @@ def test_catalog_action_product_card_minimal_contract_uses_bound_current_categor
             paths = runner.artifact_paths('run-minimal')
             runner._save_scan_state(paths, _verified_category_state('discount'))
             _prime_current_grid(paths)
-            result = runner.run_catalog_action('coordinate_click', {
-                'action': 'coordinate_click', 'run_id': 'run-minimal',
+            key = _selected_product(
+                paths, category='discount', title='最小契约商品', price_text='$9.99', grid_cell='R10C07',
+            )
+            result = runner.run_catalog_action('open_product_detail', {
+                'action': 'open_product_detail', 'run_id': 'run-minimal',
                 'page_type': 'shop_page', 'grid_cell': 'R10C07', 'reason': 'visible product card is next',
+                **key,
             })
 
     assert result['status'] == 'store_page_action_executed'
@@ -1488,10 +2064,14 @@ def test_catalog_action_product_card_ignores_caller_and_capture_category() -> No
             fact = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
             fact['product_source_category'] = 'discount'
             runner._write_json(paths['page_fact'], fact)
-            result = runner.run_catalog_action('coordinate_click', {
-                'action': 'coordinate_click', 'run_id': 'run-ignore',
+            key = _selected_product(
+                paths, category='hot', title='后端绑定商品', price_text='$5.99', grid_cell='R10C07',
+            )
+            result = runner.run_catalog_action('open_product_detail', {
+                'action': 'open_product_detail', 'run_id': 'run-ignore',
                 'page_type': 'shop_page', 'grid_cell': 'R10C07',
                 'source_category': 'discount',
+                **key,
                 'reason': 'visible product card is next',
             })
             history = sorted(paths['command_history'].glob('*.json'))[-1]
@@ -1500,6 +2080,13 @@ def test_catalog_action_product_card_ignores_caller_and_capture_category() -> No
     assert result['status'] == 'store_page_action_executed'
     assert history_payload['command']['backend_routing']['source_category'] == 'hot'
     assert history_payload['command']['agent_decision']['reason'] == 'visible product card is next'
+    assert history_payload['model_declaration'] == {
+        'action': 'open_product_detail', 'page_type': 'shop_page', 'grid_cell': 'R10C07',
+        'product_title': '后端绑定商品', 'price_text': '$5.99', 'reason': 'visible product card is next',
+    }
+    assert history_payload['command']['action'] == 'coordinate_click'
+    assert 'product_title' not in history_payload['command']['agent_decision']
+    assert 'model_declaration' not in history_payload['command']
 
 
 
@@ -1522,12 +2109,10 @@ def test_catalog_action_blocks_product_card_from_next_target_category() -> None:
                 'run_id': 'run-1',
                 'target_type': 'product_card',
                 'source_category': '优惠',
-                'product_title': 'ELC AMX-901集装箱',
-                'price_text': '$0.99',
                 'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R10C12',
             })
-            assert result['status'] == 'store_page_action_executed'
+            assert result['status'] == 'shop_product_requires_open_product_detail'
             state = runner._load_scan_state(paths)
             assert state['current_category'] == 'hot'
             assert 'hot' in set(state.get('visited_categories') or [])
@@ -1548,12 +2133,10 @@ def test_catalog_action_blocks_product_card_from_non_target_resource_category() 
                 'run_id': 'run-1',
                 'target_type': 'product_card',
                 'source_category': '资源',
-                'product_title': '1,250金币和7天高级账号',
-                'price_text': '$4.99',
                 'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R10C07',
             })
-            assert result['status'] == 'store_page_action_executed'
+            assert result['status'] == 'shop_product_requires_open_product_detail'
             state = runner._load_scan_state(paths)
             assert state['current_category'] == 'discount'
             assert 'discount' in set(state.get('visited_categories') or [])
@@ -1567,28 +2150,28 @@ def test_completed_category_does_not_rewrite_product_click_to_category_switch() 
             patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
         ):
             paths = runner.artifact_paths('run-1')
-            runner._save_scan_state(paths, _verified_category_state('hot', completed_categories=['hot']))
+            runner._save_scan_state(paths, _verified_category_state('hot', completed_categories=['activity_offer', 'hot']))
             _prime_current_grid(paths)
             result = _run_catalog_action('coordinate_click', {
                 'run_id': 'run-1', 'target_type': 'product_card', 'source_category': 'discount',
-                'product_title': '误路由卡片', 'grid_cell': 'R13C14',
+                'grid_cell': 'R13C14',
             })
-    assert result['status'] == 'product_card_requires_bound_current_category'
+    assert result['status'] == 'shop_product_requires_open_product_detail'
 
 
 def test_non_rail_click_never_becomes_category_switch_from_stale_or_observed_state() -> None:
-    stale = {'current_category': 'hot', 'completed_categories': ['hot']}
+    stale = {'current_category': 'hot', 'completed_categories': ['activity_offer', 'hot']}
     payload = {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R13C14', 'reason': 'open product detail'}
     for capture in (
         {'page_type': 'shop_page'},
         {'page_type': 'shop_page', 'shop_category_title': {'category': 'discount', 'label': '优惠'}},
     ):
         resolved = runner._resolve_catalog_semantics('coordinate_click', payload, stale, capture)
-        assert resolved['target_type'] == 'product_card'
+        assert resolved['target_type'] == 'invalid_shop_control'
         assert resolved['source_category'] == 'hot'
 
 
-def test_catalog_action_bottom_clipped_product_card_requires_explicit_scroll() -> None:
+def test_visible_product_card_in_bottom_row_is_not_rewritten_to_scroll() -> None:
     captured: dict[str, object] = {}
 
     def fake_run_windows_store_page_action(paths, command_path):
@@ -1604,19 +2187,21 @@ def test_catalog_action_bottom_clipped_product_card_requires_explicit_scroll() -
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state('discount'))
-            result = _run_catalog_action('coordinate_click', {
+            _prime_current_grid(paths)
+            key = _selected_product(
+                paths, category='discount', title='底部可见商品', price_text='$0.99', grid_cell='R16C06',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-1',
-                'target_type': 'product_card',
-                'source_category': '优惠',
-                'product_title': '底部半截商品',
-                'price_text': '',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R16C06',
+                **key,
             })
 
-    assert result['status'] == 'bottom_product_card_requires_scroll'
-    assert result['required_action'] == 'scroll_store'
-    assert 'command' not in captured
+    assert result['status'] == 'store_page_action_executed'
+    command = json.loads(captured['command'])
+    assert command['action'] == 'coordinate_click'
+    assert command['agent_decision']['grid_cell'] == 'R16C06'
+    assert 'wheel_delta' not in command['agent_decision']
 
 
 def test_catalog_action_product_card_saves_last_detail_capture() -> None:
@@ -1635,14 +2220,14 @@ def test_catalog_action_product_card_saves_last_detail_capture() -> None:
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state('hot'))
-            result = _run_catalog_action('coordinate_click', {
+            _prime_current_grid(paths)
+            key = _selected_product(
+                paths, category='hot', title='测试礼包', price_text='$5.99', grid_cell='R08C06',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-1',
-                'target_type': 'product_card',
-                'source_category': '当红爆款',
-                'product_title': '测试礼包',
-                'price_text': '$5.99',
-                'grid_json': str(_prime_current_grid(runner.artifact_paths('run-1'))),
                 'grid_cell': 'R08C06',
+                **key,
             })
 
             assert result['status'] == 'store_page_action_executed'
@@ -1737,9 +2322,9 @@ def test_catalog_bridge_compacts_grid_and_returns_windows_command_path() -> None
     assert 'overlay_image' not in compact
 
 
-def test_catalog_bridge_omits_duplicate_screenshot_sources_and_stays_compact() -> None:
+def test_catalog_bridge_emits_only_the_current_grid_and_stays_compact() -> None:
     facts = [
-        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'visual_judgment'},
+        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'legacy_clean'},
         {'path': '/mnt/d/current_grid.png', 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
     ]
     visual_grid = {
@@ -1755,33 +2340,92 @@ def test_catalog_bridge_omits_duplicate_screenshot_sources_and_stays_compact() -
     text_payload = bridge['text_payload']
     page = text_payload['page']
     assert set(page) == {'capture'}
-    assert set(page['capture']) == {'page_type', 'visual_grid'}
-    assert len(json.dumps(text_payload, ensure_ascii=False).encode('utf-8')) <= 2200
+    assert set(page['capture']) == {'page_type_owner', 'visual_grid'}
+    assert page['capture']['page_type_owner'] == 'qqma_current_image'
+    assert len(json.dumps(text_payload, ensure_ascii=False).encode('utf-8')) <= 2500
     assert [item['role'] for item in bridge['images']] == ['grid_cell_selection']
+    assert bridge['images'][0]['path'] == '/mnt/d/current_grid.png'
+
 
 
 def test_catalog_bridge_guidance_uses_grid_as_the_only_visual_frame() -> None:
     guidance = runner._bridge_tool_guidance({})
-    assert 'grid overlay is the only visual frame' in guidance
-    assert guidance.count('grid overlay is the only visual frame') == 1
-    assert 'Use raw screenshot for visual judgment' not in guidance
+    assert 'only the newest same-frame grid image for visible text, quantities, page classification, and coordinates' in guidance
+    assert 'visual_judgment' not in guidance
+    assert 'grid_cell_selection' not in guidance
+    assert 'clean image' not in guidance
 
 
 def test_catalog_bridge_guidance_reclassifies_only_the_newest_tool_result_frame() -> None:
     guidance = runner._bridge_tool_guidance({})
-    assert 'newest type=image grid screenshot in that same result' in guidance
-    assert 'First reclassify the current page from that frame' in guidance
-    assert 'actually visible in that frame' in guidance
-    assert 'historical screenshot' in guidance
+    assert 'newest same-frame grid image' in guidance
+    assert 'QQMA classifies the image' in guidance
+    assert 'same-frame visible controls' in guidance
+    assert 'old frame' in guidance
     assert 'remembered coordinate' in guidance
-    assert 'plan-only continuation' in guidance
-    assert 'never assume success' in guidance
-    assert 'expected next page' in guidance
+    assert 'or plan' in guidance
+    assert 'retry ONCE in this turn' in guidance
+    assert 'Do not abort after the first miss' in guidance
+    assert 'unchanged page: re-locate' in guidance
+    assert 'Wrong detail: skip known, else record' in guidance
+    assert 'rebind title to artwork BELOW it' in guidance
+    assert 'does not reset the retry budget' in guidance
+    assert 'not the nearest label' in guidance
+    assert 'Never retry the disproved card association' in guidance
+    assert 'Nonterminal refusal: follow recovery_hint using another safe strategy' in guidance
+    assert 'No repeated failed points, bypass, payment or duplicate recording' in guidance
+    assert 'Abort if the retry also fails' not in guidance
+    assert 'Never retry purchase/recording' not in guidance
+    assert 'abort_scan only if no safe alternative remains' in guidance
+    assert guidance.count(runner.CATALOG_CLICK_RECOVERY_CONTRACT) == 1
+    assert 'If a click fails its intended transition, abort_scan' not in guidance
+    assert 'never repeat the click' not in guidance
+    assert 'expected page' in guidance
 
     # Negative contract: the old permissive visual-source wording must not return.
     assert 'Use raw screenshot for visual judgment' not in guidance
     assert 'continue from the expected page' not in guidance
     assert 'reuse the previous screenshot' not in guidance
+
+
+@pytest.mark.parametrize('last_action', ['open_product_detail', 'recording_product', 'coordinate_click', 'scroll_store', 'waiting'])
+def test_catalog_active_category_guidance_cannot_advance_from_card_or_rail(last_action: str) -> None:
+    state = {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot']}
+    progress = runner._scan_progress_payload(state, last_action=last_action)
+    guidance = runner._bridge_tool_guidance(progress)
+    assert progress['next_target_category'] == 'discount'
+    assert 'Unfinished scan target remains 优惠/discount' in guidance
+    assert 'Only a successful category_complete advances that target' in guidance
+    assert 'reacquire this unfinished target' in guidance
+    assert 'manual rail jump is not evidence' in guidance
+    assert 'category_start_order:' not in guidance
+    assert guidance.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
+    # The repair does not guess the clicked icon or add a special navigation action.
+    payload = {'page_type': 'shop_page', 'grid_cell': 'R10C1', 'reason': 'model-selected rail control'}
+    resolved = runner._resolve_catalog_semantics('coordinate_click', payload, state, {})
+    assert resolved['source_category'] == 'discount'
+    assert resolved['target_type'] == 'shop_category'
+    assert state == {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot']}
+
+
+def test_catalog_phase_guidance_advances_only_with_completed_state() -> None:
+    progress = runner._scan_progress_payload(
+        {'completed_categories': ['activity_offer', 'hot', 'discount']},
+        last_action='category_complete', source_category='discount',
+    )
+    guidance = runner._bridge_tool_guidance(progress)
+    assert 'Acquire the first unfinished target 坦克/tank' in guidance
+    assert 'category_start_order:' in guidance
+    assert 'already orange-selected and its central title is visible' in guidance
+    assert 'without another rail click' in guidance
+    assert 'Unfinished scan target remains' not in guidance
+    # A wrong-rail OCR title is advisory, never a state transition or permission to scan it.
+    state = {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot'],
+             'backend_category_ledger': [{'ok': True, 'headings': [{'label': '坦克'}]}]}
+    guidance = runner._bridge_tool_guidance(runner._scan_progress_payload(state, last_action='coordinate_click'))
+    assert 'Unfinished scan target remains 优惠/discount' in guidance
+    assert 'manual rail jump is not evidence' in guidance
+    assert 'advisory, not automatic completion or navigation' in guidance
 
 
 def test_recording_product_request_binds_the_active_catalog_run() -> None:
@@ -1811,6 +2455,7 @@ def test_live_recording_endpoint_is_the_only_http_owner_of_active_run_binding() 
     assert 'active_run_id=active_catalog_run_id' in live_endpoint
     assert 'validate_recording_product_against_current_detail(active_catalog_run_id, payload)' in live_endpoint
     assert 'result = arsenal_catalog_update_runner.recording_product_tool_result(result)' in live_endpoint
+    assert "gate.get('recording_pending')" in live_endpoint
     assert 'except ValueError as exc:' in live_endpoint
     assert "'status': 'invalid_recording_product'" in live_endpoint
     catalog_endpoint = live_source.split("@app.post('/internal/arsenal-catalog-action')", 1)[1].split("@app.post('/internal/arsenal-catalog-update')", 1)[0]
@@ -1893,15 +2538,14 @@ def test_catalog_action_normalizes_grid_path_missing_store_scans_segment() -> No
             grid = _prime_current_grid(paths, stamp='20260902T163147Z')
             bad_grid = paths['task_root'] / grid.name
             runner._save_scan_state(paths, _verified_category_state('discount'))
-
-            result = _run_catalog_action('coordinate_click', {
+            key = _selected_product(
+                paths, category='discount', title='QA Sentinel Bundle', price_text='$77.77', grid_cell='R09C09',
+            )
+            result = _run_catalog_action('open_product_detail', {
                 'run_id': 'run-1',
-                'target_type': 'product_card',
-                'source_category': '优惠',
-                'product_title': 'QA Sentinel Bundle',
-                'price_text': '$77.77',
                 'grid_json': str(bad_grid),
                 'grid_cell': 'R09C09',
+                **key,
             })
 
             assert result['status'] == 'store_page_action_executed'
@@ -1944,6 +2588,7 @@ def test_catalog_action_rejects_coordinate_click_without_page_type() -> None:
 
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1954,7 +2599,7 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
                 'tank',
-                completed_categories=['hot', 'discount'],
+                completed_categories=['activity_offer', 'hot', 'discount'],
             ))
 
             result = _run_catalog_action('category_complete', {
@@ -1967,7 +2612,7 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
             bridge = result['_openclaw_tool_result_bridge']
             progress = bridge['text_payload']['decision']['scan_progress']
             guidance = bridge['text_payload']['decision']['tool_guidance']
-            assert progress['completed_categories'] == ['discount', 'hot', 'tank']
+            assert progress['completed_categories'] == ['activity_offer', 'discount', 'hot', 'tank']
             assert progress['last_completed_category'] == 'tank'
             assert progress['next_target_category'] == 'container'
             assert progress['next_target_category_label'] == '集装箱'
@@ -1975,6 +2620,7 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
             assert 'current-frame category grid_cell for 集装箱' in guidance
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1982,13 +2628,14 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, '_observe_current_page', lambda paths: {'page_type': 'shop_page'}),
             patch.object(runner, '_completion_blocker', lambda paths, run_id='': ''),
-            patch.object(recording, 'apply_recorded_run', lambda *args, **kwargs: {'ok': True, 'run_id': args[0]}),
-            patch.object(runner, '_publish_launch_notice_if_needed', lambda *args, **kwargs: {'ok': True, 'sent': False}),
-        ):
+                patch.object(recording, 'apply_recorded_run', lambda *args, **kwargs: {'ok': True, 'run_id': args[0]}),
+                patch.object(runner, '_publish_launch_notice_if_needed', lambda *args, **kwargs: {'ok': True, 'sent': False}),
+                patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
+            ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
                 'container',
-                completed_categories=['hot', 'discount', 'tank'],
+                completed_categories=['activity_offer', 'hot', 'discount', 'tank'],
             ))
             result = _run_catalog_action('category_complete', {
                 'run_id': 'run-1',
@@ -2001,6 +2648,7 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
             assert result['apply_result']['ok'] is True
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_category_complete_bridge_requires_garage_before_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2011,7 +2659,7 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
                 'container',
-                completed_categories=['hot', 'discount', 'tank'],
+                completed_categories=['activity_offer', 'hot', 'discount', 'tank'],
             ))
 
             result = _run_catalog_action('category_complete', {
@@ -2059,6 +2707,13 @@ def test_catalog_logout_account_requires_verified_login_page_before_terminal() -
             assert observed == [str(paths['task_root'])]
 
 
+def test_logout_guidance_does_not_invent_failure_from_action_name() -> None:
+    guidance = runner._bridge_tool_guidance({'last_action': 'logout_account'})
+    assert 'terminal=true confirms verified logout' in guidance
+    assert 'If terminal=false' in guidance
+    assert 'did not reach a verified login_page' not in guidance
+
+
 def test_catalog_finalize_preserves_apply_when_launch_notice_fails() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2100,6 +2755,7 @@ def test_catalog_logout_account_terminal_after_verified_login_page() -> None:
             patch.object(runner, '_completion_blocker', lambda paths, run_id='': ''),
             patch.object(recording, 'apply_recorded_run', lambda *args, **kwargs: {'ok': True, 'run_id': args[0]}),
             patch.object(runner, '_publish_launch_notice_if_needed', lambda *args, **kwargs: {'ok': True, 'sent': False}),
+            patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, {'completed_categories': list(runner.TARGET_CATEGORIES)})
@@ -2122,9 +2778,10 @@ def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() ->
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'login_page'}),
-            patch.object(runner, '_run_windows_store_page_action', fake_store_action),
-            patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
-        ):
+                patch.object(runner, '_run_windows_store_page_action', fake_store_action),
+                patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
+                patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
+            ):
             paths = runner.artifact_paths('run-already-applied')
             runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-already-applied', 'record_count': 8})
 
@@ -2259,6 +2916,7 @@ def test_catalog_unexpected_action_after_existing_apply_is_nonterminal_rejection
             assert result['applied'] is True
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2268,7 +2926,7 @@ def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
         ):
             paths = runner.artifact_paths('run-1')
             runner._save_scan_state(paths, _verified_category_state(
-                'discount', completed_categories=['hot'],
+                'discount', completed_categories=['activity_offer', 'hot'],
                 category_scroll_counts={'discount': 1},
                 category_last_actions={'discount': 'scroll_store'},
             ))
@@ -2279,7 +2937,7 @@ def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
                 'boundary_status': 'end_of_results',
             })
             assert complete_result['status'] == 'category_completed'
-            assert runner._load_scan_state(paths)['completed_categories'] == ['discount', 'hot']
+            assert runner._load_scan_state(paths)['completed_categories'] == ['activity_offer', 'discount', 'hot']
 
 
 def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
@@ -2312,9 +2970,10 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             patch.object(runner, '_observe_current_page', lambda paths, _unused=False: {'page_type': 'login_page'}),
             patch.object(runner, '_run_windows_store_page_action', lambda paths, command_path: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(gate, 'PENDING_PATH', root / 'pending.json'),
-            patch.object(gate, 'LOCK_PATH', root / 'gate.lock'),
-            patch.object(gate, 'send_group_reply', fake_send_group_reply),
-        ):
+                patch.object(gate, 'LOCK_PATH', root / 'gate.lock'),
+                patch.object(gate, 'send_group_reply', fake_send_group_reply),
+                patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
+            ):
             assert recording.record_product({
                 'run_id': 'run-launch-notice',
                 'product_title': 'X M60',
@@ -2343,7 +3002,7 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             preview = sent[0][1]
             notice = preview.split('[预览待确认]\n', 1)[1].split('\n\n534612161', 1)[0]
             assert notice.startswith('【铁血军火库｜新品上架】'), notice
-            assert 'X M60：¥180' in notice, notice
+            assert 'X M60：¥192' in notice, notice
             assert '内容：X M60、涂装/外观 x1。' in notice, notice
             assert 'MEDIA:' in notice, notice
             assert '完整新品上架' not in notice, notice
@@ -2419,6 +3078,31 @@ def test_catalog_update_runner_stops_immediately_when_login_fails() -> None:
     assert not (root / 'active_run.json').exists()
 
 
+def test_catalog_submit_timeout_preserves_binding_for_late_gateway_acceptance() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
+            patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', lambda *_args: {'first_capture': {'screenshot_path': '/tmp/late.png'}}),
+            patch.object(runner, '_save_catalog_capture'),
+            patch.object(runner, 'submit_catalog_session', return_value={'submitted': False, 'submission_state': 'unconfirmed', 'reason': 'persistent_unavailable'}),
+        ):
+            result = runner.run_login_and_submit(runner.build_dispatch(run_id='late-submit', email='a', password='b'))
+            assert result['submitted'] is False
+            assert result['session']['submission_state'] == 'unconfirmed'
+            assert runner.active_run_id() == 'late-submit'
+            status = json.loads(runner.artifact_paths('late-submit')['status'].read_text())
+            assert not status.get('terminal')
+            # A terminal action, not the missing acknowledgement, releases it.
+            runner.clear_active_run('another-run')
+            assert runner.active_run_id() == 'late-submit'
+            runner.clear_active_run('late-submit')
+            assert runner.active_run_id() == ''
+
+
 def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     dispatch = runner.build_dispatch(
         run_id='arsenal-catalog-update-test',
@@ -2432,20 +3116,24 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
     assert dispatch['task_id'] == 'arsenal-catalog-update-test'
     assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
+    assert text.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
     required = [
-        'until terminal=true', 'newest returned image/grid',
-        'scan hot -> discount -> tank -> container', 'category_complete',
+        'until terminal=true', 'newest same-frame grid image',
+        'scan activity_offer -> hot -> discount -> tank -> container', 'category_complete',
         'left-rail target control', 'central category title', 'orange-highlighted',
         'popup must be resolved before any shop action',
-        'use coordinate_click on that visible X immediately',
-        'never click or scroll the page behind it',
-        'visible central title', 'boundary', 'wheel_delta=-1800',
-        'Price product_title下=本品；product_title上=前品',
+        'no visible price means unknown currency',
+        'non-payment view/details control',
+        'Explicit non-USD/gold/free or news/task popup: close X',
+        'Never click or scroll the page behind it',
+        'Verify the orange rail/category', 'boundary', 'wheel_delta=-1800',
+        'small positive steps (e.g. +240)',
+        'Follow the open_product_detail schema for same-card title, price and coordinate binding',
         'Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录',
-        'QQMA submits one complete recording schema',
-        'all_visible', 'product_title="xx系列"', 'paged_next',
+        'Record detail facts only through recording_product',
+        'whole-detail layout selection contract', 'all_visible', 'paged_next',
         'verified logout',
-        '降落伞吊箱=活动优惠（非四个商店扫描目标）',
+        '降落伞吊箱=活动优惠/activity_offer',
         '禁止把降落伞吊箱当作当红爆款',
         '闪光切面钻石=当红爆款/hot',
     ]
@@ -2454,12 +3142,15 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     assert text.count('降落伞吊箱=活动优惠') == 1
     assert '降落伞吊箱=当红爆款' not in text
     assert 'otherwise only scroll_store' not in text
+    assert 'ordinary uses is_family_product=false and title+USD' not in text
     assert 'this is model judgment' in text
     assert 'backend OCR gate' not in text
-    assert len(text) <= 3500
+    assert len(text) <= 4000
+    assert text.count(runner.CATALOG_CLICK_RECOVERY_CONTRACT) == 1
     assert text.count('One QQMA turn:') == 1
-    assert text.count('product_title下=本品') == 1
-    assert text.count('product_title上=前品') == 1
+    assert text.count('Follow the open_product_detail schema for same-card') == 1
+    assert 'its own price BELOW the artwork' not in text
+    assert 'A price ABOVE a title belongs to the PREVIOUS card' not in text
     assert 'Complete = title plus own below-title status visible' not in text
     assert 'Bottom-clipped/occluded => scroll_store' not in text
     assert text.count('popup must be resolved before any shop action') == 1
@@ -2482,14 +3173,31 @@ def test_catalog_bridge_guidance_blocks_non_target_product_details() -> None:
     bridge = runner.bridge_for_capture({'screenshot_path': ''})
     guidance = bridge['text_payload']['decision']['tool_guidance']
     assert 'Only scan product cards inside the current target category' in guidance
-    assert 'provide only a same-frame grid_cell' in guidance
-    assert 'boundary_status=end_of_results' in guidance
-    assert 'non-target area' in guidance
-    assert 'do not open product details' in guidance
-    assert '降落伞吊箱=活动优惠（非四个商店扫描目标）' in guidance
+    assert 'Use coordinate_click for controls' in guidance
+    assert 'model-selected rail icon' in guidance
+    assert 'open_product_detail for cards' in guidance
+    assert "finish this page's current-category USD cards, then category_complete" in guidance
+    assert 'do not open next-section cards' in guidance
+    assert '降落伞吊箱=活动优惠/activity_offer' in guidance
     assert '禁止把降落伞吊箱当作当红爆款' in guidance
     assert '闪光切面钻石=当红爆款/hot' in guidance
     assert 'otherwise use scroll_store with wheel_delta=-1800' not in guidance
+
+
+def test_catalog_system_prompt_uses_only_the_restored_action_protocol() -> None:
+    prompt = openclaw_persistent_backend._extra_system_prompt_for_payload({
+        'task_type': 'arsenal_catalog_update_dispatch',
+    })
+    assert 'observe_shop_viewport' not in prompt
+    assert 'wheel_delta=-1800' in prompt
+    assert 'nonzero integer wheel_delta within [-1800,1800]' in prompt
+    assert 'small positive steps (e.g. +240)' in prompt
+    assert 'Reverse recovery remains available while the ledger is unresolved' in prompt
+    assert 'scroll_store accepts action+page_type+wheel_delta=-1800+reason' not in prompt
+    assert 'one continuous turn' in prompt
+    assert 'orange-selected rail icon and central category title' in prompt
+    for removed in ('select_category', 'confirm_category', 'inventory_viewport', 'resolve_non_usd_detail', 'wheel_delta=-900'):
+        assert removed not in prompt
 
 
 def test_catalog_post_apply_guidance_distinguishes_lobby_exit_from_garage_logout() -> None:
@@ -2528,16 +3236,17 @@ def test_catalog_detail_bind_returns_same_frame_candidate_without_removed_enrich
     assert bound['source_category'] == 'discount'
 
 
-def test_catalog_update_scroll_store_forces_canonical_wheel_delta() -> None:
+def test_catalog_update_scroll_store_preserves_model_wheel_delta() -> None:
     command = runner._command_for_action('scroll_store', {
         'page_type': 'shop_hot',
         'source_category': '当红爆款',
         'wheel_delta': -667,
     })
 
-    assert command['agent_decision']['wheel_delta'] == -1800
+    assert command['agent_decision']['wheel_delta'] == -667
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabilization() -> None:
     assert 2.0 <= qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS <= 3.0
     for action, payload in (
@@ -2658,14 +3367,14 @@ def test_catalog_bridge_converts_windows_capture_path_for_openclaw_runtime() -> 
     fact = runner._source_fact(
         r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png',
         source='test',
-        role='visual_judgment',
+        role='grid_cell_selection',
     )
     assert fact['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
 
 
-def test_catalog_model_image_injection_keeps_only_grid_overlay() -> None:
+def test_catalog_model_image_injection_uses_only_the_current_grid_from_same_capture() -> None:
     facts = [
-        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'visual_judgment'},
+        {'path': '/mnt/d/current.png', 'mimeType': 'image/png', 'role': 'legacy_clean'},
         {'path': '/mnt/d/current_grid.png', 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
     ]
     visual_grid = {
@@ -2680,8 +3389,46 @@ def test_catalog_model_image_injection_keeps_only_grid_overlay() -> None:
 
     assert [item['role'] for item in bridge['images']] == ['grid_cell_selection']
     assert [item['role'] for item in dispatch_facts] == ['grid_cell_selection']
-    assert all(item['role'] != 'visual_judgment' for item in bridge['images'])
-    assert all(item['role'] != 'visual_judgment' for item in dispatch_facts)
+    assert bridge['images'][0]['path'] == '/mnt/d/current_grid.png'
+    assert dispatch_facts[0]['path'] == '/mnt/d/current_grid.png'
+
+
+def test_catalog_normal_rejected_and_recording_bridges_emit_one_grid_image() -> None:
+    capture = {
+        'screenshot_path': '/mnt/d/current.png',
+        'visual_grid': {
+            'ok': True,
+            'source_image': '/mnt/d/current_clean.png',
+            'overlay_image': '/mnt/d/current_grid.png',
+        },
+    }
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('one-grid')
+        runner._write_json(paths['page_fact'], capture)
+        normal = runner.bridge_for_capture(capture)
+        rejected = runner.recording_product_tool_result({'run_id': 'one-grid', 'ok': False, 'recorded': False})
+        recorded = runner.recording_product_tool_result({'run_id': 'one-grid', 'ok': True, 'recorded': True})
+
+    bridges = [normal, rejected['_openclaw_tool_result_bridge'], recorded['_openclaw_tool_result_bridge']]
+    for bridge in bridges:
+        assert [image['role'] for image in bridge['images']] == ['grid_cell_selection']
+        assert [image['path'] for image in bridge['images']] == ['/mnt/d/current_grid.png']
+
+
+def test_model_grid_image_keeps_clean_and_raw_capture_private() -> None:
+    capture = {'screenshot_path': '/mnt/d/window.png', 'visual_grid': {
+        'ok': True, 'original_source_image': '/mnt/d/window.png',
+        'source_image': '/mnt/d/window_qqma_client.png',
+        'overlay_image': '/mnt/d/window_qqma_grid.png',
+        'coordinate_origin_offset': [13, 58],
+    }}
+    facts, _ = runner.source_facts_for_capture(capture)
+    assert [fact['path'] for fact in facts] == ['/mnt/d/window_qqma_grid.png']
+    assert capture['visual_grid']['original_source_image'] == '/mnt/d/window.png'
+    assert capture['visual_grid']['source_image'] == '/mnt/d/window_qqma_client.png'
+    del capture['visual_grid']['source_image']
+    facts, _ = runner.source_facts_for_capture(capture)
+    assert [fact['path'] for fact in facts] == ['/mnt/d/window_qqma_grid.png']
 
 
 def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
@@ -2700,17 +3447,14 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
         facts, visual_grid = runner.source_facts_for_capture({'screenshot_path': capture_path})
 
     assert observed == [capture_path]
-    assert facts[0]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
-    assert facts[1]['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png'
+    assert [fact['path'] for fact in facts] == ['/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png']
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 
 def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
+    assert not hasattr(runner, 'delete_session')
     events = []
     calls = []
-
-    def fake_delete(key, *, agent_id):
-        events.append(('delete', key, agent_id))
 
     def fake_reset(key, *, agent_id):
         events.append(('reset', key, agent_id))
@@ -2723,20 +3467,91 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
         calls.append((payload, timeout_seconds))
         return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
 
-    with patch.object(runner, 'delete_session', fake_delete), patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
+    identity = {
+        'exists': True, 'key': runner.CATALOG_SESSION_KEY_PREFIX, 'agentId': 'qqmanageragent',
+        'sessionId': 'session-1', 'lifecycleRevision': 'revision-1', 'updatedAt': 1,
+        'status': 'idle', 'hasActiveRun': False, 'activeRunIds': [], 'activeWriterRunId': '',
+    }
+    with patch.object(openclaw_cli, 'delete_session', side_effect=RuntimeError('Archive exceeds 268435456 bytes')) as delete, patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch.object(runner, 'describe_session_identity', return_value=identity), patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
         )
+        delete.assert_not_called()
 
     key = runner.CATALOG_SESSION_KEY_PREFIX
-    assert events == [('delete', key, 'qqmanageragent'), ('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID, 'medium'), ('generate', runner.CATALOG_MODEL_ID)]
+    assert events == [('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID, 'medium'), ('generate', runner.CATALOG_MODEL_ID)]
     assert result['submitted'] is False
     assert result['reason'] == 'persistent_unavailable'
-    assert calls[0][0]['disable_route_polling'] is True
+    assert result['submission_state'] == 'unconfirmed'
+    assert calls[0][0]['idempotency_key'] == 'arsenal-catalog:run-1'
+    assert result['candidate_run_id'] == 'qqagent-' + runner.hashlib.sha256(b'arsenal-catalog:run-1').hexdigest()[:32]
+    assert result['run_id'] == ''  # Do not claim acceptance from a candidate handle.
+    assert calls[0][0]['disable_route_polling'] is False
     assert calls[0][0]['persistent_session_key'] == key
+    assert calls[0][0]['persistent_submit_only'] is True
     assert calls[0][0]['model'] == 'openai/gpt-5.6-terra'
     assert result['session_key'] == key
+
+
+def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
+    key = 'agent:qqmanageragent:arsenal-catalog-update'
+    response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': key}), stderr='')
+    with patch.object(openclaw_cli.subprocess, 'run', return_value=response) as rpc:
+        assert openclaw_cli.reset_session(key, agent_id='qqmanageragent')['key'] == key
+    rpc.assert_called_once()
+    args = rpc.call_args.args[0]
+    assert args[args.index('--timeout') + 1] == '300000'
+    assert rpc.call_args.kwargs['timeout'] == 330
+
+
+def test_catalog_abort_during_reset_prevents_late_model_submission() -> None:
+    terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
+    with patch.object(runner, '_terminal_result_from_history', side_effect=[None, terminal]), \
+            patch.object(runner, 'reset_session') as reset, \
+            patch.object(runner, 'pin_memory_session_model') as pin, \
+            patch('qq_agent_service.app.model_backend.generate_reply') as generate:
+        try:
+            runner.submit_catalog_session(runner.build_dispatch(run_id='cancelled-run', email='a', password='b'), {'screenshot_path': ''})
+        except RuntimeError as exc:
+            assert str(exc) == 'catalog_session_bootstrap_cancelled'
+        else:
+            raise AssertionError('aborted bootstrap must not submit a new model turn')
+    reset.assert_called_once()
+    pin.assert_not_called()
+    generate.assert_not_called()
+
+
+def test_catalog_bootstrap_exception_preserves_existing_abort_without_logout() -> None:
+    terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, '_terminal_result_from_history', return_value=terminal), \
+            patch.object(runner, '_run_windows_store_page_action') as execute:
+        paths = {'status': Path(tmp) / 'status.json'}
+        result = runner._bootstrap_failure(paths, 'cancelled-run', stage='session_bootstrap',
+                                           exc=RuntimeError('catalog_session_bootstrap_cancelled'), login_succeeded=True)
+        assert result == terminal
+        assert json.loads(paths['status'].read_text()) == terminal
+        execute.assert_not_called()
+
+
+def test_gateway_reset_lost_ack_is_ambiguous_and_never_retried() -> None:
+    key = 'agent:qqmanageragent:arsenal-catalog-update'
+    failures = [
+        SimpleNamespace(returncode=1, stdout='', stderr='gateway timeout after 300000ms'),
+        openclaw_cli.subprocess.TimeoutExpired('openclaw', 330),
+    ]
+    for failure in failures:
+        kwargs = {'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure}
+        with patch.object(openclaw_cli.subprocess, 'run', **kwargs) as rpc:
+            try:
+                openclaw_cli.reset_session(key, agent_id='qqmanageragent')
+            except RuntimeError as exc:
+                assert 'gateway_sessions_reset_ambiguous_commit' in str(exc)
+                assert 'do not retry reset' in str(exc)
+            else:
+                raise AssertionError('lost reset acknowledgement must block continuation')
+        rpc.assert_called_once()
 
 
 def test_gateway_reset_rejects_wrong_returned_key() -> None:
@@ -2752,7 +3567,7 @@ def test_gateway_reset_rejects_wrong_returned_key() -> None:
 
 def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
     generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'delete_session'), patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
+    with patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='run-reset', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
@@ -2760,7 +3575,7 @@ def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_fail
         else:
             raise AssertionError('reset failure must block generate')
     generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'delete_session'), patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
+    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='run-pin', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
@@ -3007,6 +3822,46 @@ def _synthetic_family_ocr_capture() -> dict:
     return {'page_type': 'product_detail_page', 'image_size': [2000, 1600], 'ocr_words': words}
 
 
+def test_brennos_all_visible_eight_usd_members_commit_and_settle_matching_ledger() -> None:
+    # Model-transcribed facts from run 004209Z / detail 005216Z. No OCR family classifier.
+    tiers = [(1, '$2.99'), (2, '$5.99'), (3, '$8.99'), (5, '$9.99'),
+             (7, '$19.99'), (10, '$27.99'), (15, '$39.99'), (20, '$49.99')]
+    members = [{'title': f'Brennos集装箱 x{quantity}', 'price_text': price, 'remaining_delist_time': ''}
+               for quantity, price in tiers]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+              patch.object(recording, 'RUNS_ROOT', root / 'records')):
+            paths = runner.artifact_paths('brennos-all-visible')
+            ledger = [{'key': f'discount|tier-{index}', 'evidence_id': f'tier-{index}',
+                       'source_category': 'discount', 'price_text': member['price_text'],
+                       'ocr_title_candidates': [member['title']], 'disposition': 'requires_detail',
+                       'screenshots': ['shop.png']} for index, member in enumerate(members)]
+            ledger.append({'key': 'discount|other', 'evidence_id': 'other',
+                           'source_category': 'discount', 'price_text': '$8.99',
+                           'ocr_title_candidates': ['同价其他商品'], 'disposition': 'requires_detail',
+                           'screenshots': ['shop.png']})
+            runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=ledger))
+            result = recording.record_product({
+                'run_id': 'brennos-all-visible', 'source_category': 'discount',
+                'product_title': 'Brennos集装箱系列', 'is_family_product': True,
+                'family_display_mode': 'all_visible', 'family_members': members, 'remaining_delist_time': '',
+                'reason': 'Eight simultaneous visible quantity selectors and USD prices; header defaults to x1.',
+            })
+            assert result['recorded'] is True
+            assert len(result['confirmed_family_members']) == 8
+            runner.recording_product_tool_result(result)
+            state = runner._load_scan_state(paths)
+            assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded'] * 8 + ['requires_detail']
+            for member in members:
+                assert recording.run_already_recorded_product(
+                    'brennos-all-visible', source_category='discount',
+                    product_title=member['title'], price_text=member['price_text'])
+            assert not recording.run_already_recorded_product(
+                'brennos-all-visible', source_category='discount',
+                product_title='Brennos集装箱 x3', price_text='$49.99')
+
+
 def test_all_visible_top_level_price_is_rejected_at_recording_schema_boundary() -> None:
     payload = {
         'product_title': '博格科技系列',
@@ -3014,6 +3869,7 @@ def test_all_visible_top_level_price_is_rejected_at_recording_schema_boundary() 
         'is_family_product': True,
         'family_display_mode': 'all_visible',
         'family_members': [],
+        'remaining_delist_time': '',
         'source_category': '推送',
     }
     record, reason = recording.validate_record(payload)
@@ -3139,9 +3995,28 @@ def test_catalog_recording_validation_ignores_capture_text_and_uses_schema():
         runner._write_json(paths['last_product_detail_capture'], capture)
         with patch.object(runner, 'artifact_paths', return_value=paths):
             result = runner.validate_recording_product_against_current_detail('run-family', {
-                'source_category': 'discount', 'product_title': '普通商品', 'price_text': '$8.99',
+                'source_category': 'discount', 'product_title': '普通商品', 'price_text': '$8.99', 'remaining_delist_time': '',
             })
     assert result == {'ok': True}
+
+
+def test_recording_category_is_bound_by_backend_and_conflicts_are_rejected():
+    with tempfile.TemporaryDirectory() as tmp:
+        paths, capture = _family_detail_fixture(Path(tmp))
+        runner._write_json(paths['page_fact'], capture)
+        runner._write_json(paths['last_product_detail_capture'], capture)
+        with patch.object(runner, 'artifact_paths', return_value=paths):
+            payload = {'product_title': '普通商品', 'price_text': '$8.99', 'remaining_delist_time': ''}
+            assert runner.validate_recording_product_against_current_detail('run-family', payload) == {'ok': True}
+            assert payload['source_category'] == 'discount'
+            payload['source_category'] = 'tank'
+            assert runner.validate_recording_product_against_current_detail('run-family', payload) == {
+                'ok': False, 'reason': 'recording_category_must_match_bound_detail',
+            }
+    resolved = runner._resolve_catalog_semantics('coordinate_click', {
+        'page_type': 'product_detail_page', 'grid_cell': 'R08C20:2',
+    }, {'current_category': 'discount'}, {})
+    assert resolved['source_category'] == 'discount'
 
 
 def test_catalog_family_recording_does_not_read_capture_text():
@@ -3149,25 +4024,26 @@ def test_catalog_family_recording_does_not_read_capture_text():
     assert 'ocr_words' not in capture or capture['ocr_words']
 
 
-def test_catalog_family_navigation_uses_direction_and_same_frame_grid_cell():
+def test_catalog_detail_click_does_not_infer_family_from_reason_or_state():
     capture = {'page_type': 'product_detail_page'}
     state: dict[str, object] = {}
     result = runner._resolve_catalog_semantics('coordinate_click', {
         'page_type': 'product_detail_page', 'grid_cell': 'R02C02',
-        'family_navigation_direction': 'family_next', 'reason': 'family_next',
+        'reason': 'family_next',
     }, state, capture)
-    assert result['target_type'] == 'family_next'
+    assert 'target_type' not in result
     assert '_family_control_blocker' not in result
+    assert state == {}
 
 
-def test_catalog_family_traversal_blocks_detail_exit_until_closed_and_recorded() -> None:
+def test_pending_family_blocks_shop_continuation_not_generic_detail_clicks() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('blocked exit must not click')),
         ):
-            for complete, expected in ((False, 'family_traversal_incomplete'), (True, 'family_traversal_recording_required')):
+            for complete, expected in ((False, 'family_recording_incomplete'), (True, 'family_recording_incomplete')):
                 run_id = f'family-exit-{complete}'
                 paths = runner.artifact_paths(run_id)
                 grid = _prime_current_grid(paths)
@@ -3182,16 +4058,16 @@ def test_catalog_family_traversal_blocks_detail_exit_until_closed_and_recorded()
                         'navigation_direction': 'family_next', 'complete': complete,
                     },
                 })
-                result = runner.run_catalog_action('coordinate_click', {
-                    'run_id': run_id, 'page_type': 'product_detail_page',
-                    'grid_cell': 'R01C01', 'reason': 'exit current detail',
+                result = runner.run_catalog_action('scroll_store', {
+                    'run_id': run_id, 'page_type': 'shop_page',
+                    'wheel_delta': -1800, 'reason': 'continue shop with unfinished family',
                 })
                 assert result['status'] == expected
 
 
 def test_successful_scan_action_tracks_only_category_progress() -> None:
     state: dict[str, object] = {}
-    runner._mark_successful_category_scroll(state, 'discount')
+    runner._mark_successful_category_scroll(state, 'discount', -1800)
     assert state['current_category'] == 'discount'
     assert all(key != 'evidence' for key in state)
     assert state['category_scroll_counts']['discount'] == 1
@@ -3204,7 +4080,7 @@ def test_catalog_category_complete_reuses_current_frame_and_clears_stale_categor
             paths = runner.artifact_paths('run-category')
         paths['task_root'].mkdir(parents=True, exist_ok=True)
         runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png', 'visual_grid': {'ok': True}})
-        state = {'current_category': 'hot', 'completed_categories': [], 'visited_categories': ['hot']}
+        state = {'current_category': 'hot', 'completed_categories': [], 'visited_categories': ['activity_offer', 'hot']}
         with (
             patch.object(runner, '_observe_current_page', side_effect=AssertionError('category_complete must not recapture')),
             patch.object(runner, '_completion_blocker', return_value='scan_incomplete'),
@@ -3223,7 +4099,7 @@ def test_catalog_final_category_complete_also_clears_stale_category() -> None:
             paths = runner.artifact_paths('run-final-category')
         paths['task_root'].mkdir(parents=True, exist_ok=True)
         runner._write_json(paths['page_fact'], {'screenshot_path': 'same.png'})
-        state = {'current_category': 'container', 'completed_categories': ['hot', 'discount', 'tank']}
+        state = {'current_category': 'container', 'completed_categories': ['activity_offer', 'hot', 'discount', 'tank']}
         with patch.object(runner, '_completion_blocker', return_value='recording_missing'):
             runner._category_boundary_result(paths, state, 'run-final-category', 'container', 'bottom', {'action': 'category_complete'})
         saved = runner._load_scan_state(paths)
@@ -3264,7 +4140,7 @@ def test_catalog_recording_result_reuses_current_frame_without_recapture() -> No
 
 
 
-def test_required_hot_products_bypass_exact_match_but_r15_r16_remain_blocked() -> None:
+def test_required_hot_products_bypass_exact_match_without_invented_bottom_row_blocker() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         calls: list[str] = []
@@ -3277,13 +4153,19 @@ def test_required_hot_products_bypass_exact_match_but_r15_r16_remain_blocked() -
         ):
             paths = runner.artifact_paths('required-hot')
             runner._save_scan_state(paths, _verified_category_state('hot'))
-            grid = str(_prime_current_grid(paths))
-            clicked = _run_catalog_action('coordinate_click', {'run_id': 'required-hot', 'target_type': 'product_card', 'source_category': 'hot', 'product_title': '优选礼包', 'price_text': '$2.99', 'grid_json': grid, 'grid_cell': 'R04C06'})
-            grid = str(_prime_current_grid(paths, stamp='20260908T120001Z'))
-            blocked = _run_catalog_action('coordinate_click', {'run_id': 'required-hot', 'target_type': 'product_card', 'source_category': 'hot', 'product_title': '必备礼包', 'price_text': '$0.99', 'grid_json': grid, 'grid_cell': 'R15C06'})
+            _prime_current_grid(paths)
+            selected_key = _selected_product(
+                paths, category='hot', title='优选礼包', price_text='$2.99', grid_cell='R04C06', disposition='forced_detail',
+            )
+            clicked = _run_catalog_action('open_product_detail', {'run_id': 'required-hot', **selected_key, 'grid_cell': 'R04C06'})
+            _prime_current_grid(paths, stamp='20260908T120001Z')
+            required_key = _selected_product(
+                paths, category='hot', title='必备礼包', price_text='$0.99', grid_cell='R15C06', disposition='forced_detail',
+            )
+            blocked = _run_catalog_action('open_product_detail', {'run_id': 'required-hot', **required_key, 'grid_cell': 'R15C06'})
     assert clicked['status'] == 'store_page_action_executed'
-    assert calls == ['clicked']
-    assert blocked['status'] == 'bottom_product_card_requires_scroll'
+    assert calls == ['clicked', 'clicked']
+    assert blocked['status'] == 'store_page_action_executed'
 
 
 def test_hot_completion_and_final_completion_require_three_detail_records() -> None:
@@ -3323,3 +4205,1469 @@ def test_bootstrap_failure_and_spawn_failure_write_terminal_status_and_clear_onl
             spawn_status = json.loads(runner.artifact_paths('spawn')['status'].read_text())
         assert spawned['reason'] == 'catalog_runner_spawn_failed' and spawn_status['terminal'] is True
         assert not (root / 'active.json').exists()
+
+
+
+def test_click_grid_validation_is_identical_for_all_pages() -> None:
+    with patch.object(runner, 'artifact_paths', side_effect=AssertionError('invalid input must not bind state')):
+        for cell in ('invalid', 'R03C02:0', 'R03C02:9'):
+            try:
+                runner.run_catalog_action('coordinate_click', {
+                    'page_type': 'product_detail_page', 'grid_cell': cell, 'reason': 'close visible X',
+                })
+            except ValueError as exc:
+                assert 'optional quadrant :1..4' in str(exc)
+            else:
+                raise AssertionError('invalid grid point accepted')
+
+
+def test_action_business_fields_rejected_before_any_state_or_click() -> None:
+    calls = [
+        ('coordinate_click', {'page_type': 'product_detail_page', 'grid_cell': 'R03C02', 'family_navigation_direction': 'family_previous'}),
+        ('coordinate_click', {'page_type': 'product_detail_page', 'grid_cell': 'R03C02:1', 'product_title': 'offer'}),
+        ('waiting', {'page_type': 'loading_page', 'contents': ['reward']}),
+        ('scroll_store', {'page_type': 'shop_page', 'wheel_delta': -1800, 'price_text': '$2.99'}),
+        ('open_product_detail', {'page_type': 'shop_page', 'grid_cell': 'R06C14', 'product_title': 'offer', 'labels': []}),
+        ('logout_account', {'page_type': 'garage_page', 'family_navigation_direction': 'family_previous'}),
+        ('abort_scan', {'product_title': 'offer'}),
+    ]
+    with patch.object(runner, 'artifact_paths', side_effect=AssertionError('foreign fields must not access state')):
+        for action, fields in calls:
+            try:
+                runner.run_catalog_action(action, {**fields, 'reason': 'visible evidence'})
+            except ValueError as exc:
+                assert 'fields owned by another action' in str(exc)
+            else:
+                raise AssertionError(f'{action} accepted foreign business fields')
+
+
+def test_paged_recording_gate_collects_facts_and_only_closed_cycle_is_persisted() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'), patch.object(recording, 'RUNS_ROOT', root / 'records'):
+            paths = runner.artifact_paths('paged-gate')
+            first_path = ''
+            for index, title in enumerate(('A', 'B', 'A')):
+                grid = _prime_current_grid(paths, stamp=f'20261002T13000{index}Z')
+                capture = runner._load_current_page_fact(paths)
+                capture.update(page_type='product_detail_page', source_category='discount')
+                capture['grid_json'] = str(grid)
+                capture['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+                grid_data = json.loads(grid.read_text())
+                grid_data['source_image'] = capture['screenshot_path']
+                runner._write_json(grid, grid_data)
+                runner._write_json(paths['last_product_detail_capture'], capture)
+                payload = recording.bind_catalog_run({
+                    'product_title': title, 'price_text': '$1.00', 'is_family_product': True,
+                    'family_display_mode': 'paged_next', 'remaining_delist_time': '', 'reason': 'current visible member',
+                }, active_run_id='paged-gate')
+                gate_result = runner.validate_recording_product_against_current_detail('paged-gate', payload)
+                assert gate_result['ok'] is True, gate_result
+                if index < 2:
+                    assert gate_result['recording_pending'] is True and gate_result['recorded'] is False
+                    assert not recording._record_path('paged-gate').exists()
+                    if index == 0:
+                        first_path = capture['screenshot_path']
+                else:
+                    assert gate_result == {'ok': True}
+                    assert [item['title'] for item in payload['family_members']] == ['A', 'B']
+                    assert payload['family_members'][0]['screenshot_path'] == first_path
+                    result = recording.record_product(payload)
+                    assert result['recorded'] is True
+                    assert not runner._load_scan_state(paths).get('family_traversal')
+                    saved = json.loads(recording._record_path('paged-gate').read_text())['records']
+                    assert len(saved) == 1 and len(saved[0]['family_members']) == 2
+
+
+def test_category_ledger_recognizes_headings_not_product_names_or_card_contents() -> None:
+    frame = {'ok': True, 'image_size': [2074, 1607], 'words': [
+        {'text': '当红爆款', 'left': 1063, 'top': 172, 'width': 255, 'height': 64},
+        {'text': '优 惠', 'left': 1120, 'top': 1140, 'width': 138, 'height': 74},
+        {'text': '活动优惠', 'left': 1061, 'top': 235, 'width': 257, 'height': 64},
+        {'text': '社区俱乐部', 'left': 1050, 'top': 900, 'width': 330, 'height': 65},
+        {'text': 'Brennos集装箱 x1', 'left': 1000, 'top': 300, 'width': 400, 'height': 70},
+        {'text': '独家优惠', 'left': 1000, 'top': 450, 'width': 200, 'height': 70},
+        {'text': '金币', 'left': 1300, 'top': 800, 'width': 90, 'height': 35},
+        {'text': '坦克', 'left': 30, 'top': 600, 'width': 80, 'height': 65},
+    ]}
+    headings = runner._ledger_category_headings(frame)
+    assert [item['label'] for item in headings] == ['当红爆款', '活动优惠', '社区俱乐部', '优惠']
+    assert runner._ledger_category_headings({**frame, 'ok': False}) == []
+    assert runner._ledger_category_headings({**frame, 'image_size': []}) == []
+
+
+def test_every_captured_action_returns_category_boundary_advisory_without_rerouting() -> None:
+    # Includes waiting, product open, detail close, scroll, rail selection and a
+    # failed logout. All use the one capture->ledger->native result path.
+    requests = [
+        ('waiting', {'page_type': 'shop_page'}),
+        ('open_product_detail', {'page_type': 'shop_page', 'grid_cell': 'R07C10', 'product_title': '测试商品', 'price_text': '$6.99'}),
+        ('coordinate_click', {'page_type': 'product_detail_page', 'grid_cell': 'R03C02'}),
+        ('coordinate_click', {'page_type': 'shop_page', 'grid_cell': 'R05C02'}),
+        ('scroll_store', {'page_type': 'shop_page'}),
+        ('logout_account', {'page_type': 'garage_page'}),
+    ]
+    for index, (action, payload) in enumerate(requests):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+                patch.object(runner, 'source_facts_for_capture', return_value=([], {})), \
+                patch.object(recording, 'find_existing_product', return_value=None), \
+                patch.object(recording, 'run_already_recorded_product', return_value=False), \
+                patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=1 if action == 'logout_account' else 0, stdout='', stderr='')) as execute:
+            run_id = f'category-advisory-{index}'
+            paths = runner.artifact_paths(run_id)
+            _prime_current_grid(paths)
+            state = _verified_category_state('hot')
+            runner._save_scan_state(paths, state)
+
+            def capture_after(*args, **kwargs):
+                _prime_current_grid(paths, stamp='20261003T021241Z')
+                capture = runner._load_current_page_fact(paths)
+                runner._write_json(runner._ledger_frame_path(paths, capture['screenshot_path']), {
+                    'ok': True, 'screenshot_path': capture['screenshot_path'], 'image_size': [2074, 1607],
+                    'words': [{'text': '优惠', 'left': 1120, 'top': 165, 'width': 138, 'height': 74}],
+                })
+                return capture
+
+            with patch.object(runner, '_observe_current_page', capture_after), \
+                    patch.object(runner, '_capture_after_runner_action', capture_after):
+                result = _run_catalog_action(action, {'run_id': run_id, **payload})
+            decision = result['_openclaw_tool_result_bridge']['text_payload']['decision']
+            observation = decision['scan_progress']['category_observation']
+            assert observation == {'source': 'backend_ocr_ledger', 'advisory_only': True,
+                                   'ocr_available': True, 'visible_category_titles': ['优惠'],
+                                   'other_category_titles': ['优惠']}
+            assert '扫描完当前页属于本栏目的 USD 商品后执行 category_complete' in decision['tool_guidance']
+            assert result['terminal'] is False
+            state = runner._load_scan_state(paths)
+            assert state['current_category'] == 'hot'
+            assert state['completed_categories'] == ['activity_offer']
+            assert len(state['backend_category_ledger']) == 1
+            assert execute.call_count == (0 if action == 'waiting' else 1)
+            assert 'ocr_title_candidates' not in json.dumps(decision)
+
+
+def test_category_observation_refresh_clears_stale_hint_and_tracks_expected_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('category-freshness')
+        state = _verified_category_state('hot')
+        frame = {'ok': True, 'image_size': [2074, 1607], 'words': [
+            {'text': '优惠', 'left': 1120, 'top': 165, 'width': 138, 'height': 74}]}
+        with patch.object(runner, '_capture_backend_ledger_frame', return_value=frame) as ocr:
+            runner._save_catalog_capture(paths, {'screenshot_path': 'first.png'}, state=state)
+            runner._save_catalog_capture(paths, {'screenshot_path': 'first.png'}, state=state)
+            assert len(state['backend_category_ledger']) == 1
+            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == ['优惠']
+            # Recording can return the same capture and must retain the reminder.
+            with patch.object(runner, 'source_facts_for_capture', return_value=([], {})):
+                result = runner.recording_product_tool_result({'run_id': 'category-freshness', 'recorded': False})
+            assert result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']['category_observation']['other_category_titles'] == ['优惠']
+            state['current_category'] = 'discount'
+            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == []
+            state.pop('current_category')
+            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == []
+            state['current_category'] = 'hot'
+            ocr.return_value = {**frame, 'words': []}
+            runner._save_catalog_capture(paths, {'screenshot_path': 'second.png'}, state=state)
+            assert runner._scan_progress_payload(state)['category_observation']['visible_category_titles'] == []
+            ocr.return_value = {'ok': False, 'reason': 'ledger_ocr_failed'}
+            runner._save_catalog_capture(paths, {'screenshot_path': 'third.png'}, state=state)
+            observation = runner._scan_progress_payload(state)['category_observation']
+            assert observation['ocr_available'] is False and observation['other_category_titles'] == []
+            assert len(state['backend_category_ledger']) == 3
+            assert state['current_category'] == 'hot' and state['completed_categories'] == ['activity_offer']
+
+
+def test_detail_close_retry_uses_newest_frame_and_model_relocalized_cell() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        commands: list[dict] = []
+        root = Path(tmp)
+
+        def execute(_paths, command_path):
+            commands.append(json.loads(command_path.read_text()))
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        def capture_after(paths, *, action):
+            grid = _prime_current_grid(paths, stamp=f'20261002T12000{len(commands)}Z')
+            fact = json.loads(paths['page_fact'].read_text())
+            fact['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+            return fact
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root),
+            patch.object(runner, '_run_windows_store_page_action', execute),
+            patch.object(runner, '_capture_after_runner_action', capture_after),
+            patch.object(runner, 'source_facts_for_capture', return_value=([], {})),
+        ):
+            paths = runner.artifact_paths('close-retry')
+            _prime_current_grid(paths, stamp='20261002T120000Z')
+            for cell in ('R03C02', 'R03C02:2'):
+                result = runner.run_catalog_action('coordinate_click', {
+                    'run_id': 'close-retry', 'page_type': 'product_detail_page',
+                    'grid_cell': cell, 'reason': 're-located X in current returned frame',
+                })
+                assert result['ok'] is True and result['terminal'] is False
+        assert [item['agent_decision']['grid_cell'] for item in commands] == ['R03C02', 'R03C02:2']
+        assert commands[0]['agent_decision']['grid_json'].endswith('20261002T120000Z_qqma_grid.json')
+        assert commands[1]['agent_decision']['grid_json'].endswith('20261002T120001Z_qqma_grid.json')
+        assert all('target_type' not in item['agent_decision'] for item in commands)
+        assert all('backend_routing' not in item for item in commands)
+        assert not runner._load_scan_state(paths).get('family_traversal')
+
+
+
+
+
+
+def test_generic_shop_click_cannot_open_product() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('generic shop click must not move the page')),
+        ):
+            paths = runner.artifact_paths('generic-shop-click')
+            runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=['activity_offer', 'hot']))
+            _prime_current_grid(paths)
+            result = _run_catalog_action('coordinate_click', {
+                'run_id': 'generic-shop-click', 'grid_cell': 'R06C08',
+            })
+            assert result['status'] == 'shop_product_requires_open_product_detail'
+
+
+
+
+
+def test_catalog_observation_policy_cannot_reenable_ocr() -> None:
+    capture_process = SimpleNamespace(returncode=0, stdout='{}', stderr='')
+    with (
+        patch.object(qqma_recharge_login_worker, 'wait_pre_capture_stabilize'),
+        patch.object(qqma_recharge_login_worker, '_run_windows_capture_current_page', return_value=capture_process),
+        patch.object(qqma_recharge_login_worker, '_capture_payload', return_value={
+            'ok': True, 'returncode': 0, 'image_path': '/tmp/current.png',
+            'page_type': 'waiting_for_judgment', 'page_type_owner': 'qqma',
+        }) as capture_payload,
+    ):
+        observation = qqma_recharge_login_worker._observe_current_page(
+            {'_catalog_model_only_evidence': True}, enrich_with_ocr=True,
+        )
+    assert observation['screenshot_path'] == '/tmp/current.png'
+    assert capture_payload.call_args.kwargs['enrich_with_ocr'] is False
+
+
+def test_model_presence_ledger_retains_every_observed_existing_product() -> None:
+    state = {}
+    for index in range(125):
+        runner._observe_existing_product(state, {'sku': f'product-{index}', 'usd_price': 1.99}, 'discount')
+    runner._observe_existing_product(state, {'sku': 'product-0', 'usd_price': 1.99}, 'tank')
+    assert len(state['observed_existing_products']) == 125
+    assert state['observed_existing_products'][0]['sku'] == 'product-0'
+
+
+def test_final_apply_uses_model_presence_even_when_old_ocr_ledger_disagrees() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(json.dumps({
+            'version': 1,
+            'products': [
+                {'sku': 'ocr-seen', 'name': 'OCR已出现', 'category': 'discount', 'status': 'available', 'usd_price': 5.99},
+                {'sku': 'ocr-absent', 'name': 'OCR未出现', 'category': 'discount', 'status': 'available', 'usd_price': 6.99},
+            ],
+            'entries': [],
+        }, ensure_ascii=False), encoding='utf-8')
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(runner, '_completion_blocker', return_value=''),
+            patch.object(recording, 'apply_recorded_run', return_value={'ok': True, 'added_skus': []}) as apply_run,
+            patch.object(runner, '_publish_launch_notice_if_needed', return_value={'ok': True, 'sent': False}),
+        ):
+            paths = runner.artifact_paths('ocr-finalize')
+            runner._save_scan_state(paths, {
+                'observed_existing_products': [
+                    {'sku': 'ocr-seen', 'category': 'discount'},
+                    {'sku': 'ocr-absent', 'category': 'discount'},
+                ],
+            })
+            runner._write_json(paths['task_root'] / 'private_ocr_ledger.json', {
+                'categories': {'discount': {'seen_product_names': ['OCR已出现']}},
+            })
+            runner._finalize_completed_catalog_run(paths, 'ocr-finalize')
+    assert apply_run.call_args.kwargs['observed_existing_skus'] == ['ocr-absent', 'ocr-seen']
+
+
+def test_private_ocr_ledger_pairs_sale_price_below_title_not_next_title() -> None:
+    frame = {'image_size': [2000, 1600], 'words': [
+        {'text': '必备礼包', 'left': 330, 'top': 210, 'width': 140},
+        {'text': '100000', 'left': 400, 'top': 750, 'width': 100},
+        {'text': '剩余1', 'left': 400, 'top': 880, 'width': 100},
+        {'text': '$5.00 $0.99', 'left': 450, 'top': 970, 'width': 225},
+        {'text': '下一商品标题', 'left': 330, 'top': 1100, 'width': 140},
+    ]}
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('必备礼包', '$0.99')]
+
+
+def test_private_ocr_ledger_handles_wide_banner_and_multicolumn_cards() -> None:
+    frame = {'image_size': [2000, 1600], 'words': [
+        {'text': '宽幅商品标题', 'left': 350, 'top': 800, 'width': 350},
+        {'text': '$30.75 $19.99', 'left': 990, 'top': 1025, 'width': 260},
+        {'text': '下一行商品', 'left': 350, 'top': 1120, 'width': 150},
+    ]}
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('宽幅商品标题', '$19.99')]
+    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == ['宽幅商品标题']
+    frame['words'] = [
+        {'text': '左侧商品标题', 'left': 350, 'top': 200, 'width': 150},
+        {'text': '右侧商品标题', 'left': 1000, 'top': 205, 'width': 150},
+        {'text': '$9.99', 'left': 450, 'top': 900, 'width': 100},
+        {'text': '$6.99', 'left': 1100, 'top': 902, 'width': 100},
+    ]
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [
+        ('左侧商品标题', '$9.99'),
+        ('右侧商品标题', '$6.99'),
+    ]
+
+
+def test_backend_ledger_updates_without_model_submission_and_never_moves() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('OCR cannot move')),
+        ):
+            paths = runner.artifact_paths('backend-ledger')
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [
+                    {'text': '已有商品', 'left': 320, 'top': 200, 'width': 140},
+                    {'text': '全新商品', 'left': 1000, 'top': 200, 'width': 140},
+                    {'text': '$6.99', 'left': 450, 'top': 900, 'width': 80},
+                    {'text': '$9.99', 'left': 1120, 'top': 900, 'width': 80},
+                ],
+            })
+            state = _verified_category_state('discount')
+            runner._update_backend_shop_ledger(paths, state, 'backend-ledger', 'discount')
+            assert [row['disposition'] for row in state['backend_usd_ledger']] == ['requires_detail', 'requires_detail']
+            assert [row['price_text'] for row in state['backend_usd_ledger']] == ['$6.99', '$9.99']
+            assert state['current_category'] == 'discount'
+            assert runner._backend_ledger_gate(state, 'discount')[0] == 'backend_ledger_unresolved'
+            assert all('evidence_id' in row and row['usd_tokens'] for row in state['backend_usd_ledger'])
+
+
+def test_private_exact_raw_candidate_automatically_skips_known_catalog_product() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        def exact_existing(*, product_title: object, price_text: object, source_category: object) -> dict[str, object] | None:
+            if (str(product_title), str(price_text), str(source_category)) == ('可靠已知商品', '$6.99', 'discount'):
+                return {'sku': 'known-discount', 'name': '可靠已知商品', 'category': 'discount', 'usd_price': 6.99}
+            return None
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(recording, 'run_already_recorded_product', return_value=False),
+            patch.object(recording, 'find_existing_product', side_effect=exact_existing),
+        ):
+            paths = runner.artifact_paths('private-known')
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [
+                    {'text': '可靠已知商品', 'left': 320, 'top': 200, 'width': 160},
+                    {'text': '$6.99', 'left': 450, 'top': 900, 'width': 80},
+                ],
+            })
+            state = _verified_category_state('discount')
+            runner._update_backend_shop_ledger(paths, state, 'private-known', 'discount')
+            row = state['backend_usd_ledger'][0]
+            assert row['disposition'] == 'existing_catalog'
+            assert row['confirmed_product_title'] == '可靠已知商品'
+            assert state['observed_existing_products'][0]['sku'] == 'known-discount'
+
+
+def test_removed_model_inventory_action_is_rejected() -> None:
+    try:
+        runner.run_catalog_action('observe_shop_viewport', {'reason': 'obsolete action'})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('model inventory action still public')
+
+
+def test_backend_ledger_failure_is_not_empty_inventory() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = runner.artifact_paths('missing-ledger-frame')
+        state = _verified_category_state('discount')
+        with patch.object(runner, '_capture_backend_ledger_frame', return_value={'ok': False, 'reason': 'ledger_ocr_failed:RuntimeError'}), patch.object(runner, '_save_scan_state'):
+            runner._update_backend_shop_ledger(paths, state, 'missing-ledger-frame', 'discount')
+        assert runner._backend_ledger_gate(state, 'discount')[0] == 'ledger_ocr_failed:RuntimeError'
+
+
+def test_scroll_audits_backend_ledger_without_any_model_inventory_step() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('unresolved ledger cannot scroll')) as move,
+        ):
+            paths = runner.artifact_paths('backend-scroll')
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[{
+                'key': 'discount|evidence', 'evidence_id': 'evidence', 'source_category': 'discount',
+                'price_text': '$9.99', 'ocr_title_candidates': ['全新商品'],
+                'disposition': 'requires_detail', 'screenshots': [str(screenshot)],
+            }]))
+            result = _run_catalog_action('scroll_store', {'run_id': 'backend-scroll'})
+            assert result['status'] == 'backend_ledger_unresolved'
+            move.assert_not_called()
+
+
+@pytest.mark.parametrize('delta', [-1800, -240, 240])
+def test_clipped_title_allows_model_selected_scroll_without_resolving_or_discarding_ledger(delta: int) -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'find_existing_product', return_value=None), \
+            patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as move, \
+            patch.object(runner, '_capture_after_runner_action', return_value={}):
+        paths = runner.artifact_paths('clipped-title-reverse')
+        _prime_current_grid(paths)
+        screenshot = str(runner._current_capture_path(paths))
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': [
+                {'text': '$49.99', 'left': 530, 'top': 930, 'width': 100, 'height': 30},
+            ],
+        })
+        runner._save_scan_state(paths, _verified_category_state('discount'))
+        result = _run_catalog_action('scroll_store', {
+            'run_id': 'clipped-title-reverse', 'wheel_delta': delta,
+            'reason': 'Price-only fragment cannot identify a product; adjust the viewport using visual evidence',
+        })
+        assert result['ok'] is True
+        move.assert_called_once()
+        command = json.loads(paths['command'].read_text(encoding='utf-8'))
+        assert command['agent_decision']['wheel_delta'] == delta
+        rows = runner._load_scan_state(paths)['backend_usd_ledger']
+        assert len(rows) == 1 and rows[0]['disposition'] == 'requires_detail'
+        assert rows[0]['price_text'] == '$49.99'
+        assert rows[0]['ocr_title_candidates'] == []
+
+
+def test_price_fragments_remain_unresolved_but_do_not_create_product_obligations() -> None:
+    # Regression: after recording the hot cards, scrolling clipped their titles
+    # but left $2.99/$1.99 on screen. A new screenshot must not create two
+    # unidentifiable mandatory visits, nor resolve them by matching price alone.
+    rows = [{
+        'source_category': 'hot', 'screenshots': ['current.png'],
+        'viewport_generation': 3, 'price_text': price,
+        'ocr_title_candidates': [], 'ocr_title_hint': 'weak nearby label',
+        'disposition': 'requires_detail',
+    } for price in ('$2.99', '$1.99')]
+    state = _verified_category_state('hot', backend_usd_ledger=rows,
+        ledger_current_shop_frame={'screenshot_path': 'current.png',
+                                   'source_category': 'hot', 'viewport_generation': 3})
+    original = json.dumps(state, sort_keys=True)
+    assert runner._backend_ledger_gate(state, 'hot') == ('', [])
+    assert json.dumps(state, sort_keys=True) == original
+    # Identifiable unknowns still block. This is not a known-price exemption.
+    rows[0]['ocr_title_candidates'] = ['另一个同价商品']
+    status, unresolved = runner._backend_ledger_gate(state, 'hot')
+    assert status == 'backend_ledger_unresolved' and unresolved == [rows[0]]
+
+
+def test_category_end_requires_executed_forward_not_reverse_or_missing_scroll() -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(runner, '_category_boundary_result', return_value={'status': 'category_completed'}) as complete:
+        paths = runner.artifact_paths('boundary-provenance')
+        grid = _prime_current_grid(paths)
+        grid_data = json.loads(grid.read_text(encoding='utf-8'))
+        grid_data['cells'] = [{'id': 'R08C12', 'center': [1000, 700]}]
+        runner._write_json(grid, grid_data)
+        # Match a real published capture: its grid is already attached. Without
+        # this metadata, rejection rendering tries to regenerate our fake PNG
+        # and overwrites the synthetic geometry before the final assertion.
+        capture = runner._load_current_page_fact(paths)
+        capture['visual_grid'] = grid_data
+        runner._write_json(paths['page_fact'], capture)
+        for directions in ({}, {'discount': 240}, {'discount': 480}):
+            state = _verified_category_state('discount', completed_categories=['activity_offer', 'hot'],
+                                             category_last_scroll_delta=directions)
+            runner._save_scan_state(paths, state)
+            for boundary in ('bottom', 'end_of_results', 'duplicate_page', 'bottom_or_repeated_screen', 'repeated_screen'):
+                result = _run_catalog_action('category_complete', {
+                    'run_id': 'boundary-provenance', 'source_category': 'discount', 'boundary_status': boundary,
+                })
+                assert result['status'] == 'category_boundary_requires_forward_evidence'
+                assert result['terminal'] is False and result['executed'] is False
+                assert 'discount' not in runner._load_scan_state(paths)['completed_categories']
+            complete.assert_not_called()
+        # Visual section-boundary evidence does not require an unnecessary scroll.
+        result = _run_catalog_action('category_complete', {
+            'run_id': 'boundary-provenance', 'source_category': 'discount',
+            'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R08C12',
+            'reason': 'Community club section heading visible after the final card',
+        })
+        assert result['status'] == 'category_completed'
+        complete.reset_mock()
+        runner._mark_successful_category_scroll(state, 'discount', -240)
+        runner._save_scan_state(paths, state)
+        result = _run_catalog_action('category_complete', {
+            'run_id': 'boundary-provenance', 'source_category': 'discount', 'boundary_status': 'bottom',
+        })
+        assert result['status'] == 'category_completed'
+        complete.assert_called_once()
+
+
+@pytest.mark.parametrize('unfinished_above', [False, True])
+def test_model_section_boundary_scopes_ledger_without_reclassifying_next_cards(unfinished_above: bool) -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('completion is not navigation')):
+        paths = runner.artifact_paths('model-section-boundary')
+        grid = _prime_current_grid(paths)
+        screenshot = str(runner._current_capture_path(paths))
+        runner._write_json(grid, {'coordinate_origin_offset': [10, 20],
+            'cells': [{'id': 'R08C12', 'rect': [950, 650, 100, 100]}]})
+        rows = [{
+            'source_category': 'discount', 'screenshots': [screenshot],
+            'price_text': '$19.99', 'ocr_title_candidates': ['下一栏商品'],
+            'price_bbox': [900, 1000, 150, 35], 'disposition': 'requires_detail',
+        }, {
+            'source_category': 'discount', 'screenshots': [screenshot],
+            'price_text': '$4.99', 'ocr_title_candidates': ['本栏商品'],
+            'price_bbox': [300, 450, 150, 35],
+            'disposition': 'requires_detail' if unfinished_above else 'recorded',
+        }]
+        state = _verified_category_state('discount', completed_categories=['activity_offer', 'hot'],
+                                         backend_usd_ledger=rows)
+        runner._save_scan_state(paths, state)
+        result = _run_catalog_action('category_complete', {
+            'run_id': 'model-section-boundary', 'source_category': 'discount',
+            'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R08C12:2',
+            'reason': 'Different central section heading below completed current-section cards',
+        })
+        assert result['status'] == ('backend_ledger_unresolved' if unfinished_above else 'category_completed')
+        after = runner._load_scan_state(paths)
+        assert after['backend_usd_ledger'] == rows  # neither fake resolution nor OCR reclassification
+        assert ('discount' in after['completed_categories']) is not unfinished_above
+        if unfinished_above:
+            assert [item['ocr_title_candidates'] for item in result['unresolved_backend_usd_ledger']] == [['本栏商品']]
+
+
+def test_section_boundary_requires_current_grid_location_and_rejects_field_leakage() -> None:
+    with patch.object(runner, 'artifact_paths', side_effect=AssertionError('invalid schema must not touch state')):
+        for cell in (None, '', 'R2', 'R02C02:5'):
+            with pytest.raises(ValueError, match='requires boundary_grid_cell'):
+                _run_catalog_action('category_complete', {'source_category': 'discount',
+                    'boundary_status': 'next_category_visible', 'boundary_grid_cell': cell})
+        with pytest.raises(ValueError, match='belongs only'):
+            _run_catalog_action('category_complete', {'source_category': 'discount',
+                'boundary_status': 'bottom', 'boundary_grid_cell': 'R08C12'})
+        with pytest.raises(ValueError, match='owned by another action'):
+            _run_catalog_action('coordinate_click', {'grid_cell': 'R02C02', 'boundary_grid_cell': 'R08C12'})
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('missing-boundary-location')
+        _prime_current_grid(paths)  # no such cell in the current grid
+        runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=['activity_offer', 'hot']))
+        result = _run_catalog_action('category_complete', {'run_id': 'missing-boundary-location',
+            'source_category': 'discount', 'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R08C12'})
+        assert result['status'] == 'category_boundary_grid_unavailable'
+        assert result['terminal'] is False and result['executed'] is False
+        assert 'discount' not in runner._load_scan_state(paths)['completed_categories']
+
+
+def test_catalog_no_new_products_is_not_a_boundary() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('no-new-is-not-end')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, _verified_category_state('discount'))
+        try:
+            _run_catalog_action('category_complete', {
+                'run_id': 'no-new-is-not-end', 'source_category': 'discount', 'boundary_status': 'no_new_products',
+            })
+        except ValueError as exc:
+            assert 'valid boundary_status' in str(exc)
+        else:
+            raise AssertionError('known/recorded items must not prove category exhaustion')
+
+
+def test_catalog_scroll_rejects_invalid_deltas_before_any_action() -> None:
+    for delta in (0, -1801, 1801, True, 240.5, '240', None):
+        try:
+            runner.run_catalog_action('scroll_store', {
+                'page_type': 'shop_page', 'wheel_delta': delta, 'reason': 'invalid scroll test',
+            })
+        except ValueError as exc:
+            assert 'nonzero integer wheel_delta' in str(exc)
+        else:
+            raise AssertionError(f'invalid delta accepted: {delta!r}')
+
+
+def test_incomplete_price_observations_do_not_block_revealing_scroll() -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'find_existing_product', return_value=None), \
+            patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as move, \
+            patch.object(runner, '_capture_after_runner_action', return_value={}):
+        for index, price in enumerate(('', '$4.', '$4.9', '$44599', '$44.999')):
+            run_id = f'partial-price-{index}'
+            paths = runner.artifact_paths(run_id)
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            words = [{'text': '待确认商品', 'left': 330, 'top': 240, 'width': 140}]
+            if price:
+                words.append({'text': price, 'left': 530, 'top': 930, 'width': 100, 'height': 30})
+            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+                'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': words,
+            })
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+            try:
+                _run_catalog_action('open_product_detail', {
+                    'run_id': run_id, 'grid_cell': 'R14C07', 'product_title': '待确认商品', 'price_text': price,
+                })
+            except ValueError as exc:
+                assert 'use scroll_store' in str(exc)
+            else:
+                raise AssertionError('an incomplete price must not open a card')
+            result = _run_catalog_action('scroll_store', {'run_id': run_id})
+            assert result['status'] == 'store_page_action_executed'
+            rows = runner._load_scan_state(paths).get('backend_usd_ledger') or []
+            assert [row['price_text'] for row in rows] == ([price] if price else [])
+        assert move.call_count == 5
+
+
+def test_latest_shop_frame_replaces_carousel_gate_without_forging_old_resolutions() -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'known'} if kw['product_title'] == 'Brennos集装箱x15' and kw['price_text'] == '$39.99' else None):
+        paths = runner.artifact_paths('carousel-refresh')
+        state = _verified_category_state('discount', ledger_viewport_generation=4)
+        frames = [('x10', '$2.99'), ('x2', '$2.99'), ('x20', '$2.94'), ('x15', '$39.99')]
+        for index, (quantity, price) in enumerate(frames):
+            _prime_current_grid(paths, stamp=f'frame-{index}')
+            screenshot = runner._current_capture_path(paths)
+            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+                'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': [
+                    {'text': 'Brennos集装箱' + quantity, 'left': 330, 'top': 240, 'width': 240},
+                    {'text': price, 'left': 530, 'top': 930, 'width': 100, 'height': 30},
+                ],
+            })
+            runner._update_backend_shop_ledger(paths, state, 'carousel-refresh', 'discount')
+            status, pending = runner._backend_ledger_gate(state, 'discount')
+            assert status == ('' if index == 3 else 'backend_ledger_unresolved')
+            assert len(pending) == (0 if index == 3 else 1)
+        assert [row['disposition'] for row in state['backend_usd_ledger']] == [
+            'requires_detail', 'requires_detail', 'requires_detail', 'existing_catalog',
+        ]
+        # An empty-price row cannot block even if supplied by a future producer.
+        state['backend_usd_ledger'].append({
+            'source_category': 'discount', 'viewport_generation': 4, 'screenshots': [screenshot],
+            'product_title': '下一商品', 'price_text': '', 'disposition': 'requires_detail',
+        })
+        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+        # A real current-frame unknown USD card still must be handled.
+        state['backend_usd_ledger'][-1]['price_text'] = '$9.99'
+        assert runner._backend_ledger_gate(state, 'discount')[0] == 'backend_ledger_unresolved'
+
+
+def test_category_switch_never_attributes_pre_switch_frame_to_destination() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(runner, '_update_backend_shop_ledger', side_effect=AssertionError('pre-switch frame must not be rebound')),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_after_runner_action', return_value={}),
+        ):
+            paths = runner.artifact_paths('ledger-rail')
+            _prime_current_grid(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=['activity_offer', 'hot']))
+            result = _run_catalog_action('coordinate_click', {'run_id': 'ledger-rail', 'grid_cell': 'R05C02'})
+            assert result['ok'] is True
+            command = json.loads(paths['command'].read_text(encoding='utf-8'))
+            assert command['agent_decision']['grid_cell'] == 'R05C02'
+            assert command['agent_decision']['source_category'] == 'discount'
+            assert runner._load_scan_state(paths)['ledger_viewport_generation'] == 1
+
+
+def test_ledger_title_pairing_ignores_neighbouring_card_reward_labels() -> None:
+    frame = {'image_size': [2074, 1607], 'words': [
+        {'text': '进阶战令', 'left': 330, 'top': 220, 'width': 139},
+        {'text': '旁边抽奖标题', 'left': 893, 'top': 221, 'width': 269},
+        {'text': '最大奖励:', 'left': 1038, 'top': 887, 'width': 154},
+        {'text': '$6.99', 'left': 522, 'top': 972, 'width': 101},
+        {'text': '下一行商品', 'left': 333, 'top': 1068, 'width': 171},
+    ]}
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('进阶战令', '$6.99')]
+
+
+def test_selected_product_with_correct_model_facts_is_not_vetoed_by_ocr_title_hint() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as move,
+            patch.object(runner, '_capture_after_runner_action', return_value={}),
+        ):
+            paths = runner.artifact_paths('intent-conflict')
+            runner.set_active_run('intent-conflict', paths)
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[{
+                'key': 'discount|evidence-left', 'evidence_id': 'evidence-left', 'source_category': 'discount',
+                'product_title': '上一卡', 'price_text': '$6.99', 'disposition': 'requires_detail',
+                'screenshots': [screenshot], 'price_bbox': [500, 900, 80, 20],
+            }]))
+            result = _run_catalog_action('open_product_detail', {
+                'run_id': 'intent-conflict', 'grid_cell': 'R07C07', 'product_title': '下一卡', 'price_text': '$6.99',
+            })
+            assert result['ok'] is True
+            move.assert_called_once()
+            assert runner.ACTIVE_RUN_PATH.exists()
+            command = json.loads(paths['command'].read_text(encoding='utf-8'))
+            assert command['agent_decision']['grid_cell'] == 'R07C07'
+
+
+def test_frozen_live_style_price_groups_keep_sale_tokens_and_neighbour_cards_separate() -> None:
+    # Raw text/geometry from the cached 20261002T230727Z frame. Preserve both
+    # the real headers and the misleading body text, not an invented header.
+    frame = {'image_size': [2074, 1607], 'words': [
+        {'text': '钢铁捕食者', 'left': 333, 'top': 168, 'width': 171, 'height': 39},
+        {'text': '集装箱、金币和铁杯订阅', 'left': 885, 'top': 171, 'width': 375, 'height': 35},
+        {'text': 'Brennos集装箱 x10', 'left': 1436, 'top': 168, 'width': 302, 'height': 37},
+        {'text': '2122232425ZU', 'left': 1063, 'top': 350, 'width': 220, 'height': 60},
+        {'text': '可能包含', 'left': 1444, 'top': 752, 'width': 130, 'height': 39},
+        {'text': '$58.75', 'left': 1000, 'top': 920, 'width': 136, 'height': 44},
+        {'text': '$7.99', 'left': 1120, 'top': 922, 'width': 129, 'height': 40},
+        {'text': '$29.90', 'left': 1542, 'top': 920, 'width': 137, 'height': 44},
+        {'text': '-$27.99', 'left': 1658, 'top': 924, 'width': 149, 'height': 36},
+    ]}
+    groups = runner._ledger_price_groups(frame)
+    assert len(groups) == 2
+    assert [group['price_text'] for group in groups] == ['$7.99', '$27.99']
+    assert [[token['price_text'] for token in group['usd_tokens']] for group in groups] == [
+        ['$58.75', '$7.99'], ['$29.90', '$27.99'],
+    ]
+    assert groups[0]['bbox'] != groups[1]['bbox']
+    assert [group['ocr_title_candidates'] for group in groups] == [
+        ['集装箱、金币和铁杯订阅'], ['Brennos集装箱 x10'],
+    ]
+    # Test the full producer->known and producer->committed paths. A catalog
+    # name coinciding with OCR body text must never settle either USD group.
+    rows = [dict(group, source_category='discount', disposition='requires_detail') for group in groups]
+    with patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'body'} if kw['product_title'] in {'可能包含', '2122232425ZU'} else None):
+        assert all(runner._private_known_ledger_match('fixture', 'discount', row) == ('', '') for row in rows)
+    state = {'backend_usd_ledger': rows}
+    runner._reconcile_committed_ledger_facts(state, 'discount', [('可能包含', '$27.99'), ('2122232425ZU', '$7.99')])
+    assert all(row['disposition'] == 'requires_detail' for row in rows)
+    with patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'subscription'} if (kw['product_title'], kw['price_text']) == ('集装箱、金币和铁杯订阅', '$7.99') else None):
+        assert runner._private_known_ledger_match('fixture', 'discount', rows[0]) == ('existing_catalog', '集装箱、金币和铁杯订阅')
+        assert runner._private_known_ledger_match('fixture', 'discount', rows[1]) == ('', '')
+    runner._reconcile_committed_ledger_facts(state, 'discount', [('集装箱、金币和铁杯订阅', '$7.99')])
+    assert [row['disposition'] for row in rows] == ['recorded', 'requires_detail']
+
+
+def test_ledger_header_candidates_do_not_cross_previous_price_row_or_ambiguous_header() -> None:
+    frame = {'image_size': [2000, 1600], 'words': [
+        {'text': '上一商品标题', 'left': 400, 'top': 200, 'width': 160},
+        {'text': '$7.99', 'left': 500, 'top': 500, 'width': 80, 'height': 30},
+        {'text': '下一商品标题', 'left': 400, 'top': 650, 'width': 160},
+        {'text': '商品内容说明', 'left': 400, 'top': 1000, 'width': 160},
+        {'text': '$7.99', 'left': 500, 'top': 1200, 'width': 80, 'height': 30},
+    ]}
+    assert [g['ocr_title_candidates'] for g in runner._ledger_price_groups(frame)] == [['上一商品标题'], ['下一商品标题']]
+    frame['words'].append({'text': '另一候选标题', 'left': 600, 'top': 660, 'width': 160})
+    assert runner._ledger_price_groups(frame)[1]['ocr_title_candidates'] == []
+
+
+def test_lone_usd_group_keeps_its_header_among_non_usd_neighbours() -> None:
+    # Frozen 20261003T000821Z raw OCR: USD count is not card count. The
+    # adjacent headers belong to cards priced in shards and gold, not USD.
+    words = [
+        {'text': '进阶战令', 'left': 330, 'top': 220, 'width': 139, 'height': 40},
+        {'text': '“花费碎片！”抽奖', 'left': 895, 'top': 221, 'width': 267, 'height': 38},
+        {'text': 'KJPZ Tll Jager抽奖', 'left': 1436, 'top': 222, 'width': 305, 'height': 38},
+        {'text': '$6.99', 'left': 522, 'top': 972, 'width': 101, 'height': 44},
+        {'text': '钢铁捕食者', 'left': 333, 'top': 1068, 'width': 171, 'height': 39},
+    ]
+    frame = {'image_size': [2074, 1607], 'words': words}
+    group, = runner._ledger_price_groups(frame)
+    assert group['ocr_title_candidates'] == ['进阶战令']
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'find_existing_product', return_value=None), \
+            patch.object(recording, 'run_already_recorded_product', return_value=False) as recorded:
+        paths = runner.artifact_paths('mixed-currency-header')
+        _prime_current_grid(paths, stamp='20261003T000821Z')
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            **frame, 'ok': True, 'screenshot_path': screenshot,
+        })
+        state = _verified_category_state('discount')
+        runner._update_backend_shop_ledger(paths, state, 'mixed-currency-header', 'discount')
+        row, = state['backend_usd_ledger']
+        state['active_ledger_product'] = {
+            'source_category': 'discount', 'evidence_id': row['evidence_id'],
+            'observation_id': row['observation_id'],
+            'declared_product_title': '钢铁捕食者', 'declared_price_text': '$6.99',
+        }
+        runner._save_scan_state(paths, state)
+        outcome = runner.recording_product_tool_result({
+            'run_id': 'mixed-currency-header', 'recorded': True,
+            'product_title': '进阶战令', 'confirmed_price_text': '$6.99', 'source_category': 'discount',
+        })
+        assert outcome['recorded'] is True
+        assert outcome['terminal'] is False
+        assert outcome['status'] == 'product_recorded_declaration_mismatch'
+        assert '钢铁捕食者' in outcome['reason'] and '进阶战令' in outcome['reason']
+        assert '$6.99' in outcome['reason']
+        assert 'do not resubmit' in outcome['recovery_hint']
+        assert 'Close the recorded detail using ordinary coordinate_click' in outcome['recovery_hint']
+        assert 'Continue this turn' in outcome['recovery_hint']
+        assert 'ocr_title_candidates' not in outcome['reason']
+        assert 'grid_cell' not in outcome['reason']
+        state = runner._load_scan_state(paths)
+        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+        assert state['backend_usd_ledger'][0]['confirmed_product_title'] == '进阶战令'
+        # No declared-title override: only the independent exact raw header +
+        # committed detail fact resolved it. A fresh frame reuses those facts.
+        assert state['active_ledger_product']['reconciliation_mismatch'] is True
+        recorded.side_effect = lambda run_id, **kw: (kw['product_title'], kw['price_text']) == ('进阶战令', '$6.99')
+        _prime_current_grid(paths, stamp='20261003T000858Z')
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            **frame, 'ok': True, 'screenshot_path': screenshot,
+        })
+        runner._update_backend_shop_ledger(paths, state, 'mixed-currency-header', 'discount')
+        assert len(state['backend_usd_ledger']) == 2
+        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+    # Two competing headers in the actual price column must stay ambiguous.
+    words.append({'text': '另一候选标题', 'left': 630, 'top': 225, 'width': 150, 'height': 38})
+    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
+
+
+def test_recording_feedback_distinguishes_contradictions_from_missing_entry_price_and_family_label() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('model-comparison')
+        for entry_title, entry_price, detail_title, detail_price, members, mismatch in [
+            ('同一商品', '$6.99', '同一商品', '$6.99', [], False),
+            ('同一商品', '', '同一商品', '$6.99', [], False),
+            ('同一商品', '$6.99', '同一商品', '$7.99', [], False),
+            ('Brennos集装箱 x3', '$8.99', 'Brennos集装箱系列', '',
+             [{'title': 'Brennos集装箱 x1', 'price_text': '$2.99'},
+              {'title': 'Brennos集装箱 x3', 'price_text': '$8.99'}], False),
+            ('Brennos集装箱 x3', '', 'Brennos集装箱系列', '',
+             [{'title': 'Brennos集装箱 x3', 'price_text': '$8.99'}], False),
+            ('其他商品', '$8.99', 'Brennos集装箱系列', '',
+             [{'title': 'Brennos集装箱 x3', 'price_text': '$8.99'}], True),
+        ]:
+            runner._save_scan_state(paths, _verified_category_state('discount', active_ledger_product={
+                'source_category': 'discount', 'declared_product_title': entry_title,
+                'declared_price_text': entry_price,
+            }))
+            result = runner.recording_product_tool_result({
+                'ok': True, 'recorded': True, 'run_id': 'model-comparison',
+                'product_title': detail_title, 'confirmed_price_text': detail_price,
+                'confirmed_family_members': members, 'source_category': 'discount',
+            })
+            assert result['ok'] is True and result['recorded'] is True and result['terminal'] is False
+            expected_status = 'product_recorded_declaration_mismatch' if mismatch else 'product_recorded'
+            if entry_title == detail_title and entry_price and detail_price and entry_price != detail_price:
+                expected_status = 'product_recorded_price_corrected'
+            assert result['status'] == expected_status
+            if not mismatch:
+                assert 'recovery_hint' not in result
+        rejected = runner.recording_product_tool_result({
+            'ok': False, 'recorded': False, 'run_id': 'model-comparison',
+            'reason': 'current_detail_capture_required',
+        })
+        assert rejected['status'] == 'product_recording_rejected'
+        assert rejected['reason'] == 'current_detail_capture_required'
+        assert rejected['terminal'] is False
+
+
+def test_lone_usd_ambiguous_first_row_never_falls_through_to_body_text() -> None:
+    frame = {'image_size': [2000, 1600], 'words': [
+        {'text': '左边商品标题', 'left': 300, 'top': 220, 'width': 120},
+        {'text': '右边商品标题', 'left': 1600, 'top': 222, 'width': 120},
+        {'text': '可能包含', 'left': 950, 'top': 800, 'width': 100},
+        {'text': '$7.99', 'left': 970, 'top': 1000, 'width': 100, 'height': 30},
+    ]}
+    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
+
+
+def test_hot_section_heading_never_reopens_recorded_product_obligations() -> None:
+    # Real raw coordinates from 20261002T234654Z: the center section heading
+    # precedes the product's header in the same price column.
+    words = [
+        {'text': '当红爆款', 'left': 1063, 'top': 172, 'width': 255, 'height': 64},
+        {'text': '优选礼包', 'left': 883, 'top': 270, 'width': 142, 'height': 43},
+        {'text': '独家特供', 'left': 1435, 'top': 272, 'width': 142, 'height': 40},
+        {'text': '$10.00  $2.99', 'left': 1000, 'top': 1025, 'width': 248, 'height': 42},
+        {'text': '$13.40  $1.99', 'left': 1552, 'top': 1024, 'width': 248, 'height': 42},
+    ]
+    groups = runner._ledger_price_groups({'image_size': [2074, 1607], 'words': words})
+    assert {g['price_text']: g['ocr_title_candidates'] for g in groups} == {
+        '$2.99': ['优选礼包'], '$1.99': ['独家特供'],
+    }
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'run_already_recorded_product', side_effect=lambda run_id, **kw: kw['product_title'] in {'优选礼包', '独家特供'}), \
+            patch.object(recording, 'find_existing_product', return_value=None):
+        paths = runner.artifact_paths('hot-header-refresh')
+        state = _verified_category_state('hot')
+        for stamp in ('20261002T234654Z', '20261002T234726Z'):
+            _prime_current_grid(paths, stamp=stamp)
+            screenshot = runner._current_capture_path(paths)
+            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+                'ok': True, 'screenshot_path': screenshot, 'image_size': [2074, 1607], 'words': words,
+            })
+            runner._update_backend_shop_ledger(paths, state, 'hot-header-refresh', 'hot')
+            assert runner._backend_ledger_gate(state, 'hot') == ('', [])
+        assert len(state['backend_usd_ledger']) == 4
+
+
+def test_existing_product_lookup_rejects_ambiguous_skus_and_other_category() -> None:
+    product = {'sku': 'one', 'name': '同名商品', 'category': 'discount', 'usd_price': 7.99}
+    with patch.object(arsenal_catalog, 'shop_front_config', return_value={'products': [product, {**product, 'sku': 'two'}]}):
+        assert recording.find_existing_product(product_title='同名商品', price_text='$7.99', source_category='discount') is None
+    with patch.object(arsenal_catalog, 'shop_front_config', return_value={'products': [product, {**product, 'sku': 'tank', 'category': 'tank'}]}):
+        assert recording.find_existing_product(product_title='同名商品', price_text='$7.99', source_category='discount')['sku'] == 'one'
+
+
+def test_known_product_skip_resolves_only_grid_bound_evidence_group() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(recording, 'find_existing_product', return_value={'sku': 'known'}),
+            patch.object(recording, 'run_already_recorded_product', return_value=False),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('known product must skip click')),
+        ):
+            paths = runner.artifact_paths('known-group')
+            runner.set_active_run('known-group', paths)
+            grid_path = _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            grid = json.loads(grid_path.read_text(encoding='utf-8'))
+            grid.update({'coordinate_origin_offset': [13, 58], 'cells': [
+                {'id': 'R07C07', 'center': [530, 842]},
+                {'id': 'R07C14', 'center': [1460, 842]},
+            ]})
+            runner._write_json(grid_path, grid)
+            runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[
+                {'key': 'discount|left', 'evidence_id': 'left', 'source_category': 'discount', 'price_text': '$7.99', 'price_bbox': [530, 900, 80, 24], 'disposition': 'requires_detail', 'screenshots': [screenshot]},
+                {'key': 'discount|right', 'evidence_id': 'right', 'source_category': 'discount', 'price_text': '$7.99', 'price_bbox': [1460, 900, 80, 24], 'disposition': 'requires_detail', 'screenshots': [screenshot]},
+            ]))
+            result = _run_catalog_action('open_product_detail', {
+                'run_id': 'known-group', 'grid_cell': 'R07C07', 'product_title': '已知商品', 'price_text': '$7.99',
+            })
+            assert result['status'] == 'existing_product_observed'
+            rows = runner._load_scan_state(paths)['backend_usd_ledger']
+            assert [row['disposition'] for row in rows] == ['existing_catalog', 'requires_detail']
+
+
+def test_model_known_selection_corrects_only_same_card_stale_price_evidence() -> None:
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+        patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+        patch.object(recording, 'find_existing_product', return_value={'sku': 'steel'}),
+        patch.object(recording, 'run_already_recorded_product', return_value=False),
+        patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('known must skip')),
+    ):
+        paths = runner.artifact_paths('stale-model-selection')
+        runner.set_active_run('stale-model-selection', paths)
+        grid_path = _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        grid = json.loads(grid_path.read_text(encoding='utf-8'))
+        grid['cells'] = [{'id': 'R07C07', 'center': [560, 700]}]
+        runner._write_json(grid_path, grid)
+        old = {'evidence_id': 'old', 'observation_id': 'old:5', 'source_category': 'discount',
+               'viewport_generation': 5, 'image_size': [2000, 1600],
+               'price_text': '$15', 'price_bbox': [500, 900, 150, 40],
+               'ocr_title_candidates': ['钢铁捕食者'], 'disposition': 'requires_detail',
+               'screenshots': ['transition.png']}
+        current = {**old, 'evidence_id': 'current', 'observation_id': 'current:5',
+                   'price_text': '$44.99', 'screenshots': [screenshot]}
+        controls = [
+            {**old, 'evidence_id': 'neighbour', 'price_bbox': [1200, 900, 150, 40]},
+            {**old, 'evidence_id': 'other-title', 'ocr_title_candidates': ['其他商品']},
+            {**old, 'evidence_id': 'other-category', 'source_category': 'tank'},
+            {**old, 'evidence_id': 'other-viewport', 'viewport_generation': 4},
+            {**old, 'evidence_id': 'other-size', 'image_size': [1000, 800]},
+            {**old, 'evidence_id': 'same-frame', 'screenshots': [screenshot]},
+            {**old, 'evidence_id': 'ambiguous-title', 'ocr_title_candidates': ['钢铁捕食者', '其他商品']},
+        ]
+        runner._save_scan_state(paths, _verified_category_state(
+            'discount', ledger_viewport_generation=5, backend_usd_ledger=[old, current, *controls]))
+        result = _run_catalog_action('open_product_detail', {
+            'run_id': 'stale-model-selection', 'grid_cell': 'R07C07',
+            'product_title': '钢铁捕食者', 'price_text': '$44.99',
+        })
+        assert result['status'] == 'existing_product_observed'
+        rows = runner._load_scan_state(paths)['backend_usd_ledger']
+        assert [row['disposition'] for row in rows] == ['existing_catalog'] * 2 + ['requires_detail'] * len(controls)
+        assert rows[0]['price_text'] == '$15'  # original evidence remains auditable
+        assert rows[0]['confirmed_price_text'] == '$44.99'
+        assert rows[0]['superseded_by_observation_id'] == 'current:5'
+
+
+def test_same_product_saved_detail_price_supersedes_provisional_entry_price() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('detail-price-correction')
+        for family in (False, True):
+            title = 'Brennos集装箱 x10' if family else '普通商品'
+            row = {'evidence_id': 'selected', 'observation_id': 'selected:5',
+                   'source_category': 'discount', 'price_text': '$29.99',
+                   'disposition': 'requires_detail', 'screenshots': ['transition.png']}
+            runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[
+                row, {**row, 'evidence_id': 'neighbour', 'observation_id': 'neighbour:5'},
+            ], active_ledger_product={
+                'source_category': 'discount', 'evidence_id': 'selected', 'observation_id': 'selected:5',
+                'declared_product_title': title, 'declared_price_text': '$29.99',
+            }))
+            result = runner.recording_product_tool_result({
+                'ok': True, 'recorded': True, 'run_id': 'detail-price-correction',
+                'source_category': 'discount', 'product_title': 'Brennos系列' if family else title,
+                'confirmed_price_text': '' if family else '$27.99',
+                'confirmed_family_members': [{'title': title, 'price_text': '$27.99'}] if family else [],
+            })
+            state = runner._load_scan_state(paths)
+            assert result['status'] == 'product_recorded_price_corrected'
+            assert state['backend_usd_ledger'][0]['confirmed_product_title'] == title
+            assert state['backend_usd_ledger'][0]['confirmed_price_text'] == '$27.99'
+            assert state['backend_usd_ledger'][1]['disposition'] == 'requires_detail'
+            assert 'active_ledger_product' not in state
+
+
+def test_ledger_rejection_exposes_fallible_candidates_and_current_frame_recovery() -> None:
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+        patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+        patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('missing USD must block')),
+    ):
+        paths = runner.artifact_paths('ledger-recovery-contract')
+        runner.set_active_run('ledger-recovery-contract', paths)
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, _verified_category_state('discount', completed_categories=['activity_offer', 'hot'], backend_usd_ledger=[{
+            'source_category': 'discount', 'price_text': '$15.00', 'disposition': 'requires_detail',
+            'ocr_title_candidates': ['钢铁捕食者'], 'screenshots': [runner._current_capture_path(paths)],
+        }]))
+        for action, extra in [('scroll_store', {}), ('category_complete', {'source_category': 'discount', 'boundary_status': 'bottom'})]:
+            result = _run_catalog_action(action, {'run_id': 'ledger-recovery-contract', **extra})
+            assert result['status'] == 'backend_ledger_unresolved'
+            assert result['terminal'] is False and result['executed'] is False
+            assert result['unresolved_backend_usd_ledger'][0]['ocr_title_candidates'] == ['钢铁捕食者']
+            assert 'fallible OCR observations' in result['recovery_hint']
+            assert 'CURRENT visible card' in result['recovery_hint']
+
+
+def test_open_ledger_binding_requires_grid_geometry_and_a_unique_nearest_group() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('binding-ambiguity')
+        grid_path = _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        state = _verified_category_state('discount', backend_usd_ledger=[
+            {'key': 'discount|a', 'evidence_id': 'a', 'source_category': 'discount', 'price_text': '$7.99',
+             'price_bbox': [80, 90, 20, 20], 'disposition': 'requires_detail', 'screenshots': [screenshot]},
+            {'key': 'discount|b', 'evidence_id': 'b', 'source_category': 'discount', 'price_text': '$7.99',
+             'price_bbox': [100, 90, 20, 20], 'disposition': 'requires_detail', 'screenshots': [screenshot]},
+        ])
+        payload = {'grid_cell': 'R07C07', 'product_title': '模型选择', 'price_text': '$7.99'}
+        assert runner._bind_open_to_ledger_evidence(paths, state, 'discount', payload) == {}
+        grid = json.loads(grid_path.read_text(encoding='utf-8'))
+        grid['cells'] = [{'id': 'R07C07', 'center': [100, 100]}]
+        runner._write_json(grid_path, grid)
+        assert runner._bind_open_to_ledger_evidence(paths, state, 'discount', payload) == {}
+
+
+def test_committed_detail_reconciles_only_bound_group_and_preserves_wrong_or_same_price_neighbour() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('reconcile-group')
+        runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[
+            {'key': 'discount|left', 'evidence_id': 'left', 'source_category': 'discount', 'price_text': '$7.99', 'disposition': 'requires_detail', 'screenshots': ['shop.png']},
+            {'key': 'discount|right', 'evidence_id': 'right', 'source_category': 'discount', 'price_text': '$7.99', 'disposition': 'requires_detail', 'screenshots': ['shop.png']},
+        ], active_ledger_product={
+            'source_category': 'discount', 'evidence_id': 'left', 'declared_product_title': '正确商品', 'declared_price_text': '$7.99',
+        }))
+        runner.recording_product_tool_result({
+            'run_id': 'reconcile-group', 'recorded': True, 'product_title': '错误详情',
+            'confirmed_price_text': '$7.99', 'source_category': 'discount',
+        })
+        wrong = runner._load_scan_state(paths)
+        assert [row['disposition'] for row in wrong['backend_usd_ledger']] == ['requires_detail', 'requires_detail']
+        assert wrong['active_ledger_product']['reconciliation_mismatch'] is True
+        wrong['active_ledger_product']['declared_product_title'] = '正确商品'
+        wrong['active_ledger_product'].pop('reconciliation_mismatch', None)
+        runner._save_scan_state(paths, wrong)
+        runner.recording_product_tool_result({
+            'run_id': 'reconcile-group', 'recorded': True, 'product_title': '正确商品',
+            'confirmed_price_text': '$7.99', 'source_category': 'discount',
+        })
+        assert [row['disposition'] for row in runner._load_scan_state(paths)['backend_usd_ledger']] == ['recorded', 'requires_detail']
+
+
+def test_committed_family_members_reconcile_bound_price_group_only() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('family-group')
+        runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[
+            {'key': 'discount|family', 'evidence_id': 'family', 'source_category': 'discount', 'price_text': '$7.99', 'disposition': 'requires_detail', 'screenshots': ['shop.png']},
+            {'key': 'discount|other', 'evidence_id': 'other', 'source_category': 'discount', 'price_text': '$27.99', 'disposition': 'requires_detail', 'screenshots': ['shop.png']},
+        ], active_ledger_product={
+            'source_category': 'discount', 'evidence_id': 'family', 'declared_product_title': '订阅系列', 'declared_price_text': '$7.99',
+        }))
+        runner.recording_product_tool_result({
+            'run_id': 'family-group', 'recorded': True, 'product_title': '订阅系列', 'source_category': 'discount',
+            'confirmed_price_text': '', 'confirmed_family_members': [{'title': '铁杯订阅', 'price_text': '$7.99'}],
+        })
+        mismatched = runner._load_scan_state(paths)
+        assert [row['disposition'] for row in mismatched['backend_usd_ledger']] == ['requires_detail', 'requires_detail']
+        assert mismatched['active_ledger_product']['reconciliation_mismatch'] is True
+        mismatched['active_ledger_product']['declared_product_title'] = '铁杯订阅'
+        mismatched['active_ledger_product'].pop('reconciliation_mismatch', None)
+        runner._save_scan_state(paths, mismatched)
+        runner.recording_product_tool_result({
+            'run_id': 'family-group', 'recorded': True, 'product_title': '订阅系列', 'source_category': 'discount',
+            'confirmed_price_text': '', 'confirmed_family_members': [{'title': '铁杯订阅', 'price_text': '$7.99'}],
+        })
+        assert [row['disposition'] for row in runner._load_scan_state(paths)['backend_usd_ledger']] == ['recorded', 'requires_detail']
+
+
+def test_committed_exact_fact_reconciles_only_matching_historical_evidence() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('historical-reconcile')
+        runner._save_scan_state(paths, _verified_category_state('discount', backend_usd_ledger=[
+            {'key': 'discount|old', 'evidence_id': 'old', 'source_category': 'discount', 'price_text': '$7.99',
+             'ocr_title_candidates': ['已录历史商品'], 'disposition': 'requires_detail', 'screenshots': ['old.png']},
+            {'key': 'discount|other', 'evidence_id': 'other', 'source_category': 'discount', 'price_text': '$7.99',
+             'ocr_title_candidates': ['同价其他商品'], 'disposition': 'requires_detail', 'screenshots': ['old.png']},
+            {'key': 'discount|active', 'evidence_id': 'active', 'source_category': 'discount', 'price_text': '$7.99',
+             'disposition': 'requires_detail', 'screenshots': ['new.png']},
+        ], active_ledger_product={
+            'source_category': 'discount', 'evidence_id': 'active', 'declared_product_title': '不同点击意图', 'declared_price_text': '$7.99',
+        }))
+        runner.recording_product_tool_result({
+            'run_id': 'historical-reconcile', 'recorded': True, 'product_title': '已录历史商品',
+            'confirmed_price_text': '$7.99', 'source_category': 'discount',
+        })
+        state = runner._load_scan_state(paths)
+        assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded', 'requires_detail', 'requires_detail']
+        assert state['active_ledger_product']['reconciliation_mismatch'] is True
+
+
+def test_exact_private_record_match_resolves_fresh_same_viewport_evidence() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'run_already_recorded_product', return_value=True), \
+            patch.object(recording, 'find_existing_product', return_value=None):
+        paths = runner.artifact_paths('signature-recapture')
+        first = paths['store_scans'] / 'raw_observation_first.png'
+        second = paths['store_scans'] / 'raw_observation_second.png'
+        first.parent.mkdir(parents=True, exist_ok=True)
+        first.write_bytes(b'first')
+        second.write_bytes(b'second')
+        words = [{'text': '精确已录商品', 'left': 330, 'top': 240, 'width': 140}, {'text': '$7.99', 'left': 530, 'top': 930, 'width': 80}]
+        runner._write_json(runner._ledger_frame_path(paths, str(first)), {'ok': True, 'screenshot_path': str(first), 'image_size': [2074, 1607], 'words': words})
+        runner._write_json(runner._ledger_frame_path(paths, str(second)), {'ok': True, 'screenshot_path': str(second), 'image_size': [2074, 1607], 'words': words})
+        state = _verified_category_state('discount')
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
+        runner._update_backend_shop_ledger(paths, state, 'signature-recapture', 'discount')
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
+        runner._update_backend_shop_ledger(paths, state, 'signature-recapture', 'discount')
+        assert len(state['backend_usd_ledger']) == 2
+        assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded', 'recorded']
+        assert state['backend_usd_ledger'][0]['evidence_id'] != state['backend_usd_ledger'][1]['evidence_id']
+
+
+def test_geometry_and_price_do_not_resolve_new_viewport_evidence_after_scroll() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(recording, 'run_already_recorded_product', return_value=False), \
+            patch.object(recording, 'find_existing_product', return_value=None):
+        paths = runner.artifact_paths('signature-scroll')
+        first = paths['store_scans'] / 'raw_observation_first.png'
+        second = paths['store_scans'] / 'raw_observation_second.png'
+        first.parent.mkdir(parents=True, exist_ok=True)
+        first.write_bytes(b'first')
+        second.write_bytes(b'second')
+        words = [{'text': '未知商品', 'left': 330, 'top': 240, 'width': 140}, {'text': '$7.99', 'left': 530, 'top': 930, 'width': 80}]
+        runner._write_json(runner._ledger_frame_path(paths, str(first)), {'ok': True, 'screenshot_path': str(first), 'image_size': [2074, 1607], 'words': words})
+        runner._write_json(runner._ledger_frame_path(paths, str(second)), {'ok': True, 'screenshot_path': str(second), 'image_size': [2074, 1607], 'words': words})
+        state = _verified_category_state('discount')
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
+        runner._update_backend_shop_ledger(paths, state, 'signature-scroll', 'discount')
+        state['backend_usd_ledger'][0]['disposition'] = 'recorded'
+        runner._advance_ledger_viewport_generation(state)
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
+        runner._update_backend_shop_ledger(paths, state, 'signature-scroll', 'discount')
+        assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded', 'requires_detail']
+
+
+def test_run_recorded_lookup_includes_exact_family_member_within_category() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        record_path = Path(tmp) / 'record.json'
+        runner._write_json(record_path, {'records': [{
+            'source_category': 'discount', 'product_title': '订阅系列', 'price_text': '',
+            'family_members': [{'title': '铁杯订阅', 'price_text': '$7.99'}],
+        }]})
+        with patch.object(recording, '_record_path', return_value=record_path):
+            assert recording.run_already_recorded_product(
+                'family-history', product_title='铁杯订阅', price_text='$7.99', source_category='discount')
+            assert not recording.run_already_recorded_product(
+                'family-history', product_title='铁杯订阅', price_text='$7.99', source_category='hot')
+
+
+def test_pending_family_reopens_only_original_entry_without_losing_members() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as move,
+            patch.object(runner, '_capture_after_runner_action', return_value={}),
+        ):
+            paths = runner.artifact_paths('family-reopen')
+            _prime_current_grid(paths)
+            traversal = {
+                'first_member_key': 'a|9.99', 'current_member_key': 'b|19.99',
+                'observed_members': [{'title': 'A', 'price_text': '$9.99'}, {'title': 'B', 'price_text': '$19.99'}],
+                'entry_product': {'source_category': 'discount', 'product_title': '系列入口', 'price_text': '$9.99'},
+            }
+            runner._save_scan_state(paths, _verified_category_state('discount', family_traversal=traversal))
+            rejected = _run_catalog_action('open_product_detail', {
+                'run_id': 'family-reopen', 'grid_cell': 'R06C07', 'product_title': '其他商品', 'price_text': '$9.99',
+            })
+            assert rejected['status'] == 'family_recording_incomplete'
+            assert rejected['terminal'] is False
+            assert rejected['required_action'] == 'open_product_detail'
+            move.assert_not_called()
+            assert runner._load_scan_state(paths)['family_traversal'] == traversal
+            recovered = _run_catalog_action('open_product_detail', {
+                'run_id': 'family-reopen', 'grid_cell': 'R14C07', 'product_title': '系列入口',
+                'price_text': '$9.99', 'reason': 'reopen the original family card with its own visible USD price',
+            })
+            assert recovered['ok'] is True
+            move.assert_called_once()
+            assert runner._load_scan_state(paths)['family_traversal'] == traversal
+
+
+def test_bound_detail_recording_can_refresh_frame_then_record_without_clicking() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('frame refresh must not click')),
+        ):
+            paths = runner.artifact_paths('detail-refresh')
+            grid = _prime_current_grid(paths)
+            grid_data = json.loads(grid.read_text(encoding='utf-8'))
+            grid_data['source_image'] = grid_data['original_source_image']
+            runner._write_json(grid, grid_data)
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+            payload = {'product_title': '新商品', 'price_text': '$9.99', 'is_family_product': False,
+                       'remaining_delist_time': '', 'reason': 'current detail'}
+            capture = runner._load_current_page_fact(paths)
+            capture['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+            runner._write_json(paths['page_fact'], capture)
+            candidate = runner._bind_product_detail_candidate(
+                paths, capture, {'source_category': 'discount', **payload})
+            assert candidate
+            runner._save_last_product_detail_capture(paths, payload, candidate)
+            assert runner.validate_recording_product_against_current_detail('detail-refresh', dict(payload)) == {'ok': True}
+            with patch.object(runner, '_observe_current_page', return_value=capture):
+                observed = _run_catalog_action('waiting', {
+                    'run_id': 'detail-refresh', 'page_type': 'product_detail_page',
+                    'reason': 'rejection requires a fresh frame; current pixels show the detail',
+                })
+            assert observed['ok'] is True
+            accepted = runner.validate_recording_product_against_current_detail('detail-refresh', payload)
+            assert accepted['ok'] is True, accepted
+            assert payload['source_category'] == 'discount'
+            assert not paths['command'].exists()
+
+
+def test_waiting_and_coordinate_click_cannot_forge_detail_entry_provenance() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+        ):
+            paths = runner.artifact_paths('forged-detail')
+            grid = _prime_current_grid(paths)
+            grid_data = json.loads(grid.read_text(encoding='utf-8'))
+            grid_data['source_image'] = grid_data['original_source_image']
+            runner._write_json(grid, grid_data)
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+            capture = runner._load_current_page_fact(paths)
+            capture['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+            runner._write_json(paths['page_fact'], capture)
+            with patch.object(runner, '_observe_current_page', return_value=capture):
+                waiting = _run_catalog_action('waiting', {
+                    'run_id': 'forged-detail', 'page_type': 'product_detail_page',
+                    'reason': 'model label alone must not create detail provenance',
+                })
+            assert waiting['ok'] is True
+            assert not paths['last_product_detail_capture'].exists()
+            rejected = runner.validate_recording_product_against_current_detail('forged-detail', {
+                'product_title': '未知商品', 'price_text': '$9.99', 'is_family_product': False,
+                'remaining_delist_time': '', 'reason': 'must not record from shop',
+            })
+            assert rejected['reason'] == 'current_detail_capture_required'
+            assert 'required_action' not in rejected
+            assert 'cannot enter a detail' in rejected['recovery_hint']
+            assert 'known/already recorded' in rejected['recovery_hint']
+
+            runner._write_json(paths['store_action_result'], {'ok': True, 'executed': True})
+            with patch.object(runner, '_capture_after_runner_action', return_value=capture):
+                clicked = _run_catalog_action('coordinate_click', {
+                    'run_id': 'forged-detail', 'page_type': 'product_detail_page', 'grid_cell': 'R03C03',
+                    'reason': 'a generic detail control cannot establish entry provenance',
+                })
+            assert clicked['ok'] is True
+            assert not paths['last_product_detail_capture'].exists()
+
+
+def test_bound_detail_can_continue_through_loading_but_loading_cannot_create_entry(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, 'ACTIVE_RUN_PATH', tmp_path / 'active.json'),
+        patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('waiting must not click')),
+    ):
+        def prepared_capture(paths: dict[str, Path], stamp: str, page_type: str) -> dict[str, object]:
+            grid = _prime_current_grid(paths, stamp=stamp)
+            grid_data = json.loads(grid.read_text(encoding='utf-8'))
+            grid_data['source_image'] = grid_data['original_source_image']
+            runner._write_json(grid, grid_data)
+            capture = runner._load_current_page_fact(paths)
+            capture.update(page_type=page_type, visual_grid={'ok': True, 'grid_json': str(grid)})
+            return capture
+
+        paths = runner.artifact_paths('loading-continuation')
+        runner._save_scan_state(paths, _verified_category_state('discount'))
+        entry = prepared_capture(paths, 'entry', 'product_detail_page')
+        runner._write_json(paths['page_fact'], entry)
+        payload = {'source_category': 'discount', 'product_title': '已执行入口', 'price_text': '$9.99'}
+        bound = runner._bind_product_detail_candidate(paths, entry, payload)
+        runner._save_last_product_detail_capture(paths, payload, bound)
+        assert runner._current_bound_detail_capture(paths)
+
+        loading = prepared_capture(paths, 'loading', 'loading_page')
+        runner._write_json(paths['page_fact'], entry)
+        with patch.object(runner, '_observe_current_page', return_value=loading):
+            observed = _run_catalog_action('waiting', {
+                'run_id': 'loading-continuation', 'page_type': 'loading_page',
+                'reason': 'the executed detail is still loading',
+            })
+        assert observed['ok'] is True
+        retained = json.loads(paths['last_product_detail_capture'].read_text(encoding='utf-8'))
+        assert retained['loading_continuation_screenshot_path'] == loading['screenshot_path']
+        assert not runner._current_bound_detail_capture(paths)
+
+        detail = prepared_capture(paths, 'detail', 'product_detail_page')
+        runner._write_json(paths['page_fact'], loading)
+        with patch.object(runner, '_observe_current_page', return_value=detail):
+            refreshed = _run_catalog_action('waiting', {
+                'run_id': 'loading-continuation', 'page_type': 'product_detail_page',
+                'reason': 'the same executed detail is visible after loading',
+            })
+        assert refreshed['ok'] is True
+        assert runner._current_bound_detail_capture(paths)['screenshot_path'] == detail['screenshot_path']
+
+        shop = prepared_capture(paths, 'shop-exit', 'shop_page')
+        runner._write_json(paths['page_fact'], detail)
+        with patch.object(runner, '_observe_current_page', return_value=shop):
+            left_detail = _run_catalog_action('waiting', {
+                'run_id': 'loading-continuation', 'page_type': 'shop_page',
+                'reason': 'the model explicitly returned to the shop',
+            })
+        assert left_detail['ok'] is True
+        assert not paths['last_product_detail_capture'].exists()
+
+        unbound_paths = runner.artifact_paths('loading-without-entry')
+        runner._save_scan_state(unbound_paths, _verified_category_state('discount'))
+        no_entry_loading = prepared_capture(unbound_paths, 'no-entry-loading', 'loading_page')
+        with patch.object(runner, '_observe_current_page', return_value=no_entry_loading):
+            _run_catalog_action('waiting', {
+                'run_id': 'loading-without-entry', 'page_type': 'loading_page',
+                'reason': 'loading alone has no product-detail entry',
+            })
+        no_entry_detail = prepared_capture(unbound_paths, 'no-entry-detail', 'product_detail_page')
+        runner._write_json(unbound_paths['page_fact'], no_entry_loading)
+        with patch.object(runner, '_observe_current_page', return_value=no_entry_detail):
+            _run_catalog_action('waiting', {
+                'run_id': 'loading-without-entry', 'page_type': 'product_detail_page',
+                'reason': 'a later label cannot create the missing entry',
+            })
+        assert not unbound_paths['last_product_detail_capture'].exists()
+
+
+@pytest.mark.parametrize('executed', [False, True])
+def test_open_product_detail_binds_only_when_executor_reports_executed(tmp_path: Path, executed: bool) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, 'ACTIVE_RUN_PATH', tmp_path / 'active.json'),
+        patch.object(recording, 'find_existing_product', return_value=None),
+        patch.object(recording, 'run_already_recorded_product', return_value=False),
+        patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+    ):
+        paths = runner.artifact_paths(f'open-executed-{executed}')
+        grid = _prime_current_grid(paths)
+        grid_data = json.loads(grid.read_text(encoding='utf-8'))
+        grid_data['source_image'] = grid_data['original_source_image']
+        runner._write_json(grid, grid_data)
+        runner._save_scan_state(paths, _verified_category_state('discount'))
+        capture = runner._load_current_page_fact(paths)
+        capture.update(page_type='product_detail_page', visual_grid={'ok': True, 'grid_json': str(grid)})
+        runner._write_json(paths['store_action_result'], {'ok': True, 'executed': executed})
+        with patch.object(runner, '_capture_after_runner_action', return_value=capture):
+            result = _run_catalog_action('open_product_detail', {
+                'run_id': f'open-executed-{executed}', 'grid_cell': 'R06C06',
+                'product_title': '未知商品', 'price_text': '$9.99',
+                'reason': 'same-card visible USD product',
+            })
+        assert result['ok'] is True
+        bound = runner._current_bound_detail_capture(paths)
+        assert bool(bound) is executed
+        if executed:
+            assert bound['source_category'] == 'discount'
+
+
+def test_bound_family_control_refresh_and_pre_shop_push_exception_preserve_provenance(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, 'ACTIVE_RUN_PATH', tmp_path / 'active.json'),
+        patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+    ):
+        family_paths = runner.artifact_paths('family-detail-refresh')
+        grid = _prime_current_grid(family_paths)
+        grid_data = json.loads(grid.read_text(encoding='utf-8'))
+        grid_data['source_image'] = grid_data['original_source_image']
+        runner._write_json(grid, grid_data)
+        runner._save_scan_state(family_paths, _verified_category_state('discount', family_traversal={
+            'entry_product': {'source_category': 'discount', 'product_title': '系列', 'price_text': '$9.99'},
+        }))
+        capture = runner._load_current_page_fact(family_paths)
+        capture.update(page_type='product_detail_page', visual_grid={'ok': True, 'grid_json': str(grid)})
+        runner._write_json(family_paths['page_fact'], capture)
+        original = runner._bind_product_detail_candidate(family_paths, capture, {'source_category': 'discount'})
+        runner._save_last_product_detail_capture(family_paths, {'source_category': 'discount'}, original)
+        runner._write_json(family_paths['store_action_result'], {'ok': True, 'executed': True})
+        with patch.object(runner, '_capture_after_runner_action', return_value=capture):
+            _run_catalog_action('coordinate_click', {
+                'run_id': 'family-detail-refresh', 'page_type': 'product_detail_page', 'grid_cell': 'R04C04',
+                'reason': 'visible family next control on already bound detail',
+            })
+        assert runner._current_bound_detail_capture(family_paths)['source_category'] == 'discount'
+
+        push_paths = runner.artifact_paths('push-pre-shop')
+        push_grid = _prime_current_grid(push_paths)
+        push_grid_data = json.loads(push_grid.read_text(encoding='utf-8'))
+        push_grid_data['source_image'] = push_grid_data['original_source_image']
+        runner._write_json(push_grid, push_grid_data)
+        push_capture = runner._load_current_page_fact(push_paths)
+        push_capture['visual_grid'] = {'ok': True, 'grid_json': str(push_grid)}
+        runner._write_json(push_paths['page_fact'], push_capture)
+        runner._save_scan_state(push_paths, {})
+        accepted = runner.validate_recording_product_against_current_detail('push-pre-shop', {
+            'product_title': '推送礼包', 'price_text': '$1.99', 'is_family_product': False,
+            'remaining_delist_time': '', 'reason': 'login popup detail',
+        })
+        assert accepted == {'ok': True}

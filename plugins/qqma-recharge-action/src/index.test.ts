@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Check } from "typebox/value";
@@ -15,6 +16,18 @@ function response(status: number, body: unknown): Response {
     status,
     json: async () => body,
   } as Response;
+}
+
+type OpenAIToolSchemaNormalizer = {
+  normalizeToolParameterSchema: (value: unknown, options: { modelProvider: string; modelId: string }) => Record<string, unknown>;
+  normalizeOpenAIStrictToolParameters: (value: unknown, strict: boolean) => Record<string, unknown>;
+};
+
+async function loadOpenAIToolSchemaNormalizer(): Promise<OpenAIToolSchemaNormalizer> {
+  const localRequire = createRequire(import.meta.url);
+  const peerRequire = createRequire(localRequire.resolve("openclaw/plugin-sdk/tool-plugin"));
+  const normalizerPath = peerRequire.resolve("@openclaw/ai/internal/tool-schema");
+  return await import(normalizerPath) as OpenAIToolSchemaNormalizer;
 }
 
 describe("qqma recharge plugin metadata", () => {
@@ -41,6 +54,41 @@ describe("qqma recharge plugin metadata", () => {
     expect(TARGET_TYPE_VALUES).toContain("buy_button");
   });
 
+  it("keeps screenshot-returning tools directly visible instead of catalog wrapping them", () => {
+    const registeredTools: Array<{ name?: string; catalogMode?: string }> = [];
+    plugin.register({
+      pluginConfig: {},
+      registerTool: (factory: unknown) => {
+        if (typeof factory !== "function") return;
+        const candidate = factory({ api: {}, config: {}, toolContext: {} });
+        if (candidate && !Array.isArray(candidate)) registeredTools.push(candidate);
+      },
+    } as never);
+    const rechargeTool = registeredTools.find((tool) => tool.name === TOOL_NAME);
+    const arsenalTool = registeredTools.find((tool) => tool.name === ARSENAL_CATALOG_TOOL_NAME);
+    expect(Array.isArray(rechargeTool)).toBe(false);
+    expect(Array.isArray(arsenalTool)).toBe(false);
+    expect(rechargeTool).toMatchObject({ name: TOOL_NAME, catalogMode: "direct-only" });
+    expect(arsenalTool).toMatchObject({ name: ARSENAL_CATALOG_TOOL_NAME, catalogMode: "direct-only" });
+  });
+
+  it("shares boundary-based click-point semantics without a special close shape", () => {
+    for (const schema of [ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS]) {
+      const text = JSON.stringify(schema);
+      expect(text).toContain("Row headers R01");
+      expect(text).toContain("R03 + C02 => R03C02");
+      expect(text).toContain("Do NOT count the gutters as cells");
+      expect(text).toContain("never add gutter offsets");
+      expect(text).not.toContain("label's top-left corner");
+      expect(text).toContain("row ABOVE that line");
+      expect(text).toContain("CENTER OF THE WHOLE CELL");
+      expect(text).toContain("center of its top-left/top-right/bottom-left/bottom-right quarter");
+      expect(text).toContain("refresh does not erase that failed point");
+      expect(Check(schema, { action: "coordinate_click", page_type: "product_detail_page", grid_cell: "R02C02:4", reason: "current-frame control lies in this quarter" })).toBe(true);
+      expect(Check(schema, { action: "coordinate_click", page_type: "product_detail_page", grid_cell: "R02C02:4", reason: "close", close_button: true })).toBe(false);
+    }
+  });
+
   it("accepts only canonical movement/abort shapes and rejects legacy public fields", () => {
     expect(Check(ACTION_PARAMETERS, { action: "waiting", page_type: "shop_page", reason: "observe category" })).toBe(true);
     expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R02C03", reason: "shop category" })).toBe(true);
@@ -54,160 +102,293 @@ describe("qqma recharge plugin metadata", () => {
     expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta: -480, reason: "scan" })).toBe(false);
   });
 
-  it("defines the fact-only recording payload for the arsenal recording_product action", () => {
-    expect((RECORDING_PRODUCT_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
-    expect(Object.keys(RECORDING_PRODUCT_PARAMETERS.properties)).toEqual([
-      "run_id",
-      "product_title",
-      "labels",
-      "contents",
-      "price_text",
-      "is_family_product",
-      "family_display_mode",
-      "family_members",
-      "remaining_delist_time",
-      "source_category",
-    ]);
-    const recordingPriceText = RECORDING_PRODUCT_PARAMETERS.properties.price_text as unknown as { description?: string };
-    const recordingProductTitle = RECORDING_PRODUCT_PARAMETERS.properties.product_title as unknown as { description?: string };
-    expect(recordingProductTitle.description).toContain("ending in 系列");
-    expect(recordingProductTitle.description).not.toContain("awaiting entry-card");
-    expect(recordingPriceText.description).toContain("Optional/empty for all_visible");
-    expect(recordingPriceText.description).toContain("child prices belong only in family_members");
-    const familyMode = RECORDING_PRODUCT_PARAMETERS.properties.family_display_mode as unknown as { anyOf?: Array<{ const?: string }>; description?: string };
-    expect(familyMode.description).toContain("all_visible");
-    expect(familyMode.description).toContain("paged_next");
-    expect(familyMode.anyOf?.map((item) => item.const)).toEqual(["all_visible", "paged_next"]);
-    expect(recordingPriceText.description).toContain("explicit 下一个/上一个 label control");
-    const familyMembers = RECORDING_PRODUCT_PARAMETERS.properties.family_members as unknown as {
-      items?: { type?: string; properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
-      description?: string;
-    };
-    expect(familyMembers.items?.type).toBe("object");
-    expect(Object.keys(familyMembers.items?.properties ?? {})).toEqual([
-      "title",
-      "price_text",
-      "contents",
-      "labels",
-      "remaining_delist_time",
-      "screenshot_path",
-    ]);
-    expect(familyMembers.items?.additionalProperties).toBe(false);
-    expect(familyMembers.items?.properties?.screenshot_path).toMatchObject({ type: "string" });
-    expect(familyMembers.items?.required ?? []).not.toContain("screenshot_path");
-    expect(familyMembers.description).toContain("all_visible requires every visible member title/price here");
-    expect(familyMembers.items?.minItems).toBeUndefined();
-    const recordingSchema = RECORDING_PRODUCT_PARAMETERS as unknown as { allOf?: Array<{ if?: unknown; then?: { required?: string[] } }> };
-    expect(recordingSchema.allOf).toHaveLength(3);
-    expect(recordingSchema.allOf?.[0].then?.required).toEqual(["product_title", "family_members"]);
-    expect(recordingSchema.allOf?.[1].then?.required).toEqual(["price_text"]);
-    expect(recordingSchema.allOf?.[2].then?.required).toEqual(["price_text", "family_members"]);
-    expect(familyMembers.description).toContain("paged_next members must exactly match the backend-observed closed traversal");
-    expect(familyMembers.description).not.toContain("traverse a visible family control before recording");
+  it("keeps recharge click, scroll, waiting and terminal fields separate through both provider projections", async () => {
+    const normalizer = await loadOpenAIToolSchemaNormalizer();
+    const normalized = normalizer.normalizeOpenAIStrictToolParameters(
+      normalizer.normalizeToolParameterSchema(ACTION_PARAMETERS, { modelProvider: "openai", modelId: "gpt-5.6-terra" }), false,
+    );
+    const valid = [
+      { action: "coordinate_click", page_type: "product_detail_page", grid_cell: "R03C02", reason: "close detail" },
+      { action: "waiting", page_type: "loading_page", reason: "loading" },
+      { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "continue" },
+      { action: "scroll_store", page_type: "payment_page", wheel_delta: -480, precise_scroll: true, reason: "reveal authorization" },
+      { action: "logout_account", page_type: "garage_page", reason: "finished" },
+      { action: "abort_with_report", report: { code: "blocked" }, terminal_status: "aborted", reason: "blocked" },
+    ];
+    for (const request of valid) expect(Check(normalized as never, request)).toBe(true);
+    for (const field of ["wheel_delta", "precise_scroll", "report", "terminal_status", "product_title", "family_navigation_direction"]) {
+      expect(Check(normalized as never, { ...valid[0], [field]: field === "wheel_delta" ? -1800 : field === "precise_scroll" ? true : field === "report" ? {} : "foreign" })).toBe(false);
+    }
+    for (const request of [valid[1], valid[2], valid[4], valid[5]]) {
+      expect(Check(normalized as never, { ...request, grid_cell: "R01C01" })).toBe(false);
+    }
+    expect(Check(normalized as never, { ...valid[2], wheel_delta: -480 })).toBe(false);
   });
 
-  it("exposes arsenal_catalog_action without recharge purchase fields", () => {
-    expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
-    expect((ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
-    expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).toEqual([
-      "action",
-      "page_type",
-      "grid_cell",
-      "family_navigation_direction",
-      "wheel_delta",
-      "source_category",
-      "product_title",
-      "visible_product_title",
-      "price_text",
-      "labels",
-      "contents",
-      "is_family_product",
-      "family_display_mode",
-      "family_members",
-      "remaining_delist_time",
-      "boundary_status",
-      "reason",
-      "waiting",
-    ]);
-    const action = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.action as unknown as { enum?: string[]; description?: string };
-    expect(action.enum).toEqual(["waiting", "coordinate_click", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"]);
-    expect(action.enum).not.toContain("close_page");
-    expect(action.enum).not.toContain("back_to_shop");
-    expect(action.description).not.toContain("purchase");
-    const boundaryStatus = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.boundary_status as unknown as { enum?: string[]; description?: string };
-    expect(boundaryStatus.enum).toContain("end_of_results");
-    expect(boundaryStatus.enum).not.toContain(["next_section", "single_offer"].join("_"));
-    expect(boundaryStatus.description).toContain("centered large section heading");
-    expect(boundaryStatus.description).toContain("Product-card titles never count");
-    const gridCell = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.grid_cell as unknown as { description?: string };
-    expect(gridCell.description).toContain("latest capture");
-    expect(gridCell.description).toContain("infers catalog routing");
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("grid_json");
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("visual_grid_json");
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("target_type");
-    const priceText = ARSENAL_CATALOG_ACTION_PARAMETERS.properties.price_text as unknown as { description?: string };
-    expect(priceText.description).toContain("no price marker");
-    expect(priceText.description).toContain("occluded/partial price");
-    expect(priceText.description).toContain("Skip only clear gold/free/non-cash card markers");
-    expect(priceText.description).not.toContain("Required when target_type=product_card");
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("product_name");
-    expect(Object.keys(ARSENAL_CATALOG_ACTION_PARAMETERS.properties)).not.toContain("runner_post_click_flow");
-    const conditionalRequirements = (ARSENAL_CATALOG_ACTION_PARAMETERS as unknown as {
-      allOf?: Array<{
-        if?: { properties?: Record<string, unknown> };
-        then?: { type?: string; properties?: Record<string, unknown>; required?: string[]; additionalProperties?: boolean };
-      }>;
-    }).allOf ?? [];
-    expect(conditionalRequirements).toHaveLength(4);
-    expect(conditionalRequirements.map((item) => Object.keys(item.then?.properties ?? {}))).toEqual([
-      ["action", "page_type", "grid_cell", "family_navigation_direction", "product_title", "visible_product_title", "price_text", "labels", "contents", "remaining_delist_time", "reason"],
-      ["action", "page_type", "wheel_delta", "reason"],
-      ["action", "page_type", "reason"],
-      ["action", "source_category", "boundary_status", "reason"],
-    ]);
-    for (const conditional of conditionalRequirements) {
-      expect(conditional.then?.type).toBe("object");
-      expect(conditional.then?.additionalProperties).toBe(false);
+  it("uses the same closed recording_product union in the public arsenal schema", () => {
+    const ordinary = { action: "recording_product", product_title: "测试礼包", price_text: "US$5.99", is_family_product: false, remaining_delist_time: "", reason: "current detail confirms USD price" };
+    const allVisible = {
+      action: "recording_product", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible",
+      remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "", contents: ["100金币"] }], reason: "all members visible on current detail",
+    };
+    const pagedNext = { action: "recording_product", product_title: "成员一", price_text: "$9.99", is_family_product: true, family_display_mode: "paged_next", remaining_delist_time: "", reason: "current member after visible next control" };
+    for (const request of [ordinary, allVisible, pagedNext]) {
+      expect(Check(RECORDING_PRODUCT_PARAMETERS, request)).toBe(true);
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, request)).toBe(true);
     }
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "coordinate_click",
-      page_type: "shop_page",
-      grid_cell: "R04C10",
-      reason: "visible product card is the next unobserved item",
-    })).toBe(true);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "coordinate_click",
-      page_type: "shop_page",
-      grid_cell: "R04C10",
-      target_type: "page_exit",
-    })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "scroll_store",
-      page_type: "shop_page",
-      wheel_delta: -1800,
-      reason: "the category continues below the current viewport",
-    })).toBe(true);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "scroll_store",
-      page_type: "shop_page",
-      wheel_delta: -900,
-    })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "scroll_store",
-      page_type: "shop_page",
-      wheel_delta: -1800,
-      source_category: "优惠",
-    })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page", reason: "the page is still loading" })).toBe(true);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page" })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "waiting", page_type: "loading_page", reason: "" })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, {
-      action: "waiting",
-      page_type: "loading_page",
-      reason: "the page is still loading",
-      source_category: "优惠",
-    })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, family_members: [] })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...pagedNext, family_members: [{ title: "wrong", price_text: "$1" }] })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, product_title: "not a series" })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_members: [] })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, price_text: "" })).toBe(true);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, price_text: "$9.99" })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_members: [{ title: "成员一", price_text: "gold" }] })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, reason: "" })).toBe(false);
+    for (const foreign of ["run_id", "source_category", "screenshot_path", "page_type", "grid_cell", "family_navigation_direction", "visible_product_title"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...ordinary, [foreign]: "backend-only" })).toBe(false);
+    }
+  });
+
+  it("exposes eight closed arsenal_catalog_action variants", () => {
+    expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
+    expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
+    const valid = [
+      { action: "waiting", page_type: "loading_page", reason: "still loading" },
+      { action: "coordinate_click", page_type: "shop_page", grid_cell: "R04C10", reason: "close popup" },
+      { action: "open_product_detail", page_type: "shop_page", grid_cell: "R06C15:2", product_title: "测试商品", price_text: "$9.99", reason: "open product" },
+      { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "continue" },
+      { action: "scroll_store", page_type: "shop_page", wheel_delta: -240, reason: "advance a partial viewport" },
+      { action: "scroll_store", page_type: "shop_page", wheel_delta: 240, reason: "reveal the clipped current-card title" },
+      { action: "category_complete", source_category: "优惠", boundary_status: "end_of_results", reason: "boundary visible" },
+      { action: "category_complete", source_category: "活动优惠", boundary_status: "next_category_visible", boundary_grid_cell: "R10C12:2", reason: "hot heading visible and every activity-offer USD card above it is finished" },
+      { action: "logout_account", page_type: "garage_page", reason: "finished" },
+      { action: "abort_scan", reason: "control unreadable" },
+    ];
+    for (const request of valid) expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, request)).toBe(true);
+    for (const boundary_status of ["bottom", "end_of_results", "duplicate_page", "bottom_or_repeated_screen", "repeated_screen"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status, reason: "verified visible category boundary after forward scan" })).toBe(true);
+    }
+    const nextBoundary = valid[7]!;
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "活动优惠", boundary_status: "next_category_visible", reason: "hot heading visible and every activity-offer USD card above it is finished" })).toBe(false);
+    for (const boundary_grid_cell of ["R10C12:0", "R10C12:5", "not-a-cell"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...nextBoundary, boundary_grid_cell })).toBe(false);
+    }
+    for (const boundary_status of ["bottom", "end_of_results", "duplicate_page", "bottom_or_repeated_screen", "repeated_screen"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status, boundary_grid_cell: "R10C12", reason: "visible end after forward scroll" })).toBe(false);
+    }
+    for (const source_category of ["push", "推送", "popup"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category, boundary_status: "bottom", reason: "not a scan target" })).toBe(false);
+    }
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status: "no_new_products", reason: "empty ledger" })).toBe(false);
+    for (const request of valid) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, run_id: "private" })).toBe(false);
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, source_category: "foreign" })).toBe(false);
+    }
+    const click = valid[1]!;
+    const product = valid[2]!;
+    for (const price_text of [undefined, "", "$4.", "$4.9", "$4499", "1500金币"]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, price_text })).toBe(false);
+    }
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, page_type: "product_detail_page" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, grid_cell: "R04C10:4" })).toBe(true);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, grid_cell: "R04C10:0" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, product_title: "foreign" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, family_navigation_direction: "family_next" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, boundary_grid_cell: "R10C12" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, boundary_grid_cell: "R10C12" })).toBe(false);
+    for (const wheel_delta of [0, -1801, 1801, -0.5, 0.5]) {
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "bounded catalog scroll" })).toBe(false);
+    }
+  });
+
+  it("requires explicit timer placeholders in every recording branch and family member", async () => {
+    const ordinary = { action: "recording_product", product_title: "测试礼包", price_text: "$9.99", is_family_product: false, remaining_delist_time: "", reason: "no delist countdown is visible" };
+    const paged = { ...ordinary, is_family_product: true, family_display_mode: "paged_next" };
+    const allVisible = { action: "recording_product", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible", remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "2天5时" }], reason: "member countdown is visible" };
+    const normalizer = await loadOpenAIToolSchemaNormalizer();
+    const normalized = normalizer.normalizeOpenAIStrictToolParameters(normalizer.normalizeToolParameterSchema(ARSENAL_CATALOG_ACTION_PARAMETERS, { modelProvider: "openai", modelId: "gpt-5.6-terra" }), false);
+    for (const schema of [RECORDING_PRODUCT_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, normalized]) {
+      for (const request of [ordinary, paged, allVisible]) {
+        expect(Check(schema as never, request)).toBe(true);
+        const missing = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "remaining_delist_time"));
+        expect(Check(schema as never, missing)).toBe(false);
+        for (const value of [null, 2, false]) expect(Check(schema as never, { ...request, remaining_delist_time: value })).toBe(false);
+      }
+      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "成员一", price_text: "$9.99" }] })).toBe(false);
+      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "" }] })).toBe(true);
+    }
+    const timer = (RECORDING_PRODUCT_PARAMETERS as any).anyOf[0].properties.remaining_delist_time;
+    expect(timer.description).toContain("empty string as an unknown placeholder");
+    expect(timer.description).toContain("without rounding to whole days");
+    expect(timer.description).toContain("observation time");
+    expect((RECORDING_PRODUCT_PARAMETERS as any).anyOf[1].properties.family_members.items.properties.remaining_delist_time).toEqual(timer);
+  });
+
+  it("shares one evidence-bound contents contract across ordinary and family recordings", async () => {
+    const branches = RECORDING_PRODUCT_PARAMETERS.anyOf;
+    const contents = branches[0].properties.contents;
+    for (const branch of branches) expect(branch.properties.contents).toEqual(contents);
+    expect(branches[1].properties.family_members.items.properties.contents).toEqual(contents);
+    expect(contents.description).toContain("An unlabeled icon and its count do not establish an item name");
+    expect(contents.description).toContain("Use an empty array only when no reward names are readable");
+    expect(contents.description).toContain("include every readable reward name");
+    expect(contents.description).toContain("copy the name alone, never invent a count");
+    expect(contents.description).toContain("omit that item, not the whole contents list");
+    expect(contents.description).toContain("Copy each displayed quantity exactly");
+    expect(contents.description).toContain("do not calculate totals from partial daily rewards");
+    expect(contents.description).toContain("A written list explicitly naming this product's rewards and quantities is evidence");
+    const normalizer = await loadOpenAIToolSchemaNormalizer();
+    const normalized = normalizer.normalizeOpenAIStrictToolParameters(
+      normalizer.normalizeToolParameterSchema(ARSENAL_CATALOG_ACTION_PARAMETERS, { modelProvider: "openai", modelId: "gpt-5.6-terra" }), false,
+    );
+    const text = JSON.stringify(normalized);
+    expect(text.split(contents.description).length - 1).toBe(4);
+    expect(text).not.toContain("Visible contents for this child product only.");
+    expect(text).not.toContain("surrounding benefit prose");
+    expect(text).not.toContain("pair them with their visible quantities");
+    const request = {
+      action: "recording_product", product_title: "测试礼包", price_text: "$9.99", is_family_product: false,
+      contents: [], remaining_delist_time: "", reason: "detail shows only unlabeled reward icons and counts",
+    };
+    expect(Check(normalized as never, request)).toBe(true);
+    expect(Check(normalized as never, { ...request, contents: ["金币 500"] })).toBe(true);
+    expect(Check(normalized as never, { ...request, contents: ["VK 90.01 (P)", "Kanonenjagdpanzer"] })).toBe(true);
+    expect(Check(normalized as never, { ...request, contents: ["金币 2,200", "橡木桶 13"] })).toBe(true);
+  });
+
+  it("survives the OpenAI Responses tool-schema normalizer without losing closed action branches", async () => {
+    const normalizer = await loadOpenAIToolSchemaNormalizer();
+    const normalized = normalizer.normalizeToolParameterSchema(ARSENAL_CATALOG_ACTION_PARAMETERS, {
+      modelProvider: "openai",
+      modelId: "gpt-5.6-terra",
+    });
+    const transportNormalized = normalizer.normalizeOpenAIStrictToolParameters(normalized, false);
+    expect(transportNormalized).toMatchObject({ type: "object", additionalProperties: true });
+    expect((transportNormalized.properties as Record<string, { enum?: string[] }>).action.enum).toEqual([
+      "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan",
+    ]);
+    expect(transportNormalized.anyOf).toBeUndefined();
+    expect(transportNormalized.oneOf).toBeUndefined();
+    expect(transportNormalized.allOf).toHaveLength(1);
+    expect(transportNormalized).toEqual(normalized);
+    const normalizedText = JSON.stringify(transportNormalized);
+    expect(normalizedText).toContain("next_category_visible requires a DIFFERENT central SECTION heading named in reason");
+    expect(normalizedText).toContain("source_category is the section just scanned even if scrolling auto-highlights the next rail");
+    expect(normalizedText).toContain("successful forward scroll at the current position");
+    expect(normalizedText).toContain("clipped lower card, blank right columns, known/required products complete, an empty ledger, waiting/rejected calls, or a reverse scroll are never boundary evidence");
+    expect(normalizedText).not.toContain("no_new_products");
+    expect(normalizedText).toContain("Bind product_title, price_text and grid_cell to that SAME card");
+    expect(normalizedText).toContain("newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount");
+    expect(normalizedText).toContain("USD requires a visible $ or USD on that same card price line");
+    expect(normalizedText).toContain("Digits alone, a gold icon, a discount percentage, or a quantity never establish USD");
+    expect(normalizedText).toContain("Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess");
+    expect(normalizedText).toContain("use scroll_store or reframe; do not open");
+    expect(normalizedText).not.toContain("newest clean image");
+    expect(normalizedText).toContain("choose a cell INSIDE that artwork");
+    expect(normalizedText).toContain("A price ABOVE a title belongs to the previous card");
+    expect(normalizedText).not.toContain("omit price_text");
+    expect(normalizedText).toContain("refresh with waiting or try another visible safe route");
+    expect(normalizedText).toContain("do not guess or treat uncertainty or a nonterminal rejection as task termination");
+    expect(normalizedText).not.toContain("cannot be located confidently, abort_scan");
+    expect(normalizedText).toContain("Choose the recording branch from the WHOLE current detail image");
+    expect(normalizedText).toContain("submit EVERY visible USD option once");
+    expect(normalizedText).toContain("previously recorded selected member does not make the whole family ordinary or complete");
+    expect(normalizedText).toContain("screen need not literally show 系列");
+    expect(normalizedText).not.toContain("Exact current-detail series title ending in 系列");
+    for (const field of ["grid_cell", "product_title", "family_members", "wheel_delta", "boundary_status"]) {
+      expect(normalizedText).toContain(field);
+    }
+    const ordinary = { action: "recording_product", product_title: "测试礼包", price_text: "US$5.99", is_family_product: false, remaining_delist_time: "", reason: "current detail confirms USD price" };
+    const allVisible = { action: "recording_product", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible", remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "" }], reason: "all members visible" };
+    const pagedNext = { action: "recording_product", product_title: "成员一", price_text: "$9.99", is_family_product: true, family_display_mode: "paged_next", remaining_delist_time: "", reason: "current member" };
+    for (const request of [ordinary, allVisible, pagedNext]) expect(Check(transportNormalized as never, request)).toBe(true);
+    const click = { action: "coordinate_click", page_type: "product_detail_page", grid_cell: "R04C10", reason: "close detail" };
+    expect(Check(transportNormalized as never, click)).toBe(true);
+    expect(Check(transportNormalized as never, { ...click, product_title: "foreign" })).toBe(false);
+    expect(Check(transportNormalized as never, { ...click, family_navigation_direction: "family_next" })).toBe(false);
+    expect(Check(transportNormalized as never, { action: "category_complete", source_category: "foreign", boundary_status: "end_of_results", reason: "bad category" })).toBe(false);
+    expect(Check(transportNormalized as never, { action: "category_complete", source_category: "优惠", boundary_status: "no_new_products", reason: "empty ledger" })).toBe(false);
+    const nextBoundary = { action: "category_complete", source_category: "当红爆款", boundary_status: "next_category_visible", boundary_grid_cell: "R10C12:2", reason: "优惠 heading below the finished hot USD cards" };
+    expect(Check(transportNormalized as never, nextBoundary)).toBe(true);
+    expect(Check(transportNormalized as never, { action: "category_complete", source_category: "当红爆款", boundary_status: "next_category_visible", reason: "优惠 heading below the finished hot USD cards" })).toBe(false);
+    expect(Check(transportNormalized as never, { ...nextBoundary, boundary_grid_cell: "R10C12:5" })).toBe(false);
+    expect(Check(transportNormalized as never, { action: "category_complete", source_category: "当红爆款", boundary_status: "end_of_results", boundary_grid_cell: "R10C12", reason: "visible end after forward scroll" })).toBe(false);
+    expect(Check(transportNormalized as never, { ...click, boundary_grid_cell: "R10C12" })).toBe(false);
+    expect(Check(transportNormalized as never, { action: "abort_scan", reason: "unreadable", page_type: "shop_page" })).toBe(false);
+    expect(Check(transportNormalized as never, { action: "logout_account", page_type: "garage_page", reason: "done", grid_cell: "R01C01" })).toBe(false);
+    for (const wheel_delta of [-1800, -240, 240, 1800]) {
+      expect(Check(transportNormalized as never, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "catalog scroll" })).toBe(true);
+    }
+    for (const wheel_delta of [0, -1801, 1801, -0.5, 0.5]) {
+      expect(Check(transportNormalized as never, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "catalog scroll" })).toBe(false);
+    }
+  });
+
+  it("delivers backend audit failures beside native screenshots, never raw OCR", async () => {
+    const imagePath = join(await mkdtemp(join(tmpdir(), "arsenal-evidence-")), "frame.png");
+    await writeFile(imagePath, Buffer.from("test screenshot"));
+    const oldFetch = globalThis.fetch;
+    const evidence = [{ product_title: "新商品", price_text: "$9.99", disposition: "requires_detail" }];
+    try {
+      const registered: Array<{ name: string; execute: (id: string, params: unknown) => Promise<{ content: Array<{ type: string; text?: string }>; details: unknown }> }> = [];
+      plugin.register({
+        pluginConfig: {},
+        registerTool: (factory: (ctx: unknown) => never) => registered.push(factory({ api: {}, config: {}, toolContext: {} })),
+      } as never);
+      const tool = registered.find((candidate) => candidate.name === ARSENAL_CATALOG_TOOL_NAME)!;
+      for (const outcome of [
+        { ok: true, status: "observed", unresolved_backend_usd_ledger: evidence },
+        { ok: true, status: "existing_product_observed", action: "open_product_detail", terminal: false, executed: false, skipped_click: true, recovery_hint: "Known product; no click occurred. Continue shop scanning, not recording or closing a detail." },
+        { ok: true, status: "existing_product_already_recorded", action: "open_product_detail", terminal: false, executed: false, skipped_click: true, recovery_hint: "Already recorded; same shop frame. Continue scanning or category_complete." },
+        { ok: false, status: "backend_ledger_unresolved", terminal: false, executed: false, reason: "unrecorded USD card", recovery_hint: "Inspect the current card and finish its detail before scrolling" },
+        { ok: true, status: "product_recorded_declaration_mismatch", recorded: true, terminal: false, reason: "Declared 钢铁捕食者 $6.99; saved model detail 进阶战令 $6.99", recovery_hint: "Recording succeeded; close the detail, re-read the shop, and continue this turn without reopening the same recorded card" },
+      ]) {
+        globalThis.fetch = vi.fn(async () => response(200, { ok: outcome.ok, result: {
+          ...outcome, capture: { ocr_text: "must not reach model" },
+          _openclaw_tool_result_bridge: { text_payload: { ok: true, scan_progress: { current_category: "discount" } }, images: [{ path: imagePath }] },
+        } })) as typeof fetch;
+        const request = outcome.status.startsWith("existing_product")
+          ? { action: "open_product_detail", page_type: "shop_page", grid_cell: "R05C10", product_title: "T26E4 SuperPershing", price_text: "$8.99", reason: "same-frame USD card" }
+          : { action: "waiting", page_type: "shop_page", reason: "test" };
+        const result = await tool.execute("evidence-test", request);
+        const text = JSON.parse(result.content[0].text!);
+        expect(text).toMatchObject(outcome);
+        expect(text).toHaveProperty("scan_progress");
+        expect(text).not.toHaveProperty("capture");
+        expect(result.content[1].type).toBe("image");
+        expect(result.details).toEqual(text);
+      }
+    } finally { globalThis.fetch = oldFetch; }
+  });
+
+  it("preserves clean and grid image roles immediately beside their native image bytes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "arsenal-image-roles-"));
+    const clean = join(dir, "clean.png");
+    const grid = join(dir, "grid.png");
+    await writeFile(clean, Buffer.from("clean evidence"));
+    await writeFile(grid, Buffer.from("grid evidence"));
+    const oldFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = vi.fn(async () => response(200, { ok: true, result: {
+        status: "observed", _openclaw_tool_result_bridge: {
+          text_payload: { status: "observed" }, images: [
+            { path: clean, role: "visual_judgment", label: "visual_judgment" },
+            { path: grid, role: "grid_cell_selection", label: "grid_cell_selection" },
+          ],
+        },
+      } })) as typeof fetch;
+      const registered: Array<{ name: string; execute: (id: string, params: unknown) => Promise<{ content: Array<{ type: string; text?: string; data?: string }> }> }> = [];
+      plugin.register({ pluginConfig: {}, registerTool: (factory: (ctx: unknown) => never) => registered.push(factory({ api: {}, config: {}, toolContext: {} })) } as never);
+      const tool = registered.find((candidate) => candidate.name === ARSENAL_CATALOG_TOOL_NAME)!;
+      const result = await tool.execute("roles", { action: "waiting", page_type: "shop_page", reason: "refresh" });
+      expect(result.content.map((item) => item.type)).toEqual(["text", "text", "image", "text", "image"]);
+      expect(JSON.parse(result.content[1].text!)).toEqual({ image_index: 1, role: "visual_judgment" });
+      expect(result.content[2].data).toBe(Buffer.from("clean evidence").toString("base64"));
+      expect(JSON.parse(result.content[3].text!)).toEqual({ image_index: 2, role: "grid_cell_selection" });
+      expect(result.content[4].data).toBe(Buffer.from("grid evidence").toString("base64"));
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
   });
 
   it("accepts the existing empty production config", () => {
@@ -227,15 +408,13 @@ describe("qqma recharge plugin metadata", () => {
   it("records arsenal product facts through the recording endpoint", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, recorded: true, run_id: "run-1" } }));
     const result = await runRecordingProductTool({
-      run_id: "run-1",
       product_title: "测试礼包",
       labels: ["限时"],
       contents: ["500金币", "1天高级账号"],
       price_text: "US$5.99",
       is_family_product: false,
-      family_members: [],
       remaining_delist_time: "23h",
-      source_category: "优惠",
+      reason: "current detail confirms USD price",
     }, {}, { fetchImpl });
     expect(result).toEqual({ ok: true, recorded: true, run_id: "run-1" });
     const requestInit = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[0][1];
@@ -283,25 +462,23 @@ describe("qqma recharge plugin metadata", () => {
 
       const toolResult = await registeredTool?.execute("call_1", {
         action: "recording_product",
-        run_id: "run-1",
         product_title: "测试礼包",
         labels: ["限时"],
         contents: ["500金币"],
         price_text: "US$5.99",
         is_family_product: false,
-        family_members: [],
         remaining_delist_time: "23h",
-        source_category: "优惠",
+        reason: "current detail confirms USD price",
       });
 
       const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toBe("http://127.0.0.1:18910/internal/recording-product");
       expect(JSON.parse(String(calls[0][1].body))).toMatchObject({
-        run_id: "run-1",
         product_title: "测试礼包",
         price_text: "US$5.99",
       });
+      expect(JSON.parse(String(calls[0][1].body))).not.toHaveProperty("run_id");
       expect(JSON.parse(String(calls[0][1].body))).not.toHaveProperty("action");
       expect(toolResult).toMatchObject({
         terminate: false,
@@ -326,17 +503,17 @@ describe("qqma recharge plugin metadata", () => {
         message: "recording_product must use the latest opened detail page facts; expected product_title='VII Endurance'",
       },
     }));
-    const result = await runRecordingProductTool({ run_id: "run-1" }, {}, { fetchImpl });
+    const result = await runRecordingProductTool({ product_title: "wrong" }, {}, { fetchImpl });
     expect(result).toMatchObject({ ok: false, reason: "recording_product_must_match_latest_detail" });
   });
 
   it("executes arsenal catalog actions through the independent catalog endpoint", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true, status: "observed" } }));
-    const result = await runArsenalCatalogTool("scroll_store", { run_id: "run-1", wheel_delta: -1800, reason: "the category continues below the current viewport" }, {}, { fetchImpl });
+    const result = await runArsenalCatalogTool("scroll_store", { page_type: "shop_page", wheel_delta: -1800, reason: "the category continues below the current viewport" }, {}, { fetchImpl });
     expect(result).toEqual({ ok: true, status: "observed" });
     const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
     expect(calls[0][0]).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
-    expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", run_id: "run-1", wheel_delta: -1800, reason: "the category continues below the current viewport" });
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "the category continues below the current viewport" });
   });
 
   it("returns HTTP 200 Arsenal blockers as structured same-turn feedback", async () => {
@@ -344,7 +521,7 @@ describe("qqma recharge plugin metadata", () => {
       ok: false,
       result: { ok: false, status: "bottom_product_card_requires_scroll", required_action: "scroll_store" },
     }));
-    const result = await runArsenalCatalogTool("coordinate_click", { run_id: "run-1", grid_cell: "R16C06", reason: "bottom card" }, {}, { fetchImpl });
+    const result = await runArsenalCatalogTool("coordinate_click", { page_type: "shop_page", grid_cell: "R16C06", reason: "bottom card" }, {}, { fetchImpl });
     expect(result).toEqual({ ok: false, status: "bottom_product_card_requires_scroll", required_action: "scroll_store" });
   });
 });

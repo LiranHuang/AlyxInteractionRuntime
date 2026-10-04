@@ -11,7 +11,7 @@ import time
 import urllib.request
 from typing import Any
 
-from qq_agent_service.app import cat_feeding
+from qq_agent_service.app import cat_feeding, arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.qqbot_transport import message_transport
@@ -554,6 +554,13 @@ def _active_run_contexts(active_run_ids: list[str]) -> list[dict[str, Any]]:
     return contexts
 
 
+def _is_arsenal_lifecycle_route(active_run_ids: list[str]) -> bool:
+    return any(
+        str(context.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch'
+        for context in _active_run_contexts(active_run_ids)
+    )
+
+
 def _is_recharge_route(route: dict[str, Any]) -> bool:
     route_key = str(route.get('route_key') or '').strip().lower()
     session_id = str(route.get('session_id') or '').strip().lower()
@@ -759,6 +766,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
     poll_until_ms = int(route.get('qqma_poll_until_ms') or 0)
     route_is_pending = bool(active_run_ids) and poll_until_ms > now_ms
+    lifecycle_only = _is_arsenal_lifecycle_route(active_run_ids)
     if not route_is_pending:
         active_run_ids = []
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
@@ -844,7 +852,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             # Sliding window: every tool activity refreshes observe TTL to keep
             # waiting for delayed final assistant outputs in the same session.
             extend_route_observe_window(route_key)
-            if scene == 'private':
+            if scene == 'private' and not lifecycle_only:
                 _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=DEFAULT_OBSERVE_WINDOW_MS)
             continue
@@ -968,6 +976,22 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             if terminal_run_id:
                 terminal_run_ids.add(terminal_run_id)
                 _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered', output_id=output_id)
+                try:
+                    arsenal_session_lifecycle.mark_final_delivered(
+                        terminal_run_id,
+                        terminal_output_id=output_id,
+                    )
+                    arsenal_session_lifecycle.notify_coordinator()
+                except Exception as exc:
+                    audit(
+                        'arsenal_session_lifecycle_final_delivery_failed',
+                        route_key=route_key,
+                        session_id=session_id,
+                        run_id=terminal_run_id,
+                        output_id=output_id,
+                        error_type=exc.__class__.__name__,
+                        error_message=str(exc)[:240],
+                    )
             delivered += 1
             audit(
                 'arsenal_catalog_update_terminal_observed',
@@ -1361,7 +1385,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     state = str(route.get('qqma_poll_state') or '').strip()
     typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)
     typing_allowed = state == 'pending' or typing_until_ms > int(time.time() * 1000)
-    if scene == 'private' and remaining_typing_run_ids and typing_allowed:
+    if scene == 'private' and remaining_typing_run_ids and typing_allowed and not lifecycle_only:
         _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
     return delivered
 
@@ -1381,7 +1405,7 @@ def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
         run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
         turn_contexts = [turn_for_run(rid) for rid in run_ids]
         task_types = {str((ctx or {}).get('task_type') or '').strip() for ctx in turn_contexts if isinstance(ctx, dict)}
-        suppress_user_notice = bool(task_types & {'group_proactive_topic', 'observed_group_chat'})
+        suppress_user_notice = bool(task_types & {'group_proactive_topic', 'observed_group_chat', 'arsenal_catalog_update_dispatch'})
         audit(
             'qqma_mirror_pending_run_expired_without_reply',
             route_key=route_key,

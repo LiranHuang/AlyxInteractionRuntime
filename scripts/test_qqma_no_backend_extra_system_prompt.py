@@ -85,9 +85,21 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'No image tool, action JSON, shell, or command_path.' in main_control_prompt
     assert 'runner executes and returns fresh screenshots/tool guidance' in main_control_prompt
     assert len(main_control_prompt) < 420
-    assert 'Product-card handling has exactly three branches' in catalog_prompt
-    assert 'title-above-price scan contract' in catalog_prompt
-    assert 'bottom title with no visible price area below it must scroll_store before rejudging' in catalog_prompt
+    assert 'sole coordinate-reading rule' in catalog_prompt
+    assert 'Click recovery contract' in catalog_prompt
+    assert 'do not correct or retry within this run' not in catalog_prompt
+    assert 'preceding row' not in catalog_prompt
+    assert 'row label below a control' not in catalog_prompt
+    assert '1 top-left' not in catalog_prompt
+    assert 'QQMA never submits an inventory' in catalog_prompt
+    assert 'observe_shop_viewport' not in catalog_prompt
+    assert 'product_evidence_key' not in catalog_prompt
+    assert 'backend independently maintains and audits its private OCR ledger' in catalog_prompt
+    assert 'coordinate_click cannot open products' in catalog_prompt
+    assert 'including the model-selected rail' in catalog_prompt
+    assert 'Tool-result text intentionally omits page_type' in catalog_prompt
+    assert 'waiting observes loading/blank transitions or refreshes a frame required by rejection recovery' in catalog_prompt
+    assert 'nonterminal backend rejection does not end the task' in catalog_prompt
     assert 'no price marker, occluded/partial price, or uncertain USD/gold/free status -> click detail first' not in catalog_prompt
     assert 'coordinate_click' in catalog_prompt
     assert 'close_page' not in catalog_prompt
@@ -96,15 +108,21 @@ def test_machine_tasks_keep_narrow_system_prompt() -> None:
     assert 'recording_product is an action inside that tool, never a top-level tool' in catalog_prompt
     assert 'Backend binds the latest capture/grid' in catalog_prompt
     assert 'Allowed tools: arsenal_catalog_action and recording_product' not in catalog_prompt
-    assert 'Do not claim a USD detail was recorded in a reason field' in catalog_prompt
-    assert 'waiting accepts action+page_type' in catalog_prompt
-    assert 'coordinate_click accepts action+page_type+grid_cell' in catalog_prompt
-    assert 'scroll_store accepts action+page_type+wheel_delta=-1800' in catalog_prompt
+    assert 'A reason is not a substitute for recording_product' in catalog_prompt
+    assert 'Follow each tool variant schema for its fields' in catalog_prompt
+    assert 'coordinate_click is for non-product controls' in catalog_prompt
+    assert 'open_product_detail is the only shop product-card action' in catalog_prompt
+    assert 'nonzero integer wheel_delta within [-1800,1800]' in catalog_prompt
+    assert 'small positive steps (e.g. +240)' in catalog_prompt
+    assert 'scroll_store accepts action+page_type+wheel_delta=-1800' not in catalog_prompt
     assert 'actual QQMA page class' in catalog_prompt
     assert 'target_type=shop_category' not in catalog_prompt
     assert 'grid_json=当前工具回包 page.capture.visual_grid.grid_json' not in catalog_prompt
     assert 'Before opening a product card, its visible title and USD price must both be readable' not in catalog_prompt
     assert 'NO_REPLY' not in catalog_prompt
+    assert 'visual_judgment' not in catalog_prompt
+    assert 'grid_cell_selection' not in catalog_prompt
+    assert 'clean image' not in catalog_prompt
 
 
 def test_recharge_payload_bypasses_normal_context_wrapping() -> None:
@@ -222,6 +240,39 @@ def test_recharge_dispatch_with_initial_screenshot_forces_direct_image_attachmen
     assert req['attachments'][0]['fileName'] == 'first.png'
     assert req['attachments'][0]['content'] == 'cG5n'
     assert 'images' not in req
+    assert 'image_tool_sources' not in req
+
+
+def test_catalog_dispatch_attaches_only_the_latest_current_grid_image() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        clean = Path(td) / 'clean.png'
+        first_grid = Path(td) / 'first-grid.png'
+        latest_grid = Path(td) / 'latest-grid.png'
+        clean.write_bytes(b'clean')
+        first_grid.write_bytes(b'first-grid')
+        latest_grid.write_bytes(b'latest-grid')
+        payload = {
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'current_user_message': '【QQMA arsenal catalog update task v2】',
+            'source_facts': [
+                {'type': 'qq_chat_image_path', 'path': str(clean), 'name': clean.name, 'mimeType': 'image/png', 'role': 'legacy_clean'},
+                {'type': 'qq_chat_image_path', 'path': str(clean), 'name': clean.name, 'mimeType': 'image/png', 'role': 'legacy_clean'},
+                {'type': 'qq_chat_image_path', 'path': str(clean), 'name': clean.name, 'mimeType': 'image/png', 'role': 'legacy_clean'},
+                {'type': 'qq_chat_image_path', 'path': str(clean), 'name': clean.name, 'mimeType': 'image/png', 'role': 'legacy_clean'},
+                {'type': 'qq_chat_image_path', 'path': str(first_grid), 'name': first_grid.name, 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
+                {'type': 'qq_chat_image_path', 'path': str(latest_grid), 'name': latest_grid.name, 'mimeType': 'image/png', 'role': 'grid_cell_selection'},
+            ],
+            'attachments': [
+                {'type': 'qq_chat_image_path', 'path': str(clean), 'name': clean.name, 'mimeType': 'image/png', 'role': 'legacy_clean'},
+            ],
+        }
+        req = backend._build_worker_request(
+            payload, 45, 'agent:qqmanageragent:arsenal-catalog-update:first-submit', False, 'test', {'timeout_seconds': 45},
+        )
+
+    assert req['image_input_mode'] == 'model_direct'
+    assert [item['fileName'] for item in req.get('attachments') or []] == ['latest-grid.png']
+    assert [item['path'] for item in req['source_facts']] == [str(latest_grid)]
     assert 'image_tool_sources' not in req
 
 

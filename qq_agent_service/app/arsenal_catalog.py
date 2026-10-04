@@ -19,8 +19,9 @@ OBSOLETE_CATALOG_PATH = ARSENAL_DIR / 'catalog.json'
 # Compatibility alias for tests and older tooling; no separate catalog file exists anymore.
 CATALOG_PATH = SHOP_FRONT_PATH
 
-CATEGORY_ORDER = ('hot', 'discount', 'push', 'resource', 'tank', 'gold', 'esports', 'premium', 'container', 'limited_bundle')
+CATEGORY_ORDER = ('activity_offer', 'hot', 'discount', 'push', 'resource', 'tank', 'gold', 'esports', 'premium', 'container', 'limited_bundle')
 CATEGORY_LABELS = {
+    'activity_offer': '活动优惠',
     'hot': '当红爆款',
     'discount': '优惠',
     'push': '推送',
@@ -106,7 +107,6 @@ RETIRED_PRODUCT_TOMBSTONES: dict[str, dict[str, Any]] = {
         'sku': 'wotb_ingame_discount_awesome_container_x1_usd_20260701',
         'name': '“超赞！”集装箱 x1',
         'category': 'discount',
-        'frontend_category': 'container',
         'status': 'expired',
         'expires_at': '2026-07-10T00:00:00+08:00',
         'expired_at': '2026-07-10T00:00:00+08:00',
@@ -116,7 +116,6 @@ RETIRED_PRODUCT_TOMBSTONES: dict[str, dict[str, Any]] = {
         'sku': 'wotb_anniversary_task_pass_usd',
         'name': '周年庆任务战令',
         'category': 'discount',
-        'frontend_category': 'discount',
         'status': 'expired',
         'expires_at': '2026-07-11T00:00:00+08:00',
         'expired_at': '2026-07-11T00:00:00+08:00',
@@ -126,7 +125,6 @@ RETIRED_PRODUCT_TOMBSTONES: dict[str, dict[str, Any]] = {
         'sku': 'wotb_anniversary_booster_pass_usd',
         'name': '周年庆加速战令',
         'category': 'discount',
-        'frontend_category': 'discount',
         'status': 'expired',
         'expires_at': '2026-07-11T00:00:00+08:00',
         'expired_at': '2026-07-11T00:00:00+08:00',
@@ -148,18 +146,18 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
 # Canonical recharge pricing: interpolate the two user-defined anchors directly
-# as CNY price y = K*x + D through (USD 7, CNY 38) and (USD 20, CNY 105).
+# as CNY price y = K*x + D through (USD 1, CNY 6) and (USD 20, CNY 110).
 FIXED_USD_PRICE_FORMULA_CEILING = 20.0
-FIXED_USD_PRICE_K = 67 / 13
-FIXED_USD_PRICE_D = 25 / 13
-FIXED_USD_RATE_ABOVE_CEILING = 5.154
+FIXED_USD_PRICE_K = 104 / 19
+FIXED_USD_PRICE_D = 10 / 19
+FIXED_USD_RATE_ABOVE_CEILING = 5.5
 # Legacy constant names remain aliases for integrations that import them.
 FIXED_USD_RATE_FORMULA_CEILING = FIXED_USD_PRICE_FORMULA_CEILING
 FIXED_USD_RATE_K = FIXED_USD_PRICE_K
 FIXED_USD_RATE_D = FIXED_USD_PRICE_D
 EUR_TO_USD_PRICE_DIVISOR = 1.20
 EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
-FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v5'
+FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v7'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0
@@ -219,7 +217,7 @@ def fixed_usd_rate_from_usd(usd_price: float | int | str | None) -> float | None
         return None
     if usd <= 0:
         return None
-    if usd <= FIXED_USD_PRICE_FORMULA_CEILING:
+    if usd < FIXED_USD_PRICE_FORMULA_CEILING:
         return (FIXED_USD_PRICE_K * usd + FIXED_USD_PRICE_D) / usd
     return FIXED_USD_RATE_ABOVE_CEILING
 
@@ -231,7 +229,7 @@ def fixed_recharge_price_cny_from_usd(usd_price: float | int | str | None) -> in
         return None
     if usd <= 0:
         return None
-    if usd <= FIXED_USD_PRICE_FORMULA_CEILING:
+    if usd < FIXED_USD_PRICE_FORMULA_CEILING:
         # Direct price interpolation; do not convert K/D through the legacy
         # effective-rate formula.
         price_cny = FIXED_USD_PRICE_K * usd + FIXED_USD_PRICE_D
@@ -459,7 +457,7 @@ def _apply_product_manual_overrides(product: dict[str, Any]) -> dict[str, Any]:
             continue
         if match.get('derived_series_key') and derived_series_key != str(match.get('derived_series_key') or '').strip():
             continue
-        for key in ('status', 'expires_at', 'expired_at', 'frontend_category'):
+        for key in ('status', 'expires_at', 'expired_at'):
             if key in override:
                 row[key] = override[key]
         break
@@ -473,19 +471,9 @@ def _content_items(value: Any) -> list[str]:
     return [text] if text else []
 
 
-def frontend_category(product: dict[str, Any]) -> str:
-    explicit = str(product.get('frontend_category') or '').strip()
-    if explicit:
-        return explicit
-    category = str(product.get('category') or '').strip()
-    if category in {'gold', 'tank', 'container'}:
-        return category
-    semantic_text = f"{str(product.get('name') or '').strip()} {' '.join(_content_items(product.get('contents')))}"
-    if '坦克' in semantic_text:
-        return 'tank'
-    if '集装箱' in semantic_text or 'container' in semantic_text.casefold():
-        return 'container'
-    return category
+def product_category(product: dict[str, Any]) -> str:
+    """The backend category is the only catalog and display classification."""
+    return str(product.get('category') or '').strip()
 
 
 def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
@@ -498,7 +486,7 @@ def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
         if field == 'observed_remaining':
             continue
         row.pop(field, None)
-    row['frontend_category'] = frontend_category(row)
+    row.pop('frontend_category', None)
     return row
 
 
@@ -548,13 +536,17 @@ def _shop_front_payload() -> dict[str, Any]:
     payload = dict(DEFAULT_SHOP_FRONT)
     if isinstance(raw, dict):
         payload.update(raw)
+    raw_entries = payload.get('entries') if isinstance(payload.get('entries'), list) else []
+    cleaned_entries = [{key: value for key, value in entry.items() if key != 'frontend_category'}
+                       for entry in raw_entries if isinstance(entry, dict)]
+    payload['entries'] = cleaned_entries
     raw_products = raw.get('products') if isinstance(raw, dict) else None
     if isinstance(raw_products, list):
         normalized_products = _normalized_live_products(
             [dict(row) for row in raw_products if isinstance(row, dict)],
             include_unavailable=True,
         )
-        if normalized_products != raw_products:
+        if normalized_products != raw_products or cleaned_entries != raw_entries:
             payload['products'] = normalized_products
             payload['updated_at'] = beijing_iso()
             _write_json(SHOP_FRONT_PATH, payload)
@@ -641,37 +633,17 @@ def _shop_front_section_key(entry: dict[str, Any], products_by_sku: dict[str, di
     entry_type = str(entry.get('type') or '').strip()
     if entry_type == 'product':
         product = products_by_sku.get(str(entry.get('sku') or '').strip()) or {}
-        category = frontend_category(product)
-        sku = str(product.get('sku') or '').strip()
-        if category == 'push':
-            return 'push'
-        if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
-            return 'tank_container'
-        if category == 'gold':
-            return 'gold_other'
-        return 'pass_bundle'
+        return product_category(product)
     if entry_type == 'series':
-        category = str(entry.get('frontend_category') or entry.get('category') or '').strip()
-        if category == 'push':
-            return 'push'
-        if category == 'tank' or category == 'container':
-            return 'tank_container'
-        if category == 'gold':
-            return 'gold_other'
-        return 'pass_bundle'
-    return 'gold_other'
+        categories = {product_category(products_by_sku[sku])
+                      for sku in entry.get('skus') or [] if sku in products_by_sku}
+        if len(categories) == 1:
+            return next(iter(categories))
+    return product_category(entry)
 
 
-def _fallback_shop_front_product_section(product: dict[str, Any]) -> str:
-    category = frontend_category(product)
-    sku = str(product.get('sku') or '').strip()
-    if category == 'push':
-        return 'push'
-    if category == 'tank' or (category == 'container' and 'bundle_' not in sku):
-        return 'tank_container'
-    if category == 'gold':
-        return 'gold_other'
-    return 'pass_bundle'
+def category_sort_index(category: str) -> int:
+    return CATEGORY_ORDER.index(category) if category in CATEGORY_ORDER else len(CATEGORY_ORDER)
 
 
 def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
@@ -682,7 +654,7 @@ def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
         return True
     if not product_is_available(product):
         return False
-    category = frontend_category(product)
+    category = product_category(product)
     shop_hint = str(product.get('ingame_shop_category_hint') or '').strip()
     series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
     if series_key:
@@ -691,7 +663,7 @@ def _should_include_in_fallback_shop_front(product: dict[str, Any]) -> bool:
         str(product.get('source') or '').strip() == 'qqma_recording_product' or shop_hint == 'hot'
     ):
         return True
-    if category in {'discount', 'push', 'tank', 'container'}:
+    if category in {'activity_offer', 'discount', 'push', 'tank', 'container'}:
         return True
     if shop_hint in {'discount', 'tank'}:
         return True
@@ -827,7 +799,7 @@ def sweep_expired_products(*, force: bool = False) -> dict[str, Any]:
                     removed_front_series_keys.append(series_key)
             changed = True
         new_entries.sort(key=lambda item: (
-            {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}.get(_shop_front_section_key(item[1], products_by_sku), 9),
+            category_sort_index(_shop_front_section_key(item[1], products_by_sku)),
             item[0],
         ))
         normalized_entries = [row for _, row in new_entries]
@@ -1211,10 +1183,7 @@ def _fallback_shop_front_entries_from_live_catalog() -> list[dict[str, Any]]:
         product for product in list_products()
         if str(product.get('category') or '').strip() != 'gold' and _should_include_in_fallback_shop_front(product)
     ]
-    live_products.sort(key=lambda product: (
-        {'push': 0, 'pass_bundle': 1, 'tank_container': 2, 'gold_other': 3}.get(_fallback_shop_front_product_section(product), 9),
-        _product_sort_key(product),
-    ))
+    live_products.sort(key=_product_sort_key)
     grouped_entries: list[dict[str, Any]] = []
     used_series: set[str] = set()
     for product in live_products:
@@ -1232,14 +1201,13 @@ def _fallback_shop_front_entries_from_live_catalog() -> list[dict[str, Any]]:
                 ) == series_key
             ]
             series_skus = [str(row.get('sku') or '').strip() for row in series_rows if str(row.get('sku') or '').strip()]
-            if len(series_skus) >= 2:
+            if len(series_skus) >= 2 and len({product_category(row) for row in series_rows}) == 1:
                 grouped_entries.append({
                     'type': 'series',
                     'series_key': series_key,
                     'title': _series_title(series_key, str(product.get('name') or '')),
                     'skus': series_skus,
                     'category': str(product.get('category') or '').strip(),
-                    'frontend_category': frontend_category(product),
                 })
                 used_series.add(series_key)
                 continue
@@ -1254,6 +1222,8 @@ def _fallback_shop_front_entries_from_live_catalog() -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = grouped_entries
     entries.append({'type': 'category_series', 'series_key': 'gold', 'title': '金币/金券', 'category': 'gold'})
     entries.append({'type': 'merit_recharge', 'title': '军团功勋充值'})
+    products_by_sku = {str(product.get('sku') or ''): product for product in live_products}
+    entries.sort(key=lambda entry: category_sort_index(_shop_front_section_key(entry, products_by_sku)))
     normalized: list[dict[str, Any]] = []
     for idx, entry in enumerate(entries, start=1):
         row = dict(entry)
@@ -1289,14 +1259,13 @@ def _shop_front_needs_live_catalog_rebuild(rows: list[dict[str, Any]]) -> bool:
     }
     if current_dynamic_keys != expected_dynamic_keys:
         return True
-    section_order = {'pass_bundle': 0, 'tank_container': 1, 'gold_other': 2}
     products_by_sku = {
         str(product.get('sku') or '').strip(): product
         for product in list_products(include_unavailable=True)
         if str(product.get('sku') or '').strip()
     }
     seen_order: list[int] = [
-        section_order.get(_shop_front_section_key(row, products_by_sku), 9)
+        category_sort_index(_shop_front_section_key(row, products_by_sku))
         for row in rows
         if str(row.get('type') or '').strip() in {'product', 'series', 'category_series', 'merit_recharge'}
     ]
@@ -1305,6 +1274,11 @@ def _shop_front_needs_live_catalog_rebuild(rows: list[dict[str, Any]]) -> bool:
     for row in dynamic_entries:
         if not _shop_front_entry_has_live_products(row, products_by_sku):
             return True
+        if row.get('type') == 'series':
+            categories = {product_category(products_by_sku[sku])
+                          for sku in row.get('skus') or [] if sku in products_by_sku}
+            if len(categories) != 1:
+                return True
     split_series_counts: dict[str, int] = {}
     for row in dynamic_entries:
         if str(row.get('type') or '').strip() != 'product':
@@ -1325,6 +1299,12 @@ def _shop_front_needs_live_catalog_rebuild(rows: list[dict[str, Any]]) -> bool:
             return True
         series_key = str(product.get('series_key') or '').strip() or _series_key_for_name(str(product.get('name') or ''))
         if not series_key:
+            continue
+        series_categories = {
+            product_category(item) for item in live_non_gold
+            if (str(item.get('series_key') or '').strip() or _series_key_for_name(str(item.get('name') or ''))) == series_key
+        }
+        if len(series_categories) != 1:
             continue
         split_series_counts[series_key] = split_series_counts.get(series_key, 0) + 1
         if split_series_counts[series_key] >= 2:
@@ -1354,6 +1334,7 @@ def shop_front_entries() -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         row = dict(item)
+        row.pop('frontend_category', None)
         try:
             row['slot'] = int(row.get('slot') or 0)
         except Exception:
@@ -1364,7 +1345,7 @@ def shop_front_entries() -> list[dict[str, Any]]:
         if entry_type == 'product':
             product = get_product(str(row.get('sku') or '').strip())
             if product:
-                row['frontend_category'] = frontend_category(product)
+                row['category'] = product_category(product)
         elif entry_type == 'series':
             series_products: list[dict[str, Any]] = []
             for sku in row.get('skus') if isinstance(row.get('skus'), list) else []:
@@ -1372,9 +1353,7 @@ def shop_front_entries() -> list[dict[str, Any]]:
                 if product and product_is_available(product):
                     series_products.append(product)
             if series_products:
-                row['frontend_category'] = frontend_category(series_products[0])
-        elif entry_type == 'category_series':
-            row['frontend_category'] = str(row.get('category') or '').strip()
+                row['category'] = product_category(series_products[0])
         entries.append(row)
     entries.sort(key=lambda item: int(item.get('slot') or 0))
     return entries

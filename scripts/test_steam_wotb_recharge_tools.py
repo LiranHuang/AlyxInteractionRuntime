@@ -3191,6 +3191,18 @@ def test_store_page_runner_allows_unknown_current_page_coordinate_click() -> Non
     assert "agent decision page_type missing" not in report.blockers
 
 
+def test_store_page_runner_normalizes_unpadded_grid_cell_ids() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    with tempfile.TemporaryDirectory() as td:
+        grid_path = Path(td) / "grid.json"
+        grid_path.write_text(
+            json.dumps({"cells": [{"id": "R02C01", "center": [42, 144]}]}),
+            encoding="utf-8",
+        )
+
+        assert runner.grid_cell_relative_point(str(grid_path), "R2C1") == [42, 144]
+
+
 def test_store_page_runner_uses_exact_scroll_steps_by_default() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     report = runner.build_store_page_action(

@@ -323,6 +323,9 @@ def _grid_cell_spec_parts(grid_cell: object) -> tuple[str, int | None]:
     if not raw:
         return "", None
     base, sep, suffix = raw.partition(":")
+    match = re.fullmatch(r"R(\d{1,2})C(\d{1,2})", base)
+    if match:
+        base = f"R{int(match.group(1)):02d}C{int(match.group(2)):02d}"
     if not sep:
         return base, None
     try:
