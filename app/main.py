@@ -27,7 +27,7 @@ BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().pare
 QQMA_BASE = BASE.parent / 'QQManagerAgent'
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import handle_message, plugin_runtime, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message, plugin_runtime, _has_qq_image, _prepare_image_tool_sources  # type: ignore
 from qq_agent_service.app.admin_console import (
     CONSOLE_ROOT,
     load_preferences as load_admin_preferences,
@@ -1908,6 +1908,25 @@ def _skill_reply_delivery_payload(audit_events: list[dict]) -> dict[str, Any]:
     return {}
 
 
+def _private_main_menu_proactive_job(audit_events: list[dict]) -> dict[str, Any]:
+    for event in audit_events or []:
+        if not isinstance(event, dict) or event.get('event_type') != 'private_main_menu_proactive_qqma_deferred':
+            continue
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        job_id = str(payload.get('job_id') or '').strip()
+        if job_id:
+            return {'job_id': job_id, 'owns_job': bool(payload.get('owns_job'))}
+    return {}
+
+
+def _outbound_result_confirms_delivery(result: dict[str, Any]) -> bool:
+    return (
+        bool(result.get('success'))
+        and not bool(result.get('skipped'))
+        and str(result.get('reason') or '') != 'duplicate_suppressed'
+    )
+
+
 def _tail_runtime_from_log() -> dict[str, Any]:
     runtime = {}
     if not QQ_LOG_PATH.exists():
@@ -1968,12 +1987,23 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     for event in audit_events:
         if isinstance(event, dict) and 'event_type' in event:
             audit(event.get('event_type', 'unknown'), event.get('payload', {}))
+    proactive_job = _private_main_menu_proactive_job(audit_events)
+    proactive_job_id = str(proactive_job.get('job_id') or '')
+    proactive_job_owner = bool(proactive_job.get('owns_job'))
     normalized_reply = normalize_outbound_reply(reply)
     if bool(normalized_reply.get('no_reply', False)):
+        if proactive_job_id:
+            complete_private_main_menu_proactive_qqma(
+                proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
+            )
         audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
         return
     raw_reply = str(normalized_reply.get('reply', '') or '').strip()
     if not raw_reply:
+        if proactive_job_id:
+            complete_private_main_menu_proactive_qqma(
+                proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
+            )
         audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
         return
     inbound_transport = str(metadata.get('transport') or 'napcat').strip().lower()
@@ -2031,12 +2061,35 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
                     reply_context['qqma_reply_user_id'] = qqma_direct_reply_user_id
             if bool(skill_reply_delivery.get('suppress_quote')):
                 reply_context['suppress_quote'] = True
-            if scene == 'group':
-                result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
-            else:
-                result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context)
+            try:
+                if scene == 'group':
+                    result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
+                else:
+                    result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context)
+            except Exception:
+                if proactive_job_id:
+                    release = complete_private_main_menu_proactive_qqma(
+                        proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
+                    )
+                    audit('private_main_menu_proactive_qqma_release_result', release)
+                    proactive_job_id = ''
+                raise
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
+            if proactive_job_id:
+                delivery_confirmed = _outbound_result_confirms_delivery(result)
+                release = complete_private_main_menu_proactive_qqma(
+                    proactive_job_id,
+                    menu_sent=delivery_confirmed,
+                    owns_job=proactive_job_owner,
+                )
+                audit('private_main_menu_proactive_qqma_release_result', release)
+                proactive_job_id = ''
+    if proactive_job_id:
+        release = complete_private_main_menu_proactive_qqma(
+            proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
+        )
+        audit('private_main_menu_proactive_qqma_release_result', release)
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
 
 

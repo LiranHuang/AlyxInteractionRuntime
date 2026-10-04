@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import copy
 import html
 import importlib.util
 import mimetypes
@@ -14,6 +15,7 @@ import urllib.error
 import uuid
 import hashlib
 import subprocess
+import threading
 import yaml
 from typing import Any
 
@@ -136,6 +138,10 @@ PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
     '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
 )
+PRIVATE_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS = 5 * 60
+_PRIVATE_MENU_PROACTIVE_QQMA_PENDING: dict[str, tuple[float, dict[str, Any]]] = {}
+_PRIVATE_MENU_PROACTIVE_QQMA_LOCK = threading.Lock()
+
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
     '请以 Alyx 的身份主动发起一句简短自然的开场。'
     '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
@@ -1493,6 +1499,147 @@ def _submit_private_main_menu_proactive_qqma(
         return ret
 
 
+def _defer_private_main_menu_proactive_qqma(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str | None,
+    recent: list[dict],
+    current_speaker: dict[str, Any],
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    originating_user_text: str,
+    dry_run: bool,
+    debug_backend: str,
+    debug_force_persistent_fail: bool,
+    audit_events: list[dict],
+    cfg: dict,
+) -> dict[str, Any]:
+    if dry_run:
+        return _submit_private_main_menu_proactive_qqma(
+            user_id=user_id,
+            group_id=group_id,
+            message_id=message_id,
+            recent=recent,
+            current_speaker=current_speaker,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            originating_user_text=originating_user_text,
+            dry_run=True,
+            debug_backend=debug_backend,
+            debug_force_persistent_fail=debug_force_persistent_fail,
+            audit_events=audit_events,
+            cfg=cfg,
+        )
+    uid = str(user_id or '').strip()
+    inbound_id = str(message_id or '').strip() or uuid.uuid4().hex
+    job_id = f'private-menu:{uid}:{inbound_id}'
+    now = time.time()
+    job = {
+        'user_id': user_id,
+        'group_id': group_id,
+        'message_id': message_id,
+        'recent': copy.deepcopy(recent),
+        'current_speaker': copy.deepcopy(current_speaker),
+        'display_name': display_name,
+        'sender_card': sender_card,
+        'nickname': nickname,
+        'originating_user_text': originating_user_text,
+        'dry_run': False,
+        'debug_backend': debug_backend,
+        'debug_force_persistent_fail': debug_force_persistent_fail,
+        'cfg': copy.deepcopy(cfg),
+    }
+    with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
+        expired = [
+            key
+            for key, (created_at, _pending) in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.items()
+            if now - created_at > PRIVATE_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS
+        ]
+        for key in expired:
+            _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(key, None)
+        already_pending = job_id in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING
+        if not already_pending:
+            _PRIVATE_MENU_PROACTIVE_QQMA_PENDING[job_id] = (now, job)
+    ret = {
+        'deferred': True,
+        'job_id': job_id,
+        'owns_job': not already_pending,
+        'already_pending': already_pending,
+        'expired_jobs_pruned': len(expired),
+    }
+    audit_events.append({'event_type': 'private_main_menu_proactive_qqma_deferred', 'payload': ret})
+    return ret
+
+
+def _run_private_main_menu_proactive_qqma(job_id: str, job: dict[str, Any]) -> None:
+    background_events: list[dict] = []
+    try:
+        result = _submit_private_main_menu_proactive_qqma(
+            **job,
+            audit_events=background_events,
+        )
+    except Exception as exc:
+        result = {'submitted': False, 'reason': exc.__class__.__name__, 'error': str(exc)[:240]}
+        background_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': result})
+    for event in background_events:
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get('event_type') or '').strip()
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        if event_type:
+            plugin_audit(event_type, job_id=job_id, **payload)
+    plugin_audit(
+        'private_main_menu_proactive_qqma_async_completed',
+        job_id=job_id,
+        submitted=bool(result.get('submitted')),
+        sent=bool(result.get('sent')),
+        reason=str(result.get('reason') or ''),
+        run_id=str(result.get('run_id') or ''),
+    )
+
+
+def complete_private_main_menu_proactive_qqma(
+    job_id: str | None,
+    *,
+    menu_sent: bool,
+    owns_job: bool = True,
+) -> dict[str, Any]:
+    key = str(job_id or '').strip()
+    if not key:
+        return {'started': False, 'reason': 'missing_job_id'}
+    if not owns_job:
+        return {'started': False, 'reason': 'not_owner', 'job_id': key}
+    with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
+        pending = _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(key, None)
+    if pending is None:
+        return {'started': False, 'reason': 'not_pending', 'job_id': key}
+    if not menu_sent:
+        plugin_audit('private_main_menu_proactive_qqma_cancelled', job_id=key, reason='menu_not_sent')
+        return {'started': False, 'reason': 'menu_not_sent', 'job_id': key}
+    _created_at, job = pending
+    thread = threading.Thread(
+        target=_run_private_main_menu_proactive_qqma,
+        args=(key, job),
+        name=f'private-menu-qqma-{key[:32]}',
+        daemon=True,
+    )
+    try:
+        plugin_audit('private_main_menu_proactive_qqma_async_started', job_id=key)
+        thread.start()
+    except Exception as exc:
+        plugin_audit(
+            'private_main_menu_proactive_qqma_async_start_failed',
+            job_id=key,
+            error_type=exc.__class__.__name__,
+            error=str(exc)[:240],
+        )
+        return {'started': False, 'reason': 'thread_start_failed', 'job_id': key}
+    return {'started': True, 'job_id': key, 'thread_name': thread.name}
+
+
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
     result = str(text or '')
     for seg in message_segments or []:
@@ -2735,7 +2882,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
-            proactive_ret = _submit_private_main_menu_proactive_qqma(
+            proactive_ret = _defer_private_main_menu_proactive_qqma(
                 user_id=user_id,
                 group_id=group_id,
                 message_id=message_id,
@@ -2768,7 +2915,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         auto_chat = private_menu.get('auto_chat')
         audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
         _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
-        proactive_ret = _submit_private_main_menu_proactive_qqma(
+        proactive_ret = _defer_private_main_menu_proactive_qqma(
             user_id=user_id,
             group_id=group_id,
             message_id=message_id,
