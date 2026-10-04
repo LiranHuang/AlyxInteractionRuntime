@@ -1420,9 +1420,15 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             return _main_menu_response(user_id)
         return_session = _active_return_session(session.get('return_session'))
         if not return_session and text in PRIVATE_MAIN_MENU_DIGITS:
+            continuity: dict[str, Any] = {'auto_entered': bool(session.get('auto_entered'))}
+            post_order_id = str(session.get('post_order_id') or '').strip()
+            if post_order_id:
+                continuity['post_order_id'] = post_order_id
             _clear_session(user_id)
             result = _handle_private_main_menu_digit(text, ctx, user_id)
             if result:
+                if not _session(user_id):
+                    _set_session(user_id, 'qqma_chat', **continuity)
                 result['action'] = f"{result.get('action', 'main_menu')}_from_qqma_chat"
                 return result
         return None
