@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app import qqma_recharge_session_lifecycle
+
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
     qqma_main_control_dispatch_header,
@@ -312,8 +314,39 @@ def submit_recharge_dispatch(
             'run_id': '',
             'reason': 'main_control_first_capture_not_ready',
         }
-    result = _submit_to_recharge_session(
-        message,
-        **submit_kwargs,
+    lease = qqma_recharge_session_lifecycle.acquire_submission(
+        dispatch, operator_user_id=str(operator_user_id or ''),
     )
+    if not lease.get('acquired'):
+        return {
+            'submitted': False,
+            'session_key': _recharge_session_key_for_order(source_order_id),
+            'run_id': '',
+            'reason': str(lease.get('reason') or 'fixed_recharge_session_lane_busy'),
+        }
+    with qqma_recharge_session_lifecycle.submission_execution(dispatch) as submit_claim:
+        if not submit_claim.get('ok'):
+            return {
+                'submitted': False,
+                'session_key': _recharge_session_key_for_order(source_order_id),
+                'run_id': '',
+                'reason': str(submit_claim.get('reason') or 'fixed_recharge_session_submit_in_flight'),
+            }
+        try:
+            result = _submit_to_recharge_session(
+                message,
+                **submit_kwargs,
+            )
+        except Exception as exc:
+            qqma_recharge_session_lifecycle.mark_submission_unknown(dispatch, error=exc)
+            raise
+        binding = qqma_recharge_session_lifecycle.bind_submission(dispatch, result, execution_owned=True)
+        if not binding.get('ok'):
+            binding_reason = str(binding.get('reason') or 'recharge_session_submission_unbound')
+            if bool(result.get('submitted')) and str(result.get('run_id') or '').strip():
+                # Gateway accepted this run.  A later lifecycle read mismatch is a
+                # cleanup hold, not evidence that the caller may submit it again.
+                result = {**result, 'session_lifecycle_pending': True, 'session_lifecycle_reason': binding_reason}
+            else:
+                result = {**result, 'submitted': False, 'reason': binding_reason}
     return result

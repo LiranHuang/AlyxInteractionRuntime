@@ -1,0 +1,666 @@
+"""Durable cleanup coordinator for the one QQMA recharge session lane.
+
+This module owns only the fixed recharge session.  It never starts a model turn,
+replays a dispatch, or mutates recharge-order artifacts.  A record is created
+before submission, bound to the returned Gateway run/incarnation, and is the
+sole authority permitted to request a conditional ``sessions.delete`` after a
+safe terminal report exists.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from qq_agent_service.app.audit_logger import audit
+from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+
+QQAGENT_ROOT = Path(__file__).resolve().parents[2]
+STATE_DIR = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'qqma_recharge_session_lifecycle'
+STATE_PATH = STATE_DIR / 'fixed_lane.json'
+RUNS_DIR = STATE_DIR / 'runs'
+LOCK_PATH = STATE_DIR / 'fixed_lane.lock'
+EXECUTION_LOCK_PATH = STATE_DIR / 'fixed_lane.execution.lock'
+RECHARGE_SESSION_KEY = 'agent:qqmanageragent:qqma-recharge'
+RECHARGE_AGENT_ID = 'qqmanageragent'
+SWEEP_INTERVAL_SECONDS = 30.0
+
+_THREAD_LOCK = threading.RLock()
+_EXECUTION_THREAD_LOCK = threading.Lock()
+_COORDINATOR_STOP = threading.Event()
+_COORDINATOR_THREAD: threading.Thread | None = None
+_SAFE_TERMINAL_STATUSES = frozenset({
+    'purchase_completed',
+    'authorization_click_skipped_no_purchase',
+    'authorization_test_completed_no_purchase',
+    'aborted_by_qqma',
+    'product_out_of_stock',
+    'order_cancelled_by_operator',
+})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextlib.contextmanager
+def _lock() -> Iterator[None]:
+    """Serialize the durable lane across coordinator processes when possible."""
+    with _THREAD_LOCK:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with LOCK_PATH.open('a+', encoding='utf-8') as fh:
+            try:
+                import fcntl  # WSL/Linux production owner.
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except ImportError:  # Windows-only unit tests retain thread safety.
+                fcntl = None  # type: ignore[assignment]
+            try:
+                yield
+            finally:
+                if 'fcntl' in locals() and fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _execution_lock(*, blocking: bool) -> Iterator[bool]:
+    """Own an external Gateway mutation without making health reads wait."""
+    acquired = _EXECUTION_THREAD_LOCK.acquire(blocking=blocking)
+    if not acquired:
+        yield False
+        return
+    fh = None
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        fh = EXECUTION_LOCK_PATH.open('a+', encoding='utf-8')
+        try:
+            import fcntl
+            flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), flags)
+        except ImportError:
+            pass
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+    finally:
+        if fh is not None:
+            try:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except ImportError:
+                pass
+            fh.close()
+        _EXECUTION_THREAD_LOCK.release()
+
+
+def _read() -> dict[str, Any]:
+    if not STATE_PATH.exists():
+        return {}
+    try:
+        value = json.loads(STATE_PATH.read_text(encoding='utf-8'))
+    except Exception as exc:
+        raise RuntimeError(f'qqma_recharge_lifecycle_state_unreadable:{exc.__class__.__name__}') from exc
+    if not isinstance(value, dict) or value.get('schema_version') != 1:
+        raise RuntimeError('qqma_recharge_lifecycle_state_invalid')
+    return value
+
+
+def _write(value: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = dict(value)
+    payload['schema_version'] = 1
+    payload['updated_at'] = _now()
+    # Archive the immutable cleanup receipt before flipping the reusable active
+    # pointer to CLEANED. If archival cannot persist, the current lease stays
+    # non-reusable rather than being overwritten by a later order.
+    if str(payload.get('state') or '') == 'CLEANED':
+        task_id = ''.join(char if char.isalnum() or char in {'-', '_'} else '_' for char in str(payload.get('task_id') or ''))
+        if task_id:
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            history = RUNS_DIR / f'{task_id}.json'
+            history_tmp = history.with_suffix('.tmp')
+            history_tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            os.replace(history_tmp, history)
+    temporary = STATE_PATH.with_suffix('.tmp')
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    os.replace(temporary, STATE_PATH)
+
+
+def _identity(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {key: snapshot.get(key) for key in (
+        'sessionId', 'lifecycleRevision', 'updatedAt', 'lastRunId', 'endedAt',
+        'status', 'hasActiveRun', 'activeRunIds', 'activeWriterRunId', 'abortedLastRun',
+    )}
+
+
+def _dispatch_identity(dispatch: dict[str, Any], operator_user_id: str) -> dict[str, Any]:
+    task_id = str(dispatch.get('task_id') or '').strip()
+    order_id = str(dispatch.get('source_order_id') or '').strip()
+    if not task_id or not order_id or not str(operator_user_id or '').strip():
+        raise ValueError('qqma_recharge_lifecycle_missing_dispatch_identity')
+    return {
+        'task_id': task_id,
+        'order_id': order_id,
+        'operator_user_id': str(operator_user_id).strip(),
+        'session_key': RECHARGE_SESSION_KEY,
+        'agent_id': RECHARGE_AGENT_ID,
+    }
+
+
+def _terminal_report_path(dispatch: dict[str, Any]) -> str:
+    # Reuse the runner's canonical artifact layout; this is a path derivation,
+    # not a task restart or an artifact mutation.
+    from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+    return str(_artifact_paths(str(dispatch.get('task_id') or ''))['intervention_report'])
+
+
+def _submitted_run_classification(snapshot: dict[str, Any], record: dict[str, Any]) -> str:
+    """Classify a submitted run without mistaking delayed metadata for drift."""
+    reserved = record.get('session_identity') if isinstance(record.get('session_identity'), dict) else {}
+    run_id = str(record.get('submission_run_id') or '')
+    if (
+        not snapshot.get('exists')
+        or not run_id
+        or any(snapshot.get(key) != reserved.get(key) for key in ('sessionId', 'lifecycleRevision'))
+    ):
+        return 'conflict'
+    if snapshot.get('hasActiveRun'):
+        active_writer = str(snapshot.get('activeWriterRunId') or '')
+        if active_writer == run_id:
+            return 'matched'
+        # Gateway may publish the active flag before its writer identity. A
+        # historical lastRunId does not identify this still-running turn.
+        return 'conflict' if active_writer else 'pending'
+    last_run = str(snapshot.get('lastRunId') or '')
+    if last_run == run_id:
+        return 'matched'
+    if last_run:
+        return 'conflict'
+    # Same incarnation with no active/terminal run identity yet published.
+    return 'pending'
+
+
+def state() -> dict[str, Any]:
+    with _lock():
+        return dict(_read())
+
+
+def lane_available() -> bool:
+    with _lock():
+        record = _read()
+        return not record or str(record.get('state') or '') == 'CLEANED'
+
+
+def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> dict[str, Any]:
+    """Reserve the fixed lane before a submit; never infer ownership from history."""
+    identity = _dispatch_identity(dispatch, operator_user_id)
+    with _execution_lock(blocking=False) as owner:
+        if not owner:
+            return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy'}
+        with _lock():
+            record = _read()
+            if record and str(record.get('state') or '') != 'CLEANED':
+                same = all(record.get(key) == identity.get(key) for key in ('task_id', 'order_id', 'operator_user_id'))
+                if same and str(record.get('state') or '') == 'RESERVED':
+                    return {'acquired': True, 'idempotent': True, 'record': dict(record)}
+                return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
+        try:
+            existing = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+        except Exception as exc:
+            return {'acquired': False, 'reason': f'fixed_recharge_session_preflight_unavailable:{exc.__class__.__name__}'}
+        if existing.get('exists'):
+            # A fixed session with no durable lease is legacy/foreign. Never
+            # adopt, reset, or delete it merely to make a new order proceed.
+            return {'acquired': False, 'reason': 'fixed_recharge_session_existing_unowned', 'observed_identity': _identity(existing)}
+        # Persist before reset: an acknowledgement timeout cannot safely be
+        # retried, and a subsequent submission must never adopt its unknown
+        # incarnation.  The fixed lane begins only after reset + describe
+        # supply a real official lifecycle revision.
+        record = {
+            **identity,
+            'state': 'RESET_IN_FLIGHT',
+            'created_at': _now(),
+            'submission_run_id': '',
+            'session_identity': {},
+            'terminal_evidence': {},
+            'terminal_report_path': _terminal_report_path(dispatch),
+            'delete_attempts': 0,
+            'last_error': '',
+        }
+        with _lock():
+            _write(record)
+        try:
+            openclaw_cli.reset_session(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            created = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+        except Exception as exc:
+            record.update(state='HOLD_RESET_UNCONFIRMED', last_error=f'reset_or_describe:{exc.__class__.__name__}')
+            with _lock():
+                _write(record)
+            return {'acquired': False, 'reason': 'fixed_recharge_session_reset_unconfirmed', 'record': dict(record)}
+        if (
+            not created.get('exists')
+            or not str(created.get('sessionId') or '').strip()
+            or not str(created.get('lifecycleRevision') or '').strip()
+            or not isinstance(created.get('updatedAt'), int)
+        ):
+            record.update(state='HOLD_RESET_UNCONFIRMED', last_error='reset_did_not_create_session')
+            with _lock():
+                _write(record)
+            return {'acquired': False, 'reason': 'fixed_recharge_session_reset_unconfirmed', 'record': dict(record)}
+        record.update(state='RESERVED', session_identity=_identity(created))
+        with _lock():
+            _write(record)
+    audit('qqma_recharge_session_lease_reserved', task_id=identity['task_id'], order_id=identity['order_id'])
+    return {'acquired': True, 'idempotent': False, 'record': record}
+
+
+def _owned_reserved(record: dict[str, Any], dispatch: dict[str, Any]) -> bool:
+    return (
+        str(record.get('state') or '') == 'RESERVED'
+        and str(record.get('task_id') or '') == str(dispatch.get('task_id') or '')
+        and str(record.get('order_id') or '') == str(dispatch.get('source_order_id') or '')
+    )
+
+
+def _claim_submission(dispatch: dict[str, Any]) -> dict[str, Any]:
+    """Claim the one model submit for an already-reserved fixed lane."""
+    with _lock():
+        record = _read()
+        if not _owned_reserved(record, dispatch):
+            return {'ok': False, 'reason': 'recharge_session_submit_not_reserved', 'record': dict(record)}
+        record.update(state='SUBMIT_IN_FLIGHT', submit_claimed_at=_now())
+        _write(record)
+        return {'ok': True, 'record': record}
+
+
+@contextlib.contextmanager
+def submission_execution(dispatch: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Own one submit from durable claim through its binding result."""
+    with _execution_lock(blocking=False) as owner:
+        if not owner:
+            yield {'ok': False, 'reason': 'recharge_session_submit_in_flight'}
+            return
+        yield _claim_submission(dispatch)
+
+
+def bind_submission(
+    dispatch: dict[str, Any], submission: dict[str, Any], *, execution_owned: bool = False,
+) -> dict[str, Any]:
+    """Bind a confirmed submit to one Gateway incarnation, else fail closed."""
+    submitted = bool(submission.get('submitted'))
+    run_id = str(submission.get('run_id') or '').strip()
+    @contextlib.contextmanager
+    def owned_or_new_execution() -> Iterator[bool]:
+        if execution_owned:
+            yield True
+            return
+        with _execution_lock(blocking=True) as owner:
+            yield owner
+
+    with owned_or_new_execution() as owner:
+        if not owner:
+            return {'ok': False, 'reason': 'recharge_session_lane_busy'}
+        with _lock():
+            record = _read()
+            if (
+                str(record.get('state') or '') != 'SUBMIT_IN_FLIGHT'
+                or str(record.get('task_id') or '') != str(dispatch.get('task_id') or '')
+                or str(record.get('order_id') or '') != str(dispatch.get('source_order_id') or '')
+            ):
+                return {'ok': False, 'reason': 'recharge_session_lease_not_reserved', 'record': dict(record)}
+            if not submitted:
+                # Persistent transport reports cannot prove the Gateway did not
+                # accept the request. Retain the reserve for read-only recovery.
+                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error=f"submit_not_confirmed:{str(submission.get('reason') or '')[:180]}")
+                _write(record)
+                return {'ok': False, 'reason': 'submission_not_confirmed', 'record': record}
+            if not run_id:
+                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submitted_without_run_id')
+                _write(record)
+                return {'ok': False, 'reason': 'submitted_without_run_id', 'record': record}
+            # Persist the returned run before the first read RPC. A timeout here
+            # is recoverable observation work, never grounds for erasing it.
+            record.update(state='SUBMITTED_UNVERIFIED', submission_run_id=run_id)
+            _write(record)
+        try:
+            snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+        except Exception as exc:
+            record.update(last_error=f'describe_after_submit:{exc.__class__.__name__}')
+            with _lock():
+                _write(record)
+            return {'ok': True, 'pending_reconciliation': True, 'reason': 'session_identity_unavailable', 'record': record}
+        classification = _submitted_run_classification(snapshot, record)
+        if classification == 'conflict':
+            record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submitted_run_identity_mismatch', observed_identity=_identity(snapshot))
+            with _lock():
+                _write(record)
+            return {'ok': False, 'reason': 'submitted_run_identity_mismatch', 'record': record}
+        if classification == 'pending':
+            record.update(last_error='submitted_run_metadata_pending', observed_identity=_identity(snapshot))
+            with _lock():
+                _write(record)
+            return {'ok': True, 'pending_reconciliation': True, 'reason': 'submitted_run_metadata_pending', 'record': record}
+        record.update(state='RUNNING', submission_run_id=run_id, session_identity=_identity(snapshot))
+        with _lock():
+            _write(record)
+    audit('qqma_recharge_session_submission_bound', task_id=record['task_id'], order_id=record['order_id'], run_id=run_id)
+    return {'ok': True, 'record': record}
+
+
+def mark_submission_unknown(dispatch: dict[str, Any], *, error: Exception | str) -> None:
+    with _lock():
+        record = _read()
+        if (
+            str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT'
+            and str(record.get('task_id') or '') == str(dispatch.get('task_id') or '')
+            and str(record.get('order_id') or '') == str(dispatch.get('source_order_id') or '')
+        ):
+            record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error=f'submit_exception:{str(error)[:240]}')
+            _write(record)
+
+
+def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
+    status = str(result.get('status') or '').strip()
+    report_path = paths.get('intervention_report')
+    if isinstance(report_path, Path) and report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding='utf-8'))
+        except Exception:
+            report = {}
+        if isinstance(report, dict):
+            status = str(report.get('status') or status).strip()
+    return {
+        'status': status,
+        'report_path': str(report_path or ''),
+        'recorded_at': _now(),
+        'result_terminal': bool(result.get('terminal', True)),
+    }
+
+
+def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
+    """Persist business terminal evidence; deletion remains coordinator-owned."""
+    evidence = _terminal_evidence(paths, result)
+    with _lock():
+        record = _read()
+        if (
+            not record
+            or str(record.get('state') or '') not in {'RUNNING', 'TERMINAL_PENDING_DELETE'}
+            or str(record.get('task_id') or '') != str(dispatch.get('task_id') or '')
+            or str(record.get('order_id') or '') != str(dispatch.get('source_order_id') or '')
+        ):
+            return {'ok': False, 'reason': 'no_bound_recharge_session_lease'}
+        status = str(evidence.get('status') or '')
+        report = _terminal_report_from_path(str(evidence.get('report_path') or ''))
+        if (
+            status not in _SAFE_TERMINAL_STATUSES
+            or 'unknown' in status or 'unverified' in status
+            or str(report.get('task_id') or '') != str(record.get('task_id') or '')
+            or str(report.get('source_order_id') or '') != str(record.get('order_id') or '')
+            or not _verified_logout_and_payment(paths, status)
+        ):
+            record.update(state='HOLD_TERMINAL_EVIDENCE', terminal_evidence=evidence, last_error=f'unsafe_terminal_status:{status}')
+            _write(record)
+            return {'ok': False, 'reason': 'terminal_evidence_not_safe', 'record': record}
+        record.update(state='TERMINAL_PENDING_DELETE', terminal_evidence=evidence)
+        _write(record)
+    return {'ok': True, 'record': record}
+
+
+def _terminal_report_from_path(raw_path: str) -> dict[str, Any]:
+    path = Path(str(raw_path or ''))
+    if not path.exists() or not path.is_file():
+        return {}
+    try:
+        report = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    return report if isinstance(report, dict) else {}
+
+
+def _terminal_report_from_record(record: dict[str, Any]) -> dict[str, Any]:
+    evidence = record.get('terminal_evidence') if isinstance(record.get('terminal_evidence'), dict) else {}
+    return _terminal_report_from_path(str(evidence.get('report_path') or record.get('terminal_report_path') or ''))
+
+
+def _verified_logout_and_payment(paths: dict[str, Path], status: str) -> bool:
+    from qq_agent_service.app.qqma_recharge_login_worker import _logout_completed, _payment_authorization_completed, _payment_authorization_click_skipped
+    if not _logout_completed(paths):
+        return False
+    if status in {'aborted_by_qqma', 'product_out_of_stock', 'order_cancelled_by_operator'}:
+        return True
+    return bool(_payment_authorization_completed(paths) or _payment_authorization_click_skipped(paths))
+
+
+def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
+    if str(record.get('state') or '') not in {'RUNNING', 'TERMINAL_PENDING_DELETE'}:
+        return record
+    report = _terminal_report_from_record(record)
+    if not report:
+        return record
+    status = str(report.get('status') or '')
+    # The report is only a durable terminal claim.  It must still belong to
+    # this order and be backed by the runner's logout/payment markers before
+    # it may enable a cleanup request after a restart.
+    task_id = str(record.get('task_id') or '')
+    order_id = str(record.get('order_id') or '')
+    try:
+        from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+        paths = _artifact_paths(task_id)
+    except Exception:
+        return record
+    if (
+        status in _SAFE_TERMINAL_STATUSES
+        and str(report.get('task_id') or '') == task_id
+        and str(report.get('source_order_id') or '') == order_id
+        and _verified_logout_and_payment(paths, status)
+    ):
+        existing = record.get('terminal_evidence') if isinstance(record.get('terminal_evidence'), dict) else {}
+        if (
+            str(record.get('state') or '') == 'TERMINAL_PENDING_DELETE'
+            and str(existing.get('status') or '') == status
+            and str(existing.get('report_path') or '') == str(record.get('terminal_report_path') or '')
+        ):
+            return record
+        record.update(state='TERMINAL_PENDING_DELETE', terminal_evidence={
+            'status': status,
+            'report_path': str(record.get('terminal_report_path') or ''),
+            'recorded_at': _now(),
+        })
+    return record
+
+
+def _identity_matches(record: dict[str, Any], snapshot: dict[str, Any]) -> bool:
+    identity = record.get('session_identity') if isinstance(record.get('session_identity'), dict) else {}
+    return all(snapshot.get(key) == identity.get(key) for key in ('sessionId', 'lifecycleRevision')) and str(snapshot.get('lastRunId') or '') == str(record.get('submission_run_id') or '')
+
+
+def _quiescent_for_delete(snapshot: dict[str, Any], record: dict[str, Any]) -> bool:
+    return (
+        _identity_matches(record, snapshot)
+        and not snapshot.get('hasActiveRun')
+        and not snapshot.get('activeRunIds')
+        and bool(snapshot.get('endedAt') is not None)
+        and str(snapshot.get('status') or '') in {'done', 'failed', 'aborted', 'cancelled'}
+        and str(snapshot.get('activeWriterRunId') or '') in {'', str(record.get('submission_run_id') or '')}
+    )
+
+
+def _archive_receipt(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get('deleted') is not True:
+        return {}
+    archived = result.get('archived')
+    if isinstance(archived, list):
+        paths = [str(item).strip() for item in archived if str(item).strip()]
+        if paths:
+            return {'archived': paths}
+    return {}
+
+
+def sweep_once() -> dict[str, Any]:
+    """Reconcile only an already-bound record; never discover legacy sessions."""
+    with _execution_lock(blocking=False) as owner:
+        if not owner:
+            return {'state': state().get('state') or 'IDLE', 'deleted': False, 'busy': True}
+        with _lock():
+            record = _read()
+        if not record:
+            return {'state': 'IDLE'}
+
+        def persist() -> None:
+            with _lock():
+                _write(record)
+
+        prior_state = str(record.get('state') or '')
+        if prior_state == 'RESET_IN_FLIGHT':
+            # A process died between persisting reset intent and its official
+            # receipt. Do not infer whether Gateway created an incarnation.
+            record.update(state='HOLD_RESET_UNCONFIRMED', last_error='reset_outcome_unconfirmed_after_restart')
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        if prior_state == 'SUBMIT_IN_FLIGHT':
+            record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        if prior_state == 'SUBMITTED_UNVERIFIED':
+            try:
+                submitted_snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            except Exception:
+                return {'state': prior_state, 'deleted': False}
+            classification = _submitted_run_classification(submitted_snapshot, record)
+            if classification == 'matched':
+                record.update(state='RUNNING', session_identity=_identity(submitted_snapshot))
+                persist()
+            elif classification == 'conflict':
+                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submitted_run_identity_mismatch', observed_identity=_identity(submitted_snapshot))
+                persist()
+                return {'state': record['state'], 'deleted': False}
+            else:
+                if record.get('last_error') != 'submitted_run_metadata_pending':
+                    record.update(last_error='submitted_run_metadata_pending', observed_identity=_identity(submitted_snapshot))
+                    persist()
+                return {'state': 'SUBMITTED_UNVERIFIED', 'deleted': False}
+        before_refresh = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        record = _refresh_terminal_from_artifact(record)
+        current_state = str(record.get('state') or '')
+        if current_state not in {'TERMINAL_PENDING_DELETE', 'DELETE_IN_FLIGHT'}:
+            if json.dumps(record, ensure_ascii=False, sort_keys=True) != before_refresh:
+                persist()
+            return {'state': current_state, 'deleted': False}
+        try:
+            snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+        except Exception as exc:
+            # A read outage is an observation gap, not proof of a changed
+            # session. Keep the existing state so the bounded coordinator can
+            # retry later without changing desktop or order state.
+            error = f'describe_before_delete:{exc.__class__.__name__}'
+            if record.get('last_error') != error:
+                record.update(last_error=error)
+                persist()
+            return {'state': current_state, 'deleted': False}
+        if not snapshot.get('exists'):
+            receipt = record.get('archive_receipt') if isinstance(record.get('archive_receipt'), dict) else {}
+            if receipt:
+                record.update(state='CLEANED', cleanup={'confirmed_by': 'describe_absent_after_delete', 'at': _now(), 'archive_receipt': receipt})
+                persist()
+                return {'state': 'CLEANED', 'deleted': True, 'reconciled': True}
+            record.update(state='HOLD_DELETE_OUTCOME_UNKNOWN', last_error='session_absent_without_archive_receipt')
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        if not _identity_matches(record, snapshot):
+            record.update(state='HOLD_IDENTITY_DRIFT', last_error='session_or_run_identity_drift', observed_identity=_identity(snapshot))
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        if not _quiescent_for_delete(snapshot, record):
+            if current_state != 'DELETE_IN_FLIGHT':
+                record.update(state='RUNNING', observed_identity=_identity(snapshot))
+                persist()
+            return {'state': 'RUNNING', 'deleted': False}
+        if current_state == 'DELETE_IN_FLIGHT':
+            previous = record.get('delete_request') if isinstance(record.get('delete_request'), dict) else {}
+            if any(snapshot.get(key) != previous.get(key) for key in ('sessionId', 'lifecycleRevision', 'updatedAt')):
+                record.update(state='HOLD_DELETE_OUTCOME_UNKNOWN', last_error='inflight_delete_snapshot_changed', observed_identity=_identity(snapshot))
+                persist()
+                return {'state': record['state'], 'deleted': False}
+            # The prior RPC outcome is unknown.  A surviving identical target
+            # is not proof that it did not mutate server-side state; do not
+            # issue another delete or manufacture a receipt.
+            record.update(state='HOLD_DELETE_OUTCOME_UNKNOWN', last_error='inflight_delete_outcome_unconfirmed', observed_identity=_identity(snapshot))
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        try:
+            request = {
+                'sessionId': str(snapshot['sessionId']),
+                'lifecycleRevision': str(snapshot['lifecycleRevision']),
+                'updatedAt': int(snapshot['updatedAt']),
+            }
+            record.update(state='DELETE_IN_FLIGHT', delete_request=request, delete_attempts=int(record.get('delete_attempts') or 0) + 1)
+            persist()
+            deleted = openclaw_cli.delete_session(
+                RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
+                expected_session_id=str(snapshot['sessionId']),
+                expected_lifecycle_revision=str(snapshot['lifecycleRevision']),
+                expected_session_updated_at=int(snapshot['updatedAt']),
+            )
+        except Exception as exc:
+            text = str(exc)
+            record.update(state='DELETE_IN_FLIGHT' if 'outcome_unknown' in text else 'HOLD_DELETE_FAILED', last_error=text)
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        receipt = _archive_receipt(dict(deleted))
+        record.update(archive_receipt=receipt, delete_response=dict(deleted))
+        persist()
+        try:
+            after_delete = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+        except Exception as exc:
+            error = f'describe_after_delete:{exc.__class__.__name__}'
+            if record.get('last_error') != error:
+                record.update(state='DELETE_IN_FLIGHT', last_error=error)
+                persist()
+            return {'state': record['state'], 'deleted': False}
+        if after_delete.get('exists') or not receipt:
+            record.update(state='HOLD_DELETE_OUTCOME_UNKNOWN', last_error='delete_ack_without_absent_archive_receipt', observed_identity=_identity(after_delete))
+            persist()
+            return {'state': record['state'], 'deleted': False}
+        record.update(state='CLEANED', cleanup={'confirmed_by': 'sessions.delete_absent_archive', 'at': _now(), 'response': dict(deleted), 'archive_receipt': receipt})
+        persist()
+    audit('qqma_recharge_session_deleted', task_id=record['task_id'], order_id=record['order_id'])
+    return {'state': 'CLEANED', 'deleted': True}
+
+
+def coordinator_status() -> dict[str, Any]:
+    thread = _COORDINATOR_THREAD
+    return {'alive': bool(thread and thread.is_alive()), 'state': state().get('state') or 'IDLE'}
+
+
+def _loop() -> None:
+    while True:
+        try:
+            sweep_once()
+        except Exception as exc:
+            audit('qqma_recharge_session_lifecycle_sweep_failed', error=f'{exc.__class__.__name__}:{str(exc)[:240]}')
+        if _COORDINATOR_STOP.wait(SWEEP_INTERVAL_SECONDS):
+            return
+
+
+def start_coordinator() -> None:
+    global _COORDINATOR_THREAD
+    if _COORDINATOR_THREAD and _COORDINATOR_THREAD.is_alive():
+        return
+    _COORDINATOR_STOP.clear()
+    _COORDINATOR_THREAD = threading.Thread(target=_loop, name='qqma-recharge-session-lifecycle', daemon=True)
+    _COORDINATOR_THREAD.start()
+
+
+def stop_coordinator() -> None:
+    global _COORDINATOR_THREAD
+    _COORDINATOR_STOP.set()
+    thread = _COORDINATOR_THREAD
+    _COORDINATOR_THREAD = None
+    if thread and thread.is_alive():
+        thread.join(timeout=2.0)

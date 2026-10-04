@@ -66,7 +66,7 @@ def _followup_content_from_bridge(bridge: dict[str, Any]) -> str:
         '【QQMA recharge action result v1】\n'
         '同一会话继续：current_grid_source 网格图是唯一真实界面参考；只按该图判断当前画面并选择同帧 grid_cell，不要把动作回包状态当作页面变化证据。\n'
         '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或购买后弹窗统一使用 action=coordinate_click，并填写当前截图判定的 page_type 与 grid_cell；按当前截图选择左上区域可见的 ← 或 X 等动态退出控件；若弹出“拒绝本次邀请”，点击可见“确认”。\n'
-        '授权点击完成后，若仍在商品详情、商店、奖励弹窗或购买后弹窗，继续使用 page_exit 退回；只有车库/登录页可见后才调用 logout_account。\n'
+        '授权点击完成后，若仍在商品详情、商店、奖励弹窗或购买后弹窗，继续使用普通 coordinate_click 退回；只有车库/登录页可见后才调用 logout_account。后端拒绝且 terminal=false 时，纠正参数或换一个安全策略继续，不代表任务终止。\n'
         'grid_cell 可写 RxxCyy 或 RxxCyy:1..4；1=左上，2=右上，3=左下，4=右下。\n'
         + json.dumps(payload, ensure_ascii=False, indent=2)
         + '\n'
@@ -88,7 +88,7 @@ def handle_recharge_action_output(
         return {
             'handled': True,
             'submitted_followup': False,
-            'terminal': True,
+            'terminal': False,
             'reason': 'invalid_public_recharge_payload',
             'validation_error': str(exc),
         }
@@ -106,6 +106,17 @@ def handle_recharge_action_output(
     ).strip()
     terminal = bool(result.get('terminal', False))
     bridge = result.get('_openclaw_tool_result_bridge') if isinstance(result.get('_openclaw_tool_result_bridge'), dict) else {}
+    # Main-control is one continuous tool turn: the current grid is returned to
+    # the same model turn, so mirror must not inject a second submission.
+    if str(meta.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow':
+        return {
+            'handled': True,
+            'submitted_followup': False,
+            'terminal': terminal,
+            'reason': 'main_control_same_turn_no_followup',
+            'result': result,
+            'action': action,
+        }
     if terminal or not order_id or not operator_user_id:
         return {
             'handled': True,

@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 SUPPORTED_VERSION = '2026.9.6'
+SUPPORTED_VERSIONS = {SUPPORTED_VERSION, '2026.9.8'}
 TARGET_GLOB = 'builtin-openclaw-*.mjs'
 
 ANCHOR = '''function installEmbeddedAttemptContextGuards(input) {
@@ -98,7 +99,7 @@ def ensure_managed_flow_context_compaction(package_dir: Path) -> dict[str, str |
     package_dir = package_dir.resolve()
     package = json.loads((package_dir / 'package.json').read_text(encoding='utf-8'))
     version = str(package.get('version') or '')
-    if version != SUPPORTED_VERSION:
+    if version not in SUPPORTED_VERSIONS:
         raise RuntimeError(f'unsupported_openclaw_managed_flow_context_version_{version}')
     candidates = [
         path for path in sorted((package_dir / 'dist').glob(TARGET_GLOB))

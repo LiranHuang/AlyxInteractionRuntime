@@ -19,26 +19,53 @@ export const configSchema = Type.Object({
     logoutTimeoutMs: Type.Optional(Type.Number({ minimum: 1, default: DEFAULT_LOGOUT_TIMEOUT_MS })),
     dryRun: Type.Optional(Type.Boolean({ default: false })),
 }, { additionalProperties: false });
-const RECHARGE_PAGE_TYPE = Type.Union([
+export const ARSENAL_PAGE_TYPE_VALUES = [
+    "garage_page",
+    "lobby_page",
+    "login_page",
+    "shop_page",
+    "product_detail_page",
+    "task_popup",
+    "news_popup",
+    "product_popup",
+    "push_product_page",
+    "payment_page",
+    "loading_page",
+];
+// These generic movement branches are the sole public definitions for both
+// Arsenal and recharge. Business-specific actions extend them below.
+const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
     Type.Literal("garage_page"), Type.Literal("lobby_page"), Type.Literal("login_page"),
     Type.Literal("shop_page"), Type.Literal("product_detail_page"), Type.Literal("task_popup"),
     Type.Literal("news_popup"), Type.Literal("product_popup"), Type.Literal("push_product_page"),
     Type.Literal("payment_page"), Type.Literal("loading_page"),
-]);
-const REASON = Type.String({ minLength: 1, description: "Same-frame evidence and semantic intent: shop entry/category/product/buy/authorize/page exit." });
-const MOVEMENT_COMMON = { page_type: RECHARGE_PAGE_TYPE, reason: REASON };
-const GRID_CELL_DESCRIPTION = "Choose a same-frame grid_cell from the newest grid image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry.";
-const COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), ...MOVEMENT_COMMON, grid_cell: Type.String({ minLength: 1, description: GRID_CELL_DESCRIPTION }) }, { additionalProperties: false });
-const WAITING = Type.Object({ action: Type.Literal("waiting"), ...MOVEMENT_COMMON }, { additionalProperties: false });
-const LOGOUT = Type.Object({ action: Type.Literal("logout_account"), ...MOVEMENT_COMMON }, { additionalProperties: false });
-const SHOP_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: Type.Literal(-1800), reason: REASON }, { additionalProperties: false });
-const PAYMENT_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("payment_page"), wheel_delta: Type.Number({ minimum: -480, maximum: 480 }), precise_scroll: Type.Optional(Type.Boolean()), reason: REASON }, { additionalProperties: false });
-const ABORT = Type.Object({ action: Type.Literal("abort_with_report"), report: Type.Record(Type.String(), Type.Unknown()), terminal_status: Type.String(), reason: REASON }, { additionalProperties: false });
-const CLOSED_RECHARGE_ACTION_PARAMETERS = Type.Union([WAITING, COORDINATE_CLICK, SHOP_SCROLL, PAYMENT_SCROLL, LOGOUT, ABORT]);
+], {
+    description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
+});
+const ARSENAL_ACTION_REASON = Type.String({ minLength: 1, description: "Concise current-frame evidence for this action." });
+const ARSENAL_GRID_CELL_DESCRIPTION = "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination.";
+const ARSENAL_GRID_CELL = Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: ARSENAL_GRID_CELL_DESCRIPTION });
+export const ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS = Type.Object({ action: Type.Literal("coordinate_click"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, grid_cell: ARSENAL_GRID_CELL, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+export const ARSENAL_COMMON_WAITING_PARAMETERS = Type.Object({ action: Type.Literal("waiting"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+export const ARSENAL_COMMON_LOGOUT_PARAMETERS = Type.Object({ action: Type.Literal("logout_account"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+const ARSENAL_SHOP_SCROLL_DELTA = Type.Union([
+    Type.Integer({ minimum: -1800, maximum: -1 }),
+    Type.Integer({ minimum: 1, maximum: 1800 }),
+], {
+    description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Use a small positive reverse scroll only to reveal a clipped title or recover the current card association; the model owns direction from the newest frame.",
+});
+export const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: ARSENAL_SHOP_SCROLL_DELTA, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+const PAYMENT_SCROLL_DELTA = Type.Union([
+    Type.Integer({ minimum: -480, maximum: -1 }),
+    Type.Integer({ minimum: 1, maximum: 480 }),
+], { description: "Bounded non-zero payment scroll for controlled authorization-page recovery." });
+const PAYMENT_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("payment_page"), wheel_delta: PAYMENT_SCROLL_DELTA, precise_scroll: Type.Optional(Type.Boolean()), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+const ABORT = Type.Object({ action: Type.Literal("abort_with_report"), report: Type.Record(Type.String(), Type.Unknown()), terminal_status: Type.String(), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+const CLOSED_RECHARGE_ACTION_PARAMETERS = Type.Union([ARSENAL_COMMON_WAITING_PARAMETERS, ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS, ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS, PAYMENT_SCROLL, ARSENAL_COMMON_LOGOUT_PARAMETERS, ABORT]);
 // Keep per-action fields closed through the same provider projection as catalog actions.
 export const ACTION_PARAMETERS = Type.Object({
     action: Type.String({ enum: ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"] }),
-    reason: REASON,
+    reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: true,
     allOf: [CLOSED_RECHARGE_ACTION_PARAMETERS],
@@ -110,59 +137,18 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
 ], {
     description: "Choose the recording branch from the WHOLE current detail image, including its bottom offer selectors, not just the selected title. Multiple quantity/variant buttons with their USD prices visible together => is_family_product=true, family_display_mode=all_visible: submit EVERY visible USD option once in family_members, pairing each quantity/title with its own price; omit gold/free options. A default x1 title or a previously recorded selected member does not make the whole family ordinary or complete. Do not click offer buttons merely to rename the selected title, and do not close/reopen the card to collect these already-visible options. Next/previous controls with member prices revealed one page at a time => is_family_product=true, family_display_mode=paged_next; follow that branch's traversal contract. Only a single USD offer with no uncollected USD variants uses is_family_product=false. If the offer layout is unclear, refresh/reinspect before recording; never guess ordinary to bypass family collection. In reason identify the visible layout and the USD options covered. OCR does not choose this branch.",
 });
-export const ARSENAL_PAGE_TYPE_VALUES = [
-    "garage_page",
-    "lobby_page",
-    "login_page",
-    "shop_page",
-    "product_detail_page",
-    "task_popup",
-    "news_popup",
-    "product_popup",
-    "push_product_page",
-    "payment_page",
-    "loading_page",
-];
-const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
-    Type.Literal("garage_page"),
-    Type.Literal("lobby_page"),
-    Type.Literal("login_page"),
-    Type.Literal("shop_page"),
-    Type.Literal("product_detail_page"),
-    Type.Literal("task_popup"),
-    Type.Literal("news_popup"),
-    Type.Literal("product_popup"),
-    Type.Literal("push_product_page"),
-    Type.Literal("payment_page"),
-    Type.Literal("loading_page"),
-], {
-    description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
-});
-const CATALOG_GRID_CELL_DESCRIPTION = GRID_CELL_DESCRIPTION + " Use the grid_cell_selection image. If the control cannot be located confidently, follow Click recovery: refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination. coordinate_click is for visible UI controls; open_product_detail declares the selected shop product.";
-const CATALOG_GRID_CELL = Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: CATALOG_GRID_CELL_DESCRIPTION });
-const CATALOG_REASON = Type.String({ minLength: 1, description: "Concise current-frame evidence for this action." });
 const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });
-const CATALOG_COORDINATE_CLICK = Type.Object({ action: Type.Literal("coordinate_click"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, grid_cell: CATALOG_GRID_CELL, reason: CATALOG_REASON }, { additionalProperties: false });
 const CATALOG_OPEN_PRODUCT_DETAIL = Type.Object({
     action: Type.Literal("open_product_detail"),
     page_type: Type.Literal("shop_page"),
-    grid_cell: CATALOG_GRID_CELL,
+    grid_cell: ARSENAL_GRID_CELL,
     product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
     price_text: Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$", description: "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped. If the price or currency is clipped, offscreen, or ambiguous, use scroll_store or reframe; do not open." }),
-    reason: CATALOG_REASON,
+    reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: false,
     description: "Open one physical product card only after price_text has same-frame USD evidence. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label does not make a previously inspected gold-only family a new USD offer.",
 });
-const CATALOG_WAITING = Type.Object({ action: Type.Literal("waiting"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: CATALOG_REASON }, { additionalProperties: false });
-const CATALOG_LOGOUT = Type.Object({ action: Type.Literal("logout_account"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, reason: CATALOG_REASON }, { additionalProperties: false });
-const CATALOG_SCROLL_DELTA = Type.Union([
-    Type.Integer({ minimum: -1800, maximum: -1 }),
-    Type.Integer({ minimum: 1, maximum: 1800 }),
-], {
-    description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Use a small positive reverse scroll only to reveal a clipped title or recover the current card association; the model owns direction from the newest frame.",
-});
-const CATALOG_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: CATALOG_SCROLL_DELTA, reason: CATALOG_REASON }, { additionalProperties: false });
 const CATALOG_BOUNDARY_GRID_CELL = Type.String({
     pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
     description: "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell.",
@@ -179,15 +165,15 @@ const CATALOG_CATEGORY_COMPLETE = Type.Union([
     Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_NEXT_CATEGORY_BOUNDARY_STATUS, boundary_grid_cell: CATALOG_BOUNDARY_GRID_CELL, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
     Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_OTHER_BOUNDARY_STATUS, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
 ]);
-const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: CATALOG_REASON }, { additionalProperties: false });
+const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
-    CATALOG_WAITING,
-    CATALOG_COORDINATE_CLICK,
+    ARSENAL_COMMON_WAITING_PARAMETERS,
+    ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS,
     CATALOG_OPEN_PRODUCT_DETAIL,
-    CATALOG_SCROLL,
+    ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
     CATALOG_CATEGORY_COMPLETE,
     RECORDING_PRODUCT_PARAMETERS,
-    CATALOG_LOGOUT,
+    ARSENAL_COMMON_LOGOUT_PARAMETERS,
     CATALOG_ABORT,
 ], { description: "Closed catalog actions. The backend owns identity, routing, page ledger, and traversal state." });
 // OpenClaw's provider normalizer flattens only root anyOf/oneOf schemas.
@@ -195,7 +181,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
 // makes the action menu and reason visible to model-facing OpenAI projections.
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     action: Type.String({ enum: ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"] }),
-    reason: Type.String({ minLength: 1, description: "Required concise current-frame or current-detail evidence." }),
+    reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: true,
     allOf: [CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS],
@@ -297,7 +283,7 @@ export default defineToolPlugin({
                         signal?.throwIfAborted();
                         const { action, ...payload } = params;
                         const result = await runRechargeTool(action, payload, config, {
-                            signal,
+                            signal, toolCallId: _toolCallId,
                         });
                         const toolResult = await buildRechargeToolResult(result);
                         return {
@@ -325,14 +311,14 @@ export default defineToolPlugin({
                         signal?.throwIfAborted();
                         const { action, ...payload } = params;
                         if (action === "recording_product") {
-                            const result = await runRecordingProductTool(payload, config, { signal });
+                            const result = await runRecordingProductTool(payload, config, { signal, toolCallId: _toolCallId });
                             const toolResult = await buildRechargeToolResult(result);
                             return {
                                 ...toolResult,
                                 terminate: Boolean(result.terminal),
                             };
                         }
-                        const result = await runArsenalCatalogTool(action, payload, config, { signal });
+                        const result = await runArsenalCatalogTool(action, payload, config, { signal, toolCallId: _toolCallId });
                         const toolResult = await buildRechargeToolResult(result);
                         return {
                             ...toolResult,

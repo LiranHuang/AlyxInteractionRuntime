@@ -19,10 +19,10 @@ QQMA_MAIN_CONTROL_TARGET_TYPES = (
 QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE = ''
 
 QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE = (
-    f'shop_page_scroll_contract: scroll_store on shop_page must use wheel_delta={QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA}'
+    'shop_page_scroll_contract: scroll_store uses a non-zero integer wheel_delta within [-1800,1800]; normally -1800 forward, or a small positive reverse scroll to recover clipped current-card evidence. The backend preserves the model-selected direction and distance.'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE = (
-    'shop_category_identity_gate: 点击栏目图标后必须检查下一张截图，确认中央栏目标题与 intended target 完全一致；匹配后停止点击左栏图标并继续扫描，且在确认前不得点击商品、scroll_store 或再次尝试栏目。若不匹配，必须根据新截图重新识别正确图标。此为 QQMA 视觉状态规则，不是后端类别点击限制。左栏图标形状 + 橙色高亮仅作同帧识别证据；标题 OCR 缺失或冲突不得假定已匹配。'
+    'shop_category_identity_gate: 点击栏目图标后必须检查下一张截图，确认中央栏目标题与 intended target 完全一致；匹配后停止点击左栏图标并继续扫描，且在确认前不得点击商品、scroll_store 或再次尝试栏目。若不匹配，必须根据新截图重新识别正确图标。此为 QQMA 视觉状态规则，不是后端类别点击限制。左栏图标形状 + 橙色高亮仅作同帧识别证据；栏目确认只依据当前截图，不依赖后台 OCR 或栏目账本。'
 )
 QQMA_MAIN_CONTROL_CURRENT_GRID_SOURCE_LINE = (
     'current_grid_source 网格图是唯一真实界面参考；用它判断当前画面并选择同帧 grid_cell。'
@@ -31,7 +31,7 @@ QQMA_MAIN_CONTROL_EXIT_GUIDANCE_LINE = (
     '关闭/返回活动、轮播、促销页、商品详情、商店页、奖励或确认弹窗统一使用 action=coordinate_click，并填写当前截图判定的 page_type 与 grid_cell；QQMA 按当前截图选择可见动态退出控件，通常在左上区域，可能是 ← 或 X，也可能在最外角或靠内一圈；若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”。'
 )
 QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
-    'main-control coordinate_click 必须填写当前截图判定的 page_type + 同帧 agent_decision.grid_cell；所有点击全局优先四宫格精确选点，grid_cell 优先写 RxxCyy:1..4（1=左上、2=右上、3=左下、4=右下），根据当前截图选择目标控件内部最准确的子格；禁止 relative_point。'
+    'coordinate_click 只提交 action、当前截图判定的 page_type、同帧 grid_cell 和 reason；按工具 schema 选择控件内部的整格或四分格点击点，禁止提交 agent_decision、target_type、relative_point、栏目或家族字段。后端拒绝且 terminal=false 不代表任务结束；根据最新截图纠正参数或换一个安全策略，在本 turn 内继续。'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
     'rail_icon_identity: 禁止按图标序号、栏目总数或纵向位置推断栏目。只按形状识别：'
@@ -55,8 +55,9 @@ def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_rec
     return [
         QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         (
-            f'栏目切换：{tool_name}(action=coordinate_click,page_type=shop_page,grid_cell=同帧左栏目标按钮格子)。'
-            '禁用旧帧、自造网格数据和 relative_point。栏目事实仅在 category_complete 时填写 source_category。'
+            f'栏目切换：{tool_name}(action=coordinate_click,page_type=shop_page,grid_cell=同帧左栏目标按钮格子,reason=当前截图的栏目控件证据)。'
+            '禁用旧帧、自造网格数据和 relative_point。'
+            + ('栏目事实仅在 category_complete 时填写 source_category。' if tool_name == 'arsenal_catalog_action' else '代充不使用 category_complete 或 source_category。')
         ),
     ]
 
@@ -120,9 +121,13 @@ def canonicalize_shop_scroll_decision(
     *,
     assume_shop_page: bool = False,
 ) -> dict[str, Any]:
-    """Return the one canonical main-control decision for shop-page scrolling."""
+    """Validate, never replace, the model's Arsenal-compatible shop scroll."""
     normalized = dict(decision) if isinstance(decision, dict) else {}
     page_type = str(normalized.get('page_type') or '').strip()
     if str(action or '').strip() == 'scroll_store' and (assume_shop_page or page_type == 'shop_page'):
-        normalized['wheel_delta'] = QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA
+        from qq_agent_service.app.qqma_desktop_action_contract import validate_public_action
+        validate_public_action('scroll_store', {
+            'page_type': 'shop_page', 'wheel_delta': normalized.get('wheel_delta'),
+            'reason': str(normalized.get('reason') or 'internal shop scroll validation'),
+        })
     return normalized

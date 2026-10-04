@@ -37,7 +37,7 @@
 
 - runner same-operation reveal 与 QQMA follow-up payment scroll 是两个 owner，不得混用 pre-click 语义。
 - QQMA 点击 Steam 授权后，不直接进入终态，也不把后续页面交给 logout 宏兜底。
-- 授权后若仍在 `product_detail_page` / `shop_page` / 奖励弹窗 / 购买后弹窗，QQMA 必须继续使用 `coordinate_click + target_type=page_exit` 逐层关闭或返回。
+- 授权后若仍在 `product_detail_page` / `shop_page` / 奖励弹窗 / 购买后弹窗，QQMA 必须继续使用通用 `coordinate_click` 逐层关闭或返回；公开参数与军火库扫描一致，只使用 `page_type`、`grid_cell`、`reason`，不得附带 `target_type` 等内部字段。
 - 只有 `lobby_page` 或已确认 `login_page` 可见后，QQMA 才能调用 `logout_account`。
 
 ## 8. 终态

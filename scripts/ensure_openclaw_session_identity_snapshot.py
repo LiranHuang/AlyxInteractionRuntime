@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 SUPPORTED_VERSION = '2026.9.6'
+SUPPORTED_VERSIONS = {SUPPORTED_VERSION, '2026.9.8'}
 TARGET_GLOB = 'sessions-read-*.mjs'
 
 ANCHOR = '''\t\t\t\trespond(true, { session: presentation.present(record, params) });
@@ -33,21 +34,27 @@ def ensure_session_identity_snapshot(package_dir: Path) -> dict[str, str | bool]
     package_dir = package_dir.resolve()
     package = json.loads((package_dir / 'package.json').read_text(encoding='utf-8'))
     version = str(package.get('version') or '')
-    if version != SUPPORTED_VERSION:
+    if version not in SUPPORTED_VERSIONS:
         raise RuntimeError(f'unsupported_openclaw_session_identity_snapshot_version_{version}')
+    # 9.8 moved the authorized read callback out one indentation level. Keep
+    # exact version-specific signatures rather than accepting arbitrary bundles.
+    anchor = ANCHOR if version == SUPPORTED_VERSION else ANCHOR.removeprefix('\t')
+    replacement = PATCHED if version == SUPPORTED_VERSION else ''.join(
+        line.removeprefix('\t') for line in PATCHED.splitlines(keepends=True)
+    )
     candidates = [
         path for path in sorted((package_dir / 'dist').glob(TARGET_GLOB))
-        if ANCHOR in path.read_text(encoding='utf-8') or PATCHED in path.read_text(encoding='utf-8')
+        if anchor in path.read_text(encoding='utf-8') or replacement in path.read_text(encoding='utf-8')
     ]
     if len(candidates) != 1:
         raise RuntimeError(f'expected_one_openclaw_sessions_read_bundle_found_{len(candidates)}')
     target = candidates[0]
     source = target.read_text(encoding='utf-8')
-    if PATCHED in source:
+    if replacement in source:
         return {'ok': True, 'changed': False, 'version': version, 'path': str(target)}
-    if source.count(ANCHOR) != 1:
+    if source.count(anchor) != 1:
         raise RuntimeError('openclaw_session_identity_snapshot_signature_changed')
-    patched = source.replace(ANCHOR, PATCHED, 1)
+    patched = source.replace(anchor, replacement, 1)
     backup = target.with_name(f'{target.name}.qqma-session-identity.backup')
     if not backup.exists():
         shutil.copy2(target, backup)

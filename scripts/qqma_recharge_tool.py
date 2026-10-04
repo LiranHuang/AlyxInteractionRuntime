@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from qq_agent_service.app import arsenal_orders
+from qq_agent_service.app import qqma_recharge_session_lifecycle
 from qq_agent_service.app import qqma_recharge_login_worker as worker
 from qq_agent_service.app import qqma_session_routes
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_decision_from_payload
@@ -29,9 +31,11 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
 )
 from qq_agent_service.app.qqma_recharge_tool_runtime import (
     build_tool_result_bridge,
+    desktop_page_for_model,
     compact_tool_result_text_payload as _runtime_tool_result_text_payload,
 )
-from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, normalize_action, normalize_result
+from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, PUBLIC_ACTION_FIELDS, normalize_action, normalize_result, validate_public_action
+from qq_agent_service.app import qqma_desktop_action_runtime as desktop_runtime
 from qq_agent_service.app.qqma_recharge_runner import (
     QQMA_WRITABLE_PAGE_TYPES,
     RECHARGE_FLOW_CATEGORY_LABELS,
@@ -71,7 +75,7 @@ from qq_agent_service.app.qqma_recharge_login_worker import (
     _top_left_close_point,
     _visual_grid_for_screenshot,
     _write_flow_state,
-    _write_terminal_intervention_report,
+    _write_terminal_intervention_report as _worker_write_terminal_intervention_report,
     run as _run_login_runner,
 )
 
@@ -80,6 +84,28 @@ QQMA_VISIBLE_TOOLS = {
     'select_product',
     'select_product_variant',
 }
+
+
+def _write_terminal_intervention_report(
+    dispatch: dict[str, Any], paths: dict[str, Path], result: dict[str, Any], *, commands_processed: int,
+) -> None:
+    """Persist terminal business evidence before the cleanup-only coordinator sees it."""
+    _worker_write_terminal_intervention_report(
+        dispatch, paths, result, commands_processed=commands_processed,
+    )
+    try:
+        lifecycle = qqma_recharge_session_lifecycle.mark_terminal(dispatch, paths, result)
+    except Exception as exc:
+        lifecycle = {'ok': False, 'reason': f'{exc.__class__.__name__}:{str(exc)[:180]}'}
+    report_path = paths.get('intervention_report')
+    if isinstance(report_path, Path) and report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding='utf-8'))
+            if isinstance(report, dict):
+                report['session_lifecycle'] = lifecycle
+                report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        except Exception:
+            pass
 RUNNER_OWNED_TOOLS = {
     'scroll_store',
     'return_to_shop',
@@ -130,7 +156,6 @@ QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS = {
     'scroll_store',
     'logout_account',
 }
-WAITING_SECONDS = 5
 QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE = 'waiting_for_judgment'
 LOBBY_SHOP_CART_RELATIVE_POINT = [0.937, 0.066]
 _LAST_OBSERVE_PAGE_TYPE = ''
@@ -318,14 +343,14 @@ def _resolve_canonical_target_type(decision: dict[str, Any], metadata: dict[str,
     reason = str(resolved.get('reason') or '').strip().lower()
     if page in {'lobby_page', 'garage_page'} and any(x in reason for x in ('shop', '商店', '商城', 'entry', '入口')):
         target = 'shop_entry'
-    elif page == 'shop_page' and cell and cell.startswith(('C01', 'C02', 'C03')):
+    elif page == 'shop_page' and re.fullmatch(r'R\d{1,2}C0?[1-3](?::[1-4])?', cell):
         target = 'shop_category'
     elif page == 'shop_page':
         target = 'target_product'
     elif page == 'product_detail_page':
         target = 'buy_button' if any(x in reason for x in ('buy', 'purchase', '购买', '购买按钮', '购买商品')) else ('page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else 'target_product')
     elif page == 'payment_page':
-        target = 'authorize_button' if any(x in reason for x in ('authoriz', '授权', '确认付款', '支付')) else ('page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else 'page_exit')
+        target = 'page_exit' if any(x in reason for x in ('back', 'close', 'return', 'cancel', '返回', '关闭', '退出', '取消')) else ('authorize_button' if any(x in reason for x in ('authoriz', '授权', '确认付款', '支付')) else 'page_exit')
     else:
         target = 'page_exit' if any(x in reason for x in ('back', 'close', 'return', '返回', '关闭', '退出')) else ''
     if target:
@@ -739,7 +764,9 @@ def _payment_authorization_logout_ready(paths: dict[str, Path]) -> bool:
 
 
 def _pending_feedback_action_block(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
-    if tool == 'waiting':
+    # Terminal reporting performs no desktop action and must remain possible
+    # even when the last action has no usable post-action frame.
+    if tool == 'waiting' or tool in TERMINAL_ACTIONS:
         return None
     if tool == 'logout_account' and _payment_authorization_logout_ready(paths):
         return None
@@ -761,9 +788,9 @@ def _pending_feedback_action_block(tool: str, paths: dict[str, Path]) -> dict[st
     return {
         'status': 'state_transition_blocked',
         'action': tool,
-        'preferred_tool': 'advance_runner',
+        'preferred_tool': 'waiting',
         'reason': f'previous runner action {last_action} is still pending fresh feedback; do not submit another visual/macro action before waiting returns a newer capture',
-        'decision_prompt': f'previous runner action {last_action} is still pending fresh feedback; do not submit another visual/macro action before waiting returns a newer capture | issue advance_runner now',
+        'decision_prompt': f'previous runner action {last_action} is still pending fresh feedback; use waiting with current page_type and reason to obtain a newer grid, then continue in this turn',
     }
 
 
@@ -861,6 +888,8 @@ def _abort_before_category_scan_complete_blocked(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
 ) -> dict[str, Any] | None:
+    if _is_main_control_flow(dispatch, {}):
+        return None
     if str(command.get('action') or '') != 'abort_with_report':
         return None
     gate = _active_category_scan_gate(dispatch, paths)
@@ -882,6 +911,11 @@ def _priority_category_scan_incomplete_blocked(
     dispatch: dict[str, Any],
     paths: dict[str, Path],
 ) -> dict[str, Any] | None:
+    # This gate belongs to the legacy autonomous planner. In model control,
+    # category identity is judged from the returned image, not absent OCR state.
+    # Generic scrolling/abort must not depend on that planner's visit ledger.
+    if _is_main_control_flow(dispatch, {}):
+        return None
     decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
     requested_page_type = _page_type_value(decision, default='').strip()
     if requested_page_type and requested_page_type != 'shop_page':
@@ -914,7 +948,7 @@ def _priority_category_scan_incomplete_blocked(
             ),
             'decision_prompt': (
                 f'shop category title gate blocked scroll | current top title={gate["current_category_label"]} | '
-                f'target category title={gate["priority_category_label"]} | click the matching left-rail category with target_type=shop_category, then verify the returned fresh screenshot title before scanning or scrolling'
+                f'target category title={gate["priority_category_label"]} | click the matching left-rail category using page_type=shop_page and the same-frame grid_cell, then verify the returned fresh screenshot title before scanning or scrolling'
             ),
         }
     return None
@@ -1240,9 +1274,9 @@ def _steam_authorization_chain_result(
         if decision_prompt:
             result['decision_prompt'] = decision_prompt
         elif preferred_tool == 'coordinate_click':
-            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary | read the current Steam screenshot directly | verify target product name, expected USD price, and final green authorize button from the current screenshot before acting | if all three match, issue coordinate_click with agent_decision.page_type=payment_page and target_type=authorize_button on the authorize button | if target product and expected USD price match but the authorize button is still not visible after the runner-owned first reveal, QQMA may issue one bounded scroll_store follow-up from the current payment page before observing again | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
+            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary | read the current Steam screenshot directly | verify target product name, expected USD price, and final green authorize button from the current screenshot before acting | if all three match, issue coordinate_click with page_type=payment_page, the same-frame grid_cell and reason describing the verified authorization on the authorize button | if target product and expected USD price match but the authorize button is still not visible after the runner-owned first reveal, QQMA may issue one bounded scroll_store follow-up from the current payment page before observing again | scroll_store public contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'scroll_store':
-            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary_followup_scroll | runner-owned first reveal is already complete | read the current Steam screenshot directly | only if target product name and expected USD price already match but the final authorize button is still not visible, issue one bounded scroll_store on payment_page and then re-observe the returned fresh screenshot before any click | scroll_store canonical agent_decision contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
+            result['decision_prompt'] = 'steam_authorization_chain=qqma_visual_authorization_boundary_followup_scroll | runner-owned first reveal is already complete | read the current Steam screenshot directly | only if target product name and expected USD price already match but the final authorize button is still not visible, issue one bounded scroll_store on payment_page and then re-observe the returned fresh screenshot before any click | scroll_store public contract on payment_page: include page_type=payment_page and wheel_delta=-480; use only bounded payment-page scroll distances with abs(wheel_delta)<=480, default -480, and add precise_scroll=true only when a short bounded reveal scroll is intended'
         elif preferred_tool == 'logout_account':
             result['decision_prompt'] = 'steam_authorization_chain=authorization_boundary_complete | the Steam authorization boundary is already recorded | lobby/login is visible, so QQMA must dispatch logout_account next'
         elif preferred_tool == 'abort_with_report':
@@ -1331,7 +1365,7 @@ def _advance_runner_for_main_control_steam_authorization(
                 metadata=metadata,
                 flow_state=flow_state,
                 page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths),
-                decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | use coordinate_click with target_type=page_exit on the visible upper-left X or back arrow style dynamic exit control to close product detail, shop page, reward popup, or purchase popup | repeat page_exit from each returned fresh screenshot until lobby/login is visible | do not call logout_account before lobby/login and never call finalize_purchase_success',
+                decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | use coordinate_click with page_type, grid_cell and reason on the visible upper-left X or back arrow style dynamic exit control to close product detail, shop page, reward popup, or purchase popup | repeat ordinary coordinate_click from each returned fresh screenshot until lobby/login is visible | do not call logout_account before lobby/login and never call finalize_purchase_success',
             )
         if post_auth_page_type in POST_AUTHORIZATION_LOGOUT_READY_TYPES:
             return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='Steam authorization click is already recorded and lobby/login is visible; QQMA must dispatch logout_account next', signal='steam_authorization_chain_complete', preferred_tool='logout_account', authorization_result='confirm_payment_executed', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths))
@@ -1344,7 +1378,7 @@ def _advance_runner_for_main_control_steam_authorization(
             metadata=metadata,
             flow_state=flow_state,
             page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths),
-            decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | close/return visible in-game pages with coordinate_click target_type=page_exit until lobby/login is visible | do not call logout_account early and never call finalize_purchase_success',
+            decision_prompt='steam_authorization_chain=return_to_lobby_required | authorization click is recorded | inspect only current_grid_source | close/return visible in-game pages with coordinate_click with page_type, grid_cell and reason until lobby/login is visible | do not call logout_account early and never call finalize_purchase_success',
         )
     if in_flight and not last_reveal:
         return _steam_authorization_chain_result(status='qqma_main_control_observed', reason='runner is still waiting for the Steam authorization page to stabilize after the buy click; main-control runtime must keep the wait internal until the payment screenshot is ready', signal='steam_authorization_chain_running', metadata=metadata, flow_state=flow_state, page_analysis=_main_control_page_analysis(dispatch, metadata, flow_state, paths), decision_prompt='steam_authorization_chain=runner_internal_wait | runner is still stabilizing the Steam authorization page after the buy click | do not issue another tool yet; wait for the returned fresh screenshot that exits the internal authorization wait')
@@ -1400,14 +1434,10 @@ def _main_control_decision_prompt(
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid choose a C23/C24 subcell inside the cart body from the current frame instead of treating one cell as a cross-frame coordinate; if resource exchange opens, exit and wait for a stable garage frame before identifying the cart again; activity/carousel/promo popups must be closed first with coordinate_click + target_type=page_exit on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
+        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid choose a C23/C24 subcell inside the cart body from the current frame instead of treating one cell as a cross-frame coordinate; if resource exchange opens, exit and wait for a stable garage frame before identifying the cart again; activity/carousel/promo popups must be closed first with coordinate_click with page_type, grid_cell and reason on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
     ]
-    if qqma_page_type:
-        parts.append(f'qqma_page_type={qqma_page_type}')
-    elif observed_page_type and observed_page_type != QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE:
-        parts.append(f'observed_page_type={observed_page_type}')
-    if current_category:
-        parts.append(f'current_category={current_category}')
+    # Previous page/category metadata is backend state, not evidence for the
+    # returned image. Use the same image-only page contract as Arsenal.
     if blockers:
         parts.append('blockers=' + '; '.join(str(item)[:120] for item in blockers[:3]))
     if shop_contract_enabled:
@@ -1433,7 +1463,7 @@ def _main_control_decision_prompt(
                 'if a visible shop card is any same-family member, click the card body to inspect details, then verify the exact target variant and expected USD before buy_button; '
             )
         parts.append(
-            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, close it with coordinate_click + target_type=page_exit using the same-frame visible upper-left X/back-arrow style exit control; if “拒绝本次邀请” appears, click “确认” with coordinate_click: '
+            'shop_search_contract=on shop_page use only coordinate_click and scroll_store for category/product search; if a promo/activity overlay appears, close it with coordinate_click with page_type, grid_cell and reason using the same-frame visible upper-left X/back-arrow style exit control; if “拒绝本次邀请” appears, click “确认” with coordinate_click: '
             'read the current grid image and order search categories; '
             'before scrolling or clicking products, identify the orange-highlighted current category on the left rail; '
             f'{SHOP_CATEGORY_RAIL_GUIDE}; '
@@ -1447,7 +1477,7 @@ def _main_control_decision_prompt(
     if _payment_authorization_click_skipped(paths) and not _logout_completed(paths):
         parts.append('logout_rule=skip-click authorization boundary is already recorded; issue logout_account now')
     elif _payment_authorization_completed(paths) and not _logout_completed(paths):
-        parts.append('post_authorization_return_rule=authorization click recorded; keep using coordinate_click + target_type=page_exit to close/return any product detail, shop page, reward popup, or purchase popup until lobby/login is visible; choose the visible upper-left X or back arrow freely from the current screenshot; only then issue logout_account; never call finalize_purchase_success')
+        parts.append('post_authorization_return_rule=authorization click recorded; keep using coordinate_click with page_type, grid_cell and reason to close/return any product detail, shop page, reward popup, or purchase popup until lobby/login is visible; choose the visible upper-left X or back arrow freely from the current screenshot; only then issue logout_account; never call finalize_purchase_success')
     return ' | '.join(parts)
 
 
@@ -1556,12 +1586,12 @@ def _waiting_for_main_control_loading_page(
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     bootstrap_wait = _runner_bootstrap_in_progress(paths)
-    time.sleep(WAITING_SECONDS)
+    # Arsenal waiting is a fresh observation. The shared capture owner already
+    # waits for stabilization; do not add recharge's separate five-second delay.
     result = {
-        'status': str(bootstrap_wait.get('status') or 'waiting_delay_complete') if bootstrap_wait else 'waiting_delay_complete',
+        'status': str(bootstrap_wait.get('status') or 'observation_requested') if bootstrap_wait else 'observation_requested',
         'action': 'waiting',
         'reason': str(bootstrap_wait.get('reason') or 'waiting completed; return one fresh screenshot for the next same-session visual decision') if bootstrap_wait else 'waiting completed; return one fresh screenshot for the next same-session visual decision',
-        'wait_seconds': WAITING_SECONDS,
     }
     if bootstrap_wait:
         for key in ('runner_status', 'manual_handoff_required'):
@@ -1894,6 +1924,7 @@ def _response_meta(tool: str, dispatch: dict[str, Any]) -> dict[str, Any]:
         'tool': str(tool or ''),
         'task_id': str(dispatch.get('task_id') or ''),
         'order_id': str(dispatch.get('source_order_id') or ''),
+        'recharge_flow_mode': str(dispatch.get('recharge_flow_mode') or ''),
     }
 
 
@@ -1914,39 +1945,12 @@ def _direct_logout_handoff(result: dict[str, Any], *, terminal: bool) -> bool:
 
 
 def _response_page(result: dict[str, Any]) -> dict[str, Any]:
-    action = str(result.get('action') or '')
-    compact = _compact_result_for_model(result)
     screenshot_sources: dict[str, Any] = {}
     if not _direct_logout_handoff(result, terminal=False):
         screenshot_sources = _current_grid_source(result)
     raw_capture = _capture_with_visual_grid(result.get('post_action_capture') if isinstance(result.get('post_action_capture'), dict) else {})
-    raw_flow_state = result.get('flow_state') if isinstance(result.get('flow_state'), dict) else {}
-    capture = _strip_qqma_visible_page_fields(compact.get('post_action_capture') or {})
-    flow_state = _strip_qqma_visible_page_fields(compact.get('flow_state') or {})
-    if action == 'waiting':
-        capture_page_type = _page_type_value(raw_capture, default='')
-        if capture_page_type:
-            capture['page_type'] = capture_page_type
-            for alias in ('screen_class', 'screen_type', 'last_page_type', 'qqma_visual_page_type'):
-                if alias in capture:
-                    capture[alias] = capture_page_type
-            if 'page_type_source' in capture:
-                capture['page_type_source'] = 'qqma_canonical_page_type'
-        flow_page_type = _page_type_value(raw_flow_state, default='')
-        if flow_page_type:
-            flow_state['page_type'] = flow_page_type
-            for alias in ('screen_class', 'screen_type', 'last_page_type', 'qqma_visual_page_type'):
-                if alias in flow_state:
-                    flow_state[alias] = flow_page_type
-            if 'page_type_source' in flow_state:
-                flow_state['page_type_source'] = 'qqma_canonical_page_type'
-    return {
-        key: value for key, value in {
-            'capture': capture,
-            'flow_state': flow_state,
-            **screenshot_sources,
-        }.items() if value not in ('', None, [], {})
-    }
+    grid = raw_capture.get('visual_grid') if isinstance(raw_capture.get('visual_grid'), dict) else {}
+    return {**desktop_page_for_model(grid), **screenshot_sources}
 
 
 def _response_decision(result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path], terminal: bool) -> dict[str, Any]:
@@ -1968,6 +1972,9 @@ def _response_execution(result: dict[str, Any], terminal: bool) -> dict[str, Any
     payload = {
         key: value for key, value in {
             'action': compact.get('action'),
+            'status': result.get('status'),
+            'reason': result.get('reason'),
+            'executed': result.get('executed'),
             'terminal': terminal,
             'terminal_reason': str(result.get('status') or '') if terminal else '',
             'manual_handoff_required': compact.get('manual_handoff_required'),
@@ -2004,10 +2011,12 @@ def _template_response(
     terminal_override: bool | None = None,
 ) -> dict[str, Any]:
     terminal = _terminal(result) if terminal_override is None else bool(terminal_override)
+    if not result.get('post_action_capture') and paths.get('page_fact'):
+        result = {**result, 'post_action_capture': _load_page_fact(paths)}
     page = _response_page(result)
     decision = _response_decision(result, dispatch, paths, terminal)
     response = {
-        'ok': bool(result.get('status')),
+        'ok': bool(result.get('ok', bool(result.get('status')))) and not bool(result.get('blockers')) and str(result.get('status') or '') not in {'command_input_invalid', 'store_page_action_failed'},
         'status': str(result.get('status') or ''),
         'meta': _response_meta(tool, dispatch),
         'page': page,
@@ -2058,7 +2067,8 @@ def _autofollow_main_control_observation(
         action=tool,
     )
     merged = dict(result)
-    merged['status'] = 'qqma_main_control_observed'
+    # Observation does not turn a rejected/failed action into a successful one.
+    merged['status'] = str(result.get('status') or 'qqma_main_control_observed')
     merged['action'] = tool
     store_action = result.get('store_action') if isinstance(result.get('store_action'), dict) else {}
     if store_action:
@@ -2080,12 +2090,10 @@ def _autofollow_main_control_observation(
         merged['flow_state'] = dict(result.get('flow_state') or {})
     followup_prompt = str(followup.get('decision_prompt') or '').strip()
     followup_page_type = _page_type_value(merged.get('post_action_capture') if isinstance(merged.get('post_action_capture'), dict) else {}, default=_page_type_value(merged, default=''))
-    if followup_prompt and (
-        any(key in followup for key in ('ocr_page_summary', 'click_targets'))
-        or 'shop_search_contract=' in followup_prompt
-        or followup_page_type == 'shop_page'
-    ):
+    if followup_prompt:
         merged['tool_guidance'] = followup_prompt
+    if not _terminal(merged):
+        merged['tool_guidance'] = str(merged.get('tool_guidance') or '') + ' A nonterminal rejection is not task completion. Inspect the returned grid, correct the action or try another visible safe route, and continue within this turn.'
     merged.pop('preferred_tool', None)
     merged.pop('decision_prompt', None)
     if str(merged.get('status') or '') == 'qqma_main_control_observed':
@@ -2428,16 +2436,13 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
     if tool == 'scroll_store':
         page = str(decision.get('page_type') or '').strip()
         if page == 'payment_page':
-            delta = decision.get('wheel_delta', -480)
-            try:
-                delta = max(-480, min(480, int(delta))) or -480
-            except (TypeError, ValueError):
-                delta = -480
-            decision['wheel_delta'] = delta
-            decision['precise_scroll'] = True
+            delta = decision.get('wheel_delta')
+            if type(delta) is not int or not 0 < abs(delta) <= 480:
+                raise ValueError('payment_page scroll requires non-zero integer wheel_delta within [-480,480]')
         else:
-            decision['page_type'] = 'shop_page'
-            decision['wheel_delta'] = -1800
+            delta = decision.get('wheel_delta')
+            if page != 'shop_page' or type(delta) is not int or not 0 < abs(delta) <= 1800:
+                raise ValueError('shop scroll requires shop_page and non-zero integer wheel_delta within [-1800,1800]')
             decision.pop('precise_scroll', None)
     action = tool
     command = {
@@ -2479,6 +2484,199 @@ def _command_for(tool: str, payload: dict[str, Any], dispatch: dict[str, Any]) -
         command['agent_decision'] = normalize_action(action, decision, capture=capture)
         command['agent_decision'].pop('action', None)
     return command
+
+
+def _shared_main_control_response(
+    tool: str, result: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path],
+) -> dict[str, Any]:
+    """Image-only shared bridge; no legacy planner/navigation response layer."""
+    capture = result.get('post_action_capture') or desktop_runtime.load_current_capture(paths)
+    capture = capture if isinstance(capture, dict) else {}
+    capture = _capture_with_visual_grid(capture)
+    grid = capture.get('visual_grid') if isinstance(capture.get('visual_grid'), dict) else {}
+    page = desktop_page_for_model(grid)
+    overlay = str(grid.get('overlay_image') or '')
+    images = []
+    if overlay:
+        image_source = {
+            'path': openclaw_readable_path(overlay), 'mimeType': 'image/png',
+            'role': 'grid_cell_selection', 'label': 'grid_cell_selection',
+        }
+        page['current_grid_source'] = image_source
+        images.append(image_source)
+    terminal = _terminal(result)
+    guidance = str(result.get('decision_prompt') or (
+        f'target={dispatch.get("target_product_name")} | expected_usd={dispatch.get("expected_usd_price")} | '
+        'Read only the newest grid. Choose the next generic action and continue in this turn. '
+        'A nonterminal rejection is not completion: correct the action or try another visible safe route. '
+        'Use ordinary coordinate_click to close popups, enter the shop, switch categories or open a product. '
+        'Verify the order product and USD before buying; never infer success from a click acknowledgement.'
+    ))
+    if _dispatch_skip_final_authorization_click(dispatch):
+        guidance = (
+            'TEST ORDER: skip_click_execution=true. NEVER request or click the final Steam authorize button. '
+            'On the current Steam grid, visually verify the target product, USD amount and visible authorize button; '
+            'then use ordinary coordinate_click on the visible checkout close control, reporting those three visual facts in reason. '
+            'This close declaration records the no-purchase boundary. Inspect the returned frame and close any remaining dialogs/shop with ordinary coordinate_click. '
+            'Only after reaching the unobstructed garage call logout_account, then verify the login screen. Logout does not close checkout. '
+            'If the button is below the viewport, use bounded payment scroll first. '
+            + guidance
+        )
+    response = {
+        'ok': bool(result.get('ok', True)) and not bool(result.get('blockers')),
+        'status': str(result.get('status') or ''),
+        'meta': {
+            'tool': tool,
+            'task_id': str(dispatch.get('task_id') or ''),
+            'order_id': str(dispatch.get('source_order_id') or ''),
+            'recharge_flow_mode': str(dispatch.get('recharge_flow_mode') or ''),
+        }, 'page': page,
+        'decision': {'tool_guidance': guidance, 'blockers': list(result.get('blockers') or [])},
+        'execution': {key: result.get(key) for key in ('action', 'status', 'executed', 'reason')},
+        'terminal': terminal,
+    }
+    response['execution']['terminal'] = terminal
+    response['_openclaw_tool_result_bridge'] = build_tool_result_bridge(response, images)
+    return response
+
+
+def _run_shared_main_control_action(
+    tool: str, payload: dict[str, Any], dispatch: dict[str, Any], paths: dict[str, Path],
+) -> dict[str, Any]:
+    """Arsenal execution framework with recharge-only payment/terminal hooks."""
+    # The test marker is evidence, not a navigation gate. The model must still
+    # be able to close remaining dialogs and return to the garage normally.
+    public = {key: payload[key] for key in (*PUBLIC_ACTION_FIELDS[tool], 'precise_scroll') if key in payload}
+    try:
+        validate_public_action(tool, public, payment_scroll=True)
+        # Only payment semantics need internal routing. Ordinary navigation never
+        # passes through the old category planner or OCR-selected coordinates.
+        routing = {}
+        if tool == 'coordinate_click' and public.get('page_type') in {'product_detail_page', 'payment_page'}:
+            resolved = _resolve_canonical_target_type(public, {})
+            routing = {'target_type': resolved['target_type']} if resolved.get('target_type') else {}
+        if _dispatch_skip_final_authorization_click(dispatch) and public.get('page_type') == 'payment_page' and routing.get('target_type') == 'authorize_button':
+            return _shared_main_control_response(tool, {
+                'ok': False, 'action': tool, 'status': 'skip_click_authorization_forbidden',
+                'executed': False, 'blockers': ['test_order_forbids_final_authorization'],
+                'reason': 'This is a no-purchase validation. After verifying the target, USD and visible authorize button, close checkout with ordinary coordinate_click, return to the unobstructed garage, then use logout_account.',
+            }, dispatch, paths)
+        command = desktop_runtime.prepare_command(
+            tool, public, paths, source='qqma_main_control_shared_desktop', backend_decision=routing,
+        )
+    except (TypeError, ValueError) as exc:
+        return _shared_main_control_response(tool, {
+            'ok': False, 'action': tool, 'status': 'command_input_invalid',
+            'executed': False, 'reason': str(exc), 'blockers': [str(exc)],
+        }, dispatch, paths)
+    command.update(schema_version='qqma_runner_command_v1', task_id=dispatch['task_id'], source_order_id=dispatch['source_order_id'])
+    if routing.get('target_type') == 'page_exit' and public.get('page_type') == 'payment_page':
+        command['backend_routing'] = {'owner': 'recharge_payment_safety', 'target_type': 'page_exit'}
+    history = paths['command_history']
+    history.mkdir(parents=True, exist_ok=True)
+    history_path = history / f'{datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")}_{tool}_tool.json'
+    history_path.write_text(json.dumps(command, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+    def checkpoint(_stage: str, _proc: Any) -> dict[str, Any] | None:
+        return _existing_terminal_result(paths) or _cancelled_result(str(dispatch['source_order_id']))
+
+    interrupted = checkpoint('before_action', None)
+    if interrupted:
+        return _shared_main_control_response(tool, interrupted, dispatch, paths)
+
+    # Test-only payment-page close is the model's visual boundary declaration.
+    # Bind it to the pre-close frame; never substitute backend OCR/pixel guesses
+    # or use this declaration to authorize a real payment.
+    skip_boundary_metadata = None
+    if tool == 'coordinate_click' and public.get('page_type') == 'payment_page' and routing.get('target_type') == 'page_exit' and _dispatch_skip_final_authorization_click(dispatch) and not _payment_authorization_click_skipped(paths):
+        current = desktop_runtime.load_current_capture(paths)
+        metadata = worker._load_observation_metadata_raw(current)
+        if metadata.get('image_path') or metadata.get('screenshot_path'):
+            skip_boundary_metadata = metadata
+
+    def observe(current_paths: dict[str, Path]) -> dict[str, Any]:
+        # Retain only the pre-existing payment/logout evidence policy; the
+        # framework itself does not classify pages or request OCR navigation.
+        return _observe_current_page(
+            current_paths, target_product_name=dispatch.get('target_product_name'),
+            enrich_with_ocr=worker._main_control_capture_enrich_with_ocr(dispatch, action=tool, command=command),
+        )
+
+    step = desktop_runtime.execute_step(
+        paths, command, execute=worker._run_windows_store_page_action,
+        observe=observe, build_grid=_visual_grid_for_screenshot, checkpoint=checkpoint,
+    )
+    proc = step.get('process')
+    # Keep the transport receipt before the host's next capture replaces its
+    # response file. This is private execution evidence, never model guidance.
+    command_record = dict(command)
+    command_record['execution_receipt'] = {
+        'returncode': getattr(proc, 'returncode', None),
+        'stdout': str(getattr(proc, 'stdout', '') or '')[:12000],
+        'stderr': str(getattr(proc, 'stderr', '') or '')[:2000],
+        'action_result': step.get('action_result') or {},
+        'timings': step.get('timings') or {},
+    }
+    history_path.write_text(json.dumps(command_record, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    if step.get('interruption'):
+        return _shared_main_control_response(tool, step['interruption'], dispatch, paths)
+    raw = step.get('action_result') or {}
+    capture = step.get('capture') or {}
+    acknowledged_skip = (
+        tool == 'coordinate_click'
+        and _dispatch_skip_final_authorization_click(dispatch)
+        and raw.get('executed') is False
+        and (raw.get('marker_report') or {}).get('skip_click_execution') is True
+        and (raw.get('flow_state') or {}).get('skip_click_execution') is True
+    )
+    execution_confirmed = tool == 'waiting' or raw.get('executed') is True or acknowledged_skip
+    ok = (proc is None or proc.returncode == 0) and raw.get('ok') is not False and not raw.get('blockers') and execution_confirmed
+    capture_ok = capture.get('ok') is not False and bool((capture.get('visual_grid') or {}).get('ok'))
+    result = {
+        'ok': ok, 'action': tool,
+        'status': 'observed' if tool == 'waiting' else ('store_page_action_executed' if ok else 'store_page_action_failed'),
+        'executed': bool(raw.get('executed')), 'blockers': list(raw.get('blockers') or []),
+        'reason': str(raw.get('reason') or '; '.join(str(item) for item in raw.get('blockers') or [])),
+        'post_action_capture': capture, 'store_action': raw, 'timings': step.get('timings'),
+    }
+    if not execution_confirmed and not raw.get('blockers'):
+        result.update(status='store_page_action_unconfirmed', executed=False,
+                      reason='Backend did not confirm execution; inspect the fresh grid before retrying',
+                      blockers=['store_page_action_unconfirmed'])
+    if not capture_ok:
+        result.update(ok=False, status='post_action_capture_unavailable', reason='No usable current grid was returned; use waiting to refresh before another action')
+        ok = False
+    decision = command['agent_decision']
+    authorization_flow = raw.get('flow_state') if isinstance(raw.get('flow_state'), dict) else {}
+    if ok and tool == 'coordinate_click' and authorization_flow.get('authorization_channel') == 'qqma_visual_authorization_click':
+        worker._write_payment_authorization_marker(dispatch, paths, result, raw)
+    # Payment evidence and finalization remain business hooks, never generic
+    # navigation gates. Do not replace a failed execution with observation success.
+    if ok:
+        metadata = worker._load_observation_metadata_raw(capture)
+        flow_state = raw.get('flow_state') if isinstance(raw.get('flow_state'), dict) else {}
+        payment = None if _dispatch_skip_final_authorization_click(dispatch) else _advance_runner_for_main_control_steam_authorization(dispatch, paths, metadata, flow_state)
+        if payment:
+            result['decision_prompt'] = str(payment.get('decision_prompt') or payment.get('reason') or '')
+        if skip_boundary_metadata is not None:
+            _write_skip_click_authorization_boundary_marker(
+                dispatch, paths, skip_boundary_metadata,
+                {'page_type': 'payment_page', 'authorization_button_visible': True,
+                 'model_declaration': dict(public),
+                 'evidence_owner': 'qqma_skip_validation_declaration'},
+            )
+        if tool == 'logout_account':
+            worker._write_logout_marker(paths, result)
+            terminal_command = worker._auto_terminal_command_after_verified_logout(dispatch, paths)
+            if terminal_command:
+                terminal_result = _execute_command(dispatch, paths, terminal_command)
+                result['auto_terminal_result'] = terminal_result
+                result['status'] = str(terminal_result.get('status') or result['status'])
+            elif not _logout_completed(paths):
+                result.update(ok=False, status='store_page_logout_unverified', executed=bool(raw.get('executed')))
+    if _terminal(result):
+        _write_terminal_intervention_report(dispatch, paths, result, commands_processed=1)
+    return _shared_main_control_response(tool, result, dispatch, paths)
 
 
 def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2524,7 +2722,9 @@ def run(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             str(payload.get('operator_user_id') or '534612161'),
             flow_mode=_flow_mode(dispatch, payload) or 'autonomous_full_recharge_flow',
         )
-    if _skip_click_logout_pending(paths) and tool != 'logout_account':
+    if _is_main_control_flow(dispatch, payload) and tool in PUBLIC_ACTION_FIELDS:
+        return _run_shared_main_control_action(tool, payload, dispatch, paths)
+    if _skip_click_logout_pending(paths) and tool != 'logout_account' and tool not in TERMINAL_ACTIONS:
         return _annotate(tool, _skip_click_logout_required_result(tool), dispatch, paths)
     if tool == 'observe_page':
         return _annotate(tool, {

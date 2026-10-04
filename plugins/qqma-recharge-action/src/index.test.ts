@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Check } from "typebox/value";
 
-import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, ARSENAL_PAGE_TYPE_VALUES, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
-import { DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
+import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS, ARSENAL_COMMON_LOGOUT_PARAMETERS, ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS, ARSENAL_COMMON_WAITING_PARAMETERS, ARSENAL_PAGE_TYPE_VALUES, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
+import { DEFAULT_TIMEOUT_MS, DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
 import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
 
 function response(status: number, body: unknown): Response {
@@ -89,6 +89,24 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
+  it("reuses the exact Arsenal generic action schemas for recharge", () => {
+    const rechargeBranches = (ACTION_PARAMETERS as any).allOf[0].anyOf;
+    const catalogBranches = (ARSENAL_CATALOG_ACTION_PARAMETERS as any).allOf[0].anyOf;
+    for (const schema of [
+      ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS,
+      ARSENAL_COMMON_WAITING_PARAMETERS,
+      ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
+      ARSENAL_COMMON_LOGOUT_PARAMETERS,
+    ]) {
+      expect(rechargeBranches).toContain(schema);
+      expect(catalogBranches).toContain(schema);
+    }
+    const click = { action: "coordinate_click", page_type: "shop_page", grid_cell: "R01C01", reason: "same-frame shop control" };
+    expect(Check(ACTION_PARAMETERS, { ...click, product_title: "foreign" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, product_title: "foreign" })).toBe(false);
+    expect(Check(ACTION_PARAMETERS, { action: "open_product_detail", page_type: "shop_page", grid_cell: "R01C01", product_title: "catalog only", price_text: "$1.00", reason: "must not enter recharge" })).toBe(false);
+  });
+
   it("accepts only canonical movement/abort shapes and rejects legacy public fields", () => {
     expect(Check(ACTION_PARAMETERS, { action: "waiting", page_type: "shop_page", reason: "observe category" })).toBe(true);
     expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R02C03", reason: "shop category" })).toBe(true);
@@ -99,7 +117,15 @@ describe("qqma recharge plugin metadata", () => {
       expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R01C01", reason: "category", [legacy]: "legacy" })).toBe(false);
     }
     expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "payment_page", wheel_delta: -481, reason: "reveal" })).toBe(false);
-    expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta: -480, reason: "scan" })).toBe(false);
+    for (const wheel_delta of [0, -480.5, 0.5, 481]) {
+      expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "payment_page", wheel_delta, reason: "invalid payment reveal" })).toBe(false);
+    }
+    for (const wheel_delta of [-1800, -480, 240, 1800]) {
+      expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "bounded scan" })).toBe(true);
+    }
+    for (const wheel_delta of [0, -1801, 1801, 0.5]) {
+      expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "invalid scroll" })).toBe(false);
+    }
   });
 
   it("keeps recharge click, scroll, waiting and terminal fields separate through both provider projections", async () => {
@@ -122,7 +148,7 @@ describe("qqma recharge plugin metadata", () => {
     for (const request of [valid[1], valid[2], valid[4], valid[5]]) {
       expect(Check(normalized as never, { ...request, grid_cell: "R01C01" })).toBe(false);
     }
-    expect(Check(normalized as never, { ...valid[2], wheel_delta: -480 })).toBe(false);
+    expect(Check(normalized as never, { ...valid[2], wheel_delta: 0 })).toBe(false);
   });
 
   it("uses the same closed recording_product union in the public arsenal schema", () => {
@@ -527,46 +553,90 @@ describe("qqma recharge plugin metadata", () => {
 });
 
 describe("qqma recharge client", () => {
+  it.each(["caller", "local"])("identifies %s cancellation without replay or private payload logging", async (origin) => {
+    const caller = new AbortController();
+    const local = new AbortController();
+    const abortError = new DOMException("private abort reason", "TimeoutError");
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(local.signal);
+    const logs = vi.spyOn(console, "info").mockImplementation(() => {});
+    const fetchImpl = vi.fn(async (_url, init) => {
+      (origin === "caller" ? caller : local).abort(abortError);
+      init?.signal?.throwIfAborted();
+      return response(200, {});
+    });
+    try {
+      await expect(runRechargeTool("waiting", { page_type: "shop_page", reason: "private order data" }, {},
+        { signal: caller.signal, fetchImpl, toolCallId: "call-test" })).rejects.toBe(abortError);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const emitted = logs.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(emitted.at(-1)).toMatchObject({ phase: "failed", timeout_ms: 120_000,
+        caller_aborted: origin === "caller", local_timeout_aborted: origin === "local",
+        tool_call_id: "call-test", error_name: "TimeoutError" });
+      expect(JSON.stringify(emitted)).not.toContain("private");
+    } finally { logs.mockRestore(); timeoutSpy.mockRestore(); }
+  });
+
+  it("budgets the complete shared action and capture response in both workflows", async () => {
+    const resolved = resolveRechargeConfig();
+    expect(DEFAULT_TIMEOUT_MS).toBe(120_000);
+    expect(DEFAULT_LOGOUT_TIMEOUT_MS).toBe(210_000);
+    expect(configSchema.properties.timeoutMs.default).toBe(DEFAULT_TIMEOUT_MS);
+    expect(configSchema.properties.logoutTimeoutMs.default).toBe(DEFAULT_LOGOUT_TIMEOUT_MS);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { ok: true } }));
+    try {
+      const payload = { page_type: "shop_page" as const, grid_cell: "R01C01", reason: "visible control" };
+      await runRechargeTool("coordinate_click", payload, {}, { fetchImpl });
+      await runArsenalCatalogTool("coordinate_click", payload, {}, { fetchImpl });
+      expect(timeoutSpy.mock.calls.map(([ms]) => ms)).toEqual([120_000, 120_000]);
+      expect(timeoutMsForRechargeAction("logout_account", resolved)).toBe(210_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2); // No transport replay.
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it("does not perform network access in dry-run mode", async () => {
     const fetchImpl = vi.fn();
-    const result = await runRechargeTool("waiting", { reason: "test" }, { dryRun: true }, { fetchImpl });
+    const result = await runRechargeTool("waiting", { page_type: "shop_page", reason: "test" }, { dryRun: true }, { fetchImpl });
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(result).toMatchObject({ ok: true, dry_run: true, action: "waiting" });
   });
 
   it("returns the QQAgent result for a successful HTTP response", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "store_page_action_executed" } }));
-    const result = await runRechargeTool("scroll_store", { wheel_delta: -3 }, {}, { fetchImpl });
+    const result = await runRechargeTool("scroll_store", { page_type: "shop_page", wheel_delta: -3, reason: "continue shop scan" }, {}, { fetchImpl });
     expect(result).toEqual({ status: "store_page_action_executed" });
     const calls = fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>;
     const requestInit = calls[0][1];
-    expect(JSON.parse(String(requestInit.body))).toEqual({ action: "scroll_store", wheel_delta: -3 });
+    expect(JSON.parse(String(requestInit.body))).toEqual({ action: "scroll_store", page_type: "shop_page", wheel_delta: -3, reason: "continue shop scan" });
   });
 
   it("uses the logout action timeout for logout_account", async () => {
     const resolved = resolveRechargeConfig({ timeoutMs: 30_000, logoutTimeoutMs: 130_000 });
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "store_page_action_executed" } }));
-    await runRechargeTool("logout_account", {}, { timeoutMs: 30_000, logoutTimeoutMs: 130_000 }, { fetchImpl });
+    await runRechargeTool("logout_account", { page_type: "garage_page", reason: "logout verified" }, { timeoutMs: 30_000, logoutTimeoutMs: 130_000 }, { fetchImpl });
     expect(timeoutMsForRechargeAction("logout_account", resolved)).toBe(130_000);
   });
 
   it("keeps the normal action timeout for non-logout actions", async () => {
     const resolved = resolveRechargeConfig({ timeoutMs: 30_000, logoutTimeoutMs: 130_000 });
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "store_page_action_executed" } }));
-    await runRechargeTool("coordinate_click", {}, { timeoutMs: 30_000, logoutTimeoutMs: 130_000 }, { fetchImpl });
+    await runRechargeTool("coordinate_click", { page_type: "shop_page", grid_cell: "R01C01", reason: "current-frame control" }, { timeoutMs: 30_000, logoutTimeoutMs: 130_000 }, { fetchImpl });
     expect(timeoutMsForRechargeAction("coordinate_click", resolved)).toBe(30_000);
   });
 
   it("preserves old pass-through duplicate-order behavior", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "waiting" } }));
-    await runRechargeTool("waiting", { metadata_json: "{\"order_id\":\"A\"}" }, {}, { fetchImpl });
-    await runRechargeTool("waiting", { metadata_json: "{\"order_id\":\"A\"}" }, {}, { fetchImpl });
+    const legacyTransportPayload = { metadata_json: "{\"order_id\":\"A\"}" } as never;
+    await runRechargeTool("waiting", legacyTransportPayload, {}, { fetchImpl });
+    await runRechargeTool("waiting", legacyTransportPayload, {}, { fetchImpl });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it("fails on non-2xx responses", async () => {
     const fetchImpl = vi.fn(async () => response(500, { ok: false, error: "backend_down" }));
-    await expect(runRechargeTool("waiting", {}, {}, { fetchImpl })).rejects.toThrow("backend_down");
+    await expect(runRechargeTool("waiting", { page_type: "shop_page", reason: "refresh" }, {}, { fetchImpl })).rejects.toThrow("backend_down");
   });
 
   it("fails on invalid JSON responses", async () => {
@@ -577,12 +647,21 @@ describe("qqma recharge client", () => {
         throw new Error("invalid json");
       },
     } as unknown as Response));
-    await expect(runRechargeTool("waiting", {}, {}, { fetchImpl })).rejects.toThrow("qqma_recharge_action_http_200");
+    await expect(runRechargeTool("waiting", { page_type: "shop_page", reason: "refresh" }, {}, { fetchImpl })).rejects.toThrow("qqma_recharge_action_http_200");
   });
 
   it("fails on business error payloads", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: false, error: "order_cancelled_by_operator" }));
-    await expect(runRechargeTool("abort_with_report", { reason: "operator cancelled" }, {}, { fetchImpl })).rejects.toThrow("order_cancelled_by_operator");
+    await expect(runRechargeTool("abort_with_report", { report: {}, terminal_status: "aborted", reason: "operator cancelled" }, {}, { fetchImpl })).rejects.toThrow("order_cancelled_by_operator");
+  });
+
+  it("returns HTTP 200 recharge blockers as structured same-turn feedback", async () => {
+    const fetchImpl = vi.fn(async () => response(200, {
+      ok: false,
+      result: { ok: false, status: "current_frame_requires_refresh", terminal: false, recovery_hint: "Refresh the current frame before retrying." },
+    }));
+    const result = await runRechargeTool("waiting", { page_type: "shop_page", reason: "refresh current frame" }, {}, { fetchImpl });
+    expect(result).toEqual({ ok: false, status: "current_frame_requires_refresh", terminal: false, recovery_hint: "Refresh the current frame before retrying." });
   });
 
   it("fails when the request is aborted", async () => {
@@ -592,7 +671,7 @@ describe("qqma recharge client", () => {
       init?.signal?.throwIfAborted();
       return response(200, { ok: true, result: {} });
     });
-    await expect(runRechargeTool("waiting", {}, {}, { signal: controller.signal, fetchImpl })).rejects.toThrow();
+    await expect(runRechargeTool("waiting", { page_type: "shop_page", reason: "refresh" }, {}, { signal: controller.signal, fetchImpl })).rejects.toThrow();
   });
 
   it("redacts secrets from error messages", () => {
@@ -614,9 +693,12 @@ describe("qqma recharge client", () => {
     const fetchImpl = vi.fn(async () => response(200, {
       ok: true,
       result: {
-        status: "observed",
+        ok: false,
+        status: "current_frame_requires_refresh",
+        terminal: false,
+        recovery_hint: "Refresh the current frame before retrying.",
         _openclaw_tool_result_bridge: {
-          text_payload: { status: "observed" },
+          text_payload: { status: "current_frame_requires_refresh" },
           images: [{ path: imagePath, mimeType: "image/png" }],
         },
       },
@@ -645,16 +727,18 @@ describe("qqma recharge client", () => {
         },
       } as never);
 
-      const result = await registeredTool?.execute("call_1", { action: "waiting" });
+      const result = await registeredTool?.execute("call_1", { action: "waiting", page_type: "shop_page", reason: "refresh current frame" });
       expect(result?.content.map((item) => item.type)).toEqual(["text", "image"]);
-      expect(result?.content[0]?.text).toContain("\"status\": \"observed\"");
+      expect(result?.content[0]?.text).toContain("\"status\": \"current_frame_requires_refresh\"");
+      expect(result?.content[0]?.text).toContain("\"terminal\": false");
       expect(result?.content[0]?.text).not.toContain("\"content\"");
+      expect(result?.content.filter((item) => item.type === "image")).toHaveLength(1);
       expect(result?.content[1]).toMatchObject({
         type: "image",
         mimeType: "image/png",
         data: imageBytes.toString("base64"),
       });
-      expect(result?.details).toEqual({ status: "observed" });
+      expect(result?.details).toEqual({ status: "current_frame_requires_refresh", ok: false, terminal: false, recovery_hint: "Refresh the current frame before retrying." });
     } finally {
       globalThis.fetch = oldFetch;
     }

@@ -921,6 +921,7 @@ def test_operator_can_reverify_only_a_held_explicit_cas_rejection(tmp_path, monk
     record['operator_user_id'] = 'master'
     lifecycle._write_json(lifecycle._record_path('run-1'), record)
     monkeypatch.setattr(openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: _gateway_done_snapshot(updatedAt=456))
+    monkeypatch.setattr(openclaw_cli, 'list_session_identities', lambda **_kwargs: [])
 
     refreshed = lifecycle.reverify_changed_cas_rejection(
         'run-1', operator_user_id='master', reason='one-run CAS fence approval')

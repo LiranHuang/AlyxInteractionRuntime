@@ -37,8 +37,15 @@ from qq_agent_service.app.qqma_recharge_login_worker import (
     _visual_grid_for_screenshot,
 )
 from qq_agent_service.app.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id, write_runner_status as _write_runner_status
-from qq_agent_service.app.qqma_recharge_tool_runtime import build_tool_result_bridge
-from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, normalize_action
+from qq_agent_service.app.qqma_recharge_tool_runtime import build_tool_result_bridge, desktop_page_for_model
+from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
+from qq_agent_service.app.qqma_desktop_action_runtime import (
+    current_capture_grid_path as _shared_current_capture_grid_path,
+    execute_step as _execute_desktop_step,
+    load_current_capture as _load_desktop_capture,
+    persist_current_capture as _persist_desktop_capture,
+    prepare_command as _prepare_desktop_command,
+)
 
 
 TASK_TYPE = 'arsenal_catalog_update_dispatch'
@@ -634,12 +641,7 @@ def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None 
     return build_tool_result_bridge(
         {
             'ok': True,
-            'page': {
-                'capture': {
-                    'page_type_owner': 'qqma_current_image',
-                    'visual_grid': compact_visual_grid,
-                },
-            },
+            'page': desktop_page_for_model(compact_visual_grid),
             'decision': decision,
         },
         images,
@@ -1142,7 +1144,7 @@ def _ledger_category_headings(frame: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _save_catalog_capture(paths: dict[str, Path], capture: dict[str, Any],
                           *, state: dict[str, Any] | None = None) -> None:
-    _write_json(paths['page_fact'], capture)
+    _persist_desktop_capture(paths, capture)
     frame = _capture_backend_ledger_frame(paths, capture)
     state = state if state is not None else _load_scan_state(paths)
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '')
@@ -1666,11 +1668,7 @@ def _action_result_executed(action_result: dict[str, Any]) -> bool:
 
 def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
     """Read the already-bound frame; result/error paths must not recapture."""
-    try:
-        value = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    return value if isinstance(value, dict) else {}
+    return _load_desktop_capture(paths)
 
 
 def _detail_source_category(state: dict[str, Any]) -> str:
@@ -1839,29 +1837,46 @@ def _latest_capture_grid_path(paths: dict[str, Path]) -> Path | None:
 
 
 def _current_capture_grid_path(paths: dict[str, Path]) -> Path | None:
-    try:
-        capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
-    except Exception:
-        return None
-    if not isinstance(capture, dict):
-        return None
-    screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
-    if not screenshot_path:
-        return None
-    screenshot = Path(openclaw_readable_path(screenshot_path))
-    grid_path = screenshot.with_name(f'{screenshot.stem}_qqma_grid.json')
-    try:
-        grid_path.resolve().relative_to(paths['task_root'].resolve())
-    except ValueError:
-        return None
-    return grid_path
+    return _shared_current_capture_grid_path(paths)
+
+
+def _capture_grid_failure(capture: dict[str, Any]) -> str:
+    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    if not screenshot:
+        return 'capture_screenshot_missing'
+    visual_grid = capture.get('visual_grid') if isinstance(capture.get('visual_grid'), dict) else {}
+    if visual_grid.get('ok'):
+        return ''
+    blockers = visual_grid.get('blockers') if isinstance(visual_grid.get('blockers'), list) else []
+    return str(blockers[0] or 'capture_grid_unavailable') if blockers else 'capture_grid_unavailable'
+
+
+def _capture_grid_unavailable_result(
+    paths: dict[str, Path], *, run_id: str, action: str, command: dict[str, Any],
+    capture: dict[str, Any], state: dict[str, Any], source_category: str, blocker: str,
+    model_declaration: dict[str, Any],
+) -> dict[str, Any]:
+    result = {
+        'ok': False, 'status': 'capture_grid_unavailable', 'run_id': run_id,
+        'action': action, 'runner_action': command.get('action'), 'terminal': False,
+        'executed': False, 'blocker': blocker,
+        'reason': 'the current capture has no usable same-frame grid; this action cannot be confirmed',
+        'required_action': 'waiting',
+        'recovery_hint': 'Refresh the current frame. Do not treat a raw screenshot, blank capture, or missing grid as proof that the requested action completed.',
+        '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action=action, source_category=source_category),
+    }
+    _append_command_history(paths, command, result, model_declaration=model_declaration)
+    write_runner_status(paths['status'], result)
+    return result
 
 
 def _coordinate_grid_blocker(paths: dict[str, Path], payload: dict[str, Any]) -> str:
     raw_grid = _normalize_coordinate_grid_path(paths, payload)
     if not raw_grid:
         return 'missing_grid_json'
-    readable = Path(openclaw_readable_path(raw_grid))
+    readable = Path(raw_grid)
+    if not readable.is_file():
+        readable = Path(openclaw_readable_path(raw_grid))
     task_root = paths['task_root']
     if not readable.is_file():
         initial_frame_grid = _current_capture_grid_path(paths)
@@ -1891,7 +1906,9 @@ def _normalize_coordinate_grid_path(paths: dict[str, Path], payload: dict[str, A
     raw_grid = str(payload.get('grid_json') or payload.get('visual_grid_json') or '').strip()
     if not raw_grid:
         return ''
-    readable = Path(openclaw_readable_path(raw_grid))
+    readable = Path(raw_grid)
+    if not readable.is_file():
+        readable = Path(openclaw_readable_path(raw_grid))
     if readable.is_file():
         return raw_grid
     path_text = str(readable).replace('\\', '/')
@@ -2143,7 +2160,35 @@ def _canonical_pending_category(state: dict[str, Any]) -> str:
     return next((key for key in TARGET_CATEGORIES if key not in completed), '')
 
 
+def _prepare_catalog_desktop_command(paths: dict[str, Path], action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Bind Arsenal's accepted action to the shared desktop runtime.
+
+    Catalog routing is resolved before this call. It can add only private
+    target/category routing; the runtime retains the public same-frame decision.
+    """
+    runtime_action = 'coordinate_click' if action == 'open_product_detail' else action
+    public_fields = PUBLIC_ACTION_FIELDS[runtime_action]
+    public_payload = {key: payload[key] for key in public_fields if key in payload}
+    backend_decision = {
+        key: payload[key]
+        for key in ('target_type', 'source_category')
+        if key in payload and str(payload[key] or '').strip()
+    }
+    return _prepare_desktop_command(
+        runtime_action,
+        public_payload,
+        paths,
+        source='arsenal_catalog_action',
+        backend_decision=backend_decision,
+    )
+
+
 def _command_for_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Compatibility command formatter for non-runtime callers and old unit tests.
+
+    Active catalogue movement calls `_prepare_catalog_desktop_command`; this
+    fallback remains only for terminal abort history and legacy direct tests.
+    """
     decision = {
         key: value
         for key, value in payload.items()
@@ -2463,7 +2508,10 @@ def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
 
 def _bound_local_path(value: object) -> Path | None:
     text = str(value or '').strip()
-    return Path(openclaw_readable_path(text)) if text else None
+    if not text:
+        return None
+    native = Path(text)
+    return native if native.exists() else Path(openclaw_readable_path(text))
 
 
 def _same_artifact_identity(left: object, right: object) -> bool:
@@ -2572,11 +2620,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError('arsenal_catalog_action requires non-empty reason')
     payload['reason'] = reason
     owned_fields = {
-        'coordinate_click': {'page_type', 'grid_cell', 'reason'},
+        **PUBLIC_ACTION_FIELDS,
         'open_product_detail': {'page_type', 'grid_cell', 'product_title', 'price_text', 'reason'},
-        'scroll_store': {'page_type', 'wheel_delta', 'reason'},
-        'waiting': {'page_type', 'reason'},
-        'logout_account': {'page_type', 'reason'},
         'abort_scan': {'reason'},
         'category_complete': {'source_category', 'boundary_status', 'boundary_grid_cell', 'reason'},
     }
@@ -2600,18 +2645,13 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     model_declaration = {'action': action, **{
         key: payload[key] for key in sorted(owned_fields[action]) if key in payload
     }}
+    if action in PUBLIC_ACTION_FIELDS:
+        validate_public_action(action, model_declaration)
     # The public catalog movement contract deliberately contains no routing or
     # frame fields. Bind those fields here, from the active run's latest
     # capture, before any validation or Windows command is constructed.
     page_type = str(payload.get('page_type') or '').strip()
-    allowed_page_types = {
-        'garage_page', 'lobby_page', 'login_page',
-        'shop_page', 'product_detail_page', 'task_popup', 'news_popup',
-        'product_popup', 'push_product_page', 'payment_page', 'loading_page',
-    }
-    if action in {'waiting', 'coordinate_click', 'open_product_detail', 'scroll_store', 'logout_account'} and page_type not in allowed_page_types:
-        raise ValueError(f'{action} requires an actual QQMA page_type')
-    if action in {'open_product_detail', 'scroll_store'} and page_type != 'shop_page':
+    if action == 'open_product_detail' and page_type != 'shop_page':
         raise ValueError(f'{action} requires page_type=shop_page')
     if action in {'coordinate_click', 'open_product_detail'}:
         if not str(payload.get('grid_cell') or '').strip():
@@ -2631,13 +2671,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload.pop('grid_json', None)
         payload.pop('visual_grid_json', None)
         payload.pop('relative_point', None)
-        if action == 'coordinate_click':
-            if not re.fullmatch(r'R\d{1,2}C\d{1,2}(?::[1-4])?', str(payload.get('grid_cell') or ''), re.I):
-                raise ValueError('coordinate_click requires same-frame grid_cell RxxCyy with optional quadrant :1..4')
     elif action == 'scroll_store':
         delta = payload.get('wheel_delta')
-        if type(delta) is not int or delta == 0 or not -1800 <= delta <= 1800:
-            raise ValueError('scroll_store requires a nonzero integer wheel_delta between -1800 and 1800')
         payload = {
             'action': action,
             'run_id': payload.get('run_id'),
@@ -2660,11 +2695,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     # Carry the latest capture geometry into the shared action context. This
     # prevents absolute-point execution from reaching the Windows runner without
     # its window_rect, while keeping capture freshness owned by the runner.
-    if action in {'coordinate_click', 'open_product_detail'} and not payload.get('window_rect'):
-        try:
-            capture = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
-        except Exception:
-            capture = {}
+    if action in {'coordinate_click', 'open_product_detail'}:
+        capture = _load_desktop_capture(paths)
     if action in {'coordinate_click', 'open_product_detail'}:
         # Derive from the bound screenshot first. Capture-provided grid fields
         # are only metadata mirrors and must not override the same-frame owner.
@@ -2682,13 +2714,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         # after normalization, so caller-supplied grid paths cannot drift frames.
         capture['grid_json'] = latest_grid
         payload['_bound_grid_json'] = latest_grid
-    # Normalize after loading the latest capture: an absolute point may omit
-    # window_rect in the model decision when the same-frame page fact owns it.
-    # This keeps the shared safety contract strict without regressing Arsenal's
-    # capture-backed command path.
-    if action in COMMON_ACTIONS or action == 'open_product_detail':
-        contract_action = 'coordinate_click' if action == 'open_product_detail' else action
-        payload = normalize_action(contract_action, payload, capture=capture if isinstance(capture, dict) else None)
+        payload['grid_json'] = latest_grid
     state = _load_scan_state(paths)
     # Capture the existing detail binding before any action replaces page_fact.
     # A refresh may carry this proven provenance forward; it must never invent
@@ -3034,7 +3060,22 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             return _invalid_coordinate_grid_result(paths, state, run_id, action, payload, grid_blocker)
 
     if action == 'waiting':
-        capture = _observe_current_page(paths)
+        command = _prepare_catalog_desktop_command(paths, action, payload)
+        step = _execute_desktop_step(
+            paths,
+            command,
+            execute=_run_windows_store_page_action,
+            observe=lambda current_paths: _capture_after_runner_action(current_paths, action=action),
+            build_grid=_visual_grid_for_screenshot,
+        )
+        capture = step['capture']
+        blocker = _capture_grid_failure(capture)
+        if blocker:
+            return _capture_grid_unavailable_result(
+                paths, run_id=run_id, action=action, command=command, capture=capture,
+                state=state, source_category=source_category, blocker=blocker,
+                model_declaration=model_declaration,
+            )
         _save_catalog_capture(paths, capture, state=state)
         continuable_detail = bound_detail_before_action or loading_detail_continuation
         if page_type == 'shop_page':
@@ -3057,7 +3098,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'ok': True, 'status': 'observed', 'run_id': run_id, 'terminal': False,
             '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action=action, source_category=source_category),
         }
-        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        _append_command_history(paths, command, result)
         return result
 
     if action == 'abort_scan':
@@ -3075,45 +3116,66 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
         return result
 
-    command = _command_for_action(action, payload)
-    _write_json(paths['command'], command)
-    action_started = time.perf_counter()
-    proc = _run_windows_store_page_action(paths, paths['command'])
-    terminal_result = _read_authoritative_terminal(paths, {'run_id': run_id})
-    if terminal_result is not None:
+    command = _prepare_catalog_desktop_command(paths, action, payload)
+
+    def terminal_checkpoint(stage: str, proc: Any) -> dict[str, Any] | None:
+        terminal_result = _read_authoritative_terminal(paths, {'run_id': run_id})
+        if terminal_result is None:
+            return None
         return _discard_inflight_action_after_terminal(
             paths, run_id=run_id, action=action, command=command, proc=proc,
-            terminal_result=terminal_result, stage='after_windows_action',
+            terminal_result=terminal_result, stage=stage,
             model_declaration=model_declaration,
         )
-    windows_action_elapsed_ms = round((time.perf_counter() - action_started) * 1000, 3)
-    action_result = {}
-    try:
-        action_result = json.loads(paths['store_action_result'].read_text(encoding='utf-8'))
-    except Exception:
-        action_result = {}
-    capture_started = time.perf_counter()
-    capture = _capture_after_runner_action(paths, action=action)
-    post_action_capture_elapsed_ms = round((time.perf_counter() - capture_started) * 1000, 3)
-    grid_started = time.perf_counter()
-    _, visual_grid = source_facts_for_capture(capture)
-    grid_build_ms = round((time.perf_counter() - grid_started) * 1000, 3)
-    if visual_grid.get('ok'):
-        capture['visual_grid'] = visual_grid
-    capture['grid_build_ms'] = grid_build_ms
+
+    step = _execute_desktop_step(
+        paths,
+        command,
+        execute=_run_windows_store_page_action,
+        observe=lambda current_paths: _capture_after_runner_action(current_paths, action=action),
+        build_grid=_visual_grid_for_screenshot,
+        checkpoint=terminal_checkpoint,
+    )
+    interruption = step.get('interruption')
+    if isinstance(interruption, dict):
+        return interruption
+    proc = step['process']
+    action_result = step['action_result']
+    capture = step['capture']
+    timings = step['timings']
+    blocker = _capture_grid_failure(capture)
+    if proc.returncode == 0 and blocker:
+        return _capture_grid_unavailable_result(
+            paths, run_id=run_id, action=action, command=command, capture=capture,
+            state=state, source_category=source_category, blocker=blocker,
+            model_declaration=model_declaration,
+        )
+    # A post-action screenshot cannot prove the requested UI input ran. Every
+    # non-waiting action requires the worker's explicit executed=true receipt.
+    if proc.returncode == 0 and action_result.get('executed') is not True:
+        result = {
+            'ok': False,
+            'status': 'store_page_action_execution_unknown',
+            'run_id': run_id,
+            'action': action,
+            'runner_action': command.get('action'),
+            'returncode': int(proc.returncode),
+            'terminal': False,
+            'executed': False,
+            'reason': 'the current worker result contains no execution evidence; the post-action capture does not prove the action ran',
+            'required_action': 'waiting',
+            'recovery_hint': 'Refresh the current frame and inspect the returned tool result before retrying. Do not treat the screenshot alone as proof that the requested action executed.',
+            '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action=action, source_category=source_category),
+        }
+        _append_command_history(paths, command, result, model_declaration=model_declaration)
+        write_runner_status(paths['status'], result)
+        return result
     audit('arsenal_catalog_action_timing', run_id=run_id, action=action,
-          windows_store_action_ms=windows_action_elapsed_ms,
-          post_action_capture_ms=post_action_capture_elapsed_ms,
-          grid_build_ms=grid_build_ms,
-          grid_build_timing_available=grid_build_ms is not None,
-          total_ms=round((time.perf_counter() - action_started) * 1000, 3))
-    terminal_result = _read_authoritative_terminal(paths, {'run_id': run_id})
-    if terminal_result is not None:
-        return _discard_inflight_action_after_terminal(
-            paths, run_id=run_id, action=action, command=command, proc=proc,
-            terminal_result=terminal_result, stage='after_capture',
-            model_declaration=model_declaration,
-        )
+          windows_store_action_ms=timings['windows_store_action_ms'],
+          post_action_capture_ms=timings['post_action_capture_ms'],
+          grid_build_ms=timings['grid_build_ms'],
+          grid_build_timing_available=timings['grid_build_ms'] is not None,
+          total_ms=timings['total_ms'])
     _save_catalog_capture(paths, capture, state=state)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)

@@ -18,6 +18,14 @@ def _selected(source: dict[str, Any], keys: Iterable[str]) -> dict[str, Any]:
     }
 
 
+def desktop_page_for_model(visual_grid: dict[str, Any]) -> dict[str, Any]:
+    """Arsenal's image-only page contract; workflow state stays backend-owned."""
+    return {'capture': {
+        'page_type_owner': 'qqma_current_image',
+        'visual_grid': _selected(visual_grid, ('ok', 'grid_json', 'rows', 'cols', 'blockers')),
+    }}
+
+
 def compact_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]:
     """Build the compact text contract shared by both QQMA desktop flows."""
     page = response.get('page') if isinstance(response.get('page'), dict) else {}
@@ -26,6 +34,9 @@ def compact_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]
     meta = response.get('meta') if isinstance(response.get('meta'), dict) else {}
     payload = {
         'ok': response.get('ok'),
+        'status': response.get('status'),
+        'reason': response.get('reason'),
+        'recovery_hint': response.get('recovery_hint'),
         'meta': _selected(meta, ('tool',)),
         'page': _selected(page, ('capture', 'flow_state', 'current_grid_source')),
         'decision': _selected(
@@ -34,7 +45,7 @@ def compact_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]
         ),
         'execution': _selected(
             execution,
-            ('action', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required'),
+            ('action', 'status', 'executed', 'reason', 'terminal', 'terminal_reason', 'authorization_channel', 'manual_handoff_required'),
         ),
         'terminal': response.get('terminal'),
     }
@@ -66,8 +77,6 @@ def run_recharge_tool_action(action: str, payload: dict[str, Any]) -> dict[str, 
     module = load_recharge_tool_module()
     normalized_action = str(action or '').strip()
     normalized_payload = payload if isinstance(payload, dict) else {}
-    if normalized_action == 'waiting':
-        normalized_payload = {}
     result = module.run(normalized_action, normalized_payload)
     if not isinstance(result, dict):
         raise RuntimeError('qqma_recharge_tool returned non-dict result')

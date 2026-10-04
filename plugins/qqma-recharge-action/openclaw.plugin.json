@@ -23,12 +23,12 @@
       "timeoutMs": {
         "type": "number",
         "minimum": 1,
-        "default": 30000
+        "default": 120000
       },
       "logoutTimeoutMs": {
         "type": "number",
         "minimum": 1,
-        "default": 130000
+        "default": 210000
       },
       "dryRun": {
         "type": "boolean",
@@ -46,11 +46,11 @@
   },
   "toolMetadata": {
     "qqma_recharge_action": {
-      "replaySafe": true,
+      "replaySafe": false,
       "optional": true
     },
     "arsenal_catalog_action": {
-      "replaySafe": true,
+      "replaySafe": false,
       "optional": true
     }
   }

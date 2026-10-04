@@ -18,6 +18,7 @@ from typing import Any
 from qq_agent_service.app import arsenal_orders, qqma_recharge_queue
 from qq_agent_service.app.acl import role_members
 from qq_agent_service.app.audit_logger import audit
+from qq_agent_service.app.qqma_desktop_action_runtime import persist_current_capture
 from qq_agent_service.app.qqma_recharge_post_action import (
     POST_ACTION_STABILIZE_SECONDS,
     wait_post_action_stabilize,
@@ -1161,41 +1162,6 @@ def _run_windows_safe_action(command: dict[str, Any]) -> subprocess.CompletedPro
     )
 
 
-def _run_windows_store_page_action_legacy(paths: dict[str, Path], command_path: Path) -> subprocess.CompletedProcess[str]:
-    action = ''
-    try:
-        payload = json.loads(command_path.read_text(encoding='utf-8'))
-        if isinstance(payload, dict):
-            action = str(payload.get('action') or '').strip()
-    except Exception:
-        action = ''
-    flow_state_path = paths.get('flow_state') or Path('.')
-    store_action_result_path = paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')
-    store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
-    metadata_arg = _current_store_page_runner_metadata_arg(paths)
-    cwd = _windows_path(QQAGENT_ROOT)
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        'python scripts\\steam_wotb_store_page_runner.py '
-        f'--dispatch {_cmd_quote(_windows_path(paths["dispatch"]))} '
-        f'--command {_cmd_quote(_windows_path(command_path))} '
-        f'--output {_cmd_quote(_windows_path(store_action_result_path))} '
-        f'--capture-dir {_cmd_quote(_windows_path(store_scans_dir))} '
-        f'{metadata_arg}'
-        '--execute; '
-        'exit $LASTEXITCODE'
-    )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=120 if action == 'logout_account' else 45,
-    )
-
-
 def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -> subprocess.CompletedProcess[str]:
     action = ''
     try:
@@ -1230,13 +1196,30 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
         )
     except Exception as exc:
         audit(
-            'qqma_windows_runner_host_store_action_fallback',
+            'qqma_windows_runner_host_store_action_unconfirmed',
             action=action,
             command_path=str(command_path),
             flow_state_path=str(paths.get('flow_state') or ''),
             reason=str(exc)[:500],
         )
-        return _run_windows_store_page_action_legacy(paths, command_path)
+        # A lost receipt cannot prove the input was never dispatched. Never
+        # replay through another executor, even for a apparently unavailable
+        # host; the caller gets a fresh capture and the model decides next.
+        uncertain = {
+            'ok': False, 'action': action, 'executed': False, 'terminal': False,
+            'status': 'store_page_action_execution_unknown',
+            'blockers': ['windows_action_execution_unconfirmed'],
+            'reason': 'Windows action completion is unknown; it may already have executed. Inspect the fresh grid before choosing another action. No input was automatically replayed.',
+            'flow_state': {'execution_error': {
+                'type': type(exc).__name__,
+                'completion': 'unconfirmed_may_be_partial',
+                'automatic_replay': False,
+            }},
+        }
+        return subprocess.CompletedProcess(
+            args=['windows_runner_host', 'store_page_action', action],
+            returncode=1, stdout=json.dumps(uncertain, ensure_ascii=False), stderr='',
+        )
 
 
 def _current_store_page_runner_metadata_arg(paths: dict[str, Path]) -> str:
@@ -1841,6 +1824,11 @@ def _observe_current_page(
         observation['screen_inference'] = dict(payload.get('screen_inference') or {})
     if isinstance(payload.get('page_analysis'), dict) and payload.get('page_analysis'):
         observation['page_analysis'] = dict(payload.get('page_analysis') or {})
+    if observation['ok'] and observation['screenshot_path']:
+        # Persist geometry at the shared capture boundary, independently of any
+        # planner/OCR path. The next generic action must bind to the frame just
+        # returned to the model, including the first capture of a new run.
+        _write_page_fact(paths, _load_observation_metadata_raw(observation))
     return observation
 
 
@@ -2769,6 +2757,12 @@ def _execute_command(
         }
         if payload:
             payload = _normalize_page_type_owner(payload)
+            # Preserve the executor outcome across the observation bridge. A
+            # fresh image is not evidence that a rejected click was executed.
+            report['ok'] = bool(payload.get('ok', result.returncode == 0))
+            report['executed'] = bool(payload.get('executed'))
+            report['blockers'] = list(payload.get('blockers') or [])
+            report['reason'] = str(payload.get('reason') or '; '.join(str(item) for item in report['blockers']))
             report['store_action'] = {
                 'page_type': _page_type_value(payload, default=''),
                 'requires_post_action_screenshot': bool(payload.get('requires_post_action_screenshot', True)),
@@ -3302,8 +3296,7 @@ def _write_page_fact(paths: dict[str, Path], metadata: dict[str, Any]) -> None:
     if not isinstance(path, Path):
         return
     payload = _page_fact_from_metadata(metadata)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    persist_current_capture(paths, payload)
 
 
 def _load_page_fact(paths: dict[str, Path]) -> dict[str, Any]:

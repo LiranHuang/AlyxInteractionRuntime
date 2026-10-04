@@ -21,8 +21,9 @@ def test_common_actions_share_schema_and_bounded_wait():
 def test_coordinate_click_requires_same_frame_geometry():
     with pytest.raises(ValueError, match=r"grid_json\+grid_cell or relative_point"):
         normalize_action("coordinate_click", {})
-    with pytest.raises(ValueError, match="window_rect"):
-        normalize_action("coordinate_click", {"relative_point": [10, 20]})
+    # Internal points may be normalized before the platform adapter binds the
+    # window rect; public model payloads cannot submit relative_point.
+    assert normalize_action("coordinate_click", {"relative_point": [10, 20]})['relative_point'] == [10, 20]
     normalized = normalize_action(
         "coordinate_click",
         {"relative_point": [10, 20]},

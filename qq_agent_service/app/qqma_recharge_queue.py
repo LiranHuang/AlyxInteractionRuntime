@@ -7,6 +7,7 @@ from qq_agent_service.app import (
     arsenal_orders,
     qqma_recharge_dispatcher,
     qqma_recharge_runner_launcher,
+    qqma_recharge_session_lifecycle,
 )
 from qq_agent_service.app.audit_logger import audit
 
@@ -140,6 +141,16 @@ def dispatch_order(
     submit_session_async: bool = False,
 ) -> dict[str, Any]:
     flow_mode = normalize_recharge_flow_mode(flow_mode)
+    if flow_mode == QQMA_INTERVENTION_RECHARGE_FLOW and not qqma_recharge_session_lifecycle.lane_available():
+        return {
+            'started': False,
+            'queued': True,
+            'reason': 'fixed_recharge_session_lane_busy',
+            'notice': (
+                '\n\nQQMA充值队列：前一单固定会话仍在安全清理或人工对账；本单保持队列，未启动 runner。'
+                if include_runtime_notice else ''
+            ),
+        }
     claim = arsenal_orders.claim_qqma_recharge_order(
         order_id,
         operator_user_id,
@@ -173,6 +184,30 @@ def dispatch_order(
                 else ''
             ),
         }
+    # Do the official fixed-lane absence/reset/revision fence before launching
+    # the game runner.  A legacy or ambiguous session therefore leaves this
+    # order safely held without changing the desktop state.  The dispatcher
+    # calls acquire again and receives the same durable RESERVED lease.
+    if flow_mode == QQMA_INTERVENTION_RECHARGE_FLOW:
+        lease = qqma_recharge_session_lifecycle.acquire_submission(
+            dispatch, operator_user_id=operator_user_id,
+        )
+        if not lease.get('acquired'):
+            return {
+                'started': False,
+                'queued': True,
+                'dispatch': dispatch,
+                'reason': str(lease.get('reason') or 'fixed_recharge_session_lane_busy'),
+                'session': {
+                    'submitted': False,
+                    'session_key': qqma_recharge_dispatcher._recharge_session_key_for_order(str(dispatch.get('source_order_id') or '')),
+                    'reason': str(lease.get('reason') or 'fixed_recharge_session_lane_busy'),
+                },
+                'notice': (
+                    '\n\nQQMA充值队列：固定会话尚未安全创建或上一轮仍待对账；未启动 runner。'
+                    if include_runtime_notice else ''
+                ),
+            }
     start_result = _dispatch_runner(
         dispatch,
         operator_user_id=operator_user_id,

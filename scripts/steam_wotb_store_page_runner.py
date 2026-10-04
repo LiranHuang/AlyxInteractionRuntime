@@ -51,6 +51,7 @@ PAYMENT_AUTHORIZE_REVEAL_WHEEL_DELTAS = (-480, -720, -960)
 PAYMENT_VIEW_ADJUST_MAX_WHEEL_DELTA = 480
 VIEW_ADJUST_MAX_WHEEL_DELTA = 2400
 STEAM_CHECKOUT_BACK_POINT_RATIO = (0.155, 0.220)
+STEAM_CHECKOUT_CLOSE_POINT_RATIO = (0.860, 0.155)
 STEAM_CANCEL_TRANSACTION_BUTTON_RATIO = (0.437, 0.577)
 STEAM_CHECKOUT_ESCAPE_ANCHOR_RATIO = (0.500, 0.500)
 STEAM_POST_CANCEL_EXIT_TIMEOUT_SECONDS = 4.0
@@ -3743,6 +3744,15 @@ def steam_checkout_back_point(size: tuple[int, int] | None) -> list[int] | None:
     return [round(width * x_ratio), round(height * y_ratio)]
 
 
+def steam_checkout_close_point(size: tuple[int, int] | None) -> list[int] | None:
+    """Return the Steam checkout panel X, not the browser-history back arrow."""
+    if not size:
+        return None
+    width, height = size
+    x_ratio, y_ratio = STEAM_CHECKOUT_CLOSE_POINT_RATIO
+    return [round(width * x_ratio), round(height * y_ratio)]
+
+
 def steam_checkout_escape_anchor_point(size: tuple[int, int] | None) -> list[int] | None:
     if not size:
         return None
@@ -4033,7 +4043,7 @@ def payment_page_exit_snap(metadata: dict[str, Any]) -> tuple[list[int] | None, 
     size = image_size(str(metadata.get("image_path") or metadata.get("screenshot_path") or ""))
     if steam_cancel_transaction_dialog_visible(metadata):
         return steam_cancel_transaction_button_point(size), "steam_cancel_transaction_button_point"
-    return steam_checkout_back_point(size), "steam_checkout_back_point"
+    return steam_checkout_close_point(size), "steam_checkout_close_point"
 
 
 def execute_game_logout_sequence(
@@ -4536,15 +4546,19 @@ def build_store_page_action(
         decision_screen_matches(decision, metadata, blockers)
         current_page_type = _page_type_value(metadata)
         backend_payment_exit = current_page_type == "payment_page" and payment_page_backend_page_exit(command, decision)
-        if backend_payment_exit:
+        # Main-control and Arsenal clicks always use the model's current grid.
+        # Backend exit intent permits leaving checkout, but never owns its point.
+        # The snap is retained only for the separate legacy autonomous planner.
+        legacy_payment_exit_snap = backend_payment_exit and not dispatch_uses_qqma_main_control(dispatch)
+        if legacy_payment_exit_snap:
             relative_point, snap_source = payment_page_exit_snap(metadata)
         else:
             relative_point = decision_relative_point(decision, metadata)
             snap_source = "agent_decision_relative_point"
         if not relative_point:
-            blockers.append("runner-owned payment page exit point missing" if backend_payment_exit else "agent decision relative_point missing")
+            blockers.append("runner-owned payment page exit point missing" if legacy_payment_exit_snap else "agent decision relative_point missing")
         payload = plan_payload_for_agent_decision(action, metadata, decision)
-        if backend_payment_exit:
+        if legacy_payment_exit_snap:
             payload["payment_page_exit_snap"] = {
                 "owner": "steam_wotb_store_page_runner",
                 "source": snap_source,
@@ -4563,9 +4577,9 @@ def build_store_page_action(
                     payload["authorization_result"] = "skip_click_completed"
                     payload["authorization_skip_reason"] = "validation/skip-click policy forbids executing the final Steam authorize click"
         payload["current_page_coordinate_click"] = {
-            "owner": "steam_wotb_store_page_runner" if backend_payment_exit else "runner_store_page_executor",
+            "owner": "steam_wotb_store_page_runner" if legacy_payment_exit_snap else "runner_store_page_executor",
             "source": snap_source,
-            "reason": "backend-bound payment exit uses a canonical Steam safety point; otherwise QQMA supplied a current-page point",
+            "reason": "legacy autonomous payment exit uses its planner point; model-controlled clicks preserve the current-frame model point",
         }
     elif action == "select_product":
         decision = normalize_select_product_decision(decision)
@@ -4706,31 +4720,48 @@ def build_store_page_action(
         blockers.append("window_rect missing for absolute point")
     executed = False
     if execute and not blockers and not skip_click_execution:
-        hwnd = focus_window(str(metadata.get("window_title") or "Blitz"))
-        time.sleep(0.2)
-        if action == "logout_account":
-            payload["logout_runtime"] = execute_game_logout_rail_sequence(metadata, {}, hwnd=hwnd)
-        elif action == "scroll_store":
-            assert wheel_delta is not None
-            exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
-            assert exec_point is not None
-            if current_page_type == "payment_page":
-                click_point_repeated(exec_point, 1, hwnd=hwnd)
-            scroll_window(exec_point, wheel_delta, hwnd=hwnd)
-        else:
-            exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
-            assert exec_point is not None
-            if action == "switch_purchase_page":
-                click_point_with_hover_delay(exec_point, DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS, hwnd=hwnd)
+        try:
+            hwnd = focus_window(str(metadata.get("window_title") or "Blitz"))
+            time.sleep(0.2)
+            if action == "logout_account":
+                payload["logout_runtime"] = execute_game_logout_rail_sequence(metadata, {}, hwnd=hwnd)
+            elif action == "scroll_store":
+                assert wheel_delta is not None
+                exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
+                assert exec_point is not None
+                if current_page_type == "payment_page":
+                    click_point_repeated(exec_point, 1, hwnd=hwnd)
+                scroll_window(exec_point, wheel_delta, hwnd=hwnd)
             else:
-                click_point_repeated(exec_point, 1, hwnd=hwnd)
-            if action == "coordinate_click" and coordinate_click_triggers_post_buy_payment_reveal(metadata, decision):
-                perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_buy_payment_reveal")
-            elif action == "select_product_variant":
-                perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_variant_payment_reveal")
-            elif action == "switch_purchase_page":
-                perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_switch_payment_reveal")
-        executed = True
+                exec_point = execution_absolute_point(metadata, relative_point, hwnd=hwnd)
+                assert exec_point is not None
+                if action == "switch_purchase_page":
+                    click_point_with_hover_delay(exec_point, DETAIL_PURCHASE_PAGE_SWITCH_HOVER_DELAY_SECONDS, hwnd=hwnd)
+                else:
+                    click_point_repeated(exec_point, 1, hwnd=hwnd)
+                if action == "coordinate_click" and coordinate_click_triggers_post_buy_payment_reveal(metadata, decision):
+                    perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_buy_payment_reveal")
+                elif action == "select_product_variant":
+                    perform_same_operation_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_variant_payment_reveal")
+                elif action == "switch_purchase_page":
+                    perform_post_checkout_reveal(payload, metadata, relative_point, hwnd, payload_key="post_switch_payment_reveal")
+            executed = True
+        except Exception as exc:
+            # Both host and CLI callers must receive a failed action receipt.
+            # A multi-input action may have partially executed: never replay it
+            # here, or describe the exception as proof that no input occurred.
+            api = str(getattr(exc, "funcname", "") or "")
+            payload["execution_error"] = {
+                "type": type(exc).__name__,
+                "api": api,
+                "winerror": getattr(exc, "winerror", None),
+                "completion": "unconfirmed_may_be_partial",
+                "automatic_replay": False,
+            }
+            reason = f"desktop input execution failed ({api or type(exc).__name__}); completion unconfirmed, inspect a fresh frame before any retry"
+            if api == "SetCursorPos":
+                reason += "; Windows rejected cursor positioning: check interactive desktop availability, not another grid cell"
+            blockers.append(reason)
 
     return StorePageAction(
         ok=not blockers,

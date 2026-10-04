@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -3191,6 +3192,40 @@ def test_store_page_runner_allows_unknown_current_page_coordinate_click() -> Non
     assert "agent decision page_type missing" not in report.blockers
 
 
+@pytest.mark.parametrize('failure_stage', ['click', 'post_click'])
+def test_store_page_runner_returns_native_input_failure_without_replay(tmp_path, failure_stage) -> None:
+    runner = load_script('steam_wotb_store_page_runner.py')
+    host = load_script('steam_wotb_windows_runner_host.py')
+    grid = tmp_path / 'grid.json'
+    grid.write_text(json.dumps({'cells': [{'id': 'R01C01', 'center': [40, 40]}]}))
+    dispatch = {'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    command = {'action': 'coordinate_click', 'agent_decision': {'page_type': 'garage_page', 'grid_json': str(grid), 'grid_cell': 'R01C01'}}
+    metadata = {'page_type': 'garage_page', 'image_path': 'dummy.png', 'window_rect': [0, 0, 800, 600]}
+
+    class NativeInputError(Exception):
+        funcname = 'SetCursorPos'
+        winerror = 0
+
+    error = NativeInputError('native cursor failure')
+    with patch.object(runner, 'image_size', return_value=(800, 600)), patch.object(runner, 'focus_window', return_value=1), patch.object(runner.time, 'sleep'), patch.object(runner, 'execution_absolute_point', return_value=[40, 40]), patch.object(runner, 'click_point_repeated', side_effect=error if failure_stage == 'click' else None) as click, patch.object(runner, 'coordinate_click_triggers_post_buy_payment_reveal', return_value=True), patch.object(runner, 'perform_same_operation_post_checkout_reveal', side_effect=error) as reveal:
+        report = runner.build_store_page_action(dispatch, command, metadata, execute=True)
+    assert report.ok is False and report.executed is False
+    assert report.flow_state['execution_error'] == {'type': 'NativeInputError', 'api': 'SetCursorPos', 'winerror': 0, 'completion': 'unconfirmed_may_be_partial', 'automatic_replay': False}
+    assert 'not another grid cell' in report.blockers[0]
+    click.assert_called_once()
+    assert reveal.call_count == (1 if failure_stage == 'post_click' else 0)
+
+    # The real persistent-host response must retain the same structured failure.
+    for name, data in [('dispatch', dispatch), ('command', command), ('metadata', metadata)]:
+        (tmp_path / f'{name}.json').write_text(json.dumps(data))
+    output = tmp_path / 'result.json'
+    with patch.object(runner, 'build_store_page_action', return_value=report):
+        response = host._handle_store_page_action(runner, {'dispatch_path': str(tmp_path / 'dispatch.json'), 'command_path': str(tmp_path / 'command.json'), 'metadata_path': str(tmp_path / 'metadata.json'), 'output_path': str(output), 'capture_dir': str(tmp_path)})
+    assert response['returncode'] == 2
+    assert json.loads(response['stdout']) == json.loads(output.read_text())
+    assert response['result_payload']['executed'] is False
+
+
 def test_store_page_runner_normalizes_unpadded_grid_cell_ids() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     with tempfile.TemporaryDirectory() as td:
@@ -6359,7 +6394,7 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
     host_calls: list[dict[str, Any]] = []
     fallback_calls: list[Path] = []
     original_host_call = worker._call_windows_runner_host
-    original_legacy = worker._run_windows_store_page_action_legacy
+    original_subprocess = worker.subprocess.run
     original_windows_path = worker._windows_path
     try:
         with tempfile.TemporaryDirectory() as td:
@@ -6393,12 +6428,12 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
                 "stdout": "{\"ok\": true}",
                 "stderr": "",
             }
-            worker._run_windows_store_page_action_legacy = lambda _paths, _command_path: fallback_calls.append(Path(_command_path)) or SimpleNamespace(returncode=9, stdout="legacy", stderr="legacy")
+            worker.subprocess.run = lambda *_args, **_kwargs: fallback_calls.append(command_path) or SimpleNamespace(returncode=9, stdout="legacy", stderr="legacy")
             worker._windows_path = lambda path: f"WIN({path})"
             result = worker._run_windows_store_page_action(paths, command_path)
     finally:
         worker._call_windows_runner_host = original_host_call
-        worker._run_windows_store_page_action_legacy = original_legacy
+        worker.subprocess.run = original_subprocess
         worker._windows_path = original_windows_path
 
     assert result.returncode == 0
@@ -6412,12 +6447,15 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
     assert fallback_calls == []
 
 
-def test_login_worker_store_page_action_falls_back_to_legacy_subprocess_when_host_fails() -> None:
+@pytest.mark.parametrize('host_error', [TimeoutError('host timed out'), RuntimeError('host unavailable')])
+def test_login_worker_store_page_action_never_replays_uncertain_host_input(host_error, monkeypatch) -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    monkeypatch.setattr(worker, '_windows_path', lambda path: str(path))
+    monkeypatch.setattr(worker, 'audit', lambda *_args, **_kwargs: None)
     host_calls: list[str] = []
     fallback_calls: list[Path] = []
     original_host_call = worker._call_windows_runner_host
-    original_legacy = worker._run_windows_store_page_action_legacy
+    original_subprocess = worker.subprocess.run
     try:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -6431,17 +6469,20 @@ def test_login_worker_store_page_action_falls_back_to_legacy_subprocess_when_hos
             command_path = root / "command.json"
             command_path.write_text(json.dumps({"action": "coordinate_click"}), encoding="utf-8")
 
-            worker._call_windows_runner_host = lambda _paths, op, payload, *, timeout_seconds: host_calls.append(op) or (_ for _ in ()).throw(RuntimeError("host unavailable"))
-            worker._run_windows_store_page_action_legacy = lambda _paths, _command_path: fallback_calls.append(Path(_command_path)) or SimpleNamespace(returncode=0, stdout="{\"legacy\": true}", stderr="")
+            worker._call_windows_runner_host = lambda _paths, op, payload, *, timeout_seconds: host_calls.append(op) or (_ for _ in ()).throw(host_error)
+            worker.subprocess.run = lambda *_args, **_kwargs: fallback_calls.append(command_path) or SimpleNamespace(returncode=0, stdout="{\"legacy\": true}", stderr="")
             result = worker._run_windows_store_page_action(paths, command_path)
     finally:
         worker._call_windows_runner_host = original_host_call
-        worker._run_windows_store_page_action_legacy = original_legacy
+        worker.subprocess.run = original_subprocess
 
     assert host_calls == ["store_page_action"]
-    assert fallback_calls == [command_path]
-    assert result.returncode == 0
-    assert json.loads(result.stdout)["legacy"] is True
+    assert fallback_calls == []
+    assert result.returncode != 0
+    receipt = json.loads(result.stdout)
+    assert receipt['terminal'] is False
+    assert receipt['status'] == 'store_page_action_execution_unknown'
+    assert receipt['flow_state']['execution_error']['automatic_replay'] is False
 
 
 def test_login_worker_capture_payload_persists_enriched_ocr_metadata() -> None:
@@ -9758,6 +9799,27 @@ def test_recharge_dispatcher_has_no_watchdog_poke_submitter() -> None:
     assert not hasattr(dispatcher, "submit_recharge_watchdog_poke")
 
 
+def _stub_fixed_recharge_lifecycle(dispatcher: Any):
+    """Keep prompt-only dispatcher tests off the official session RPC path."""
+    lifecycle = dispatcher.qqma_recharge_session_lifecycle
+    original_acquire = lifecycle.acquire_submission
+    original_submission_execution = lifecycle.submission_execution
+    original_bind = lifecycle.bind_submission
+    lifecycle.acquire_submission = lambda *_args, **_kwargs: {'acquired': True, 'idempotent': True}
+    @contextmanager
+    def submission_execution(*_args, **_kwargs):
+        yield {'ok': True}
+    lifecycle.submission_execution = submission_execution
+    lifecycle.bind_submission = lambda *_args, **_kwargs: {'ok': True}
+
+    def restore() -> None:
+        lifecycle.acquire_submission = original_acquire
+        lifecycle.submission_execution = original_submission_execution
+        lifecycle.bind_submission = original_bind
+
+    return restore
+
+
 def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow() -> None:
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
@@ -9774,6 +9836,7 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
 
     original_submit = dispatcher._submit_to_recharge_session
     original_initial = dispatcher._main_control_initial_screenshot_source_fact
+    restore_lifecycle = _stub_fixed_recharge_lifecycle(dispatcher)
     try:
         dispatcher._submit_to_recharge_session = fake_submit
         dispatcher._main_control_initial_screenshot_source_fact = lambda _dispatch: {
@@ -9798,6 +9861,7 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
         dispatcher._submit_to_recharge_session = original_submit
         dispatcher._main_control_initial_screenshot_source_fact = original_initial
         dispatcher._main_control_initial_screenshot_source_fact = original_initial
+        restore_lifecycle()
 
     assert result["submitted"] is True
     assert captured
@@ -9811,7 +9875,8 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
     assert "主控只允许 qqma_recharge_action" in captured[0]["content"]
     assert "只有 loading_page 允许调用 qqma_recharge_action(action=waiting)" not in captured[0]["content"]
     assert "waiting 只做 5 秒等待并返回 fresh screenshot" not in captured[0]["content"]
-    assert "main-control coordinate_click" in captured[0]["content"]
+    assert "coordinate_click 只提交 action" in captured[0]["content"]
+    assert "禁止提交 agent_decision、target_type、relative_point、栏目或家族字段" in captured[0]["content"]
     assert "默认由 runner 本地 OCR/视觉跑完整代充链路" not in captured[0]["content"]
     assert "当前会话由 QQMA 主控视觉判页与选点" in captured[0]["content"]
     assert "不要再自行拼接、改写或发明第二套流程" not in captured[0]["content"]
@@ -12954,6 +13019,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
 
     original_submit = dispatcher._submit_to_recharge_session
     original_initial = dispatcher._main_control_initial_screenshot_source_fact
+    restore_lifecycle = _stub_fixed_recharge_lifecycle(dispatcher)
     try:
         dispatcher._submit_to_recharge_session = fake_submit
         dispatcher._main_control_initial_screenshot_source_fact = lambda _dispatch: {
@@ -12977,6 +13043,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     finally:
         dispatcher._submit_to_recharge_session = original_submit
         dispatcher._main_control_initial_screenshot_source_fact = original_initial
+        restore_lifecycle()
 
     assert result["submitted"] is True
     assert captured
@@ -13005,6 +13072,7 @@ def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact
 
     original_submit = dispatcher._submit_to_recharge_session
     original_initial = dispatcher._main_control_initial_screenshot_source_fact
+    restore_lifecycle = _stub_fixed_recharge_lifecycle(dispatcher)
     try:
         dispatcher._submit_to_recharge_session = fake_submit
         dispatcher._main_control_initial_screenshot_source_fact = lambda _dispatch: {
@@ -13044,6 +13112,7 @@ def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact
         dispatcher._main_control_initial_screenshot_source_fact = original_initial
         dispatcher.Path.exists = original_exists
         dispatcher.Path.is_file = original_is_file
+        restore_lifecycle()
 
     assert result["submitted"] is True
     assert len(captured[0]["source_facts"]) == 1
@@ -13468,7 +13537,11 @@ def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_cli
     assert plan.flow_state["authorization_button_verified"] is True
 
 
-def test_store_page_runner_backend_payment_exit_snaps_checkout_back_and_ignores_agent_point() -> None:
+@pytest.mark.parametrize('dispatch', [
+    {'recharge_flow_mode': 'qqma_intervention_recharge_flow'},
+    {'task_type': 'arsenal_catalog_update_dispatch'},
+])
+def test_store_page_runner_main_control_payment_exit_preserves_agent_point(dispatch) -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     from PIL import Image
 
@@ -13486,22 +13559,16 @@ def test_store_page_runner_backend_payment_exit_snaps_checkout_back_and_ignores_
             },
         }
         metadata = {"page_type": "payment_page", "image_path": str(image_path), "window_rect": [0, 0, 1600, 900]}
-        plan = runner.build_store_page_action(
-            {"recharge_flow_mode": "qqma_intervention_recharge_flow"}, command, metadata, execute=False
-        )
+        plan = runner.build_store_page_action(dispatch, command, metadata, execute=False)
 
     assert plan.ok is True
     assert plan.page_type == "payment_page"  # decision_screen_matches restores QQMA ownership after main-control cleanup
-    assert plan.relative_point == [248, 198]
-    assert plan.flow_state["payment_page_exit_snap"] == {
-        "owner": "steam_wotb_store_page_runner",
-        "source": "steam_checkout_back_point",
-        "reason": "backend-bound page_exit ignores QQMA grid/relative point and uses the canonical Steam safety control",
-    }
-    assert plan.flow_state["current_page_coordinate_click"]["owner"] == "steam_wotb_store_page_runner"
+    assert plan.relative_point == [1500, 850]
+    assert 'payment_page_exit_snap' not in plan.flow_state
+    assert plan.flow_state["current_page_coordinate_click"]["owner"] == "runner_store_page_executor"
 
 
-def test_store_page_runner_backend_payment_exit_snaps_cancel_transaction_button() -> None:
+def test_store_page_runner_main_control_payment_exit_ignores_ocr_cancel_snap() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     from PIL import Image
 
@@ -13524,8 +13591,8 @@ def test_store_page_runner_backend_payment_exit_snaps_cancel_transaction_button(
         )
 
     assert plan.ok is True
-    assert plan.relative_point == [699, 519]
-    assert plan.flow_state["payment_page_exit_snap"]["source"] == "steam_cancel_transaction_button_point"
+    assert plan.relative_point == [1500, 850]
+    assert 'payment_page_exit_snap' not in plan.flow_state
 
 
 def test_store_page_runner_coordinate_click_close_button_uses_current_page_executor() -> None:
@@ -15981,7 +16048,7 @@ def test_handle_recharge_action_output_submits_followup_without_ids() -> None:
 
         wrapper._submit_to_recharge_session = _fake_submit
         result = wrapper.handle_recharge_action_output(
-            '{"action":"waiting"}',
+            '{"action":"waiting","page_type":"loading_page","reason":"wait for the current grid to settle"}',
             route={
                 "user_id": "5689208206",
                 "session_id": "agent:qqmanageragent:recharge:ARMTEST",
@@ -15998,7 +16065,7 @@ def test_handle_recharge_action_output_submits_followup_without_ids() -> None:
     assert result["handled"] is True
     assert result["submitted_followup"] is True
     assert captured["tool"] == "waiting"
-    assert captured["payload"] == {}
+    assert captured["payload"] == {"page_type": "loading_page", "reason": "wait for the current grid to settle"}
     assert "task_id" not in captured["payload"]
     assert "source_order_id" not in captured["payload"]
     assert "order_id" not in captured["payload"]

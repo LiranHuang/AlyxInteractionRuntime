@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES
 
 from qq_agent_service.app.qqma_recharge_order_flow import (
     SCREEN_MACROS,
@@ -60,18 +61,7 @@ RUNNER_OBSERVED_STORE_COMMANDS = {
     'confirm_payment',
     'logout_account',
 }
-QQMA_WRITABLE_PAGE_TYPES = (
-    'lobby_page',
-    'push_product_page',
-    'shop_page',
-    'product_detail_page',
-    'payment_page',
-    'news_popup',
-    'task_popup',
-    'product_popup',
-    'login_page',
-    'loading_page',
-)
+QQMA_WRITABLE_PAGE_TYPES = PUBLIC_PAGE_TYPES
 QQMA_TOOL_DRIVEN_CONTROLLER_MODE = 'qqma_runner_monitor'
 AGENT_DECISION_REQUIRED_COMMANDS = {
     'coordinate_click',
@@ -286,7 +276,10 @@ def validate_runner_command(command: Any, dispatch: dict[str, Any]) -> tuple[boo
         blockers.append(f'safe_action is required for {action}')
     decision = normalized.get('agent_decision') if isinstance(normalized.get('agent_decision'), dict) else {}
     if str(dispatch.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow':
-        decision = canonicalize_shop_scroll_decision(action, decision)
+        try:
+            decision = canonicalize_shop_scroll_decision(action, decision)
+        except ValueError as exc:
+            blockers.append(str(exc))
         if decision:
             normalized['agent_decision'] = decision
     if action in AGENT_DECISION_REQUIRED_COMMANDS and not decision:

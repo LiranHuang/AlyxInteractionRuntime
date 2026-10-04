@@ -23,8 +23,7 @@ function timeoutSignal(timeoutMs: number): AbortSignal {
   return controller.signal;
 }
 
-function composeSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timer = timeoutSignal(timeoutMs);
+function composeSignal(signal: AbortSignal | undefined, timer: AbortSignal): AbortSignal {
   if (!signal) return timer;
   if (typeof AbortSignal.any === "function") {
     return AbortSignal.any([signal, timer]);
@@ -33,9 +32,47 @@ function composeSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
   return timer;
 }
 
-export async function runRechargeTool(
-  action: RechargeAction,
-  payload: RechargeToolPayload,
+async function fetchToolRequest(
+  tool: string, action: string, url: string, body: unknown,
+  timeoutMs: number, options: RechargeClientOptions,
+): Promise<Response> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") throw new Error(`${tool}_fetch_unavailable`);
+  const timer = timeoutSignal(timeoutMs);
+  const signal = composeSignal(options.signal, timer);
+  const started = performance.now();
+  // Private bounded transport evidence, shared by both workflows. Never log
+  // request bodies, order/account data, URLs, screenshots, or abort reasons.
+  const record = (phase: string, error?: unknown) => {
+    try {
+      console.info(JSON.stringify({
+        event: "qqma_action_transport", tool, action, phase,
+        tool_call_id: String(options.toolCallId ?? "").slice(0, 128),
+        at: new Date().toISOString(), elapsed_ms: Math.round(performance.now() - started),
+        timeout_ms: timeoutMs, caller_aborted: options.signal?.aborted ?? false,
+        local_timeout_aborted: timer.aborted,
+        ...(error instanceof Error ? { error_name: error.name } : {}),
+      }));
+    } catch { /* Diagnostics must not alter action semantics. */ }
+  };
+  record("start");
+  try {
+    const result = await fetchImpl(url, {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8" },
+      body: JSON.stringify(body), signal,
+    });
+    record("headers");
+    return result;
+  } catch (error) {
+    record("failed", error);
+    throw error; // Preserve the original error; never replay a request.
+  }
+}
+
+export async function runRechargeTool<Action extends RechargeAction>(
+  action: Action,
+  payload: RechargeToolPayload<Action>,
   config: RechargePluginConfig = {},
   options: RechargeClientOptions = {},
 ): Promise<JsonObject> {
@@ -49,24 +86,17 @@ export async function runRechargeTool(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new Error("qqma_recharge_action_fetch_unavailable");
-  }
-
-  const response = await fetchImpl(resolved.qqagentActionUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ action, ...payload }),
-    signal: composeSignal(options.signal, timeoutMsForRechargeAction(action, resolved)),
-  });
+  const response = await fetchToolRequest("qqma_recharge_action", action,
+    resolved.qqagentActionUrl, { action, ...payload }, timeoutMsForRechargeAction(action, resolved), options);
 
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
-  if (!response.ok || !data || data.ok !== true || !result) {
+  if (!response.ok || !data || !result) {
     const detail = result?.reason ?? result?.error ?? result?.status ?? data?.detail ?? data?.error ?? `qqma_recharge_action_http_${response.status}`;
     throw new Error(sanitizeErrorMessage(detail));
   }
+  // HTTP 200 validation and lifecycle blockers are same-turn model feedback,
+  // not transport failures. This matches arsenal_catalog_action.
   return result;
 }
 
@@ -85,17 +115,8 @@ export async function runRecordingProductTool(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new Error("recording_product_fetch_unavailable");
-  }
-
-  const response = await fetchImpl(resolved.recordingProductUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify(payload),
-    signal: composeSignal(options.signal, resolved.timeoutMs),
-  });
+  const response = await fetchToolRequest("recording_product", "recording_product",
+    resolved.recordingProductUrl, payload, resolved.timeoutMs, options);
 
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);
@@ -125,17 +146,8 @@ export async function runArsenalCatalogTool(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new Error("arsenal_catalog_action_fetch_unavailable");
-  }
-
-  const response = await fetchImpl(resolved.arsenalCatalogActionUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ action, ...payload }),
-    signal: composeSignal(options.signal, timeoutMsForRechargeAction(action, resolved)),
-  });
+  const response = await fetchToolRequest("arsenal_catalog_action", action,
+    resolved.arsenalCatalogActionUrl, { action, ...payload }, timeoutMsForRechargeAction(action, resolved), options);
 
   const data = jsonObject(await response.json().catch(() => ({})));
   const result = jsonObject(data?.result);

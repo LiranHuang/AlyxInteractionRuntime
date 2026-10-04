@@ -3,8 +3,12 @@ import type { RechargePluginConfig } from "./types.js";
 export const DEFAULT_QQAGENT_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
 export const DEFAULT_ARSENAL_CATALOG_ACTION_URL = "http://127.0.0.1:18910/internal/arsenal-catalog-action";
 export const DEFAULT_RECORDING_PRODUCT_URL = "http://127.0.0.1:18910/internal/recording-product";
-export const DEFAULT_TIMEOUT_MS = 30_000;
-export const DEFAULT_LOGOUT_TIMEOUT_MS = 130_000;
+// The HTTP deadline covers execution AND the fresh-frame response, not just
+// mouse input: normal host execution allows 45s + 5s transport padding and
+// capture allows 35s. Reserve time for existing evidence processing and images.
+// Logout has a 120s host allowance. These are ceilings, never added delays.
+export const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_LOGOUT_TIMEOUT_MS = 210_000;
 
 export type ResolvedRechargeConfig = {
   qqagentActionUrl: string;

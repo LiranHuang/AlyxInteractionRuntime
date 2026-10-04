@@ -1,22 +1,50 @@
+export declare const ARSENAL_PAGE_TYPES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
+export type ArsenalPageType = (typeof ARSENAL_PAGE_TYPES)[number];
 export declare const RECHARGE_PAGE_TYPES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
-export type RechargePageType = (typeof RECHARGE_PAGE_TYPES)[number];
+export type RechargePageType = ArsenalPageType;
 export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"];
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
-export declare const ARSENAL_PAGE_TYPES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
-export type ArsenalPageType = RechargePageType;
-export type RechargeToolParams = {
-    action: RechargeAction;
-    page_type?: RechargePageType;
-    grid_cell?: string;
-    wheel_delta?: number;
-    precise_scroll?: boolean;
-    reason?: string;
-    report?: Record<string, unknown>;
-    terminal_status?: string;
+export type ArsenalCommonActionReason = {
+    reason: string;
 };
-export type RechargeToolPayload = Omit<RechargeToolParams, "action">;
+export type ArsenalCommonCoordinateClick = {
+    action: "coordinate_click";
+    page_type: ArsenalPageType;
+    grid_cell: string;
+} & ArsenalCommonActionReason;
+export type ArsenalCommonWaiting = {
+    action: "waiting";
+    page_type: ArsenalPageType;
+} & ArsenalCommonActionReason;
+export type ArsenalCommonShopScroll = {
+    action: "scroll_store";
+    page_type: "shop_page";
+    wheel_delta: number;
+} & ArsenalCommonActionReason;
+export type ArsenalCommonLogout = {
+    action: "logout_account";
+    page_type: ArsenalPageType;
+} & ArsenalCommonActionReason;
+type RechargePaymentScroll = {
+    action: "scroll_store";
+    page_type: "payment_page";
+    wheel_delta: number;
+    precise_scroll?: boolean;
+} & ArsenalCommonActionReason;
+type RechargeAbort = {
+    action: "abort_with_report";
+    report: Record<string, unknown>;
+    terminal_status: string;
+} & ArsenalCommonActionReason;
+export type RechargeToolParams = ArsenalCommonWaiting | ArsenalCommonCoordinateClick | ArsenalCommonShopScroll | RechargePaymentScroll | ArsenalCommonLogout | RechargeAbort;
+type WithoutAction<T> = T extends {
+    action: string;
+} ? Omit<T, "action"> : never;
+export type RechargeToolPayload<Action extends RechargeAction = RechargeAction> = WithoutAction<Extract<RechargeToolParams, {
+    action: Action;
+}>>;
 export type ArsenalCatalogFamilyMember = {
     title: string;
     price_text: string;
@@ -34,41 +62,24 @@ type ArsenalCatalogDetailFacts = {
     remaining_delist_time: string;
     reason: string;
 };
-type ArsenalCatalogReason = {
-    reason: string;
-};
-export type ArsenalCatalogToolParams = ({
-    action: "waiting";
-    page_type: ArsenalPageType;
-} & ArsenalCatalogReason) | ({
-    action: "coordinate_click";
-    page_type: ArsenalPageType;
-    grid_cell: string;
-} & ArsenalCatalogReason) | ({
+export type ArsenalCatalogToolParams = ArsenalCommonWaiting | ArsenalCommonCoordinateClick | ArsenalCommonShopScroll | ArsenalCommonLogout | ({
     action: "open_product_detail";
     page_type: "shop_page";
     grid_cell: string;
     product_title: string;
     price_text: string;
-} & ArsenalCatalogReason) | ({
-    action: "scroll_store";
-    page_type: "shop_page";
-    wheel_delta: number;
-} & ArsenalCatalogReason) | ({
+} & ArsenalCommonActionReason) | ({
     action: "category_complete";
     source_category: ArsenalCatalogSourceCategory;
     boundary_status: "next_category_visible";
     boundary_grid_cell: string;
-} & ArsenalCatalogReason) | ({
+} & ArsenalCommonActionReason) | ({
     action: "category_complete";
     source_category: ArsenalCatalogSourceCategory;
     boundary_status: ArsenalCatalogNonNextBoundaryStatus;
-} & ArsenalCatalogReason) | ({
-    action: "logout_account";
-    page_type: ArsenalPageType;
-} & ArsenalCatalogReason) | ({
+} & ArsenalCommonActionReason) | ({
     action: "abort_scan";
-} & ArsenalCatalogReason) | ({
+} & ArsenalCommonActionReason) | ({
     action: "recording_product";
     is_family_product: false;
     price_text: string;
@@ -103,6 +114,7 @@ export type RechargePluginConfig = {
 export type RechargeClientOptions = {
     signal?: AbortSignal;
     fetchImpl?: typeof fetch;
+    toolCallId?: string;
 };
 export type JsonObject = Record<string, unknown>;
 export {};

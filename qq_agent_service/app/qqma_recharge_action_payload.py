@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
 
 # This is deliberately the only public movement contract. Geometry, identity and routing
 # are backend/runner-owned and never accepted from the model.
@@ -16,6 +17,8 @@ def normalize_public_recharge_action_payload(payload: dict[str, Any]) -> dict[st
     payload = payload if isinstance(payload, dict) else {}
     source = payload.get('payload') if isinstance(payload.get('payload'), dict) else payload
     action = str(payload.get('action') or source.get('action') or '').strip()
+    if action in PUBLIC_ACTION_FIELDS:
+        return validate_public_action(action, source, payment_scroll=True)
     allowed = PUBLIC_ABORT_FIELDS if action == 'abort_with_report' else PUBLIC_DECISION_FIELDS
     unknown = sorted(str(k) for k, value in source.items() if k not in allowed and k != 'action' and _nonempty(value))
     if unknown:
@@ -35,6 +38,8 @@ def recharge_action_payload_from_request_body(body: dict[str, Any]) -> dict[str,
 
 def recharge_action_tool_payload_from_action_output(action_payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     action = str(action_payload.get('action') or '').strip()
+    if action in PUBLIC_ACTION_FIELDS:
+        return action, validate_public_action(action, action_payload, payment_scroll=True)
     allowed = PUBLIC_ABORT_FIELDS if action == 'abort_with_report' else PUBLIC_DECISION_FIELDS
     unknown = sorted(str(k) for k, value in action_payload.items() if k not in allowed and k != 'action' and _nonempty(value))
     if unknown:

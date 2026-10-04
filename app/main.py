@@ -67,7 +67,7 @@ from qq_agent_service.app.newcomer_followup import active_item as active_newcome
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
 # Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
 from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner, arsenal_session_lifecycle  # type: ignore
+from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner, arsenal_session_lifecycle, qqma_recharge_session_lifecycle  # type: ignore
 
 
 _ARSENAL_EXPIRY_SWEEP_TASK: asyncio.Task[None] | None = None
@@ -165,10 +165,21 @@ async def internal_qqma_recharge_action(request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
     action = str(body.get('action') or '').strip()
     if not action:
         raise HTTPException(status_code=400, detail='missing_action')
-    payload = recharge_action_payload_from_request_body(body)
+    try:
+        payload = recharge_action_payload_from_request_body(body)
+    except ValueError as exc:
+        unified_audit('internal_qqma_recharge_action_rejected', action=action,
+                      reason_code='invalid_public_action', body_keys=sorted(str(key) for key in body))
+        return {'ok': False, 'result': {
+            'ok': False, 'status': 'invalid_recharge_action', 'action': action,
+            'reason': str(exc), 'terminal': False, 'executed': False,
+            'recovery_hint': 'No action was executed. Correct the public action fields using the shared tool schema. Use waiting with current page_type and reason if a fresh frame is needed, then continue in this turn; rejection is not task termination.',
+        }}
     unified_audit(
         'internal_qqma_recharge_action_ingress',
         action=action,
@@ -191,6 +202,9 @@ async def internal_qqma_recharge_action(request: Request):
             error_preview=str(exc)[:300],
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
+    unified_audit('internal_qqma_recharge_action_finished', action=action,
+                  status=str(result.get('status') or ''), terminal=bool(result.get('terminal')),
+                  ok=bool(result.get('ok')))
     return {'ok': True, 'result': result}
 
 
@@ -779,6 +793,7 @@ async def _stop_arsenal_expiry_sweeper() -> None:
 async def _startup_weekly_auto_finalize() -> None:
     await _start_arsenal_expiry_sweeper()
     arsenal_session_lifecycle.start_coordinator()
+    qqma_recharge_session_lifecycle.start_coordinator()
     # The notice timer only sweeps persisted gate deadlines; it does not run
     # the multi-minute proactive workflow.
     start_arsenal_launch_notice_timer()
@@ -824,6 +839,7 @@ async def _startup_weekly_auto_finalize() -> None:
 async def _shutdown_weekly_auto_finalize() -> None:
     stop_arsenal_launch_notice_timer()
     arsenal_session_lifecycle.stop_coordinator()
+    qqma_recharge_session_lifecycle.stop_coordinator()
     await _stop_arsenal_expiry_sweeper()
     weekly_legion_report.stop_background_workflows()
     SYSTEM_REQUEST_POLL_STOP.set()
@@ -2251,11 +2267,13 @@ async def health():
     lifecycle_status = arsenal_session_lifecycle.coordinator_status()
     if not bool(lifecycle_status.get('alive')):
         lifecycle_status = arsenal_session_lifecycle.ensure_coordinator().get('after', lifecycle_status)
+    recharge_lifecycle_status = qqma_recharge_session_lifecycle.coordinator_status()
     return {
         'status': 'ok',
         'service': 'qqagent-unified',
         'qqma_mirror_listener': mirror_status,
         'arsenal_session_lifecycle': lifecycle_status,
+        'qqma_recharge_session_lifecycle': recharge_lifecycle_status,
     }
 
 

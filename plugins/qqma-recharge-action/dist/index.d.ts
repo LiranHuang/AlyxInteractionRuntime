@@ -11,6 +11,29 @@ export declare const configSchema: Type.TObject<{
     logoutTimeoutMs: Type.TOptional<Type.TNumber>;
     dryRun: Type.TOptional<Type.TBoolean>;
 }>;
+export declare const ARSENAL_PAGE_TYPE_VALUES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
+export declare const ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS: Type.TObject<{
+    action: Type.TLiteral<"coordinate_click">;
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    grid_cell: Type.TString;
+    reason: Type.TString;
+}>;
+export declare const ARSENAL_COMMON_WAITING_PARAMETERS: Type.TObject<{
+    action: Type.TLiteral<"waiting">;
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    reason: Type.TString;
+}>;
+export declare const ARSENAL_COMMON_LOGOUT_PARAMETERS: Type.TObject<{
+    action: Type.TLiteral<"logout_account">;
+    page_type: Type.TUnion<[Type.TLiteral<"garage_page">, Type.TLiteral<"lobby_page">, Type.TLiteral<"login_page">, Type.TLiteral<"shop_page">, Type.TLiteral<"product_detail_page">, Type.TLiteral<"task_popup">, Type.TLiteral<"news_popup">, Type.TLiteral<"product_popup">, Type.TLiteral<"push_product_page">, Type.TLiteral<"payment_page">, Type.TLiteral<"loading_page">]>;
+    reason: Type.TString;
+}>;
+export declare const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS: Type.TObject<{
+    action: Type.TLiteral<"scroll_store">;
+    page_type: Type.TLiteral<"shop_page">;
+    wheel_delta: Type.TUnion<[Type.TInteger, Type.TInteger]>;
+    reason: Type.TString;
+}>;
 export declare const ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
     reason: Type.TString;
@@ -52,7 +75,6 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
     reason: Type.TString;
     action: Type.TLiteral<"recording_product">;
 }>]>;
-export declare const ARSENAL_PAGE_TYPE_VALUES: readonly ["garage_page", "lobby_page", "login_page", "shop_page", "product_detail_page", "task_popup", "news_popup", "product_popup", "push_product_page", "payment_page", "loading_page"];
 export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
     reason: Type.TString;

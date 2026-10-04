@@ -6,12 +6,58 @@ shape, capture context, bounded wait policy, and result envelope.
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from typing import Any, Callable, Mapping
 
 COMMON_ACTIONS = ("waiting", "coordinate_click", "scroll_store")
 SCHEMA_VERSION = "qqma_desktop_action_v1"
 WAIT_SECONDS = 5
 MAX_WAIT_SECONDS = 5
+PUBLIC_PAGE_TYPES = (
+    'garage_page', 'lobby_page', 'login_page', 'shop_page',
+    'product_detail_page', 'task_popup', 'news_popup', 'product_popup',
+    'push_product_page', 'payment_page', 'loading_page',
+)
+PUBLIC_ACTION_FIELDS = {
+    'coordinate_click': frozenset({'page_type', 'grid_cell', 'reason'}),
+    'scroll_store': frozenset({'page_type', 'wheel_delta', 'reason'}),
+    'waiting': frozenset({'page_type', 'reason'}),
+    'logout_account': frozenset({'page_type', 'reason'}),
+}
+
+
+def validate_public_action(action: str, payload: Mapping[str, Any], *, payment_scroll: bool = False) -> dict[str, Any]:
+    """Arsenal's public movement contract, also consumed by recharge.
+
+    Payment scrolling is a recharge-only business extension. Identity, geometry
+    and routing never enter this model-owned declaration.
+    """
+    allowed = PUBLIC_ACTION_FIELDS[action]
+    if payment_scroll and action == 'scroll_store' and payload.get('page_type') == 'payment_page':
+        allowed = allowed | {'precise_scroll'}
+    foreign = set(payload) - allowed - {'action'}
+    if foreign:
+        raise ValueError(f'{action} contains fields owned by another action: {", ".join(sorted(foreign))}')
+    out = {key: payload[key] for key in allowed if key in payload}
+    if not str(out.get('reason') or '').strip():
+        raise ValueError(f'{action} requires non-empty reason')
+    if out.get('page_type') not in PUBLIC_PAGE_TYPES:
+        raise ValueError(f'{action} requires an actual QQMA page_type')
+    if action == 'logout_account' and out['page_type'] == 'payment_page':
+        raise ValueError('logout_account does not close checkout; use ordinary coordinate_click on the visible close control, inspect each fresh frame, and return to the garage before logout')
+    if action == 'coordinate_click' and not re.fullmatch(r'R\d{1,2}C\d{1,2}(?::[1-4])?', str(out.get('grid_cell') or ''), re.I):
+        raise ValueError('coordinate_click requires same-frame grid_cell RxxCyy with optional quadrant :1..4')
+    if action == 'scroll_store':
+        is_payment = payment_scroll and out['page_type'] == 'payment_page'
+        limit = 480 if is_payment else 1800
+        delta = out.get('wheel_delta')
+        if out['page_type'] != 'shop_page' and not is_payment:
+            raise ValueError('scroll_store requires page_type=shop_page')
+        if type(delta) is not int or not 0 < abs(delta) <= limit:
+            raise ValueError(f'scroll_store requires a nonzero integer wheel_delta between -{limit} and {limit}')
+        if 'precise_scroll' in out and not isinstance(out['precise_scroll'], bool):
+            raise ValueError('precise_scroll must be boolean')
+    return out
 
 
 def _text(value: Any) -> str:
