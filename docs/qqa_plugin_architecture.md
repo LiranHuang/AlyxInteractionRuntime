@@ -4,7 +4,7 @@ QQA is being split into three boundaries:
 
 - `qqa_core/`: transport-neutral runtime services such as message normalization, plugin dispatch, backend handoff, outbound delivery, health checks, and configuration loading.
 - `qqa_plugin_sdk/`: the public contract used by all QQA plugins. It defines `PluginContext`, `PluginResult`, `PluginManifest`, `PluginServices`, per-plugin group scope, and the `QQAPlugin` lifecycle.
-- `plugins/`: business capabilities implemented as isolated peer plugins. The configured production chain contains 27 canonical plugins; the `legacy_skills` bridge and obsolete `wotb_query` package have been removed. Games remain peer plugins such as `plugins/niuniu` or `plugins/farm`, not nested under `plugins/group_games`.
+- `plugins/`: business capabilities implemented as isolated peer plugins. The configured production chain contains 28 canonical plugins; the `legacy_skills` bridge and obsolete `wotb_query` package have been removed. Games remain peer plugins such as `plugins/niuniu` or `plugins/farm`, not nested under `plugins/group_games`.
 - `admin_ui/`: the QQAgent operator console. It should replace the current low-information web page with a clean runtime dashboard and plugin management UI.
 
 ## Result Contract
@@ -20,7 +20,7 @@ Plugins return one of these result types:
 
 ## Current Runtime Boundary
 
-`qq_agent_service/app/router.py` owns one process-local `qqa_core.PluginRuntime` and dispatches directly through it. Stage 9.14a routes the early `all_members_counter` hook through named dispatch to its loaded, enabled configured owner; a missing or disabled name passes without a direct-runtime fallback. The former `qq_agent_service/skills/router.py` compatibility shim has been removed after all tracked callers migrated. Plugin configuration is mandatory and fails closed when missing, malformed, empty, or duplicated. The configured chain starts with `wotb`, then `economy`, `arsenal`, the peer game/workflow plugins, and ends with `help`, `join_workflows`, `non_at_business`, `proactive`, and `moderation`.
+`qq_agent_service/app/router.py` owns one process-local `qqa_core.PluginRuntime` and dispatches directly through it. Stage 9.14a routes the early `all_members_counter` hook through named dispatch to its loaded, enabled configured owner; a missing or disabled name passes without a direct-runtime fallback. The former `qq_agent_service/skills/router.py` compatibility shim has been removed after all tracked callers migrated. Plugin configuration is mandatory and fails closed when missing, malformed, empty, or duplicated. The configured chain starts with `wotb`, then `economy`, `arsenal`, the peer game/workflow plugins, and ends with `help`, `join_workflows`, `non_at_business`, `proactive`, `alyx_daily_welfare`, and `moderation`.
 
 Each plugin owns its group scope. The core should provide common identity and group metadata, but feature availability should be configured per plugin through `scope.default`, `scope.enabled_groups`, and optional `scope.disabled_groups`. For example, WOTB may be enabled only in tank-related groups, while niuniu, economy, or multimodal companion can have different allowed groups.
 

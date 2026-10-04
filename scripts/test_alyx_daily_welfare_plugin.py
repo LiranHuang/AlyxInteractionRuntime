@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import contextlib
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from plugins.alyx_daily_welfare import runtime
+
+
+class Patch:
+    def __init__(self, obj, name, value):
+        self.obj, self.name, self.value = obj, name, value
+        self.old = getattr(obj, name)
+
+    def __enter__(self):
+        setattr(self.obj, self.name, self.value)
+
+    def __exit__(self, *_):
+        setattr(self.obj, self.name, self.old)
+
+
+def _cfg() -> dict:
+    return {
+        'scope': {'default': 'disabled', 'enabled_groups': ['111840729', '1072756612'], 'disabled_groups': []},
+        'timezone': 'Asia/Shanghai',
+        'schedule': {'morning': '08:30', 'noon': '12:30', 'evening': '20:30'},
+        'catchup_window_minutes': 180,
+        'retry_seconds': 300,
+        'max_attempts': 3,
+        'generation_timeout_seconds': 240,
+        'dedicated_session_suffix': 'alyx-daily-welfare',
+    }
+
+
+def test_whitelist_and_three_slots_claim_once() -> None:
+    state: dict = {}
+    morning_bj = datetime(2026, 10, 4, 0, 30, tzinfo=timezone.utc).timestamp()
+    claims = runtime._due_claims(_cfg(), morning_bj, state)
+    assert [item['group_id'] for item in claims] == ['111840729', '1072756612']
+    assert [item['slot'] for item in claims] == ['morning', 'morning']
+    assert runtime._due_claims(_cfg(), morning_bj + 60, state) == []
+
+    noon_bj = datetime(2026, 10, 4, 4, 30, tzinfo=timezone.utc).timestamp()
+    noon = runtime._due_claims(_cfg(), noon_bj, state)
+    assert [item['slot'] for item in noon] == ['noon', 'noon']
+
+    evening_bj = datetime(2026, 10, 4, 12, 30, tzinfo=timezone.utc).timestamp()
+    evening = runtime._due_claims(_cfg(), evening_bj, state)
+    assert [item['slot'] for item in evening] == ['evening', 'evening']
+
+
+def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
+    with Patch(runtime, '_recent_context', lambda group_id: {'entries': [{'text': '今天继续加油'}]}):
+        payload = runtime._payload({'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
+    assert payload['persistent_session_key'].endswith(':alyx-daily-welfare')
+    assert payload['disable_route_polling'] is True
+    assert payload['group']['group_id'] == '111840729'
+    assert 'WAI v17' in payload['content']
+    assert '乳头、阴部、肛门必须被不透明衣物完整遮住' in payload['content']
+    assert payload['group_recent_context']['entries'][0]['text'] == '今天继续加油'
+
+
+def test_execute_submits_validated_media_and_group_caption() -> None:
+    sent: list[tuple[str, str]] = []
+    runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
+        image = Path(td) / 'fresh.png'
+        image.write_bytes(b'png')
+        reply = f'早上好，今天也稳稳向前走喵。\nMEDIA:{image}'
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
+            stack.enter_context(Patch(runtime, '_wait_for_deliverable', lambda result, timeout_seconds: reply))
+            stack.enter_context(Patch(runtime, 'send_group_reply', lambda group_id, text, **kwargs: sent.append((group_id, text)) or {'success': True, 'message_id': '9001'}))
+            result = runtime._execute({'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
+    assert result['sent'] is True
+    assert sent == [('111840729', reply)]
+
+
+def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:
+    called: list[dict] = []
+    runtime.configure(_cfg())
+    with Patch(runtime, '_execute', lambda job, cfg: called.append(job) or {'sent': True, 'run_id': 'run-test'}):
+        result = runtime.run_test('1072756612')
+    assert result['ok'] is True
+    assert called[0]['slot'] == 'test'
+    assert called[0]['group_id'] == '1072756612'
+    try:
+        runtime.run_test('999999999')
+    except ValueError as exc:
+        assert str(exc) == 'group_not_whitelisted'
+    else:
+        raise AssertionError('manual test must reject groups outside the whitelist')
+
+
+def test_invalid_or_outside_media_is_rejected() -> None:
+    try:
+        runtime._validated_reply('文案\nMEDIA:/tmp/not-allowed.png')
+    except ValueError as exc:
+        assert str(exc) == 'media_path_not_deliverable'
+    else:
+        raise AssertionError('outside media path must be rejected')

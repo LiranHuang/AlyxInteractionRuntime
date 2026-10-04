@@ -22,6 +22,7 @@ from qq_agent_service.app import qqma_recharge_watchdog
 from qq_agent_service.app import merit_economy
 from qq_agent_service.app import arsenal_catalog_update_flow
 from plugins.pocket_palou import runtime as pocket_palou
+from plugins.alyx_daily_welfare import runtime as alyx_daily_welfare
 from plugins.moderation.actions import apply_qqma_moderation_actions
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -1763,6 +1764,7 @@ def run_once() -> dict[str, Any]:
             _write_state(batch_work)
     group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
+    alyx_welfare_result = alyx_daily_welfare.process_due(now=now)
     with _LOCK:
         data = _merge_processed_group_batches(_read_state(), batch_work)
         data.pop('followups', None)
@@ -1783,7 +1785,7 @@ def run_once() -> dict[str, Any]:
         data = _process_pocket_palou_legendary(data)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
-    return {'topic_probes_submitted': topics, 'group_tick_batches': group_batch_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
+    return {'topic_probes_submitted': topics, 'group_tick_batches': group_batch_result, 'alyx_daily_welfare': alyx_welfare_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
 
 
 def _loop() -> None:

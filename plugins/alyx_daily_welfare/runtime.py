@@ -1,0 +1,374 @@
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import yaml
+
+from qq_agent_service.app.audit_logger import audit, safe_group_id
+from qq_agent_service.app.config_service import active_agent_session_key, get_persistent_backend_config
+from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.outbound_service import send_group_reply
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
+from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+
+
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
+DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'alyx_daily_welfare'
+ALLOWED_MEDIA_ROOT = (SERVICE_ROOT / 'assets' / 'nfsw_image').resolve()
+DEFAULT_SCHEDULE = {'morning': '08:30', 'noon': '12:30', 'evening': '20:30'}
+_LOCK = threading.RLock()
+_CONFIG: dict[str, Any] = {}
+_STATE_DIR = DEFAULT_STATE_DIR
+_WORKERS: dict[str, threading.Thread] = {}
+_MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
+
+
+def configure(config: dict[str, Any] | None, *, state_dir: str | Path | None = None) -> None:
+    global _CONFIG, _STATE_DIR
+    with _LOCK:
+        _CONFIG = dict(config or {})
+        candidate = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
+        _STATE_DIR = candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
+
+
+def _load_config_from_manifest() -> dict[str, Any]:
+    try:
+        raw = yaml.safe_load(PLUGIN_CONFIG_PATH.read_text(encoding='utf-8')) or {}
+    except Exception:
+        return {}
+    entries = raw.get('plugins') if isinstance(raw, dict) else []
+    for item in entries if isinstance(entries, list) else []:
+        if isinstance(item, dict) and str(item.get('name') or '') == 'alyx_daily_welfare':
+            cfg = item.get('config')
+            return dict(cfg) if isinstance(cfg, dict) else {}
+    return {}
+
+
+def _config() -> dict[str, Any]:
+    global _CONFIG
+    with _LOCK:
+        if not _CONFIG:
+            _CONFIG = _load_config_from_manifest()
+        return dict(_CONFIG)
+
+
+def _state_path() -> Path:
+    return _STATE_DIR / 'scheduler.json'
+
+
+def _read_state() -> dict[str, Any]:
+    path = _state_path()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_state(data: dict[str, Any]) -> None:
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
+    tmp.replace(path)
+
+
+def _enabled_groups(cfg: dict[str, Any]) -> list[str]:
+    scope = cfg.get('scope') if isinstance(cfg.get('scope'), dict) else {}
+    disabled = {str(value).strip() for value in (scope.get('disabled_groups') or []) if str(value).strip()}
+    groups = [str(value).strip() for value in (scope.get('enabled_groups') or []) if str(value).strip().isdigit()]
+    return list(dict.fromkeys(group_id for group_id in groups if group_id not in disabled))
+
+
+def _slot_minutes(value: Any) -> int | None:
+    match = re.fullmatch(r'(\d{1,2}):(\d{2})', str(value or '').strip())
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+def _due_claims(cfg: dict[str, Any], now: float, state: dict[str, Any], *, limit: int = 0) -> list[dict[str, Any]]:
+    timezone_name = str(cfg.get('timezone') or 'Asia/Shanghai')
+    local = datetime.fromtimestamp(now, ZoneInfo(timezone_name))
+    today = local.strftime('%Y-%m-%d')
+    current_minute = local.hour * 60 + local.minute
+    schedule = cfg.get('schedule') if isinstance(cfg.get('schedule'), dict) else {}
+    catchup = max(1, int(cfg.get('catchup_window_minutes') or 180))
+    retry_seconds = max(30, int(cfg.get('retry_seconds') or 300))
+    max_attempts = max(1, int(cfg.get('max_attempts') or 3))
+    jobs = state.setdefault('jobs', {})
+    due: list[dict[str, Any]] = []
+    for slot, default_time in DEFAULT_SCHEDULE.items():
+        minute = _slot_minutes(schedule.get(slot, default_time))
+        if minute is None or not (minute <= current_minute <= minute + catchup):
+            continue
+        for group_id in _enabled_groups(cfg):
+            key = f'{today}:{slot}:{group_id}'
+            item = jobs.get(key) if isinstance(jobs.get(key), dict) else {}
+            status_value = str(item.get('status') or '')
+            attempts = int(item.get('attempts') or 0)
+            if status_value == 'sent' or attempts >= max_attempts:
+                continue
+            if status_value in {'claimed', 'running'} and now - float(item.get('claimed_at') or 0) < max(300, int(cfg.get('generation_timeout_seconds') or 240) + 60):
+                continue
+            if status_value == 'failed' and now < float(item.get('next_retry_at') or 0):
+                continue
+            attempts += 1
+            jobs[key] = {
+                **item,
+                'status': 'claimed',
+                'group_id': group_id,
+                'date': today,
+                'slot': slot,
+                'scheduled_time': str(schedule.get(slot, default_time)),
+                'attempts': attempts,
+                'claimed_at': now,
+                'next_retry_at': now + retry_seconds,
+            }
+            due.append({'key': key, **jobs[key]})
+            if limit > 0 and len(due) >= limit:
+                return due
+    return due
+
+
+def _recent_context(group_id: str) -> dict[str, Any]:
+    try:
+        context = get_group_recent_context(group_id, limit=40)
+        return context if isinstance(context, dict) else {'entries': []}
+    except Exception:
+        return {'entries': []}
+
+
+def _prompt(job: dict[str, Any]) -> str:
+    slot = str(job.get('slot') or '')
+    slot_cn = {'morning': '早间', 'noon': '午间', 'evening': '晚间'}.get(slot, '日常')
+    test_note = '这是一次插件功能测试，最终文案末尾简短标注“（功能测试）”。' if slot == 'test' else ''
+    return (
+        f'这是 Alyx 每日{slot_cn}生活福利图定时任务。{test_note}结合随附的群聊近期上下文，自主选择一个自然、有新鲜感的生活场景和一句对应状态文案；'
+        '可以是心情分享、对群员的简短鼓励、当天群话题延伸，或经工具核实后的轻量社会新闻联想。若没有可靠热点就选日常生活，不要编造新闻。\n'
+        '必须在本次任务中调用 Alyx 唯一规范的本地 WAI v17 生成路径，使用 alyx_identity=true，生成一张全新的 Alyx 图片。'
+        '图片必须是成年 Alyx、非露点、非色情、适合普通 QQ 群：允许性感和少布料，但乳头、阴部、肛门必须被不透明衣物完整遮住；不得透视、走光、性行为或性暗示动作。'
+        '保持人类少女脸和身体、猫耳猫尾、白银短发、绿瞳、红项圈金铃铛；题材、动作、表情、服装和环境由你根据本次状态动态决定。\n'
+        '最终只回复一条可直接发群的简短自然文案，并在下一行附唯一的 MEDIA:/绝对路径。不要解释生成过程，不要输出第二张图，不要 @ 任何人。'
+    )
+
+
+def _payload(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    group_id = str(job.get('group_id') or '')
+    content = _prompt(job)
+    marker = f"alyx-daily-{job.get('date')}-{job.get('slot')}-{group_id}-a{job.get('attempts')}"
+    return {
+        'task_type': 'alyx_daily_welfare_generate',
+        'content': content,
+        'raw_content': content,
+        'current_user_message': content,
+        'message_id': marker,
+        'user': {'user_id': '534612161', 'role': 'system_master'},
+        'current_speaker': {'user_id': '534612161', 'role': 'system_master'},
+        'group': {'group_id': group_id, 'allowed': True},
+        'group_recent_context': _recent_context(group_id),
+        'persistent_session_key': active_agent_session_key(str(cfg.get('dedicated_session_suffix') or 'alyx-daily-welfare')),
+        'persistent_submit_only': True,
+        'disable_route_polling': True,
+        '_trace_id': marker,
+        'reply_delivery': {'mention_sender': False, 'mention_user_ids': [], 'final_reply_only': True},
+    }
+
+
+def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    request = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    with urllib.request.urlopen(request, timeout=max(1, timeout_seconds)) as response:
+        parsed = json.loads(response.read().decode('utf-8', errors='replace'))
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _wait_for_deliverable(result: dict[str, Any], *, timeout_seconds: int) -> str:
+    direct = str(result.get('reply') or '').strip()
+    if direct and 'MEDIA:' in direct:
+        return direct
+    session_key = str(result.get('session_key') or '').strip()
+    run_id = str(result.get('run_id') or '').strip()
+    if not session_key or not run_id:
+        return ''
+    backend = get_persistent_backend_config()
+    worker_url = str(backend.get('worker_url') or 'http://127.0.0.1:18916').rstrip('/')
+    deadline = time.time() + max(1, timeout_seconds)
+    after_ms = int(time.time() * 1000) - 1000
+    while time.time() < deadline:
+        try:
+            data = _post_json(
+                f'{worker_url}/session-outputs',
+                {'session_key': session_key, 'after_timestamp_ms': after_ms, 'limit': 100, 'active_run_ids': [run_id]},
+                timeout_seconds=min(20, max(2, int(deadline - time.time()) + 1)),
+            )
+            for output in data.get('outputs') if isinstance(data.get('outputs'), list) else []:
+                if not isinstance(output, dict) or str(output.get('output_type') or '') == 'tool_activity':
+                    continue
+                output_run_id = str(output.get('run_id') or '').strip()
+                if output_run_id and output_run_id != run_id:
+                    continue
+                raw = str(output.get('text') or output.get('reply') or '').strip()
+                normalized = normalize_model_reply_with_metadata(raw)
+                text = str(normalized.get('reply') or '').strip()
+                if text and 'MEDIA:' in text:
+                    return text
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return ''
+
+
+def _validated_reply(text: str, *, min_mtime: float = 0.0) -> str:
+    matches = [value.strip() for value in _MEDIA_LINE.findall(str(text or '')) if value.strip()]
+    if len(matches) != 1:
+        raise ValueError('expected_exactly_one_media_line')
+    media_path = Path(matches[0]).expanduser().resolve()
+    if ALLOWED_MEDIA_ROOT not in media_path.parents or not media_path.is_file():
+        raise ValueError('media_path_not_deliverable')
+    if min_mtime > 0 and media_path.stat().st_mtime < min_mtime - 2.0:
+        raise ValueError('media_is_not_fresh_for_this_job')
+    caption = _MEDIA_LINE.sub('', str(text or '')).strip()
+    if not caption:
+        raise ValueError('missing_caption')
+    return f'{caption}\nMEDIA:{media_path}'
+
+
+def _execute(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    timeout = max(60, int(cfg.get('generation_timeout_seconds') or 240))
+    payload = _payload(job, cfg)
+    submitted_at = time.time()
+    result = generate_model_reply(payload, timeout_seconds=30)
+    if not isinstance(result, dict):
+        raise RuntimeError('qqma_submit_invalid_result')
+    reply = _wait_for_deliverable(result, timeout_seconds=timeout)
+    deliverable = _validated_reply(reply, min_mtime=submitted_at)
+    sent = send_group_reply(
+        str(job.get('group_id') or ''),
+        deliverable,
+        source='alyx_daily_welfare',
+        context={'job_key': job.get('key'), 'slot': job.get('slot'), 'run_id': result.get('run_id')},
+        dedupe_ttl_seconds=86400,
+    )
+    if not bool(sent.get('success')):
+        raise RuntimeError(str(sent.get('reason') or sent.get('error') or 'group_delivery_failed'))
+    return {'sent': True, 'run_id': str(result.get('run_id') or ''), 'session_key': str(result.get('session_key') or ''), 'message_id': str(sent.get('message_id') or '')}
+
+
+def _finish(job: dict[str, Any], result: dict[str, Any] | None = None, error: Exception | None = None) -> None:
+    now = time.time()
+    with _LOCK:
+        state = _read_state()
+        jobs = state.setdefault('jobs', {})
+        item = jobs.get(job['key']) if isinstance(jobs.get(job['key']), dict) else dict(job)
+        if error is None:
+            item.update({'status': 'sent', 'sent_at': now, 'result': result or {}})
+            item.pop('last_error', None)
+        else:
+            cfg = _config()
+            item.update({
+                'status': 'failed',
+                'failed_at': now,
+                'next_retry_at': now + max(30, int(cfg.get('retry_seconds') or 300)),
+                'last_error': f'{error.__class__.__name__}: {str(error)[:200]}',
+            })
+        jobs[job['key']] = item
+        state['updated_at'] = now
+        _write_state(state)
+        _WORKERS.pop(job['key'], None)
+    audit(
+        'alyx_daily_welfare_sent' if error is None else 'alyx_daily_welfare_failed',
+        group_id=safe_group_id(job.get('group_id')),
+        slot=str(job.get('slot') or ''),
+        job_key=str(job.get('key') or ''),
+        error_type='' if error is None else error.__class__.__name__,
+        error_message='' if error is None else str(error)[:200],
+    )
+
+
+def _run_job(job: dict[str, Any], cfg: dict[str, Any]) -> None:
+    try:
+        with _LOCK:
+            state = _read_state()
+            item = state.setdefault('jobs', {}).get(job['key']) or dict(job)
+            item['status'] = 'running'
+            item['started_at'] = time.time()
+            state['jobs'][job['key']] = item
+            _write_state(state)
+        _finish(job, result=_execute(job, cfg))
+    except Exception as exc:
+        _finish(job, error=exc)
+
+
+def process_due(*, now: float | None = None, run_async: bool = True) -> dict[str, Any]:
+    cfg = _config()
+    current = time.time() if now is None else float(now)
+    with _LOCK:
+        for key, worker in list(_WORKERS.items()):
+            if not worker.is_alive():
+                _WORKERS.pop(key, None)
+        if _WORKERS:
+            return {'claimed': 0, 'started': [], 'enabled_groups': _enabled_groups(cfg), 'reason': 'worker_active'}
+        state = _read_state()
+        # Claim one job per tick so every claimed job has an owning worker and GPU load stays bounded.
+        claims = _due_claims(cfg, current, state, limit=1)
+        if claims:
+            state['updated_at'] = current
+            _write_state(state)
+    started: list[str] = []
+    for job in claims:
+        if run_async:
+            thread = threading.Thread(target=_run_job, args=(job, cfg), daemon=True, name=f"alyx-welfare-{job['slot']}-{job['group_id']}")
+            with _LOCK:
+                _WORKERS[job['key']] = thread
+            thread.start()
+        else:
+            _run_job(job, cfg)
+        started.append(job['key'])
+    return {'claimed': len(claims), 'started': started, 'enabled_groups': _enabled_groups(cfg)}
+
+
+def run_test(group_id: str) -> dict[str, Any]:
+    cfg = _config()
+    target = str(group_id or '').strip()
+    if target not in _enabled_groups(cfg):
+        raise ValueError('group_not_whitelisted')
+    timezone_name = str(cfg.get('timezone') or 'Asia/Shanghai')
+    local = datetime.now(ZoneInfo(timezone_name))
+    job = {
+        'key': f"test:{local.strftime('%Y%m%dT%H%M%S')}:{target}",
+        'date': local.strftime('%Y-%m-%d'),
+        'slot': 'test',
+        'group_id': target,
+        'attempts': 1,
+    }
+    result = _execute(job, cfg)
+    audit('alyx_daily_welfare_test_completed', group_id=safe_group_id(target), job_key=job['key'], run_id=result.get('run_id', ''))
+    return {'ok': True, 'job': job, 'result': result}
+
+
+def status() -> dict[str, Any]:
+    cfg = _config()
+    with _LOCK:
+        state = _read_state()
+        active = sorted(key for key, worker in _WORKERS.items() if worker.is_alive())
+    return {
+        'enabled_groups': _enabled_groups(cfg),
+        'timezone': str(cfg.get('timezone') or 'Asia/Shanghai'),
+        'schedule': dict(cfg.get('schedule') or DEFAULT_SCHEDULE),
+        'dedicated_session_key': active_agent_session_key(str(cfg.get('dedicated_session_suffix') or 'alyx-daily-welfare')),
+        'active_jobs': active,
+        'last_jobs': list((state.get('jobs') or {}).values())[-9:] if isinstance(state.get('jobs'), dict) else [],
+    }

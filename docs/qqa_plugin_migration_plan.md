@@ -440,7 +440,7 @@ Completed:
 
 - Production `qq_agent_service/app/router.py` owns one lazy `qqa_core.PluginRuntime` and no longer imports `qq_agent_service/skills/router.py`.
 - The former `qq_agent_service/skills/router.py` external-import shim has been removed after tracked caller migration.
-- The configured chain contains 27 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
+- The configured chain contains 28 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
 - `qqa_core` exports the runtime/host boundary and `qqa_plugin_sdk` exports the stable plugin contracts. A static gate prevents these public packages from importing app, service, or plugin implementations.
 - Backend fallback policy remains explicit and disabled (`fallback_to_cli`, subprocess worker fallback, and default-session fallback are false).
 - Core gates cover configured order, failure isolation, lifecycle shutdown/reset, backend fallback policy, canonical envelope normalization, and direct production ownership.

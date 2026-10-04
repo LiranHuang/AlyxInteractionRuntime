@@ -38,6 +38,7 @@ class Patch:
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
+    stack.enter_context(Patch(scheduler.alyx_daily_welfare, 'process_due', lambda now=None: {'claimed': 0, 'started': [], 'enabled_groups': []}))
 
 
 def _iso(ts: float) -> str:

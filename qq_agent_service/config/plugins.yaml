@@ -431,6 +431,33 @@ plugins:
   - proactive.memory_maintenance
   state_dir: qq_agent_service/state
   config: {}
+- name: alyx_daily_welfare
+  module: plugins.alyx_daily_welfare.plugin
+  factory: create_plugin
+  priority: 59
+  enabled: true
+  permissions:
+  - alyx_daily_welfare.schedule
+  - alyx_daily_welfare.generate
+  - alyx_daily_welfare.send
+  state_dir: qq_agent_service/state/plugins/alyx_daily_welfare
+  config:
+    scope:
+      default: disabled
+      enabled_groups:
+      - '111840729'
+      - '1072756612'
+      disabled_groups: []
+    timezone: Asia/Shanghai
+    schedule:
+      morning: '08:30'
+      noon: '12:30'
+      evening: '20:30'
+    catchup_window_minutes: 180
+    retry_seconds: 300
+    max_attempts: 3
+    generation_timeout_seconds: 240
+    dedicated_session_suffix: alyx-daily-welfare
 - name: moderation
   module: plugins.moderation.plugin
   factory: create_plugin
