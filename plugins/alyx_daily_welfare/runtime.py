@@ -30,6 +30,8 @@ _CONFIG: dict[str, Any] = {}
 _STATE_DIR = DEFAULT_STATE_DIR
 _WORKERS: dict[str, threading.Thread] = {}
 _MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
+_ENCOURAGEMENT_RE = re.compile(r'加油|稳稳(?:拿下|向前|推进)|继续努力|坚持住|冲(?:呀|鸭|一把|起来)|祝(?:愿)?|别忘|记得')
+_AUDIENCE_RE = re.compile(r'团友|大家|各位|你们?|我们|小伙伴|车长|正在[^，。！？]{0,12}的(?:人|朋友|团友|大家)')
 
 
 def configure(config: dict[str, Any] | None, *, state_dir: str | Path | None = None) -> None:
@@ -157,7 +159,9 @@ def _prompt(job: dict[str, Any]) -> str:
     test_note = '这是一次插件功能测试，最终文案末尾简短标注“（功能测试）”。' if slot == 'test' else ''
     return (
         f'这是 Alyx 每日{slot_cn}生活福利图定时任务。{test_note}结合随附的群聊近期上下文，自主选择一个自然、有新鲜感的生活场景和一句对应状态文案；'
-        '可以是心情分享、对群员的简短鼓励、当天群话题延伸，或经工具核实后的轻量社会新闻联想。若没有可靠热点就选日常生活，不要编造新闻。\n'
+        '可以是心情分享、对群员的简短鼓励、当天群话题延伸，或经工具核实后的轻量社会新闻联想。若没有可靠热点就选日常生活，不要编造新闻。'
+        '如果包含鼓励、祝愿或行动号召，必须明确写出对象，例如“团友们今天也要稳稳拿下”或“正在冲分的大家加油”；'
+        '禁止使用“今天也稳稳拿下”“继续加油”这类缺少对象的悬空表达。\n'
         '必须在本次任务中调用 Alyx 唯一规范的本地 WAI v17 生成路径，使用 alyx_identity=true，生成一张全新的 Alyx 图片。'
         '图片必须是成年 Alyx、非露点、非色情、适合普通 QQ 群：允许性感和少布料，但乳头、阴部、肛门必须被不透明衣物完整遮住；不得透视、走光、性行为或性暗示动作。'
         '保持人类少女脸和身体、猫耳猫尾、白银短发、绿瞳、红项圈金铃铛；题材、动作、表情、服装和环境由你根据本次状态动态决定。\n'
@@ -243,6 +247,8 @@ def _validated_reply(text: str, *, min_mtime: float = 0.0) -> str:
     caption = _MEDIA_LINE.sub('', str(text or '')).strip()
     if not caption:
         raise ValueError('missing_caption')
+    if _ENCOURAGEMENT_RE.search(caption) and not _AUDIENCE_RE.search(caption):
+        raise ValueError('encouragement_missing_audience')
     return f'{caption}\nMEDIA:{media_path}'
 
 

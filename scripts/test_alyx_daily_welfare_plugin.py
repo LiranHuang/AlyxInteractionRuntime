@@ -59,6 +59,8 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     assert payload['group']['group_id'] == '111840729'
     assert 'WAI v17' in payload['content']
     assert '乳头、阴部、肛门必须被不透明衣物完整遮住' in payload['content']
+    assert '团友们今天也要稳稳拿下' in payload['content']
+    assert '缺少对象的悬空表达' in payload['content']
     assert payload['group_recent_context']['entries'][0]['text'] == '今天继续加油'
 
 
@@ -68,7 +70,7 @@ def test_execute_submits_validated_media_and_group_caption() -> None:
     with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
         image = Path(td) / 'fresh.png'
         image.write_bytes(b'png')
-        reply = f'早上好，今天也稳稳向前走喵。\nMEDIA:{image}'
+        reply = f'早上好，团友们今天也稳稳向前走喵。\nMEDIA:{image}'
         with contextlib.ExitStack() as stack:
             stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
             stack.enter_context(Patch(runtime, '_wait_for_deliverable', lambda result, timeout_seconds: reply))
@@ -92,6 +94,21 @@ def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:
         assert str(exc) == 'group_not_whitelisted'
     else:
         raise AssertionError('manual test must reject groups outside the whitelist')
+
+
+def test_encouragement_caption_requires_an_explicit_audience() -> None:
+    runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
+        image = Path(td) / 'fresh.png'
+        image.write_bytes(b'png')
+        try:
+            runtime._validated_reply(f'今天也稳稳拿下喵。\nMEDIA:{image}')
+        except ValueError as exc:
+            assert str(exc) == 'encouragement_missing_audience'
+        else:
+            raise AssertionError('encouragement without an audience must be rejected')
+        accepted = runtime._validated_reply(f'团友们今天也要稳稳拿下喵。\nMEDIA:{image}')
+        assert accepted.startswith('团友们今天也要稳稳拿下喵。')
 
 
 def test_invalid_or_outside_media_is_rejected() -> None:
