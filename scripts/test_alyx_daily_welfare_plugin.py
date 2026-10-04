@@ -94,7 +94,8 @@ def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:
     with Patch(runtime, '_execute', lambda job, cfg: called.append(job) or {'sent': True, 'run_id': 'run-test'}):
         result = runtime.run_test('1072756612')
     assert result['ok'] is True
-    assert called[0]['slot'] == 'test'
+    assert called[0]['slot'] in {'morning', 'noon', 'evening'}
+    assert called[0]['is_test'] is True
     assert called[0]['group_id'] == '1072756612'
     try:
         runtime.run_test('999999999')

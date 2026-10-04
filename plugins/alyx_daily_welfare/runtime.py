@@ -157,7 +157,7 @@ def _recent_context(group_id: str) -> dict[str, Any]:
 def _prompt(job: dict[str, Any]) -> str:
     slot = str(job.get('slot') or '')
     slot_cn = {'morning': '早间', 'noon': '午间', 'evening': '晚间'}.get(slot, '日常')
-    test_note = '这是一次插件功能测试，最终文案末尾简短标注“（功能测试）”。' if slot == 'test' else ''
+    test_note = '这是一次插件功能测试，最终文案末尾简短标注“（功能测试）”。' if bool(job.get('is_test')) else ''
     return (
         f'这是 Alyx 每日{slot_cn}生活福利图定时任务。{test_note}结合随附的群聊近期上下文，自主选择一个自然、有新鲜感的生活场景和一句对应状态文案；'
         '可以是心情分享、对群员的简短鼓励、当天群话题延伸，或经工具核实后的轻量社会新闻联想。若没有可靠热点就选日常生活，不要编造新闻。'
@@ -361,10 +361,13 @@ def run_test(group_id: str) -> dict[str, Any]:
         raise ValueError('group_not_whitelisted')
     timezone_name = str(cfg.get('timezone') or 'Asia/Shanghai')
     local = datetime.now(ZoneInfo(timezone_name))
+    hour = local.hour
+    slot = 'morning' if 5 <= hour < 11 else ('noon' if 11 <= hour < 17 else 'evening')
     job = {
         'key': f"test:{local.strftime('%Y%m%dT%H%M%S')}:{target}",
         'date': local.strftime('%Y-%m-%d'),
-        'slot': 'test',
+        'slot': slot,
+        'is_test': True,
         'group_id': target,
         'attempts': 1,
     }
