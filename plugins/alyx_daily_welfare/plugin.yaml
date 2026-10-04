@@ -15,6 +15,7 @@ config:
       - '111840729'
       - '1072756612'
       - '572532390'
+      - '894271601'
     disabled_groups: []
   timezone: Asia/Shanghai
   schedule:
