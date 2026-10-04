@@ -59,6 +59,9 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     assert payload['group']['group_id'] == '111840729'
     assert 'WAI v17' in payload['content']
     assert '乳头、阴部、肛门必须被不透明衣物完整遮住' in payload['content']
+    assert 'Alyx 可爱猫娘的第一人称口吻' in payload['content']
+    assert '轻傲娇或猫猫式关心' in payload['content']
+    assert '禁止写成生硬的通知、口号或通用励志标语' in payload['content']
     assert '团友们今天也要稳稳拿下' in payload['content']
     assert '缺少对象的悬空表达' in payload['content']
     assert payload['group_recent_context']['entries'][0]['text'] == '今天继续加油'
