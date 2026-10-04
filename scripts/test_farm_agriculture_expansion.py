@@ -325,8 +325,9 @@ def test_level_unlocked_crops_do_not_require_planting_specialization() -> None:
 
 
 def test_fertilizer_no_longer_increases_crop_quantity() -> None:
-    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0)
-    assert applied_penalty == 0
+    adds, counts, disease_hit, mutations, continuous_penalty, disaster_penalty = ironblood_farm._crop_harvest_items('小麦', 0, 1, rare_bonus=4, disease_chance=0.0)
+    assert continuous_penalty == 0
+    assert disaster_penalty == 0
     assert disease_hit is False
     assert not mutations
     assert sum(counts.values()) == 1
@@ -334,8 +335,9 @@ def test_fertilizer_no_longer_increases_crop_quantity() -> None:
 
 
 def test_continuous_crop_penalty_can_reduce_single_yield_crop_to_zero() -> None:
-    adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('黄金麦穗', 20, 0, disease_chance=0.0, continuous_yield_penalty=1)
-    assert applied_penalty == 1
+    adds, counts, disease_hit, mutations, continuous_penalty, disaster_penalty = ironblood_farm._crop_harvest_items('黄金麦穗', 20, 0, disease_chance=0.0, continuous_yield_penalty=1)
+    assert continuous_penalty == 1
+    assert disaster_penalty == 0
     assert disease_hit is False
     assert not mutations
     assert counts == {}
@@ -359,11 +361,12 @@ def test_disease_penalty_can_reduce_single_yield_crop_to_zero() -> None:
 
     try:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
-        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=1.0, rotation_bonus=True)
+        adds, counts, disease_hit, mutations, continuous_penalty, disaster_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=1.0, rotation_bonus=True)
     finally:
         ironblood_farm.random.SystemRandom = original_random
     assert disease_hit is True
-    assert applied_penalty == 0
+    assert continuous_penalty == 0
+    assert disaster_penalty == 0
     assert not mutations
     assert counts == {}
     assert adds == {}
@@ -380,11 +383,12 @@ def test_harvest_can_emit_mutation_without_disease_or_continuous_penalty() -> No
 
     try:
         ironblood_farm.random.SystemRandom = lambda: FixedRandom()
-        adds, counts, disease_hit, mutations, applied_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=0.0, rotation_bonus=True)
+        adds, counts, disease_hit, mutations, continuous_penalty, disaster_penalty = ironblood_farm._crop_harvest_items('小麦', 5, 1, rare_bonus=4, disease_chance=0.0, rotation_bonus=True)
     finally:
         ironblood_farm.random.SystemRandom = original_random
     assert disease_hit is False
-    assert applied_penalty == 0
+    assert continuous_penalty == 0
+    assert disaster_penalty == 0
     assert mutations == ['金芒小麦']
     assert counts == {'金芒小麦': 1}
     assert adds == {ironblood_farm._farm_item_id('金芒小麦'): 1}
@@ -560,6 +564,7 @@ def test_harvest_hud_lists_harvested_items() -> None:
     original_event = ironblood_farm._maybe_farm_event
     original_hud = ironblood_farm._farm_scene_hud_reply
     original_apply = ironblood_farm.warehouse_apply_changes
+    original_disaster = ironblood_farm._daily_disaster
     captured: dict[str, list[str]] = {}
     now = ironblood_farm.beijing_now()
     user = {
@@ -574,6 +579,7 @@ def test_harvest_hud_lists_harvested_items() -> None:
     }
     try:
         ironblood_farm._maybe_farm_event = lambda: ''
+        ironblood_farm._daily_disaster = lambda _uid, today=None: {'kind': 'none', 'name': '平稳日', 'weather': '晴天'}
         ironblood_farm.warehouse_apply_changes = lambda *_args, **_kwargs: None
         def fake_hud(_uid, _u, info_lines):
             captured['lines'] = list(info_lines)
@@ -584,6 +590,7 @@ def test_harvest_hud_lists_harvested_items() -> None:
         ironblood_farm._maybe_farm_event = original_event
         ironblood_farm._farm_scene_hud_reply = original_hud
         ironblood_farm.warehouse_apply_changes = original_apply
+        ironblood_farm._daily_disaster = original_disaster
     assert reply.startswith('MEDIA:')
     assert captured['lines']
     assert captured['lines'][0].startswith('收获：')

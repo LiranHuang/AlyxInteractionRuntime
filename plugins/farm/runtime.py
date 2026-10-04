@@ -2423,11 +2423,13 @@ def _care_crop(uid: str, u: dict[str, Any], data: dict[str, Any], ctx: dict[str,
     return _farm_scene_hud_reply(target_uid, target_user, info)
 
 
-def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0, disaster_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int]:
+def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *, rare_bonus: int = 0, disease_chance: float = 0.0, rotation_bonus: bool = False, continuous_yield_penalty: int = 0, disaster_yield_penalty: int = 0) -> tuple[dict[str, int], dict[str, int], bool, list[str], int, int]:
     # Balance path: fertilizer only buffs mutation rarity; weather may buff quality. Neither changes quantity.
     qty = 1
-    applied_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)) + max(0, int(disaster_yield_penalty or 0)), qty)
-    qty = max(0, qty - applied_yield_penalty)
+    applied_disaster_yield_penalty = min(max(0, int(disaster_yield_penalty or 0)), qty)
+    qty = max(0, qty - applied_disaster_yield_penalty)
+    applied_continuous_yield_penalty = min(max(0, int(continuous_yield_penalty or 0)), qty)
+    qty = max(0, qty - applied_continuous_yield_penalty)
     disease_hit = bool(qty > 0 and float(disease_chance or 0.0) > 0 and random.SystemRandom().random() < float(disease_chance or 0.0))
     if disease_hit:
         qty = max(0, qty - 1)
@@ -2444,7 +2446,16 @@ def _crop_harvest_items(crop_name: str, planting_level: int, crop_bonus: int, *,
             item_name = _quality_item_name(crop_name, quality)
         adds[_farm_item_id(item_name)] = adds.get(_farm_item_id(item_name), 0) + 1
         quality_counts[item_name] = quality_counts.get(item_name, 0) + 1
-    return adds, quality_counts, disease_hit, mutations, applied_yield_penalty
+    return adds, quality_counts, disease_hit, mutations, applied_continuous_yield_penalty, applied_disaster_yield_penalty
+
+
+def _yield_penalty_text(continuous_yield_penalty: int, disaster_yield_penalty: int) -> str:
+    parts: list[str] = []
+    if int(disaster_yield_penalty or 0) > 0:
+        parts.append(f'（虫害减产-{int(disaster_yield_penalty)}份）')
+    if int(continuous_yield_penalty or 0) > 0:
+        parts.append(f'（连作减产-{int(continuous_yield_penalty)}份）')
+    return ''.join(parts)
 
 
 def _quality_counts_text(quality_counts: dict[str, int]) -> str:
@@ -2480,22 +2491,21 @@ def _harvest(uid: str, u: dict[str, Any]) -> str:
         quality_bonus = crop_bonus
         rotation_bonus = bool(field.get('rotation_bonus', False))
         continuous_yield_penalty = min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, _safe_positive_int(field.get('continuous_yield_penalty'), 0))
-        adds, quality_counts, disease_hit, mutations, applied_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, rare_bonus=rare_bonus, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty, disaster_yield_penalty=disaster_yield_penalty)
+        adds, quality_counts, disease_hit, mutations, applied_continuous_yield_penalty, applied_disaster_yield_penalty = _crop_harvest_items(crop_name, planting_level, quality_bonus, rare_bonus=rare_bonus, disease_chance=float(field.get('disease_chance', 0) or 0), rotation_bonus=rotation_bonus, continuous_yield_penalty=continuous_yield_penalty, disaster_yield_penalty=disaster_yield_penalty)
         for item_id, amount in adds.items():
             total_adds[item_id] = total_adds.get(item_id, 0) + int(amount)
         if use_fertilizer:
             fertilizer_used = True
         weather_quality_bonus_active = weather_quality_bonus_active or (int(crop_bonus or 0) > 0)
         quality_text = _quality_counts_text(quality_counts)
-        if applied_yield_penalty and disaster_harvest_active:
-            penalty_text = f'（灾害/连作减产-{applied_yield_penalty}份）'
-        else:
-            penalty_text = f'（连作减产-{applied_yield_penalty}份）' if applied_yield_penalty else ''
+        penalty_text = _yield_penalty_text(applied_continuous_yield_penalty, applied_disaster_yield_penalty)
         disease_text = '（连作病虫害-1份）' if disease_hit else ''
         mutation_text = '｜变异' if mutations else ''
         harvested.append(f'{field["slot"]}号{quality_text}{penalty_text}{disease_text}{mutation_text}')
-        if applied_yield_penalty:
-            _stat(u, 'continuous_crop_yield_penalties', applied_yield_penalty)
+        if applied_continuous_yield_penalty:
+            _stat(u, 'continuous_crop_yield_penalties', applied_continuous_yield_penalty)
+        if applied_disaster_yield_penalty:
+            _stat(u, 'disaster_crop_yield_penalties', applied_disaster_yield_penalty)
         if disease_hit:
             _stat(u, 'crop_disease_hits')
         for mutation_name in mutations:
@@ -2607,7 +2617,7 @@ def _steal_crop(uid: str, thief: dict[str, Any], data: dict[str, Any], ctx: dict
     chosen = sorted(candidates, key=lambda item: (-int(item['value']), _safe_positive_int(item['field'].get('slot'), 0)))[0]
     field = chosen['field']
     crop_name = str(chosen['crop'])
-    adds, quality_counts, _disease_hit, _mutations, _applied_yield_penalty = _crop_harvest_items(crop_name, _skill_level(target, 'planting'), crop_bonus)
+    adds, quality_counts, _disease_hit, _mutations, _applied_continuous_yield_penalty, _applied_disaster_yield_penalty = _crop_harvest_items(crop_name, _skill_level(target, 'planting'), crop_bonus)
     try:
         warehouse_apply_changes(uid, adds=adds, reason='farm_steal', source='farm_steal')
     except WarehouseError:

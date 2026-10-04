@@ -28,12 +28,19 @@ def test_growth_disaster_makes_growth_and_care_matter_more() -> None:
 
 
 def test_harvest_disaster_has_real_yield_penalty() -> None:
-    adds, counts, disease_hit, mutations, applied_penalty = farm._crop_harvest_items('小麦', 0, 0, disease_chance=0.0, disaster_yield_penalty=1)
+    adds, counts, disease_hit, mutations, continuous_penalty, disaster_penalty = farm._crop_harvest_items('小麦', 0, 0, disease_chance=0.0, disaster_yield_penalty=1)
     assert adds == {}
     assert counts == {}
     assert disease_hit is False
     assert mutations == []
-    assert applied_penalty == 1
+    assert continuous_penalty == 0
+    assert disaster_penalty == 1
+    assert farm._yield_penalty_text(continuous_penalty, disaster_penalty) == '（虫害减产-1份）'
+
+
+def test_harvest_penalty_sources_are_reported_separately() -> None:
+    assert farm._yield_penalty_text(1, 0) == '（连作减产-1份）'
+    assert farm._yield_penalty_text(1, 1) == '（虫害减产-1份）（连作减产-1份）'
 
 
 def test_fishing_disaster_effect_constants_are_stronger_than_old_penalty() -> None:
@@ -48,5 +55,6 @@ def test_fishing_disaster_effect_constants_are_stronger_than_old_penalty() -> No
 if __name__ == '__main__':
     test_growth_disaster_makes_growth_and_care_matter_more()
     test_harvest_disaster_has_real_yield_penalty()
+    test_harvest_penalty_sources_are_reported_separately()
     test_fishing_disaster_effect_constants_are_stronger_than_old_penalty()
     print('OK: ironblood farm disaster importance verified')
