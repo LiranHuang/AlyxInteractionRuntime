@@ -1064,7 +1064,17 @@ function buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId =
   };
 }
 
+export async function runTrustedIngress(caller, req) {
+  const params = req.trusted_ingress;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('missing_trusted_ingress');
+  const timeoutMs = Math.max(1000, Number(req.timeout_seconds || 45) * 1000);
+  const response = await caller('qqma.trustedIngress', params, false, timeoutMs);
+  const reply = String(response?.reply || '').trim();
+  return { reply, reply_raw: reply, replySuppressed: !reply, latestAssistantTimestamp: Date.now(), runId: '', sessionKey: String(response?.sessionKey || ''), sessionVisible: true, sessionsGetUsed: false, agentWaitPayloadUsed: false, profile: { rpc_timings: { native_trusted_ingress: true } } };
+}
+
 export async function runFlow(caller, req) {
+  if (req?.method === 'trusted_ingress') return await runTrustedIngress(caller, req);
   const started = Date.now();
   const timeoutMs = Number(req.timeout_seconds || 45) * 1000;
   const sessionKey = req.session_key || process.env.QQAGENT_WORKER_SESSION_KEY;

@@ -12,7 +12,8 @@ def now_iso() -> str:
 
 def _normalize_account_ref(event: dict[str, Any]) -> dict[str, str]:
     self_id = str(event.get('self_id') or '')
-    account_id = str(event.get('account_id') or self_id or 'default')
+    # _qqa_account_id is written only by authenticated ingress in app.main.
+    account_id = str(event.get('_qqa_account_id') or event.get('account_id') or self_id or 'default')
     return {
         'account_id': account_id,
         'self_id': self_id,

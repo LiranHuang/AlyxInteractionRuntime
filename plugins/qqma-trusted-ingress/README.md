@@ -1,0 +1,3 @@
+# QQMA Trusted Ingress
+
+Run `npm install` and `npm run build` before adding this directory to OpenClaw plugin load paths. Enable the plugin with fixed `accountId`, `agentId`, and non-empty `sharedSecret`. Configure the same secret only in QQAgent `persistent_backend.trusted_ingress_secret` and set `persistent_backend.trusted_ingress_account_id` to this plugin account; never expose it to QQ clients. The plugin registers `qqma.trustedIngress`, rejects caller-selected account/agent fields, and creates a native QQ inbound context with `OriginatingChannel`, `AccountId`, `SenderId`, group conversation identity, and `InboundAccessAuthorized` after credential verification. It does not alter global OpenClaw configuration or restart services.

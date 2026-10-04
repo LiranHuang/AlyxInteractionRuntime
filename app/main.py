@@ -2003,6 +2003,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         raw_message_id=str(metadata.get('raw_message_id') or ''),
         ingress_started_at=ingress_started_at,
         trusted_identity=bool(metadata.get('identity_trusted', False)),
+        trusted_account_id=str((envelope.get('account_ref') or {}).get('account_id') or ''),
         transport=str(metadata.get('transport') or 'napcat'),
         reply_to_bot_mention=reply_to_bot_mention,
     )
@@ -2621,7 +2622,9 @@ async def napcat_webhook(request: Request):
     header_token = request.headers.get(NAPCAT_CFG['napcat']['auth']['header_name'], '')
     query_token = request.query_params.get('token', '')
     expected_token = NAPCAT_CFG['napcat']['auth']['token']
-    if NAPCAT_CFG['napcat']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
+    napcat_auth_enabled = bool(NAPCAT_CFG['napcat']['auth']['enabled'])
+    napcat_auth_verified = napcat_auth_enabled and bool(expected_token) and (header_token == expected_token or query_token == expected_token)
+    if napcat_auth_enabled and not napcat_auth_verified:
         raise HTTPException(status_code=401, detail='bad_napcat_token')
     ingress_transport = str(request.headers.get('x-qqagent-transport') or 'napcat').strip().lower()
     if ingress_transport not in {'napcat', 'napcat_history', 'qqbot'}:
@@ -2649,6 +2652,16 @@ async def napcat_webhook(request: Request):
                 'transport': ingress_transport,
             })
         body['_qqagent_napcat_generation'] = int(account_state.get('generation') or 0)
+        # This marker is server-minted only after enabled webhook credentials and
+        # the active-bot check. Any same-named caller field is overwritten here.
+        body['_qqa_identity_trusted'] = napcat_auth_verified
+        body['_qqa_account_id'] = str(account_state.get('active_self_id') or body.get('self_id') or '').strip()
+
+    if ingress_transport == 'qqbot':
+        # qqbot_payload_to_napcat created this new body through canonical mapping;
+        # never accept an identity marker from the original QQBot webhook payload.
+        body['_qqa_identity_trusted'] = bool(body.get('_qqa_identity_trusted', False))
+        body['_qqa_account_id'] = str(body.get('_qqa_account_id') or body.get('self_id') or '').strip()
 
     _cleanup_join_state()
     post_type = str(body.get('post_type', '') or '')
