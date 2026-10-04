@@ -58,6 +58,7 @@ class MemoryService(Protocol):
         user_id: str,
         group_id: str = '',
         current_text: str = '',
+        subject_context_text: str = '',
         current_speaker: dict[str, Any] | None = None,
         user_profile_context: dict[str, Any] | None = None,
         recalled_l2: list[dict[str, Any]] | None = None,

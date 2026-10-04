@@ -1494,7 +1494,7 @@ def _looks_like_message_id(value: str) -> bool:
     if not value or '/' in value or '\\' in value or value.lower().endswith('.jsonl'):
         return False
     return bool(
-        re.fullmatch(r'\d+', value)
+        re.fullmatch(r'-?\d+', value)
         or re.fullmatch(r'ROBOT[0-9A-Za-z_-]+', value)
         or re.fullmatch(r'PROFILE[0-9a-f]{24}', value)
         or re.fullmatch(r'[0-9a-fA-F]{8}-[0-9a-fA-F-]{27,}', value)

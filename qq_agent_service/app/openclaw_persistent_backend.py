@@ -227,6 +227,7 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
             user_id=uid,
             group_id=gid,
             current_text=current_text,
+            subject_context_text=str((payload.get('quoted_context') or {}).get('text') or payload.get('quoted_context_text') or '') if isinstance(payload.get('quoted_context'), dict) else str(payload.get('quoted_context_text') or ''),
             current_speaker=speaker,
             user_profile_context=profile_ctx,
             recalled_l2=payload.get('recalled_l2_memory') if isinstance(payload.get('recalled_l2_memory'), list) else None,

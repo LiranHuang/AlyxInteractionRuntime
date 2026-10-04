@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_agent_session_key
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profile_path, user_profile_root
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
+from qq_agent_service.app.qqma_memory_v2.forward_incident_index import is_forward_incident_history_query, recall_forward_incidents
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
@@ -97,6 +98,7 @@ def assemble_front_prompt(
     user_id: str | None,
     group_id: str | None,
     current_text: str = '',
+    subject_context_text: str = '',
     recalled_l2: Iterable[dict[str, Any]] | None = None,
     recalled_l3: Iterable[dict[str, Any]] | None = None,
     l1_packet: dict[str, Any] | None = None,
@@ -109,6 +111,7 @@ def assemble_front_prompt(
         user_id=user_id,
         group_id=group_id,
         current_text=current_text,
+        subject_context_text=subject_context_text,
         l1_packet=l1_packet,
         use_llm_query_rewrite=use_llm_query_rewrite,
         current_speaker=current_speaker,
@@ -138,6 +141,14 @@ def assemble_front_prompt(
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
     # selector. Do not apply the L2/L3 scope threshold a second time here.
     l1_candidates = _l1_prompt_candidates(l1_packet)
+    if is_forward_incident_history_query(current_text):
+        for subject_user_id in list(recall_plan.get('resolved_subject_user_ids') or [])[:4]:
+            l1_candidates.extend(recall_forward_incidents(
+                user_id=subject_user_id,
+                group_id=group_id,
+                query=current_text,
+                limit=8,
+            ))
     l1_injected_message_ids = _l1_prompt_message_ids(l1_candidates)
     l1_injected_message_refs = _l1_prompt_message_refs(l1_candidates)
     l1_image_source_facts = _l1_prompt_image_source_facts(l1_candidates)
@@ -541,6 +552,7 @@ def build_memory_recall_query(
     user_id: str | None,
     group_id: str | None = None,
     current_text: str,
+    subject_context_text: str = '',
     l1_packet: dict[str, Any] | None = None,
     include_user_profile_terms: bool = True,
     profile_root: Path | None = None,
@@ -552,6 +564,7 @@ def build_memory_recall_query(
         user_id=user_id,
         group_id=group_id,
         current_text=current_text,
+        subject_context_text=subject_context_text,
         l1_packet=l1_packet,
         include_user_profile_terms=include_user_profile_terms,
         profile_root=profile_root,
@@ -566,6 +579,7 @@ def build_memory_recall_query_plan(
     user_id: str | None,
     group_id: str | None = None,
     current_text: str,
+    subject_context_text: str = '',
     l1_packet: dict[str, Any] | None = None,
     include_user_profile_terms: bool = True,
     profile_root: Path | None = None,
@@ -581,8 +595,11 @@ def build_memory_recall_query_plan(
     intent_terms = _concept_terms(raw)
     context_terms = _context_terms(l1_packet, intent_terms=intent_terms)
     expanded = context_terms if context_terms else [*raw_terms, *intent_terms]
+    subject_resolution_text = ' '.join(
+        part for part in (raw, ' '.join(str(subject_context_text or '').split())) if part
+    )[:MAX_RECALL_QUERY_CHARS]
     resolved_subject_user_ids, subject_reasons = _resolve_subject_user_ids(
-        raw,
+        subject_resolution_text,
         current_user_id=_safe_id(user_id),
         group_id=_safe_id(group_id),
         profile_root=profile_root,
@@ -678,7 +695,7 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
             parts.append(f'user_name={display_name}({subject_id[:32]})')
         else:
             parts.append(f'user_name={display_name}')
-    for key in ('subject_type', 'type', 'subject_user_id', 'user_id', 'group_id', 'message_id', 'age_minutes', 'l1_bucket', 'confidence', 'score', 'scope_score', 'source'):
+    for key in ('subject_type', 'type', 'subject_user_id', 'user_id', 'group_id', 'message_id', 'observed_at', 'provenance_status', 'age_minutes', 'l1_bucket', 'confidence', 'score', 'scope_score', 'source'):
         value = item.get(key)
         if value in (None, ''):
             continue

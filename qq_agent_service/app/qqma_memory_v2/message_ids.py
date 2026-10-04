@@ -10,7 +10,10 @@ def prompt_message_id(value: Any) -> str:
     raw = str(value or '').strip()
     if not raw:
         return ''
-    if raw.isdigit():
+    # NapCat/OneBot message IDs are signed 32-bit integers. Negative values
+    # are transport IDs, not internal placeholders; preserve the sign so
+    # provenance survives capture, batching, and recall.
+    if re.fullmatch(r'-?\d+', raw):
         return raw
     if re.fullmatch(r'qqbot:[0-9a-f]{24}', raw):
         return raw
@@ -20,7 +23,7 @@ def prompt_message_id(value: Any) -> str:
     for prefix in ('qqa-in-', 'napcat-in-'):
         if raw.startswith(prefix):
             suffix = raw.removeprefix(prefix).strip()
-            return suffix if suffix.isdigit() else ''
+            return suffix if re.fullmatch(r'-?\d+', suffix) else ''
     return ''
 
 

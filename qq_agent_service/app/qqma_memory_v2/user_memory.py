@@ -58,13 +58,18 @@ def _now_label() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def _has_sensitive(text: str) -> bool:
+def has_sensitive_memory_text(text: str) -> bool:
+    """Canonical fail-closed predicate for durable conversational memory."""
     lowered = str(text or '').lower()
     if any(marker.lower() in lowered for marker in SENSITIVE_MARKERS):
         return True
     if '/home/' in lowered or 'c:\\' in lowered or 'd:\\' in lowered:
         return True
     return bool(re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')))
+
+
+def _has_sensitive(text: str) -> bool:
+    return has_sensitive_memory_text(text)
 
 
 def _clean_text(text: str | None) -> str:

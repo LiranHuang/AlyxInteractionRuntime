@@ -44,6 +44,7 @@ from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from plugins.meme_learning import runtime as meme_learning
 from plugins.proactive.runtime import record_inbound_activity as record_qqma_inbound_activity
@@ -122,8 +123,8 @@ def _canonical_group_id(group_id: str | int | None) -> str:
 
 def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '') -> str:
     for value in (message_id, raw_message_id):
-        msg_id = str(value or '').strip()
-        if msg_id.isdigit():
+        msg_id = prompt_message_id(value)
+        if msg_id:
             return msg_id
     return ''
 
@@ -2422,6 +2423,26 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'input_text_limit_bypassed_for_privileged_role', 'payload': {'user_id': str(user_id or ''), 'original_content_len': len(original_content), 'original_raw_text_len': len(original_raw_text), 'max_chars': inbound_text_max_chars}})
     try:
         content, raw_text, _forward_records_text, _forward_image_segments = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
+        if _forward_records_text and scene == 'group':
+            forward_ids = [
+                *napcat_forward_records.extract_forward_segment_ids(message_segments),
+                *napcat_forward_records.extract_forward_ids_from_text(str(raw_text or content or '')),
+            ]
+            incident = record_forward_incident(
+                user_id=user_id,
+                group_id=group_id,
+                message_id=_current_inbound_qq_message_id(message_id, raw_message_id),
+                text=_forward_records_text,
+                forward_ids=forward_ids,
+                observed_at=timestamp,
+            )
+            audit_events.append({'event_type': 'forward_incident_indexed', 'payload': {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': _current_inbound_qq_message_id(message_id, raw_message_id),
+                'recorded': bool(incident.get('recorded')),
+                'event_id': str(incident.get('event_id') or ''),
+            }})
     except Exception as exc:
         audit_events.append({'event_type': 'napcat_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))

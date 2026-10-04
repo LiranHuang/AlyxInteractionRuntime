@@ -46,12 +46,15 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
 from qq_agent_service.app.napcat_account_runtime import validate_napcat_inbound_account, is_bot_user_id
+from qq_agent_service.app import napcat_forward_records
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
+from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident  # type: ignore
+from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from plugins.meme_learning import runtime as meme_learning  # type: ignore
@@ -1535,6 +1538,18 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
         return False
     try:
         record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''), source_facts=image_sources)
+        forward_ids = [
+            *napcat_forward_records.extract_forward_segment_ids(message_segments),
+            *napcat_forward_records.extract_forward_ids_from_text(raw_text),
+        ]
+        if forward_ids:
+            record_forward_incident(
+                user_id=user_id,
+                group_id=group_id,
+                message_id=message_id,
+                text=recent_text,
+                forward_ids=forward_ids,
+            )
         # The batch stream is downstream of the canonical safely-recorded capture,
         # so ordinary, plugin-handled, @, image, and sticker ingress share one hook.
         qqma_proactive_scheduler.record_group_batch_message(group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=recent_text, source_facts=image_sources)
@@ -1595,8 +1610,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
 
 def _napcat_raw_message_id(envelope: dict[str, Any]) -> str:
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    value = str(metadata.get('raw_message_id') or '').strip()
-    return value if value.isdigit() else ''
+    return prompt_message_id(metadata.get('raw_message_id'))
 
 
 def _cleanup_join_state() -> None:
