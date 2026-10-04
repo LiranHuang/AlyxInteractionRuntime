@@ -2306,7 +2306,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, trusted_account_id: str = '', transport: str = 'napcat', reply_to_bot_mention: bool = False) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'napcat', reply_to_bot_mention: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     inbound_transport = str(transport or 'napcat').strip().lower()
     if inbound_transport not in {'napcat', 'qqbot'}:
@@ -3152,14 +3152,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'mention_source': mention_source,
                 'quote_message_id': inbound_qq_message_id,
             }
-        if trusted_identity and inbound_transport in {'napcat', 'qqbot'} and not observed_non_at:
-            payload['_qqma_trusted_ingress'] = {
-                'account_id': str(trusted_account_id or '').strip(), 'sender_id': str(user_id or '').strip(),
-                'group_id': str(group_id or '').strip() if scene == 'group' else '', 'scene': str(scene),
-                'message_id': _current_inbound_qq_message_id(message_id, raw_message_id) or str(message_id or '').strip(),
-                'text': str(current_text or '').strip(),
-            }
-            audit_events.append({'event_type': 'trusted_qq_native_ingress_selected', 'payload': {'message_id': str(message_id or ''), 'sender_id': str(user_id or ''), 'group_id': str(group_id or ''), 'scene': str(scene)}})
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events

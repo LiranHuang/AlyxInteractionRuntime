@@ -1,8 +1,0 @@
-{
-  "id": "qqma-trusted-ingress",
-  "name": "QQMA Trusted Ingress",
-  "description": "Admits only authenticated QQAgent QQ user turns into the native channel inbound runtime.",
-  "activation": { "onStartup": true },
-  "configSchema": { "type": "object", "properties": { "accountId": { "type": "string" }, "agentId": { "type": "string" }, "sharedSecret": { "type": "string" } }, "required": ["accountId", "agentId", "sharedSecret"], "additionalProperties": false },
-  "version": "1.0.0"
-}

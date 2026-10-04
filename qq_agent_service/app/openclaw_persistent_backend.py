@@ -1576,37 +1576,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     return req
 
 
-def _trusted_ingress_worker_request(payload: dict[str, Any], cfg: dict[str, Any], built_request: dict[str, Any], inbound_message_id: str) -> dict[str, Any] | None:
-    trusted = payload.get('_qqma_trusted_ingress') if isinstance(payload.get('_qqma_trusted_ingress'), dict) else {}
-    if not trusted:
-        return None
-    secret = str(cfg.get('trusted_ingress_secret') or '').strip()
-    sender_id = str(trusted.get('sender_id') or '').strip()
-    group_id = str(trusted.get('group_id') or '').strip()
-    scene = str(trusted.get('scene') or '').strip()
-    message_id = str(trusted.get('message_id') or inbound_message_id or '').strip()
-    message_text = str(trusted.get('text') or payload.get('current_user_message') or '').strip()
-    account_id = str(trusted.get('account_id') or '').strip()
-    configured_account = str(cfg.get('trusted_ingress_account_id') or '').strip()
-    if not secret or not sender_id or not message_id or not message_text or scene not in {'private', 'group'}:
-        raise RuntimeError('trusted_ingress_config_or_identity_missing')
-    if not configured_account or account_id != configured_account:
-        raise RuntimeError('trusted_ingress_account_mismatch')
-    if (scene == 'group') != bool(group_id):
-        raise RuntimeError('trusted_ingress_group_binding_invalid')
-    return {
-        'request_id': built_request['request_id'],
-        'method': 'trusted_ingress',
-        'timeout_seconds': built_request['timeout_seconds'],
-        'submit_only': True,
-        'trusted_ingress': {
-            'secret': secret, 'senderId': sender_id, 'groupId': group_id,
-            'messageId': message_id, 'text': message_text, 'scene': scene,
-            'idempotencyKey': str(payload.get('idempotency_key') or message_id),
-        },
-    }
-
-
 def _run_subprocess_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
     proc = subprocess.run(
         ['node', str(WORKER_PATH)],
@@ -1700,11 +1669,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
     req['submit_only'] = bool(payload.get('persistent_submit_only', True))
-    trusted_req = _trusted_ingress_worker_request(payload, cfg, req, inbound_message_id)
-    if trusted_req is not None:
-        req = trusted_req
-        trusted_params = req['trusted_ingress']
-        _log('trusted_ingress_selected', {'message_id': trusted_params['messageId'], 'sender_id': trusted_params['senderId'], 'group_id': trusted_params['groupId'], 'scene': trusted_params['scene'], 'account_id': str((payload.get('_qqma_trusted_ingress') or {}).get('account_id') or '')})
     req['inbound_message_id'] = inbound_message_id
     _log('persistent_request_context', {
         'request_id': str(req.get('request_id', '') or ''),
