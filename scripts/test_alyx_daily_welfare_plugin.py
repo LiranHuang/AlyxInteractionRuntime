@@ -58,10 +58,15 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     assert payload['disable_route_polling'] is True
     assert payload['group']['group_id'] == '111840729'
     assert 'WAI v17' in payload['content']
-    assert '乳头、阴部、肛门必须被不透明衣物完整遮住' in payload['content']
+    assert '乳头、阴部、肛门仍必须被不透明衣物完整遮住' in payload['content']
     assert 'Alyx 可爱猫娘的第一人称口吻' in payload['content']
     assert '轻傲娇或猫猫式关心' in payload['content']
-    assert '禁止写成生硬的通知、口号或通用励志标语' in payload['content']
+    assert '整段必须脱离聊天记录也能独立读懂' in payload['content']
+    assert '禁止使用“练完啦？”' in payload['content']
+    assert '福利感必须明显' in payload['content']
+    assert '至少明显露出肩、腰、腿中的两处' in payload['content']
+    assert '禁止长袖上衣、长裤、宽松睡衣' in payload['content']
+    assert '不要写成生硬通知、口号或通用励志标语' in payload['content']
     assert '团友们今天也要稳稳拿下' in payload['content']
     assert '缺少对象的悬空表达' in payload['content']
     assert payload['group_recent_context']['entries'][0]['text'] == '今天继续加油'
@@ -112,6 +117,19 @@ def test_encouragement_caption_requires_an_explicit_audience() -> None:
             raise AssertionError('encouragement without an audience must be rejected')
         accepted = runtime._validated_reply(f'团友们今天也要稳稳拿下喵。\nMEDIA:{image}')
         assert accepted.startswith('团友们今天也要稳稳拿下喵。')
+
+
+def test_caption_rejects_a_dangling_context_opening() -> None:
+    runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
+        image = Path(td) / 'fresh.png'
+        image.write_bytes(b'png')
+        try:
+            runtime._validated_reply(f'团友们练完啦？本猫把毛巾递过来喵。\nMEDIA:{image}')
+        except ValueError as exc:
+            assert str(exc) == 'caption_depends_on_missing_context'
+        else:
+            raise AssertionError('caption must not depend on missing prior context')
 
 
 def test_invalid_or_outside_media_is_rejected() -> None:
