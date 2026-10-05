@@ -112,9 +112,9 @@ def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_min
     assert scheduler.L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
-def test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_to_friday() -> None:
+def test_arsenal_catalog_update_runs_once_at_beijing_1410() -> None:
     calls: list[dict] = []
-    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    monday_17_bj = datetime(2026, 7, 27, 6, 10, tzinfo=timezone.utc).timestamp()
     data: dict = {}
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}))
@@ -130,11 +130,11 @@ def test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_to_friday() ->
 def test_arsenal_catalog_update_accepts_each_configured_weekday() -> None:
     calls: list[dict] = []
     target_utc_times = [
-        datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 28, 9, 0, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 29, 9, 0, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 30, 9, 0, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 31, 9, 0, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 27, 6, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 28, 6, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 29, 6, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 30, 6, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 31, 6, 10, tzinfo=timezone.utc).timestamp(),
     ]
     with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': f'run-{len(calls)}', 'started': True}):
         for target_time in target_utc_times:
@@ -250,19 +250,21 @@ def test_arsenal_catalog_update_ignores_legacy_false_success_marker() -> None:
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
 
 
-def test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days() -> None:
+def test_arsenal_catalog_update_does_not_run_before_beijing_1410_or_on_weekends() -> None:
     calls: list[dict] = []
-    monday_16_bj = datetime(2026, 7, 27, 8, 0, tzinfo=timezone.utc).timestamp()
+    monday_16_bj = datetime(2026, 7, 27, 6, 9, 59, tzinfo=timezone.utc).timestamp()
     saturday_17_bj = datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc).timestamp()
+    sunday_17_bj = datetime(2026, 8, 2, 9, 0, tzinfo=timezone.utc).timestamp()
     with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'started': True}):
         scheduler._process_arsenal_catalog_update({}, monday_16_bj)
         scheduler._process_arsenal_catalog_update({}, saturday_17_bj)
+        scheduler._process_arsenal_catalog_update({}, sunday_17_bj)
     assert calls == []
 
 
 def test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path() -> None:
     calls: list[dict] = []
-    tuesday_15_bj = datetime(2026, 7, 28, 7, 0, tzinfo=timezone.utc).timestamp()
+    tuesday_15_bj = datetime(2026, 7, 28, 5, 0, tzinfo=timezone.utc).timestamp()
     data = {
         'arsenal_catalog_update': {
             'force_request_id': 'credential-validation-20260825',
@@ -1380,14 +1382,14 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 if __name__ == '__main__':
     test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
-    test_arsenal_catalog_update_runs_once_at_beijing_17_on_monday_to_friday()
+    test_arsenal_catalog_update_runs_once_at_beijing_1410()
     test_arsenal_catalog_update_accepts_each_configured_weekday()
     test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()
     test_arsenal_catalog_update_failed_start_retries_without_marking_day_complete()
     test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker()
     test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start()
     test_arsenal_catalog_update_ignores_legacy_false_success_marker()
-    test_arsenal_catalog_update_does_not_run_outside_beijing_17_target_days()
+    test_arsenal_catalog_update_does_not_run_before_beijing_1410_or_on_weekends()
     test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path()
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()

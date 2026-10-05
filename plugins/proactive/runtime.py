@@ -105,7 +105,8 @@ MEMORY_BUILD_SOURCE_POLICIES = {
         'include_user_recent': True,
     },
 }
-ARSENAL_CATALOG_UPDATE_HOUR = 17
+ARSENAL_CATALOG_UPDATE_HOUR = 14
+ARSENAL_CATALOG_UPDATE_MINUTE = 10
 ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4}
 ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
 BEIJING_TZ = ZoneInfo('Asia/Shanghai')
@@ -1222,7 +1223,10 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
     dt = datetime.fromtimestamp(now, BEIJING_TZ)
     force_request_id = str(state.get('force_request_id') or '').strip()
     forced = bool(force_request_id)
-    if not forced and (dt.weekday() not in ARSENAL_CATALOG_UPDATE_WEEKDAYS or dt.hour < ARSENAL_CATALOG_UPDATE_HOUR):
+    if not forced and (
+        dt.weekday() not in ARSENAL_CATALOG_UPDATE_WEEKDAYS
+        or (dt.hour, dt.minute) < (ARSENAL_CATALOG_UPDATE_HOUR, ARSENAL_CATALOG_UPDATE_MINUTE)
+    ):
         return data
     run_key = f'force:{force_request_id}' if forced else dt.strftime('%Y-%m-%d')
     if _catalog_update_marker_still_blocks_today(state, run_key=run_key):

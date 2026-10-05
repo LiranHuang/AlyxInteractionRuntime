@@ -43,6 +43,21 @@ account identifiers, credentials, session archives and mutable runtime data are
 intentionally excluded from Git. This test proves shopping navigation, the
 authorization boundary, logout and cleanup, **not payment or item delivery**.
 
+## Production scheduling and ownership
+
+- Arsenal catalog refresh uses the existing QQAgent proactive scheduler as its
+  only schedule owner. It is eligible Monday through Friday at 14:10
+  `Asia/Shanghai`; the 15-second scheduler tick also catches up after 14:10 when
+  the service was temporarily unavailable. A finalized or still-active run for
+  the same date blocks duplicates, while a rejected/incomplete launch remains
+  retryable through the existing bounded retry path.
+- Recharge remains order-driven and has no daily scheduler. QQMA makes all
+  same-turn decisions through `qqma_recharge_action`; successful, aborted and
+  business-failed terminal runs enter the canonical session cleanup lifecycle.
+- Both workflows are exposed by the installed `qqma-recharge-action` OpenClaw
+  plugin as `arsenal_catalog_action` and `qqma_recharge_action`; the Python
+  QQAgent service remains the backend execution owner.
+
 ## Verification scope
 
 The implementation was exercised with lifecycle, official-runtime compatibility,
