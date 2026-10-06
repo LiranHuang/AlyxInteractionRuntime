@@ -24,7 +24,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
 DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'alyx_daily_welfare'
 ALLOWED_MEDIA_ROOT = (SERVICE_ROOT / 'assets' / 'nfsw_image').resolve()
-DEFAULT_SCHEDULE = {'morning': '08:30', 'noon': '12:30', 'evening': '20:30'}
+DEFAULT_SCHEDULE = {'morning': '08:30', 'evening': '20:30'}
 _LOCK = threading.RLock()
 _CONFIG: dict[str, Any] = {}
 _STATE_DIR = DEFAULT_STATE_DIR
@@ -114,6 +114,8 @@ def _due_claims(cfg: dict[str, Any], now: float, state: dict[str, Any], *, limit
     jobs = state.setdefault('jobs', {})
     due: list[dict[str, Any]] = []
     for slot, default_time in DEFAULT_SCHEDULE.items():
+        if schedule and slot not in schedule:
+            continue
         minute = _slot_minutes(schedule.get(slot, default_time))
         if minute is None or not (minute <= current_minute <= minute + catchup):
             continue

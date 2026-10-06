@@ -15,11 +15,11 @@ config:
       - '111840729'
       - '1072756612'
       - '766842021'
+      - '1051881741'
     disabled_groups: []
   timezone: Asia/Shanghai
   schedule:
     morning: '08:30'
-    noon: '12:30'
     evening: '20:30'
   catchup_window_minutes: 180
   retry_seconds: 300
