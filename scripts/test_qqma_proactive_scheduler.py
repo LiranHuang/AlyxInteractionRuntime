@@ -209,6 +209,61 @@ def test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_
     assert state['last_start_result']['run_id'] == 'run-retry'
 
 
+def test_arsenal_catalog_update_adopts_same_day_success_instead_of_retrying_stale_run() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_attempt_at': monday_17_bj,
+            'last_attempt_run_key': '2026-07-27',
+            'last_started_run_key': '2026-07-27',
+            'last_start_result': {'run_id': 'run-stale', 'started': True, 'submitted': True},
+            'last_incomplete_result': {'run_id': 'run-stale'},
+            'retry_needed': True,
+        }
+    }
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key: 'run-success' if date_key == '2026-07-27' else ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+
+    assert calls == []
+    state = data['arsenal_catalog_update']
+    assert state['last_started_run_key'] == '2026-07-27'
+    assert state['last_start_result'] == {
+        'run_id': 'run-success',
+        'started': True,
+        'submitted': True,
+        'reason': 'adopted_same_day_successful_run',
+    }
+    assert 'last_incomplete_result' not in state
+    assert 'retry_needed' not in state
+
+
+def test_arsenal_catalog_update_adopts_same_day_success_after_stale_marker_was_cleared() -> None:
+    calls: list[dict] = []
+    monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_attempt_at': monday_17_bj - scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS,
+            'last_attempt_run_key': '2026-07-27',
+            'last_incomplete_result': {'run_id': 'run-stale'},
+        }
+    }
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key: 'run-success' if date_key == '2026-07-27' else ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        scheduler._process_arsenal_catalog_update(data, monday_17_bj)
+
+    assert calls == []
+    state = data['arsenal_catalog_update']
+    assert state['last_start_result']['run_id'] == 'run-success'
+    assert state['last_started_run_key'] == '2026-07-27'
+    assert 'last_incomplete_result' not in state
+
+
 def test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start() -> None:
     calls: list[dict] = []
     monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()

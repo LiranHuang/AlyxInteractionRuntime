@@ -43,6 +43,13 @@ def _gateway_done_snapshot(**changes: object) -> dict:
     }
 
 
+def test_failed_session_is_quiescent_only_for_explicit_failed_cleanup() -> None:
+    record = {'openclaw_run_id': 'turn-1'}
+    failed = _gateway_done_snapshot(status='failed')
+    assert lifecycle._session_quiescence_blocker(record, failed) == 'session_not_quiescent'
+    assert lifecycle._session_quiescence_blocker(record, failed, allow_failed=True) == ''
+
+
 def _write(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding='utf-8')

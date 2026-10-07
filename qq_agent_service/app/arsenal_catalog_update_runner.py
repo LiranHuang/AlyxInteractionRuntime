@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
 from qq_agent_service.app.arsenal_launch_notice_gate import prepare_preview
@@ -427,6 +428,53 @@ def catalog_run_finalized(run_id: str) -> bool:
     except Exception:
         return False
     return isinstance(payload, dict) and payload.get('ok') is not False
+
+
+def successful_catalog_run_for_beijing_date(date_key: str) -> str:
+    """Return the newest durably successful run completed on a Beijing date."""
+    requested_date = str(date_key or '').strip()
+    try:
+        datetime.strptime(requested_date, '%Y-%m-%d')
+    except ValueError:
+        return ''
+
+    beijing_tz = ZoneInfo('Asia/Shanghai')
+    candidates: list[tuple[datetime, str]] = []
+    for task_root in RUN_ARTIFACT_ROOT.glob('arsenal-catalog-update-*'):
+        if not task_root.is_dir():
+            continue
+        run_id = task_root.name
+        try:
+            final_apply = json.loads((task_root / 'final_apply.json').read_text(encoding='utf-8'))
+            status = json.loads((task_root / 'runner_status.json').read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if not isinstance(final_apply, dict) or final_apply.get('ok') is not True:
+            continue
+        if str(final_apply.get('run_id') or '') != run_id:
+            continue
+        if not isinstance(status, dict):
+            continue
+        if status.get('terminal') is not True or status.get('ok') is not True:
+            continue
+        if str(status.get('action') or '') != 'logout_account':
+            continue
+        if str(status.get('run_id') or '') != run_id:
+            continue
+        timestamp_text = str(status.get('updated_at') or '').strip()
+        try:
+            if timestamp_text:
+                completed_at = datetime.fromisoformat(timestamp_text)
+                if completed_at.tzinfo is None:
+                    completed_at = completed_at.replace(tzinfo=timezone.utc)
+            else:
+                run_stamp = run_id.rsplit('-', 1)[-1]
+                completed_at = datetime.strptime(run_stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if completed_at.astimezone(beijing_tz).date().isoformat() == requested_date:
+            candidates.append((completed_at, run_id))
+    return max(candidates, default=(datetime.min.replace(tzinfo=timezone.utc), ''))[1]
 
 
 def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:

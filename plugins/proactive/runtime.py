@@ -128,6 +128,34 @@ def _catalog_update_marker_still_blocks_today(
     last_started_run_key = str(state.get('last_started_run_key') or '')
     last_start_result = state.get('last_start_result')
     marker_matches = last_started_run_key == run_key or last_started_run_key.startswith(f'{run_key}T')
+    run_id = str(last_start_result.get('run_id') or '').strip() if isinstance(last_start_result, dict) else ''
+    if marker_matches and isinstance(last_start_result, dict) and bool(last_start_result.get('started')) and run_id:
+        try:
+            if arsenal_catalog_update_flow.catalog_run_finalized(run_id):
+                return True
+            if arsenal_catalog_update_flow.active_catalog_run_id() == run_id:
+                return True
+        except Exception as exc:
+            state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+            return True
+    try:
+        adopted_run_id = arsenal_catalog_update_flow.successful_catalog_run_for_beijing_date(run_key)
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        return True
+    if adopted_run_id:
+        state['last_start_result'] = {
+            'run_id': adopted_run_id,
+            'started': True,
+            'submitted': True,
+            'reason': 'adopted_same_day_successful_run',
+        }
+        state['last_started_run_key'] = run_key
+        state.pop('last_failure_result', None)
+        state.pop('last_incomplete_result', None)
+        state.pop('retry_needed', None)
+        state.pop('last_error', None)
+        return True
     if not marker_matches:
         return False
     if not isinstance(last_start_result, dict) or not bool(last_start_result.get('started')):
@@ -135,16 +163,7 @@ def _catalog_update_marker_still_blocks_today(
         state['retry_needed'] = True
         state.pop('last_started_run_key', None)
         return False
-    run_id = str(last_start_result.get('run_id') or '').strip()
     if not run_id:
-        return True
-    try:
-        if arsenal_catalog_update_flow.catalog_run_finalized(run_id):
-            return True
-        if arsenal_catalog_update_flow.active_catalog_run_id() == run_id:
-            return True
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         return True
     state['last_incomplete_result'] = {
         **last_start_result,

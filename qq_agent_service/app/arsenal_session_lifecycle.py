@@ -526,6 +526,7 @@ def hold_run(
 
 def _session_quiescence_blocker(
     record: dict[str, Any], snapshot: dict[str, Any], *, allow_killed: bool = False,
+    allow_failed: bool = False,
 ) -> str:
     """A retained terminal writer is a fence, not proof of an active run.
 
@@ -535,7 +536,12 @@ def _session_quiescence_blocker(
     if snapshot.get('hasActiveRun') is not False or snapshot.get('activeRunIds') != []:
         return 'active_work_present'
     status = str(snapshot.get('status') or '').strip()
-    if status not in ({'idle', 'done', 'killed'} if allow_killed else {'idle', 'done'}):
+    allowed_statuses = {'idle', 'done'}
+    if allow_killed:
+        allowed_statuses.add('killed')
+    if allow_failed:
+        allowed_statuses.add('failed')
+    if status not in allowed_statuses:
         return 'session_not_quiescent'
     writer = str(snapshot.get('activeWriterRunId') or '').strip()
     if writer and (status == 'idle' or writer != str(record.get('openclaw_run_id') or '').strip()):
@@ -1021,7 +1027,7 @@ def cleanup_failed_session(
                 or snapshot.get('sessionId') != record.get('expected_session_id')
                 or snapshot.get('lifecycleRevision') != record.get('expected_lifecycle_revision')):
             raise LifecycleConflict('manual_cleanup_identity_mismatch')
-        blocker = _session_quiescence_blocker(record, snapshot, allow_killed=True)
+        blocker = _session_quiescence_blocker(record, snapshot, allow_killed=True, allow_failed=True)
         if blocker == 'writer_mismatch':
             raise LifecycleConflict(f'manual_cleanup_{blocker}')
         if blocker:
