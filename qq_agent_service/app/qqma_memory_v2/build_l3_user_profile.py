@@ -358,6 +358,7 @@ def build_l3_user_profiles_batch(
     max_llm_calls: int = 1,
     timeout_seconds: int = DEFAULT_L3_TIMEOUT_SECONDS,
     refresh_kg: bool = True,
+    required_profile_fact_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     source_db = db_path or l2_db_path()
     if not source_db.exists():
@@ -365,6 +366,7 @@ def build_l3_user_profiles_batch(
     normalized_mode = _normalize_mode(mode)
     target_root = output_root or user_profile_root()
     target_root.mkdir(parents=True, exist_ok=True)
+    required_ids = {str(value).strip() for value in required_profile_fact_ids or [] if str(value).strip()}
     target_user_ids: list[str] = []
     for raw_uid in user_ids if isinstance(user_ids, list) else []:
         uid = _safe_id(raw_uid)
@@ -419,6 +421,8 @@ def build_l3_user_profiles_batch(
                 user_id=uid,
                 limit=max_l2_items_per_user,
             )
+            if required_ids:
+                pending_rows = [row for row in pending_rows if str(row['id']) in required_ids]
             pending_ids = [str(row['id']) for row in pending_rows]
             pending_ids_by_user[uid] = pending_ids
             source_items = [_row_to_l2_item(row) for row in pending_rows]
@@ -527,6 +531,9 @@ def build_l3_user_profiles_batch(
     not_promotable_fact_ids: dict[str, str] = {}
     for uid, items in items_by_user.items():
         extracted = extracted_by_user.get(uid) if isinstance(extracted_by_user.get(uid), dict) else {}
+        required_items = [item for item in items if item.id in required_ids]
+        if required_items:
+            extracted = _merge_required_profile_facts(extracted, required_items=required_items)
         existing = _read_profile(user_profile_path(uid, root=target_root), user_id=uid)
         profile, accepted, rejected, returned = _build_profile_document(
             user_id=uid,
@@ -614,6 +621,7 @@ def build_l3_user_profiles_batch(
         'l2_items_represented': len(set(processed_profile_fact_ids)),
         'l2_items_not_promotable': len(not_promotable_fact_ids),
         'l2_items_unresolved': len(set(unresolved_profile_fact_ids)),
+        'required_profile_facts': len(required_ids),
         'l3_kg': kg_result,
     }
 
@@ -3532,10 +3540,10 @@ def _deterministic_profile(items: list[L2SourceItem]) -> dict[str, Any]:
         content = item.content
         if any(marker in content for marker in ('叫我', '我叫', '我是', '身份', '别名')):
             section = 'identity'
-        elif any(marker in content for marker in ('喜欢', '偏好', '习惯', '希望', '要求')):
-            section = 'preferences'
         elif any(marker in content for marker in ('不要', '别', '禁忌', '不喜欢')):
             section = 'boundaries'
+        elif any(marker in content for marker in ('喜欢', '偏好', '习惯', '希望', '要求')):
+            section = 'preferences'
         elif any(marker in content for marker in ('关系', '管理员', '协作', '负责', '权限')):
             section = 'relationships'
         out[section].append({
@@ -3545,6 +3553,31 @@ def _deterministic_profile(items: list[L2SourceItem]) -> dict[str, Any]:
         })
     out['conflicts'] = []
     return out
+
+
+def _merge_required_profile_facts(
+    extracted: dict[str, Any],
+    *,
+    required_items: list[L2SourceItem],
+) -> dict[str, Any]:
+    """Use the audited L2 text as the canonical projection for a controlled replay."""
+    required_ids = {item.id for item in required_items}
+    merged = json.loads(json.dumps(extracted if isinstance(extracted, dict) else {}, ensure_ascii=False))
+    for section in SECTIONS:
+        merged[section] = [
+            item for item in (merged.get(section) if isinstance(merged.get(section), list) else [])
+            if not isinstance(item, dict) or not (set(_string_list(item.get('evidence_l2_ids'))) & required_ids)
+        ]
+    merged['not_promotable'] = [
+        item for item in (merged.get('not_promotable') if isinstance(merged.get('not_promotable'), list) else [])
+        if not isinstance(item, dict) or str(item.get('l2_id') or item.get('id') or '') not in required_ids
+    ]
+    deterministic = _deterministic_profile(required_items)
+    for section in SECTIONS:
+        merged[section].extend(deterministic.get(section) or [])
+    if not isinstance(merged.get('conflicts'), list):
+        merged['conflicts'] = []
+    return merged
 
 
 def _deterministic_group_profile(items: list[L2SourceItem]) -> dict[str, Any]:

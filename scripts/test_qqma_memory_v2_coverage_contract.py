@@ -289,6 +289,36 @@ def test_v2_consumer_backfill_and_exact_requeue() -> None:
         assert row['last_error'] == 'test_controlled_replay'
 
 
+def test_required_profile_replay_overrides_model_omission_or_rejection() -> None:
+    items = [
+        l3.L2SourceItem(
+            id='l2_required_device', content='用户使用一加13手机。', subject_user_id='20001',
+            group_id='10001', scope='group', confidence=0.9, source_type='test',
+            source_ids=['93001'], created_at='2026-10-07T00:00:00+00:00',
+            last_seen_at='2026-10-07T00:00:00+00:00', quality_flags=[], metadata={},
+        ),
+        l3.L2SourceItem(
+            id='l2_required_history', content='用户曾汉化三卷小说。', subject_user_id='20001',
+            group_id='10001', scope='group', confidence=0.9, source_type='test',
+            source_ids=['93002'], created_at='2026-10-07T00:00:00+00:00',
+            last_seen_at='2026-10-07T00:00:00+00:00', quality_flags=[], metadata={},
+        ),
+    ]
+    merged = l3._merge_required_profile_facts({
+        'identity': [], 'preferences': [], 'boundaries': [], 'relationships': [],
+        'stable_facts': [], 'conflicts': [],
+        'not_promotable': [{'l2_id': 'l2_required_device', 'reason': 'mutable_device_fact'}],
+    }, required_items=items)
+    assert merged['not_promotable'] == []
+    evidence = {
+        fact_id
+        for section in l3.SECTIONS
+        for item in merged[section]
+        for fact_id in item['evidence_l2_ids']
+    }
+    assert evidence == {'l2_required_device', 'l2_required_history'}
+
+
 if __name__ == '__main__':
     test_replay_inputs_are_extracted_without_llm_discretion()
     test_live_group_memory_requires_message_id_and_migration_is_explicit()
@@ -296,4 +326,5 @@ if __name__ == '__main__':
     test_group_owned_lexicon_closes_profile_ledger()
     test_manual_l2_retirement_requires_exact_audited_targets()
     test_v2_consumer_backfill_and_exact_requeue()
+    test_required_profile_replay_overrides_model_omission_or_rejection()
     print('ok')
