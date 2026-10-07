@@ -1,20 +1,25 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+    BOT_USER_IDS,
+    MEMORY_KIND_GROUP_LEXICON,
+    extract_group_lexicon_definition,
     l2_db_path,
     l2_vector_index_status,
     l3_consumer_backlog,
     memory_v2_status,
     run_l2_semantic_quality_review,
 )
+from qq_agent_service.app.qqma_memory_v2.group_memory import parse_group_memory_entries
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     group_profile_root,
     l3_kg_db_path,
@@ -24,7 +29,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     user_profile_root,
 )
 
-AUDIT_VERSION = "qqma_memory_reliability_v1"
+AUDIT_VERSION = "qqma_memory_reliability_v2_lexicon_coverage"
 REPORT_ROOT_NAME = "reliability_reports"
 RETRIABLE_ATTEMPTS_WARN = 3
 
@@ -64,6 +69,98 @@ def _l2_metrics() -> dict[str, Any]:
 def _l2_shadow_metrics() -> dict[str, Any]:
     return {'available': False, 'reason': 'retired_single_model_vector_recall'}
 
+
+def group_lexicon_coverage_metrics(
+    *,
+    now: float,
+    max_files: int = 300,
+    days: int = 14,
+    group_memory_root: Path | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Bounded raw-to-L2 coverage check for explicit group-local definitions."""
+    root = group_memory_root or (get_qqmanager_memory_root() / 'group_memory')
+    cutoff = (datetime.fromtimestamp(now, tz=timezone.utc) - timedelta(days=max(1, days))).date().isoformat()
+    paths: list[Path] = []
+    for path in sorted(root.glob('group_memory_*.md'), reverse=True):
+        match = re.match(r'^group_memory_(.+)_(\d{4}-\d{2}-\d{2})\.md$', path.name)
+        if not match or match.group(2) < cutoff:
+            continue
+        paths.append(path)
+        if len(paths) >= max(1, max_files):
+            break
+    entries: list[Any] = []
+    for path in paths:
+        match = re.match(r'^group_memory_(.+)_\d{4}-\d{2}-\d{2}\.md$', path.name)
+        group_id = match.group(1) if match else ''
+        try:
+            entries.extend(parse_group_memory_entries(path.read_text(encoding='utf-8', errors='ignore'), default_group_id=group_id))
+        except OSError:
+            continue
+    eligible: set[tuple[str, str, str]] = set()
+    explicit_definitions = 0
+    definitions_without_message_id = 0
+    for definition in entries:
+        relation = extract_group_lexicon_definition(definition.text)
+        if relation is None:
+            continue
+        explicit_definitions += 1
+        if not definition.message_id:
+            definitions_without_message_id += 1
+            continue
+        term, meaning = relation
+        corroborated = any(
+            other.group_id == definition.group_id
+            and other.user_id not in {'', definition.user_id}
+            and other.user_id not in BOT_USER_IDS
+            and bool(other.message_id)
+            and extract_group_lexicon_definition(other.text) is None
+            and (term in other.text or meaning in other.text)
+            for other in entries
+        )
+        if corroborated:
+            eligible.add((definition.group_id, term, meaning))
+    covered: set[tuple[str, str, str]] = set()
+    con = sqlite3.connect(db_path or l2_db_path())
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute(
+            "SELECT group_id, metadata_json FROM l2_items WHERE status IN ('active', 'quality_review_pending')"
+        ).fetchall()
+    finally:
+        con.close()
+    for row in rows:
+        try:
+            metadata = json.loads(str(row['metadata_json'] or '{}'))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(metadata, dict) or metadata.get('memory_kind') != MEMORY_KIND_GROUP_LEXICON:
+            continue
+        terms = metadata.get('lexicon_terms')
+        if isinstance(terms, list) and len(terms) >= 2:
+            covered.add((str(row['group_id'] or ''), str(terms[0] or ''), str(terms[1] or '')))
+    message_ids_present = sum(1 for entry in entries if entry.message_id)
+    latest_day = max((str(entry.timestamp or '')[:10] for entry in entries if str(entry.timestamp or '')[:10]), default='')
+    latest_day_entries = [entry for entry in entries if str(entry.timestamp or '')[:10] == latest_day]
+    latest_day_ids_present = sum(1 for entry in latest_day_entries if entry.message_id)
+    missing = eligible - covered
+    return {
+        'window_days': max(1, days),
+        'files_scanned': len(paths),
+        'entries_scanned': len(entries),
+        'entries_with_message_id': message_ids_present,
+        'message_id_coverage': round(message_ids_present / len(entries), 4) if entries else 1.0,
+        'latest_day': latest_day,
+        'latest_day_entries': len(latest_day_entries),
+        'latest_day_entries_with_message_id': latest_day_ids_present,
+        'latest_day_message_id_coverage': round(latest_day_ids_present / len(latest_day_entries), 4) if latest_day_entries else 1.0,
+        'explicit_definitions': explicit_definitions,
+        'definitions_without_message_id': definitions_without_message_id,
+        'eligible_relations': len(eligible),
+        'covered_relations': len(eligible & covered),
+        'missing_relations': len(missing),
+    }
+
 def collect_daily_audit(*, now: float) -> dict[str, Any]:
     run_id = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
     l2 = _l2_metrics()
@@ -72,6 +169,7 @@ def collect_daily_audit(*, now: float) -> dict[str, Any]:
     vector = l2_vector_index_status()
     memory = memory_v2_status()
     shadow = _l2_shadow_metrics()
+    lexicon_coverage = group_lexicon_coverage_metrics(now=now)
     warnings: list[dict[str, Any]] = []
     if l2["retry_rows_at_or_above_threshold"]:
         warnings.append({"code": "consumer_retry_threshold", "count": l2["retry_rows_at_or_above_threshold"], "action": "inspect consumer jobs and last_error"})
@@ -84,7 +182,11 @@ def collect_daily_audit(*, now: float) -> dict[str, Any]:
         warnings.append({"code": "l2_vector_not_fresh", "action": "rebuild index through approved maintenance path"})
     if not bool(kg.get("ok")):
         warnings.append({"code": "kg_health_not_ok", "action": "inspect KG health report; do not run production rebuild automatically"})
-    report = {"version": AUDIT_VERSION, "kind": "daily", "run_id": run_id, "generated_at": _now_iso(now), "read_only": True, "l2": l2, "l2_shadow": shadow, "consumers": consumers, "kg": kg, "vector": vector, "memory": memory, "warnings": warnings}
+    if int(lexicon_coverage.get('missing_relations') or 0):
+        warnings.append({"code": "l2_group_lexicon_coverage_gap", "count": int(lexicon_coverage['missing_relations']), "action": "replay eligible source evidence through the canonical L2 builder"})
+    if float(lexicon_coverage.get('latest_day_message_id_coverage', 1.0)) < 1.0:
+        warnings.append({"code": "group_memory_latest_day_message_id_gap", "coverage": float(lexicon_coverage['latest_day_message_id_coverage']), "action": "inspect current group-memory ingress before the next L2 batch"})
+    report = {"version": AUDIT_VERSION, "kind": "daily", "run_id": run_id, "generated_at": _now_iso(now), "read_only": True, "l2": l2, "l2_shadow": shadow, "l2_group_lexicon_coverage": lexicon_coverage, "consumers": consumers, "kg": kg, "vector": vector, "memory": memory, "warnings": warnings}
     report["report_path"] = _write_report("daily", run_id, report)
     return report
 

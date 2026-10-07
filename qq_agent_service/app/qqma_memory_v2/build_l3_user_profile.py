@@ -2221,7 +2221,7 @@ def _target_groups(con: sqlite3.Connection, *, group_id: str, max_groups: int, m
         '''
         SELECT group_id, COUNT(*) AS n, AVG(confidence) AS avg_confidence
         FROM l2_items
-        WHERE status = 'active' AND group_id != '' AND scope = 'group' AND subject_user_id != ''
+        WHERE status = 'active' AND group_id != '' AND scope = 'group'
         GROUP BY group_id
         HAVING n >= ?
         ORDER BY n DESC, avg_confidence DESC, group_id ASC
@@ -2253,8 +2253,9 @@ def _load_group_l2_items(con: sqlite3.Connection, *, group_id: str, limit: int) 
         SELECT id, content, subject_user_id, group_id, scope, confidence, source_type,
                source_ids_json, created_at, last_seen_at, quality_flags_json, metadata_json
         FROM l2_items
-        WHERE status = 'active' AND group_id = ? AND scope = 'group' AND subject_user_id != ''
-        ORDER BY confidence DESC, last_seen_at DESC, id ASC
+        WHERE status = 'active' AND group_id = ? AND scope = 'group'
+        ORDER BY CASE WHEN subject_user_id = '' THEN 0 ELSE 1 END,
+                 confidence DESC, last_seen_at DESC, id ASC
         LIMIT ?
         ''',
         (group_id, max(1, int(limit or DEFAULT_MAX_L2_ITEMS_PER_USER))),
@@ -2587,6 +2588,7 @@ def _l3_graph_extractor_prompt(*, items: list[L2SourceItem]) -> str:
                 'id': item.id,
                 'content': item.content[:500],
                 'subject_user_id': item.subject_user_id,
+                'memory_kind': str((item.metadata or {}).get('memory_kind') or 'user_fact'),
                 'group_id': item.group_id,
                 'scope': item.scope,
                 'confidence': round(item.confidence, 2),
@@ -2691,6 +2693,7 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
                 'id': item.id,
                 'content': item.content,
                 'subject_user_id': item.subject_user_id,
+                'memory_kind': str((item.metadata or {}).get('memory_kind') or 'user_fact'),
                 'scope': item.scope,
                 'user_name': str((item.metadata or {}).get('user_name') or '')[:80],
                 'aliases': _string_list((item.metadata or {}).get('aliases'))[:6],
@@ -2707,7 +2710,7 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
         '任务：只从输入的当前群 active L2 稳定记忆中，抽象群长期画像。\n'
         '要合并近义重复，避免复制 L2 原文。宁缺毋滥，只保留长期稳定、可复用的群聊事实。\n'
         f'{L3_PROMOTION_BOUNDARY_PROMPT}\n'
-        '不要输出单个用户画像偏好，除非它描述的是该用户在当前群里的稳定角色/关系。跨用户事实可以作为群上下文候选，但必须保留 subject_user_id 证据，交给召回层后置排序；不得跨 group。不要猜测，不要补充外部知识。\n'
+        '不要输出单个用户画像偏好，除非它描述的是该用户在当前群里的稳定角色/关系。跨用户事实保留 subject_user_id；group_lexicon 是群所有、subject 可为空，只能作为语境解释放入 topics/stable_facts，不得变成机器人复用辱骂词的风格。不得跨 group。不要猜测，不要补充外部知识。\n'
         '过滤：一次性即时事件、低置信项、prompt 标记、本地路径、密码/token/密钥、无证据项。\n'
         '分类：rules=群规则/流程；atmosphere=群氛围/语气；topics=长期话题/长期梗；boundaries=群禁忌/不要；relationships=成员关系/群内角色；stable_facts=其他长期群事实。\n'
         '必须输出：{"rules":[{"text":"...","confidence":0.0-1.0,"evidence_l2_ids":["l2_..."]}],'

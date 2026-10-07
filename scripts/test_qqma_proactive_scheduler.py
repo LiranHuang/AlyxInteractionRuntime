@@ -1151,6 +1151,7 @@ def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
 
 
 def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     now = {'value': 10_000.0}
@@ -1189,6 +1190,12 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
         },
     }
     with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': [
+            {'consumer': 'profile_abstractor', 'subject_user_id': '1001', 'group_id': '1072756612', 'count': 2},
+            {'consumer': 'profile_abstractor', 'subject_user_id': '1002', 'group_id': '1072756612', 'count': 1},
+            {'consumer': 'profile_abstractor', 'subject_user_id': '1003', 'group_id': '1072756612', 'count': 1},
+            {'consumer': 'profile_abstractor', 'subject_user_id': '1004', 'group_id': '1072756612', 'count': 1},
+        ]}))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', fake_user_batch))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'rebuild_l3_kg', fake_kg))
@@ -1197,20 +1204,49 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
 
     assert result['processed'] is True
     assert result['users_built'] == 3
-    assert result['groups_built'] == 0
+    assert result['groups_built'] == 1
     assert len(user_calls) == 1
     assert user_calls[0]['user_ids'] == ['1001', '1002', '1003']
     assert user_calls[0]['max_llm_calls'] == 1
     assert user_calls[0]['refresh_kg'] is False
-    assert group_calls == []
-    assert len(kg_calls) == 1
+    assert len(group_calls) == 1
+    assert group_calls[0]['group_id'] == '1072756612'
+    assert group_calls[0]['max_groups'] == 1
+    assert group_calls[0]['refresh_kg'] is False
+    assert kg_calls == []
     assert len(l2_kg_calls) == 1
     assert l2_kg_calls[0]['only_pending'] is True
     assert l2_kg_calls[0]['mark_processed'] is True
     assert result['kg']['direct_l2']['processed'] == 5
     pending = data['memory_build']['l3_pending']
     assert pending['user_ids'] == ['1004']
-    assert pending['group_ids'] == ['1072756612']
+    assert pending['group_ids'] == []
+    assert pending['pending_l2_items'] == 1
+
+
+def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+
+    user_calls: list[dict] = []
+    data = {'memory_build': {'l3_pending': {
+        'user_ids': ['1004'],
+        'group_ids': [],
+        'pending_l2_items': 1,
+        'next_due_at': 0,
+    }}}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': []}))
+        stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', lambda **kwargs: user_calls.append(kwargs) or {'ok': True, 'users_built': 1, 'failed_user_ids': []}))
+        stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', lambda **kwargs: {'ok': True, 'groups_built': 0}))
+        stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
+        data, result = scheduler._process_l3_build_drain(data, 20_000.0)
+
+    assert result['processed'] is True
+    assert user_calls[0]['user_ids'] == ['1004']
+    pending = data['memory_build']['l3_pending']
+    assert pending['user_ids'] == []
+    assert pending['group_ids'] == []
     assert pending['pending_l2_items'] == 0
 
 
@@ -1417,6 +1453,7 @@ if __name__ == '__main__':
     test_memory_build_drain_persists_zero_write_audit_history()
     test_triggered_memory_build_does_not_run_l3_synchronously()
     test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once()
+    test_l3_saved_queue_drains_after_profile_ledger_is_consumed()
     test_l1_recent_triggered_build_uses_group_memory_scope()
     test_recent_observation_has_no_hard_coded_active_topic_policy()
     test_private_triggered_memory_build_uses_private_source_scope()

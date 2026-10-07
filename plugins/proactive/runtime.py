@@ -1413,21 +1413,23 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
     pending = state.get('l3_pending') if isinstance(state.get('l3_pending'), dict) else {}
     ledger = l3_consumer_backlog()
     ledger_pending = ledger.get('pending') if isinstance(ledger.get('pending'), list) else []
-    user_ids = _string_ids([
+    saved_user_ids = pending.get('user_ids') if isinstance(pending.get('user_ids'), list) else []
+    saved_group_ids = pending.get('group_ids') if isinstance(pending.get('group_ids'), list) else []
+    user_ids = _string_ids([*saved_user_ids, *[
         row.get('subject_user_id')
         for row in ledger_pending
         if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
-    ])
-    group_ids = _string_ids([
+    ]])
+    group_ids = _string_ids([*saved_group_ids, *[
         row.get('group_id')
         for row in ledger_pending
         if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
-    ])
-    pending_l2_items = sum(
+    ]])
+    pending_l2_items = max(int(pending.get('pending_l2_items') or 0), sum(
         int(row.get('count') or 0)
         for row in ledger_pending
         if isinstance(row, dict)
-    )
+    ))
     if pending_l2_items <= 0:
         if pending:
             state.pop('l3_pending', None)
@@ -1479,7 +1481,10 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
         results['users'] = user_result
 
     processed_group_id = ''
-    if not processed_user_ids and group_ids:
+    # User and group profiles consume the same profile_abstractor ledger rows.
+    # If group work waits for a user-free drain, the user builder clears the
+    # ledger first and the saved group queue is never materialized.
+    if group_ids:
         processed_group_id = group_ids.pop(0)
         group_result = build_l3_group_profiles(
             group_id=processed_group_id,
@@ -1506,7 +1511,11 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
     }
     pending['user_ids'] = user_ids
     pending['group_ids'] = group_ids
-    pending['pending_l2_items'] = 0 if not user_ids and not group_ids else max(0, pending_l2_items - L3_BUILD_PENDING_MIN_L2_ITEMS)
+    pending['pending_l2_items'] = (
+        0
+        if not user_ids and not group_ids
+        else max(1, pending_l2_items - L3_BUILD_PENDING_MIN_L2_ITEMS)
+    )
     if user_ids or group_ids:
         pending['next_due_at'] = now + L3_BUILD_PENDING_MAX_DELAY_SECONDS
     else:

@@ -24,6 +24,7 @@ ABSTENTION_MIN_MARGIN = 0.025
 CURRENT_SUBJECT_SCOPE_BONUS = 0.080
 RESOLVED_SUBJECT_SCOPE_BONUS = 0.055
 SAME_GROUP_RULE_SCOPE_BONUS = 0.015
+GROUP_LEXICON_EXACT_TERM_BONUS = 0.180
 DEFAULT_INDEX_CANDIDATE_LIMIT = 24
 WEAK_ANCHOR_TERMS = {'alyx', '主人', '宝宝', '喜欢', '偏好'}
 QUERY_EMBEDDING_CACHE_LIMIT = 256
@@ -474,6 +475,8 @@ def _row_to_item(row: Any) -> dict[str, Any]:
     def value(key: str) -> Any:
         return row.get(key) if is_mapping else row[key]
 
+    metadata = _json_dict(value('metadata_json')) if 'metadata_json' in keys else {}
+    memory_kind = str(metadata.get('memory_kind') or 'user_fact').strip().lower()
     return {
         'id': str(value('id') or ''),
         'content': str(value('content') or ''),
@@ -486,16 +489,15 @@ def _row_to_item(row: Any) -> dict[str, Any]:
         'created_at': str(value('created_at') or ''),
         'last_seen_at': str(value('last_seen_at') or ''),
         'quality_flags': _json_list(value('quality_flags_json')),
-        'metadata': _json_dict(value('metadata_json')) if 'metadata_json' in keys else {},
+        'metadata': metadata,
         'embedding': [] if '_vector_score' in keys else _json_list(value('embedding_json')),
         'vector_score': float(value('_vector_score')) if '_vector_score' in keys else None,
-        'type': 'l2_stable_memory',
+        'type': 'group_lexicon' if memory_kind == 'group_lexicon' else 'l2_stable_memory',
     }
 
 
 def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], context: dict[str, Any] | None = None) -> float:
-    """Rank only by the configured embedding model's cosine similarity."""
-    del query
+    """Use embedding relevance plus narrow, typed scope/lexicon tie-breakers."""
     if isinstance(item.get('vector_score'), (int, float)):
         semantic = max(0.0, min(1.0, float(item.get('vector_score') or 0.0)))
     else:
@@ -503,9 +505,22 @@ def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], con
         item_vec = stored_vec if len(stored_vec) == len(query_vec) else embed_text(str(item.get('content') or ''))
         semantic = _cosine(query_vec, item_vec)
     priority = _scope_priority(item, context or {})
+    lexicon_bonus = _group_lexicon_query_bonus(item, query=query)
     item['scope_score'] = round(priority, 4)
-    item['rank_score'] = round(min(1.0, semantic + priority), 4)
+    item['lexicon_match_score'] = round(lexicon_bonus, 4)
+    item['rank_score'] = round(min(1.0, semantic + priority + lexicon_bonus), 4)
     return semantic
+
+
+def _group_lexicon_query_bonus(item: dict[str, Any], *, query: str) -> float:
+    if str(item.get('type') or '') != 'group_lexicon':
+        return 0.0
+    metadata = item.get('metadata') if isinstance(item.get('metadata'), dict) else {}
+    terms = metadata.get('lexicon_terms') if isinstance(metadata.get('lexicon_terms'), list) else []
+    normalized_query = ''.join(str(query or '').split()).lower()
+    if any(str(term or '').strip().lower() in normalized_query for term in terms if str(term or '').strip()):
+        return GROUP_LEXICON_EXACT_TERM_BONUS
+    return 0.0
 
 def _scope_priority(item: dict[str, Any], context: dict[str, Any]) -> float:
     """Small calibrated tie-breaker; unlike scope filtering it preserves peers."""
