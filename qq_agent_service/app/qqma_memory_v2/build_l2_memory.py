@@ -2014,7 +2014,13 @@ def l3_consumer_backlog(*, db_path: Path | None = None) -> dict[str, Any]:
             consumer: {
                 str(status_row['status']): int(status_row['n'])
                 for status_row in con.execute(
-                    'SELECT status, COUNT(*) AS n FROM l3_consumer_jobs WHERE consumer = ? AND processor_version = ? GROUP BY status',
+                    '''
+                    SELECT j.status, COUNT(*) AS n
+                    FROM l3_consumer_jobs AS j
+                    JOIN l2_items AS i ON i.id = j.l2_fact_id AND i.revision = j.l2_revision
+                    WHERE j.consumer = ? AND j.processor_version = ? AND i.status = 'active'
+                    GROUP BY j.status
+                    ''',
                     (consumer, L3_CONSUMER_PROCESSOR_VERSIONS[consumer]),
                 ).fetchall()
             }
