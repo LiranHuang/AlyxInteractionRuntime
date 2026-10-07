@@ -1073,6 +1073,20 @@ def _catalog_title_key(value: Any) -> str:
     return re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', text)
 
 
+_LEDGER_NON_PRODUCT_TITLE_KEYS = {
+    _catalog_title_key(value) for value in (
+        '可能包含', '可能包含以下物品', '包含', '包含以下内容', '内含',
+        '可获得', '可能掉落', '以下奖励', 'may contain', 'contains', 'includes',
+    )
+}
+
+
+def _ledger_product_title_candidate(value: Any) -> bool:
+    """Reject UI/body labels that cannot establish a product identity."""
+    key = _catalog_title_key(value)
+    return bool(key) and key not in _LEDGER_NON_PRODUCT_TITLE_KEYS
+
+
 def _product_identity_key(product_title: str, price_text: str) -> str:
     usd = arsenal_catalog_update_recording.usd_price_from_text(price_text)
     return f'{_catalog_title_key(product_title)}|{float(usd or 0):.2f}'
@@ -1271,6 +1285,8 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             if len(_catalog_title_key(title)) < 4:
                 continue
+            if not _ledger_product_title_candidate(title):
+                continue
             titles.append((ty, tx, title))
         # The hint alone is not a card identity. Keep raw same-column title
         # candidates separate so incomplete price fragments remain auditable
@@ -1318,7 +1334,47 @@ def _advance_ledger_viewport_generation(state: dict[str, Any]) -> None:
     state['ledger_viewport_generation'] = _ledger_viewport_generation(state) + 1
 
 
-def _private_known_ledger_match(run_id: str, source_category: str, row: dict[str, Any]) -> tuple[str, str]:
+def _model_confirmed_ledger_alias_match(state: dict[str, Any], source_category: str,
+                                        row: dict[str, Any]) -> tuple[str, str]:
+    """Reuse only an exact OCR alias that the model previously bound.
+
+    OCR never creates this mapping.  A prior model selection must have bound
+    the raw alias and exact USD price to one existing/recorded product.  An
+    ambiguous alias remains unresolved.
+    """
+    candidate_keys = {
+        _catalog_title_key(title)
+        for title in (row.get('ocr_title_candidates')
+                      if isinstance(row.get('ocr_title_candidates'), list) else [])
+        if _ledger_product_title_candidate(title)
+    }
+    price = arsenal_catalog_update_recording.usd_price_from_text(row.get('price_text'))
+    if len(candidate_keys) != 1 or price is None:
+        return '', ''
+    candidate_key = next(iter(candidate_keys))
+    matches: dict[tuple[str, str], tuple[str, str]] = {}
+    for previous in state.get('backend_usd_ledger', []):
+        if (previous is row
+                or previous.get('source_category') != source_category
+                or previous.get('disposition') not in {'existing_catalog', 'recorded'}
+                or previous.get('resolution_source') != 'model_confirmed_selection'
+                or arsenal_catalog_update_recording.usd_price_from_text(previous.get('confirmed_price_text')) != price):
+            continue
+        previous_keys = {
+            _catalog_title_key(title)
+            for title in (previous.get('ocr_title_candidates')
+                          if isinstance(previous.get('ocr_title_candidates'), list) else [])
+            if _ledger_product_title_candidate(title)
+        }
+        confirmed_title = str(previous.get('confirmed_product_title') or '').strip()
+        if previous_keys == {candidate_key} and confirmed_title:
+            disposition = str(previous.get('disposition') or '')
+            matches[(disposition, _catalog_title_key(confirmed_title))] = (disposition, confirmed_title)
+    return next(iter(matches.values())) if len(matches) == 1 else ('', '')
+
+
+def _private_known_ledger_match(run_id: str, source_category: str, row: dict[str, Any],
+                                *, state: dict[str, Any] | None = None) -> tuple[str, str]:
     """Return a positive private exact match, never an OCR-derived veto.
 
     The raw candidate list is intentionally separate from ``ocr_title_hint``:
@@ -1340,7 +1396,11 @@ def _private_known_ledger_match(run_id: str, source_category: str, row: dict[str
             matches[('existing_catalog', _catalog_title_key(candidate))] = ('existing_catalog', candidate)
     # One exact private match is enough for automatic skip.  Several matches
     # leave the price group unresolved rather than making OCR choose a card.
-    return next(iter(matches.values())) if len(matches) == 1 else ('', '')
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if not matches and isinstance(state, dict):
+        return _model_confirmed_ledger_alias_match(state, source_category, row)
+    return '', ''
 
 
 def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], run_id: str,
@@ -1386,7 +1446,8 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
             }
             rows.append(row)
         if row.get('disposition') == 'requires_detail':
-            disposition, confirmed_title = _private_known_ledger_match(run_id, source_category, row)
+            disposition, confirmed_title = _private_known_ledger_match(
+                run_id, source_category, row, state=state)
             if disposition:
                 row['disposition'] = disposition
                 row['confirmed_product_title'] = confirmed_title
@@ -1533,6 +1594,7 @@ def _resolve_bound_ledger_evidence(state: dict[str, Any], binding: dict[str, Any
         if observation_id and item.get('observation_id') != observation_id:
             continue
         item['disposition'] = disposition
+        item['resolution_source'] = 'model_confirmed_selection'
         if confirmed_title:
             item['confirmed_product_title'] = confirmed_title
         if confirmed_price_text:

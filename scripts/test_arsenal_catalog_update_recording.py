@@ -5685,3 +5685,88 @@ def test_bound_family_control_refresh_and_pre_shop_push_exception_preserve_prove
             'remaining_delist_time': '', 'reason': 'login popup detail',
         })
         assert accepted == {'ok': True}
+
+
+def test_generic_card_body_label_never_becomes_blocking_title_candidate() -> None:
+    frame = {'image_size': [1298, 1007], 'words': [
+        {'text': '可能包含：', 'left': 260, 'top': 325, 'width': 135, 'height': 25},
+        {'text': '$11.10', 'left': 282, 'top': 432, 'width': 76, 'height': 25},
+        {'text': '$9.99', 'left': 371, 'top': 432, 'width': 64, 'height': 25},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['price_text'] == '$9.99'
+    assert group['ocr_title_candidates'] == []
+    state = _verified_category_state('discount', backend_usd_ledger=[{
+        **group, 'source_category': 'discount', 'disposition': 'requires_detail',
+        'screenshots': ['current.png'], 'viewport_generation': 3,
+    }], ledger_current_shop_frame={
+        'screenshot_path': 'current.png', 'source_category': 'discount', 'viewport_generation': 3,
+    }, ledger_viewport_generation=3)
+    assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+
+
+def test_model_confirmed_raw_alias_resolves_same_product_in_later_viewport(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(recording, 'run_already_recorded_product', return_value=False),
+        patch.object(recording, 'find_existing_product', return_value=None),
+    ):
+        paths = runner.artifact_paths('model-confirmed-alias')
+        first = paths['store_scans'] / 'raw_observation_first.png'
+        second = paths['store_scans'] / 'raw_observation_second.png'
+        first.parent.mkdir(parents=True, exist_ok=True)
+        first.write_bytes(b'first')
+        second.write_bytes(b'second')
+        words = [
+            {'text': 'w Vlll Kampfpanzer O7 RH', 'left': 690, 'top': 290, 'width': 420, 'height': 42},
+            {'text': '$87.28', 'left': 798, 'top': 730, 'width': 78, 'height': 28},
+            {'text': '$8.99', 'left': 889, 'top': 730, 'width': 65, 'height': 28},
+        ]
+        for screenshot in (first, second):
+            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1298, 1007], 'words': words,
+            })
+        state = _verified_category_state('discount')
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
+        runner._update_backend_shop_ledger(paths, state, 'model-confirmed-alias', 'discount')
+        first_row = state['backend_usd_ledger'][0]
+        assert first_row['disposition'] == 'requires_detail'
+        assert runner._resolve_bound_ledger_evidence(state, {
+            'source_category': 'discount', 'evidence_id': first_row['evidence_id'],
+            'observation_id': first_row['observation_id'],
+        }, 'existing_catalog', confirmed_title='VIII Kampfpanzer 07 RH', confirmed_price_text='$8.99')
+        assert first_row['resolution_source'] == 'model_confirmed_selection'
+
+        runner._advance_ledger_viewport_generation(state)
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
+        runner._update_backend_shop_ledger(paths, state, 'model-confirmed-alias', 'discount')
+        second_row = state['backend_usd_ledger'][-1]
+        assert second_row['viewport_generation'] == 1
+        assert second_row['disposition'] == 'existing_catalog'
+        assert second_row['confirmed_product_title'] == 'VIII Kampfpanzer 07 RH'
+        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+
+
+def test_model_confirmed_alias_never_resolves_ambiguous_or_different_raw_title() -> None:
+    base = {
+        'source_category': 'discount', 'price_text': '$8.99',
+        'ocr_title_candidates': ['w Vlll Kampfpanzer O7 RH'],
+        'disposition': 'existing_catalog', 'resolution_source': 'model_confirmed_selection',
+        'confirmed_price_text': '$8.99',
+    }
+    target = {
+        'source_category': 'discount', 'price_text': '$8.99',
+        'ocr_title_candidates': ['w Vlll Kampfpanzer O7 RH'], 'disposition': 'requires_detail',
+    }
+    ambiguous = {'backend_usd_ledger': [
+        {**base, 'confirmed_product_title': 'VIII Kampfpanzer 07 RH'},
+        {**base, 'confirmed_product_title': 'Another Product'},
+        target,
+    ]}
+    assert runner._model_confirmed_ledger_alias_match(ambiguous, 'discount', target) == ('', '')
+    distinct = {'backend_usd_ledger': [
+        {**base, 'confirmed_product_title': 'VIII Kampfpanzer 07 RH'},
+        {**target, 'ocr_title_candidates': ['A genuinely different product']},
+    ]}
+    assert runner._model_confirmed_ledger_alias_match(
+        distinct, 'discount', distinct['backend_usd_ledger'][-1]) == ('', '')
