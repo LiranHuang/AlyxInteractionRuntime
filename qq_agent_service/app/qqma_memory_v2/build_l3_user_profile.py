@@ -23,6 +23,7 @@ from qq_agent_service.app.user_profile_storage import (
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     L3_GRAPH_CONSUMER,
     L3_PROFILE_CONSUMER,
+    L3_CONSUMER_PROCESSOR_VERSIONS,
     OPENCLAW_QQMA_SESSIONS_PATH,
     SUMMARIZER_MODEL,
     SUMMARIZER_MODEL_PROVIDER,
@@ -399,7 +400,10 @@ def build_l3_user_profiles_batch(
         _pin_l3_builder_session_model()
     bootstrap_con = connect_l2(source_db)
     try:
-        has_consumer_jobs = int(bootstrap_con.execute('SELECT COUNT(*) FROM l3_consumer_jobs').fetchone()[0]) > 0
+        has_consumer_jobs = int(bootstrap_con.execute(
+            'SELECT COUNT(*) FROM l3_consumer_jobs WHERE consumer = ? AND processor_version = ?',
+            (L3_PROFILE_CONSUMER, L3_CONSUMER_PROCESSOR_VERSIONS[L3_PROFILE_CONSUMER]),
+        ).fetchone()[0]) > 0
     finally:
         bootstrap_con.close()
     if not has_consumer_jobs:
@@ -417,18 +421,23 @@ def build_l3_user_profiles_batch(
             )
             pending_ids = [str(row['id']) for row in pending_rows]
             pending_ids_by_user[uid] = pending_ids
-            items = [_row_to_l2_item(row) for row in pending_rows]
-            items, skipped_not_promotable = _l3_promotable_items(items)
+            source_items = [_row_to_l2_item(row) for row in pending_rows]
+            rejected_by_reason = {
+                item.id: reason
+                for item in source_items
+                if (reason := _l3_promotion_reject_reason(item))
+            }
+            items = [item for item in source_items if item.id not in rejected_by_reason]
+            skipped_not_promotable = len(rejected_by_reason)
             stats.l2_items_skipped_not_promotable += skipped_not_promotable
-            skipped_ids = [fact_id for fact_id in pending_ids if fact_id not in {item.id for item in items}]
-            if skipped_ids:
+            for fact_id, reason in rejected_by_reason.items():
                 mark_l3_consumer_jobs(
                     con,
                     consumer=L3_PROFILE_CONSUMER,
-                    fact_ids=skipped_ids,
+                    fact_ids=[fact_id],
                     status='processed',
                     processed_at=datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
-                    output_refs=['not_promotable'],
+                    output_refs=[f'not_promotable:structural_{reason}'],
                 )
             if len(items) < max(1, int(min_l2_items or DEFAULT_MIN_L2_ITEMS)):
                 stats.users_skipped += 1
@@ -514,7 +523,8 @@ def build_l3_user_profiles_batch(
     written_paths: list[str] = []
     built_user_ids: list[str] = []
     processed_profile_fact_ids: list[str] = []
-    profile_output_refs: list[str] = []
+    unresolved_profile_fact_ids: list[str] = []
+    not_promotable_fact_ids: dict[str, str] = {}
     for uid, items in items_by_user.items():
         extracted = extracted_by_user.get(uid) if isinstance(extracted_by_user.get(uid), dict) else {}
         existing = _read_profile(user_profile_path(uid, root=target_root), user_id=uid)
@@ -530,27 +540,54 @@ def build_l3_user_profiles_batch(
         stats.profile_items_returned += returned
         stats.profile_items_accepted += accepted
         stats.profile_items_rejected += rejected
-        processed_profile_fact_ids.extend(item.id for item in items)
+        input_ids = {item.id for item in items}
+        explicit_not_promotable = _not_promotable_decisions(extracted, allowed_l2_ids=input_ids)
+        represented_ids = _profile_evidence_ids(profile) & input_ids
+        explicit_not_promotable = {
+            fact_id: reason for fact_id, reason in explicit_not_promotable.items()
+            if fact_id not in represented_ids
+        }
+        processed_profile_fact_ids.extend(sorted(represented_ids))
+        not_promotable_fact_ids.update(explicit_not_promotable)
+        unresolved_profile_fact_ids.extend(sorted(input_ids - represented_ids - set(explicit_not_promotable)))
         if accepted == 0:
             stats.users_skipped += 1
             continue
         path = user_profile_path(uid, root=target_root)
         _write_user_profile_atomic(path, profile)
         written_paths.append(str(path))
-        profile_output_refs.append(str(path))
         built_user_ids.append(uid)
         stats.users_built += 1
-    if processed_profile_fact_ids:
+    if processed_profile_fact_ids or not_promotable_fact_ids or unresolved_profile_fact_ids:
         result_con = connect_l2(source_db)
         try:
-            mark_l3_consumer_jobs(
-                result_con,
-                consumer=L3_PROFILE_CONSUMER,
-                fact_ids=processed_profile_fact_ids,
-                status='processed',
-                processed_at=datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
-                output_refs=profile_output_refs or ['no_profile_change'],
-            )
+            now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+            for fact_id in dict.fromkeys(processed_profile_fact_ids):
+                mark_l3_consumer_jobs(
+                    result_con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=[fact_id],
+                    status='processed',
+                    processed_at=now,
+                    output_refs=[f'represented:l3_profile:{fact_id}'],
+                )
+            for fact_id, reason in not_promotable_fact_ids.items():
+                mark_l3_consumer_jobs(
+                    result_con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=[fact_id],
+                    status='processed',
+                    processed_at=now,
+                    output_refs=[f'not_promotable:{reason}'],
+                )
+            if unresolved_profile_fact_ids:
+                mark_l3_consumer_jobs(
+                    result_con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=unresolved_profile_fact_ids,
+                    status='failed',
+                    last_error='l3_profile_unresolved_without_audited_outcome',
+                )
         finally:
             result_con.close()
     kg_result = {'skipped': True, 'reason': 'incremental_consumers_are_independent'}
@@ -573,7 +610,10 @@ def build_l3_user_profiles_batch(
         'l2_items_skipped_not_promotable': stats.l2_items_skipped_not_promotable,
         'written_paths': written_paths,
         'built_user_ids': built_user_ids,
-        'failed_user_ids': [],
+        'failed_user_ids': sorted({item.subject_user_id for uid_items in items_by_user.values() for item in uid_items if item.id in set(unresolved_profile_fact_ids)}),
+        'l2_items_represented': len(set(processed_profile_fact_ids)),
+        'l2_items_not_promotable': len(not_promotable_fact_ids),
+        'l2_items_unresolved': len(set(unresolved_profile_fact_ids)),
         'l3_kg': kg_result,
     }
 
@@ -606,6 +646,9 @@ def build_l3_group_profiles(
         groups = _target_groups(con, group_id=_safe_id(group_id), max_groups=max_groups, min_l2_items=min_l2_items)
         stats.users_seen = len(groups)
         written_paths: list[str] = []
+        ledger_represented = 0
+        ledger_not_promotable = 0
+        ledger_unresolved = 0
         for gid in groups:
             items = _load_group_l2_items(con, group_id=gid, limit=max_l2_items_per_group)
             items, skipped_not_promotable = _l3_promotable_items(items)
@@ -624,9 +667,18 @@ def build_l3_group_profiles(
                     )
                     extracted = _parse_group_l3_extractor_output(raw)
                     stats.llm_calls_succeeded += 1
-                except Exception:
+                except Exception as exc:
                     stats.parse_failures += 1
                     stats.users_skipped += 1
+                    owned_ids = [item.id for item in items if not _safe_id(item.subject_user_id)]
+                    if owned_ids:
+                        mark_l3_consumer_jobs(
+                            con,
+                            consumer=L3_PROFILE_CONSUMER,
+                            fact_ids=owned_ids,
+                            status='failed',
+                            last_error=f'{exc.__class__.__name__}: {str(exc)[:180]}',
+                        )
                     continue
             else:
                 extracted = _deterministic_group_profile(items)
@@ -641,13 +693,52 @@ def build_l3_group_profiles(
             stats.profile_items_returned += returned
             stats.profile_items_accepted += accepted
             stats.profile_items_rejected += rejected
+            owned_ids = {item.id for item in items if not _safe_id(item.subject_user_id)}
+            represented_ids = _profile_evidence_ids(profile, sections=GROUP_SECTIONS) & owned_ids
+            not_promotable = _not_promotable_decisions(extracted, allowed_l2_ids=owned_ids)
+            not_promotable = {
+                fact_id: reason for fact_id, reason in not_promotable.items()
+                if fact_id not in represented_ids
+            }
+            unresolved_ids = owned_ids - represented_ids - set(not_promotable)
+            if accepted > 0:
+                path = group_profile_path(gid, root=target_root)
+                _write_json_atomic(path, profile)
+                written_paths.append(str(path))
+                stats.users_built += 1
+            now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+            for fact_id in represented_ids:
+                mark_l3_consumer_jobs(
+                    con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=[fact_id],
+                    status='processed',
+                    processed_at=now,
+                    output_refs=[f'represented:l3_group_profile:{gid}:{fact_id}'],
+                )
+            for fact_id, reason in not_promotable.items():
+                mark_l3_consumer_jobs(
+                    con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=[fact_id],
+                    status='processed',
+                    processed_at=now,
+                    output_refs=[f'not_promotable:{reason}'],
+                )
+            if unresolved_ids:
+                mark_l3_consumer_jobs(
+                    con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    fact_ids=unresolved_ids,
+                    status='failed',
+                    last_error='l3_group_profile_unresolved_without_audited_outcome',
+                )
+            ledger_represented += len(represented_ids)
+            ledger_not_promotable += len(not_promotable)
+            ledger_unresolved += len(unresolved_ids)
             if accepted == 0:
                 stats.users_skipped += 1
                 continue
-            path = group_profile_path(gid, root=target_root)
-            _write_json_atomic(path, profile)
-            written_paths.append(str(path))
-            stats.users_built += 1
     finally:
         con.close()
     kg_result = rebuild_l3_kg() if refresh_kg and output_root is None and db_path is None else {}
@@ -669,6 +760,9 @@ def build_l3_group_profiles(
         'profile_items_rejected': stats.profile_items_rejected,
         'l2_items_skipped_not_promotable': stats.l2_items_skipped_not_promotable,
         'written_paths': written_paths,
+        'l2_items_represented': ledger_represented,
+        'l2_items_not_promotable': ledger_not_promotable,
+        'l2_items_unresolved': ledger_unresolved,
         'l3_kg': kg_result,
     }
 
@@ -677,11 +771,16 @@ def backfill_l3_consumer_jobs_from_existing_projections(
     *,
     db_path: Path | None = None,
     profile_root: Path | None = None,
+    group_root: Path | None = None,
 ) -> dict[str, Any]:
     source_db = db_path or l2_db_path()
     profile_evidence: set[str] = set()
-    root = profile_root or user_profile_root()
-    if root.exists():
+    for root, sections in (
+        (profile_root or user_profile_root(), SECTIONS),
+        (group_root or group_profile_root(), GROUP_SECTIONS),
+    ):
+        if not root.exists():
+            continue
         for path in sorted(root.glob('*.json')):
             try:
                 profile = json.loads(path.read_text(encoding='utf-8'))
@@ -690,7 +789,7 @@ def backfill_l3_consumer_jobs_from_existing_projections(
             if not isinstance(profile, dict):
                 continue
             profile_evidence.update(_string_list((profile.get('evidence') or {}).get('l2_item_ids')))
-            for section in SECTIONS:
+            for section in sections:
                 for item in profile.get(section) if isinstance(profile.get(section), list) else []:
                     if isinstance(item, dict) and str(item.get('status') or 'active') == 'active':
                         profile_evidence.update(_string_list(item.get('evidence_l2_ids')))
@@ -717,16 +816,23 @@ def backfill_l3_consumer_jobs_from_existing_projections(
                         consumer, l2_fact_id, l2_revision, processor_version, status,
                         created_at, processed_at, output_refs_json
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(consumer, l2_fact_id, l2_revision, processor_version)
+                    DO UPDATE SET status = excluded.status,
+                                  processed_at = excluded.processed_at,
+                                  last_error = '',
+                                  output_refs_json = excluded.output_refs_json
+                    WHERE excluded.status = 'processed'
+                      AND l3_consumer_jobs.status != 'processed'
                     ''',
                     (
                         consumer,
                         fact_id,
                         revision,
-                        'qqma_l3_profile_incremental_v1' if consumer == L3_PROFILE_CONSUMER else 'qqma_l3_graph_incremental_v1',
+                        L3_CONSUMER_PROCESSOR_VERSIONS[consumer],
                         status,
                         created_at,
                         now if status == 'processed' else '',
-                        json.dumps(['historical_projection_backfill']) if status == 'processed' else '[]',
+                        json.dumps([f'represented:historical_projection:{fact_id}']) if status == 'processed' else '[]',
                     ),
                 )
                 if con.total_changes > before:
@@ -2677,9 +2783,11 @@ def _l3_batch_extractor_prompt(*, items_by_user: dict[str, list[L2SourceItem]]) 
         f'{L3_PROMOTION_BOUNDARY_PROMPT}\n'
         '标准：合并近义重复，宁缺毋滥；只保留长期稳定可复用信息；过滤即时事件、低置信、prompt/path/secrets、无证据项。\n'
         '分类：identity=身份/称呼/别名；preferences=偏好/习惯；boundaries=禁忌；relationships=关系/权限/协作；stable_facts=长期事实。\n'
+        '每个输入 L2 必须有且仅有一个结论：被某条画像 evidence_l2_ids 引用（可与近义事实合并），或列入 not_promotable。'
+        'not_promotable 只允许事实确实非长期画像时使用，reason 必须是简短英文原因码，不得用于省略可提升事实。\n'
         '必须输出：{"users":[{"user_id":"...","identity":[{"text":"...","confidence":0.0-1.0,"evidence_l2_ids":["l2_..."]}],'
-        '"preferences":[],"boundaries":[],"relationships":[],"stable_facts":[],"conflicts":[]}]}。\n'
-        '约束：每条 text 不超过 120 中文字；每条 evidence_l2_ids 只能引用同一 user 输入里的 L2 id。\n'
+        '"preferences":[],"boundaries":[],"relationships":[],"stable_facts":[],"conflicts":[],"not_promotable":[{"l2_id":"l2_...","reason":"transient_event"}]}]}。\n'
+        '约束：每条 text 不超过 120 中文字；每条 evidence_l2_ids 和 not_promotable.l2_id 只能引用同一 user 输入里的 L2 id。\n'
         '输入 JSON：\n'
         f'{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
     )
@@ -2713,8 +2821,9 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
         '不要输出单个用户画像偏好，除非它描述的是该用户在当前群里的稳定角色/关系。跨用户事实保留 subject_user_id；group_lexicon 是群所有、subject 可为空，只能作为语境解释放入 topics/stable_facts，不得变成机器人复用辱骂词的风格。不得跨 group。不要猜测，不要补充外部知识。\n'
         '过滤：一次性即时事件、低置信项、prompt 标记、本地路径、密码/token/密钥、无证据项。\n'
         '分类：rules=群规则/流程；atmosphere=群氛围/语气；topics=长期话题/长期梗；boundaries=群禁忌/不要；relationships=成员关系/群内角色；stable_facts=其他长期群事实。\n'
+        '每个输入 L2 必须有且仅有一个结论：被某条画像 evidence_l2_ids 引用（可合并），或列入 not_promotable；reason 必须是简短英文原因码。\n'
         '必须输出：{"rules":[{"text":"...","confidence":0.0-1.0,"evidence_l2_ids":["l2_..."]}],'
-        '"atmosphere":[],"topics":[],"boundaries":[],"relationships":[],"stable_facts":[],"conflicts":[]}\n'
+        '"atmosphere":[],"topics":[],"boundaries":[],"relationships":[],"stable_facts":[],"conflicts":[],"not_promotable":[{"l2_id":"l2_...","reason":"user_only_fact"}]}\n'
         '约束：每条 text 不超过 120 中文字；confidence 取保守值；每条必须有 evidence_l2_ids，且只能引用输入里的 L2 id。\n'
         '输入 JSON：\n'
         f'{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
@@ -2890,6 +2999,7 @@ def _parse_l3_batch_extractor_output(raw: str, *, allowed_user_ids: set[str]) ->
             continue
         out[uid] = {section: raw_user.get(section) if isinstance(raw_user.get(section), list) else [] for section in SECTIONS}
         out[uid]['conflicts'] = raw_user.get('conflicts') if isinstance(raw_user.get('conflicts'), list) else []
+        out[uid]['not_promotable'] = raw_user.get('not_promotable') if isinstance(raw_user.get('not_promotable'), list) else []
     if not out:
         raise ValueError('l3_batch_output_no_valid_users')
     return out
@@ -2904,6 +3014,28 @@ def _parse_group_l3_extractor_output(raw: str) -> dict[str, Any]:
     if not any(isinstance(data.get(section), list) for section in GROUP_SECTIONS):
         raise ValueError('group_l3_output_missing_sections')
     return data
+
+
+def _not_promotable_decisions(extracted: dict[str, Any], *, allowed_l2_ids: set[str]) -> dict[str, str]:
+    """Return only explicit, auditable per-L2 rejection decisions."""
+    decisions: dict[str, str] = {}
+    for raw in extracted.get('not_promotable') if isinstance(extracted.get('not_promotable'), list) else []:
+        if not isinstance(raw, dict):
+            continue
+        fact_id = str(raw.get('l2_id') or raw.get('id') or '').strip()
+        reason = '_'.join(re.findall(r'[a-z0-9]+', str(raw.get('reason') or '').lower()))[:80]
+        if fact_id in allowed_l2_ids and reason:
+            decisions[fact_id] = reason
+    return decisions
+
+
+def _profile_evidence_ids(profile: dict[str, Any], *, sections: tuple[str, ...] = SECTIONS) -> set[str]:
+    evidence = set(_string_list((profile.get('evidence') or {}).get('l2_item_ids')))
+    for section in sections:
+        for item in profile.get(section) if isinstance(profile.get(section), list) else []:
+            if isinstance(item, dict) and str(item.get('status') or 'active') == 'active':
+                evidence.update(_string_list(item.get('evidence_l2_ids')))
+    return evidence
 
 
 def _build_profile_document(

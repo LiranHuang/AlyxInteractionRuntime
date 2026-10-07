@@ -2565,7 +2565,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 nickname=str(recent_identity['nickname'] or ''),
                 source='group_observed_chat',
                 confidence=0.60,
-                message_id=str(message_id or ''),
+                message_id=_current_inbound_qq_message_id(message_id, raw_message_id),
             )
         if not cleaned:
             audit_events.append({'event_type': 'observed_non_at_skipped_empty', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': 0}})

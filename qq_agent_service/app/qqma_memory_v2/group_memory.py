@@ -208,6 +208,7 @@ def append_group_memory(
     confidence: float = 0.8,
     message_id: str | None = None,
     timestamp: str | None = None,
+    allow_missing_message_id: bool = False,
 ) -> bool:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
@@ -215,8 +216,16 @@ def append_group_memory(
         return False
     ts = str(timestamp or _now_label()).strip() or _now_label()
     path = group_memory_path(gid, ts)
-    path.parent.mkdir(parents=True, exist_ok=True)
     msg_id = prompt_message_id(message_id)
+    if not msg_id and not allow_missing_message_id:
+        _log('group_memory_write_skipped_missing_message_id', {
+            'group_id': gid,
+            'user_id': uid,
+            'source': source,
+            'migration_override': False,
+        })
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
     existing = path.read_text(encoding='utf-8', errors='ignore') if path.exists() else ''
     if msg_id and f'[message_id: {msg_id}]' in existing:
         _log('group_memory_write_duplicate', {'group_id': gid, 'user_id': uid, 'message_id': msg_id, 'source': source, 'path': str(path)})

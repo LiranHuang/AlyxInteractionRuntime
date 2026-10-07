@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_agent_session_key, get_active_agent_sessions_path, get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.group_memory import parse_group_memory_entries
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, safe_image_source_facts
@@ -56,10 +57,11 @@ SUMMARIZER_MODEL_PROVIDER = 'openai'
 SUMMARIZER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-summarizer-gpt-5-4-mini')
 QUALITY_REVIEW_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-quality-review-gpt-5-4-mini')
 HISTORICAL_QUALITY_REVIEW_VERSION = 'l2_historical_quality_review_gpt54mini_v2'
+MANUAL_QUALITY_RETIREMENT_VERSION = 'l2_manual_quality_retirement_v1'
 OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
 L1_SEGMENTATION_VERSION = 'l1_segmented_summarization_v1'
-QUALITY_GATE_VERSION = 'l2_structural_quality_gate_v3_group_lexicon'
-L2_SEMANTIC_QUALITY_VERSION = 'l2_semantic_quality_gpt54mini_v3_group_lexicon'
+QUALITY_GATE_VERSION = 'l2_structural_quality_gate_v4_explicit_fact'
+L2_SEMANTIC_QUALITY_VERSION = 'l2_semantic_quality_gpt54mini_v4_explicit_fact'
 DREAM_MAINTENANCE_VERSION = 'l2_dream_maintenance_v1'
 DREAM_DUPLICATE_SIMILARITY_THRESHOLD = 0.92
 DREAM_DUPLICATE_LEXICAL_OVERLAP = 0.35
@@ -74,7 +76,7 @@ L3_CONSUMERS = (L3_PROFILE_CONSUMER, L3_GRAPH_CONSUMER)
 MEMORY_KIND_USER_FACT = 'user_fact'
 MEMORY_KIND_GROUP_LEXICON = 'group_lexicon'
 L3_CONSUMER_PROCESSOR_VERSIONS = {
-    L3_PROFILE_CONSUMER: 'qqma_l3_profile_incremental_v1',
+    L3_PROFILE_CONSUMER: 'qqma_l3_profile_incremental_v2_audited_outcome',
     L3_GRAPH_CONSUMER: 'qqma_l3_graph_incremental_v1',
 }
 
@@ -732,6 +734,8 @@ def _l2_quality_reject_reason(item: L2Item, seen_keys: set[str]) -> str:
     memory_kind = _memory_kind(item.metadata)
     if not content:
         return 'empty_fact'
+    if item.source_type != 'user_profile_stable_fact' and content.startswith(('用户边界（', '用户稳定记忆（')):
+        return 'legacy_wrapped_fact'
     if len(content) > MAX_CONTENT_CHARS:
         return 'fact_exceeds_safety_limit'
     if memory_kind == MEMORY_KIND_GROUP_LEXICON:
@@ -797,11 +801,19 @@ def _extract_l2_items_with_summarizer(
     context_size = max(0, int(llm_context_turns or DEFAULT_LLM_CONTEXT_TURNS))
     max_calls = max(1, int(max_llm_calls or DEFAULT_MAX_LLM_CALLS))
     max_count = max(1, int(max_items or DEFAULT_MAX_ITEMS))
-    # Explicit group-local definitions are a narrow deterministic contract.
-    # Run this before the open-ended summarizer so a low max_items budget cannot
-    # crowd out the one fact class whose omission motivated this repair.
-    items = _extract_group_lexicon_items(clean_turns, max_items=max_count)
+    # Explicit durable statements and group-local definitions are narrow
+    # deterministic contracts. Run them before the open-ended summarizer so a
+    # low max_items budget cannot crowd out the fact classes repaired here.
+    items = _extract_explicit_fact_items(clean_turns, max_items=max_count)
+    if len(items) < max_count:
+        items.extend(_extract_group_lexicon_items(clean_turns, max_items=max_count - len(items)))
     seen_ids: set[str] = {item.id for item in items}
+    deterministic_evidence = {
+        (item.subject_user_id, source_id)
+        for item in items
+        if _memory_kind(item.metadata) == MEMORY_KIND_USER_FACT
+        for source_id in item.source_ids
+    }
     for segment in _iter_l1_segments(clean_turns, target_size=chunk_size, context_size=context_size):
         if stats.calls_attempted >= max_calls or len(items) >= max_count:
             break
@@ -836,6 +848,11 @@ def _extract_l2_items_with_summarizer(
             if item is None:
                 stats.memories_rejected += 1
                 continue
+            if any((item.subject_user_id, source_id) in deterministic_evidence for source_id in item.source_ids):
+                # The narrow deterministic contract owns explicit self facts and
+                # trusted alias assignments.  Do not create a paraphrased second
+                # L2 item from the same evidence row.
+                continue
             if item.id in seen_ids:
                 continue
             seen_ids.add(item.id)
@@ -843,6 +860,116 @@ def _extract_l2_items_with_summarizer(
             stats.memories_accepted += 1
             if len(items) >= max_count:
                 break
+    return items
+
+
+def _extract_explicit_fact_items(turns: list[dict[str, Any]], *, max_items: int) -> list[L2Item]:
+    """Extract narrow, directly stated durable facts the open-ended LLM may omit."""
+    if max_items <= 0:
+        return []
+    items: list[L2Item] = []
+    for turn in turns:
+        text = ' '.join(str(turn.get('text') or '').split()).strip()
+        speaker = _safe_id(turn.get('user_id'))
+        group_id = _safe_id(turn.get('group_id'))
+        message_id = str(turn.get('message_id') or '').strip()
+        if not text or not speaker or speaker in BOT_USER_IDS or not _looks_like_message_id(message_id):
+            continue
+        subject = speaker
+        content = ''
+        rule = ''
+
+        match = re.search(r'(?:以后|今后)(?:就)?叫我[“\"「『]?([^，。！？!?]{1,24})', text)
+        if match:
+            content = f'用户希望被称为“{match.group(1).strip()}”。'
+            rule = 'self_preferred_name'
+        if not content:
+            match = re.search(r'我是[“\"「『]?([^，。！？!?]{1,24}?)[”\"」』]?不是[“\"「『]?([^，。！？!?]{1,24})', text)
+            if match:
+                content = f'用户自称“{match.group(1).strip()}”，并明确不是“{match.group(2).strip()}”。'
+                rule = 'self_identity_correction'
+        if not content and is_system_master(speaker):
+            mentions = re.findall(r'@\s*(\d{5,20})', text)
+            alias = re.search(r'外号(?:是|叫)?\s*[“\"「『]?([^，。！？!?\s]{1,24})', text)
+            if mentions and alias:
+                subject = mentions[-1]
+                content = f'用户的群内外号是“{alias.group(1).strip()}”。'
+                rule = 'trusted_third_party_alias'
+            else:
+                named = re.search(r'@\s*(\d{5,20})\s*(?:这个人)?是\s*[“\"「『]?([^，。！？!?\s]{1,24})', text)
+                if named and any(cue in text for cue in ('记住', '叫', '称呼')):
+                    subject = named.group(1)
+                    content = f'用户的群内称呼是“{named.group(2).strip()}”。'
+                    rule = 'trusted_third_party_name'
+        if not content:
+            match = re.search(r'我是([^，。！？!?]{1,32}(?:团副|副团长|团长|管理员|管理))', text)
+            if match:
+                content = f'用户自述身份为“{match.group(1).strip()}”。'
+                rule = 'self_group_role'
+        if not content:
+            match = re.search(r'我学([^，。！？!?]{1,32})的', text)
+            if match:
+                content = f'用户学习或从事{match.group(1).strip()}专业。'
+                rule = 'self_field_of_study'
+        if not content:
+            match = re.search(r'我在([^，。！？!?]{1,40}?)(?:上学|读书)', text)
+            if match:
+                content = f'用户在{match.group(1).strip()}上学。'
+                rule = 'self_school_location'
+        if not content:
+            match = re.search(r'我用的\s*([^，。！？!?,.;；]{2,32})', text)
+            if match:
+                device = match.group(1).strip()
+                content = f'用户使用{device}。'
+                rule = 'self_device'
+        if not content and re.search(r'我是亚服的', text) and '休闲' in text:
+            content = '用户玩亚服，并偏好较休闲的军团。'
+            rule = 'self_server_and_group_preference'
+        if not content:
+            match = re.search(r'我是([^，。！？!?,.;；]{0,20}(?:端游|手游)玩家)', text)
+            if match:
+                content = f'用户自述是{match.group(1).strip()}。'
+                rule = 'self_player_type'
+        if not content:
+            match = re.search(r'我不喜欢([^，。！？!?]{1,32})', text)
+            if match:
+                content = f'用户不喜欢{match.group(1).strip()}。'
+                rule = 'self_dislike'
+        if not content:
+            continue
+
+        source_ids = list(dict.fromkeys(value for value in (message_id, str(turn.get('source_id') or '').strip()) if value))
+        timestamp = _safe_timestamp(str(turn.get('timestamp') or ''))
+        scope = 'group' if group_id and group_id != 'private' else 'private'
+        source_hash = _summarized_source_hash(
+            content=content,
+            subject_user_id=subject,
+            group_id=group_id if scope == 'group' else '',
+            source_ids=source_ids,
+        )
+        metadata = _identity_metadata_from_turns([turn], subject_user_id=subject)
+        metadata.update({'memory_kind': MEMORY_KIND_USER_FACT, 'explicit_fact_rule': rule})
+        items.append(L2Item(
+            id='l2_' + source_hash[:24],
+            content=content,
+            subject_user_id=subject,
+            group_id=group_id if scope == 'group' else '',
+            scope=scope,
+            confidence=0.94 if subject == speaker else 0.92,
+            source_type='l2_explicit_fact',
+            source_ids=source_ids[:8],
+            created_at=timestamp,
+            last_seen_at=timestamp,
+            quality_flags=['deterministic_explicit_fact', f'rule:{rule}'],
+            embedding=embed_text(content),
+            metadata=metadata,
+            quality_status='accepted',
+            quality_reason=f'direct_statement:{rule}',
+            quality_version=L2_SEMANTIC_QUALITY_VERSION,
+            stability='stable',
+        ))
+        if len(items) >= max_items:
+            break
     return items
 
 
@@ -1756,11 +1883,12 @@ def pending_l3_consumer_rows(
 ) -> list[sqlite3.Row]:
     clauses = [
         'j.consumer = ?',
+        'j.processor_version = ?',
         "j.status IN ('pending', 'failed')",
         "i.status = 'active'",
         'j.l2_revision = i.revision',
     ]
-    params: list[Any] = [consumer]
+    params: list[Any] = [consumer, L3_CONSUMER_PROCESSOR_VERSIONS[consumer]]
     if user_id:
         clauses.append('i.subject_user_id = ?')
         params.append(_safe_id(user_id))
@@ -1827,28 +1955,84 @@ def mark_l3_consumer_jobs(
     return changed
 
 
+def requeue_l3_profile_items(
+    *,
+    fact_ids: Iterable[str],
+    db_path: Path | None = None,
+    reason: str = 'controlled_replay',
+) -> dict[str, Any]:
+    """Put an exact active L2 set at the front of the current profile contract queue."""
+    requested = list(dict.fromkeys(str(value).strip() for value in fact_ids if str(value).strip()))
+    if not requested:
+        return {'ok': False, 'error': 'fact_ids_required', 'requeued': 0}
+    target_db_path = db_path or l2_db_path()
+    con = connect_l2(target_db_path)
+    try:
+        placeholders = ','.join('?' for _ in requested)
+        rows = con.execute(
+            f"SELECT id, revision FROM l2_items WHERE status = 'active' AND id IN ({placeholders})",
+            tuple(requested),
+        ).fetchall()
+        revision_by_id = {str(row['id']): int(row['revision'] or 1) for row in rows}
+        missing = sorted(set(requested) - set(revision_by_id))
+        if missing:
+            return {'ok': False, 'error': 'active_l2_target_missing', 'missing_ids': missing, 'requeued': 0}
+        version = L3_CONSUMER_PROCESSOR_VERSIONS[L3_PROFILE_CONSUMER]
+        audit_reason = ' '.join(str(reason or 'controlled_replay').split())[:180]
+        for index, fact_id in enumerate(requested):
+            created_at = f'1970-01-01T00:00:{index:02d}+00:00'
+            con.execute(
+                '''
+                INSERT INTO l3_consumer_jobs (
+                    consumer, l2_fact_id, l2_revision, processor_version, status,
+                    attempts, created_at, processed_at, last_error, output_refs_json
+                ) VALUES (?, ?, ?, ?, 'pending', 0, ?, '', ?, '[]')
+                ON CONFLICT(consumer, l2_fact_id, l2_revision, processor_version)
+                DO UPDATE SET status = 'pending', created_at = excluded.created_at,
+                              processed_at = '', last_error = excluded.last_error,
+                              output_refs_json = '[]'
+                ''',
+                (L3_PROFILE_CONSUMER, fact_id, revision_by_id[fact_id], version, created_at, audit_reason),
+            )
+        con.commit()
+    finally:
+        con.close()
+    return {
+        'ok': True,
+        'consumer': L3_PROFILE_CONSUMER,
+        'processor_version': L3_CONSUMER_PROCESSOR_VERSIONS[L3_PROFILE_CONSUMER],
+        'reason': reason,
+        'requeued': len(requested),
+        'fact_ids': requested,
+    }
+
+
 def l3_consumer_backlog(*, db_path: Path | None = None) -> dict[str, Any]:
     con = connect_l2(db_path or l2_db_path())
     try:
         counts = {
-            str(row['consumer']): {
+            consumer: {
                 str(status_row['status']): int(status_row['n'])
                 for status_row in con.execute(
-                    'SELECT status, COUNT(*) AS n FROM l3_consumer_jobs WHERE consumer = ? GROUP BY status',
-                    (row['consumer'],),
+                    'SELECT status, COUNT(*) AS n FROM l3_consumer_jobs WHERE consumer = ? AND processor_version = ? GROUP BY status',
+                    (consumer, L3_CONSUMER_PROCESSOR_VERSIONS[consumer]),
                 ).fetchall()
             }
-            for row in con.execute('SELECT DISTINCT consumer FROM l3_consumer_jobs ORDER BY consumer').fetchall()
+            for consumer in L3_CONSUMERS
         }
-        pending_rows = con.execute(
-            '''
-            SELECT j.consumer, i.subject_user_id, i.group_id, COUNT(*) AS n
-            FROM l3_consumer_jobs AS j
-            JOIN l2_items AS i ON i.id = j.l2_fact_id AND i.revision = j.l2_revision
-            WHERE j.status IN ('pending', 'failed') AND i.status = 'active'
-            GROUP BY j.consumer, i.subject_user_id, i.group_id
-            '''
-        ).fetchall()
+        pending_rows: list[sqlite3.Row] = []
+        for consumer in L3_CONSUMERS:
+            pending_rows.extend(con.execute(
+                '''
+                SELECT j.consumer, i.subject_user_id, i.group_id, COUNT(*) AS n
+                FROM l3_consumer_jobs AS j
+                JOIN l2_items AS i ON i.id = j.l2_fact_id AND i.revision = j.l2_revision
+                WHERE j.consumer = ? AND j.processor_version = ?
+                  AND j.status IN ('pending', 'failed') AND i.status = 'active'
+                GROUP BY j.consumer, i.subject_user_id, i.group_id
+                ''',
+                (consumer, L3_CONSUMER_PROCESSOR_VERSIONS[consumer]),
+            ).fetchall())
     finally:
         con.close()
     return {
@@ -2121,6 +2305,8 @@ def _historical_quality_candidate_signals(content: str) -> list[str]:
     text = ' '.join(str(content or '').split())
     lowered = text.lower()
     signals: list[str] = []
+    if text.startswith(('用户边界（', '用户稳定记忆（')):
+        signals.append('legacy_wrapper')
     if len(text) >= 160:
         signals.append('long_fact')
     if any(marker in lowered for marker in ('[path_redacted]', '图片:', '合并转发', 'forward', 'cq:', 'json')):
@@ -2134,6 +2320,65 @@ def _historical_quality_candidate_signals(content: str) -> list[str]:
     if len(text) <= 20 or any(marker in text for marker in ('图里的', '相关数值', '某些东西')):
         signals.append('short_or_unanchored')
     return signals
+
+
+def retire_l2_items_with_audit(
+    *,
+    reasons_by_id: dict[str, str],
+    db_path: Path | None = None,
+    reviewed_by: str = 'operator_evidence_audit',
+    refresh_indexes: bool = True,
+) -> dict[str, Any]:
+    """Retire an exact, pre-audited L2 set; never performs heuristic bulk deletion."""
+    decisions = {
+        str(fact_id).strip(): ' '.join(str(reason).split())[:180]
+        for fact_id, reason in (reasons_by_id or {}).items()
+        if str(fact_id).strip() and str(reason).strip()
+    }
+    if not decisions:
+        return {'ok': False, 'error': 'audited_ids_and_reasons_required', 'retired': 0}
+    target_db_path = db_path or l2_db_path()
+    con = connect_l2(target_db_path)
+    try:
+        placeholders = ','.join('?' for _ in decisions)
+        rows = con.execute(
+            f"SELECT id, status FROM l2_items WHERE id IN ({placeholders})",
+            tuple(sorted(decisions)),
+        ).fetchall()
+        status_by_id = {str(row['id']): str(row['status']) for row in rows}
+        missing = sorted(set(decisions) - set(status_by_id))
+        not_active = sorted(fact_id for fact_id, status in status_by_id.items() if status not in {'active', 'conflict_pending'})
+        if missing or not_active:
+            return {'ok': False, 'error': 'audited_target_state_mismatch', 'missing_ids': missing, 'not_active_ids': not_active, 'retired': 0}
+        now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+        run_id = 'l2manual_' + hashlib.sha256(
+            json.dumps({'at': now, 'ids': sorted(decisions)}, sort_keys=True).encode('utf-8')
+        ).hexdigest()[:16]
+        for fact_id, reason in decisions.items():
+            con.execute(
+                "UPDATE l2_items SET status = 'retired_quality', quality_status = 'rejected', quality_reason = ?, quality_version = ?, stability = 'uncertain', reviewed_at = ?, reviewed_by = ?, retired_at = ?, retirement_reason = 'retired_quality' WHERE id = ?",
+                (reason, MANUAL_QUALITY_RETIREMENT_VERSION, now, str(reviewed_by or '')[:80], now, fact_id),
+            )
+            con.execute(
+                "UPDATE l3_consumer_jobs SET status = 'retired', processed_at = ?, last_error = ?, output_refs_json = ? WHERE l2_fact_id = ? AND status != 'retired'",
+                (now, reason, json.dumps([f'retired_quality:{reason}'], ensure_ascii=False), fact_id),
+            )
+            con.execute(
+                "INSERT INTO l2_quality_reviews (run_id, l2_fact_id, review_version, decision, reason, confidence, replacement_fact, created_at, applied_at) VALUES (?, ?, ?, 'retired_quality', ?, 1.0, '', ?, ?)",
+                (run_id, fact_id, MANUAL_QUALITY_RETIREMENT_VERSION, reason, now, now),
+            )
+        con.commit()
+    finally:
+        con.close()
+    index_result = _refresh_l2_derived_indexes(db_path=target_db_path) if refresh_indexes else {'skipped': True}
+    return {
+        'ok': True,
+        'version': MANUAL_QUALITY_RETIREMENT_VERSION,
+        'run_id': run_id,
+        'retired': len(decisions),
+        'retired_l2_ids': sorted(decisions),
+        'l2_vector_index': index_result.get('l2_vector_index', index_result),
+    }
 
 
 def _historical_quality_evidence(items: list[L2Item]) -> dict[str, list[str]]:
