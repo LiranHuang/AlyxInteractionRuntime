@@ -2129,6 +2129,10 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
         # Use the recorder-normalized member so its observation timestamp and
         # fixed countdown survive deferred family aggregation and final apply.
         member = schema_record['family_members'][0]
+        # Validation intentionally strips backend-private fields. Rebind the
+        # current frame identity after normalization; it never enters the
+        # public recording schema or final catalog record.
+        member['_frame_digest'] = _screenshot_digest(screenshot)
         return _collect_paged_family_recording(paths, run_id, payload, member)
     if _load_scan_state(paths).get('family_traversal'):
         return {'ok': False, 'reason': 'pending_family_requires_paged_member_recording', 'required_action': 'recording_product',

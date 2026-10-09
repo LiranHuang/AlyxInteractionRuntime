@@ -4453,6 +4453,7 @@ def test_paged_recording_gate_collects_facts_and_only_closed_cycle_is_persisted(
                     assert not recording._record_path('paged-gate').exists()
                     if index == 0:
                         first_path = capture['screenshot_path']
+                        assert runner._load_scan_state(paths)['family_traversal']['first_member_frame_digest']
                 else:
                     assert gate_result == {'ok': True}
                     assert [item['title'] for item in payload['family_members']] == ['A', 'B']
