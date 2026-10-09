@@ -99,9 +99,22 @@ def test_default_context_selects_original_napcat_client_even_for_mapped_target()
     assert client is fake
 
 
+def test_onebot_context_reports_effective_snowluma_runtime() -> None:
+    class FakeSnowLuma:
+        @staticmethod
+        def effective_runtime() -> str:
+            return 'snowluma'
+
+    fake = FakeSnowLuma()
+    name, client = transport.message_transport('111', is_group=True, napcat_client=fake)
+    assert name == 'snowluma'
+    assert client is fake
+
+
 if __name__ == '__main__':
     test_qqbot_action_payloads_use_native_openids()
     test_join_review_requires_existing_native_user_mapping()
     test_qqbot_context_selects_qqbot_for_unmapped_target_without_fallback()
     test_default_context_selects_original_napcat_client_even_for_mapped_target()
+    test_onebot_context_reports_effective_snowluma_runtime()
     print('qqbot transport action tests passed')

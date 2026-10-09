@@ -660,9 +660,9 @@ def _elapsed_since_ingress_ms(context: dict[str, Any] | None) -> int | None:
     return int((time.time() - started) * 1000)
 
 
-def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str, context: dict[str, Any] | None = None, *, outbound_elapsed_ms: int | None = None, napcat_duration_ms: int | None = None) -> dict[str, Any]:
+def _result_payload(source: str, success: bool, body: dict[str, Any], status_code: int, target_id: str, is_group: bool, message: str, context: dict[str, Any] | None = None, *, transport: str = '', outbound_elapsed_ms: int | None = None, transport_duration_ms: int | None = None) -> dict[str, Any]:
     ctx = context or {}
-    return {
+    payload = {
         'success': bool(success),
         'status_code': int(status_code or 0),
         'retcode': (body or {}).get('retcode') if isinstance(body, dict) else None,
@@ -683,9 +683,15 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'non_at_handler': str(ctx.get('non_at_handler') or ''),
         'handler_elapsed_ms': int(ctx.get('_handler_elapsed_ms') or 0),
         'elapsed_since_ingress_ms': _elapsed_since_ingress_ms(context),
+        'transport': str(transport or ''),
         'outbound_elapsed_ms': outbound_elapsed_ms,
-        'napcat_duration_ms': napcat_duration_ms,
+        'transport_duration_ms': transport_duration_ms,
     }
+    # Compatibility is limited to the real legacy runtime. SnowLuma results must
+    # never be mislabeled with a NapCat-specific duration field.
+    if str(transport or '').strip().lower() == 'napcat':
+        payload['napcat_duration_ms'] = transport_duration_ms
+    return payload
 
 
 def _normalize_delivery_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1044,14 +1050,14 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
     res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_segments(user_id, normalized, expected_generation=_napcat_expected_generation(context))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     audit('outbound_private_segments_send_result' if ok else 'outbound_private_segments_send_failed', **payload)
     if not ok and transport_name != 'qqbot' and _private_send_requires_friend(payload):
         temp_res = _send_temporary_private_message(client, str(user_id or ''), normalized, context)
         temp_body = temp_res.get('body') if isinstance(temp_res.get('body'), dict) else {}
-        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, napcat_duration_ms=int(temp_res.get('duration_ms') or 0)))
+        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, transport=transport_name, transport_duration_ms=int(temp_res.get('duration_ms') or 0)))
         temp_payload['transport'] = transport_name
         temp_payload['delivery_route'] = 'temporary_private'
         temp_payload['direct_private_failed_requires_friend'] = True
@@ -1089,7 +1095,7 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
     res = client.upload_private_file(user_id, file_ref, upload_name)
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _normalize_delivery_payload(_result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload = _normalize_delivery_payload(_result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
     payload['file_path'] = str(candidate)
     payload['file_name'] = upload_name
@@ -1135,7 +1141,7 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
     res = client.send_private_forward_msg(user_id, nodes)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, napcat_duration_ms=int(res.get('duration_ms') or 0)))
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
     ok = bool(payload.get('success'))
     payload['node_count'] = len(nodes)
@@ -1266,8 +1272,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(group_id or ''), True, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
-    payload['transport'] = transport_name
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(group_id or ''), True, prepared, context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
     ok = bool(payload.get('success'))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
@@ -1306,8 +1311,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
-    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
-    payload['transport'] = transport_name
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(user_id or ''), False, prepared, context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if not ok and transport_name != 'qqbot' and _private_send_requires_friend(payload):
@@ -1315,8 +1319,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         temp_res = _send_temporary_private_message(client, str(user_id or ''), prepared, context)
         temp_elapsed_ms = int((time.time() - temp_started_at) * 1000)
         temp_body = temp_res.get('body') if isinstance(temp_res.get('body'), dict) else {}
-        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, prepared, context=context, outbound_elapsed_ms=temp_elapsed_ms, napcat_duration_ms=int(temp_res.get('duration_ms') or 0)))
-        temp_payload['transport'] = transport_name
+        temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, prepared, context=context, transport=transport_name, outbound_elapsed_ms=temp_elapsed_ms, transport_duration_ms=int(temp_res.get('duration_ms') or 0)))
         temp_payload['delivery_route'] = 'temporary_private'
         temp_payload['direct_private_failed_requires_friend'] = True
         temp_ok = bool(temp_payload.get('success'))
@@ -1345,8 +1348,7 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     res = client.send_group_segments(group_id, segments, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, outbound_elapsed_ms=outbound_elapsed_ms, napcat_duration_ms=int(res.get('duration_ms') or 0)))
-    payload['transport'] = transport_name
+    payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
     if transport_name != 'qqbot' and _napcat_delivery_status_unknown(res, is_group=True):
         payload['delivery_status'] = 'unknown'
         payload['delivery_status_unknown'] = True

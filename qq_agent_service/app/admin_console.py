@@ -351,7 +351,7 @@ def _build_recent_dispatches(limit: int) -> dict[str, Any]:
         latency = next(
             (
                 float(payload[key])
-                for key in ('duration_ms', 'elapsed_ms', 'latency_ms', 'napcat_duration_ms')
+                for key in ('duration_ms', 'elapsed_ms', 'latency_ms', 'transport_duration_ms', 'napcat_duration_ms')
                 if isinstance(payload.get(key), (int, float))
             ),
             None,

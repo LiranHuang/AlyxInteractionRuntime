@@ -36,6 +36,7 @@ class Patch:
 
 
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
+    stack.enter_context(Patch(scheduler, '_process_farm_crop_reminders', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
     stack.enter_context(Patch(scheduler.alyx_daily_welfare, 'process_due', lambda now=None: {'claimed': 0, 'started': [], 'enabled_groups': []}))
@@ -58,35 +59,6 @@ def _recent(group_id: str = '1072756612', *, now: float = 10_000.0, old: bool = 
     }
 
 
-def _recent_with_latest_message(message_id: str, group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
-    ctx = _recent(group_id, now=now)
-    ctx['entries'][-1]['message_id'] = str(message_id)
-    return ctx
-
-
-def _recent_one_user_message(group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
-    return {
-        'enabled': True,
-        'group_id': group_id,
-        'path': '/tmp/group_recent_context.md',
-        'entries': [
-            {'ts': _iso(now - 120), 'role': 'user', 'user_id': '1001', 'text': '哪个军团活跃高点B团没啥活跃', 'message_id': '9001'},
-        ],
-    }
-
-
-def _recent_latest_user_already_answered(group_id: str = '1072756612', *, now: float = 10_000.0) -> dict:
-    return {
-        'enabled': True,
-        'group_id': group_id,
-        'path': '/tmp/group_recent_context.md',
-        'entries': [
-            {'ts': _iso(now - 180), 'role': 'user', 'user_id': '534612161', 'text': '@Alyx 有什么早间新闻', 'message_id': '1316'},
-            {'ts': _iso(now - 120), 'role': 'assistant', 'user_id': '2267236706', 'text': '主人，早间新闻简版喵：AP 最新头条...', 'message_id': '3077'},
-        ],
-    }
-
-
 def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     return {
         'enabled': True,
@@ -100,10 +72,10 @@ def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     }
 
 
-def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes() -> None:
-    assert scheduler.TOPIC_PROBE_MIN_SECONDS == 900
-    assert scheduler.TOPIC_PROBE_MAX_SECONDS == 1800
-    assert scheduler.TOPIC_RECENT_WINDOW_SECONDS == 1800
+def test_proactive_tick_uses_single_10_minute_window() -> None:
+    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 600
+    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 600
+    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_10m'
     assert scheduler.MEMORY_BUILD_DRAIN_STEP_SECONDS == 60
     assert scheduler.MEMORY_BUILD_WAKE_WINDOW_SECONDS == 300
     assert scheduler.L1_RECENT_INGRESS_TRIGGER_MESSAGES == 5
@@ -112,16 +84,16 @@ def test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_min
     assert scheduler.L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
-def test_arsenal_catalog_update_runs_once_at_beijing_1410() -> None:
+def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
     calls: list[dict] = []
-    monday_17_bj = datetime(2026, 7, 27, 6, 10, tzinfo=timezone.utc).timestamp()
+    monday_1510_bj = datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp()
     data: dict = {}
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}))
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-1'))
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj)
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj + 60)
+        scheduler._process_arsenal_catalog_update(data, monday_1510_bj)
+        scheduler._process_arsenal_catalog_update(data, monday_1510_bj + 60)
     assert len(calls) == 1
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
     assert data['arsenal_catalog_update']['last_start_result']['submitted'] is True
@@ -130,11 +102,11 @@ def test_arsenal_catalog_update_runs_once_at_beijing_1410() -> None:
 def test_arsenal_catalog_update_accepts_each_configured_weekday() -> None:
     calls: list[dict] = []
     target_utc_times = [
-        datetime(2026, 7, 27, 6, 10, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 28, 6, 10, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 29, 6, 10, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 30, 6, 10, tzinfo=timezone.utc).timestamp(),
-        datetime(2026, 7, 31, 6, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 28, 7, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 29, 7, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 30, 7, 10, tzinfo=timezone.utc).timestamp(),
+        datetime(2026, 7, 31, 7, 10, tzinfo=timezone.utc).timestamp(),
     ]
     with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': f'run-{len(calls)}', 'started': True}):
         for target_time in target_utc_times:
@@ -305,13 +277,13 @@ def test_arsenal_catalog_update_ignores_legacy_false_success_marker() -> None:
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
 
 
-def test_arsenal_catalog_update_does_not_run_before_beijing_1410_or_on_weekends() -> None:
+def test_arsenal_catalog_update_does_not_run_before_beijing_1510_or_on_weekends() -> None:
     calls: list[dict] = []
-    monday_16_bj = datetime(2026, 7, 27, 6, 9, 59, tzinfo=timezone.utc).timestamp()
+    monday_before_1510_bj = datetime(2026, 7, 27, 7, 9, 59, tzinfo=timezone.utc).timestamp()
     saturday_17_bj = datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc).timestamp()
     sunday_17_bj = datetime(2026, 8, 2, 9, 0, tzinfo=timezone.utc).timestamp()
     with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'started': True}):
-        scheduler._process_arsenal_catalog_update({}, monday_16_bj)
+        scheduler._process_arsenal_catalog_update({}, monday_before_1510_bj)
         scheduler._process_arsenal_catalog_update({}, saturday_17_bj)
         scheduler._process_arsenal_catalog_update({}, sunday_17_bj)
     assert calls == []
@@ -346,80 +318,27 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text(
-            '{"followups":{"1072756612:534612161":{"group_id":"1072756612","user_id":"534612161","message_id":"m-old","current_text":"旧主动对话","scheduled_at":5000,"due_at":5180,"expires_at":8600}},"activity":{"1072756612:534612161":{"last_message_at":5000}}}',
+            '{"followups":{"1072756612:534612161":{"group_id":"1072756612","user_id":"534612161","message_id":"m-old","current_text":"旧主动对话","scheduled_at":5000,"due_at":5180,"expires_at":8600}},"activity":{"1072756612:534612161":{"last_message_at":5000}},"groups":{"1072756612":{"next_topic_probe_at":1}}}',
             encoding='utf-8',
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
-        data = state_path.read_text(encoding='utf-8')
+        data = json.loads(state_path.read_text(encoding='utf-8'))
 
     assert 'followups_submitted' not in result
     assert calls == []
     assert 'followups' not in data
     assert 'activity' not in data
+    assert 'groups' not in data
     assert 'group_user_followup' not in data
 
 
-def test_topic_probe_uses_group_recent_context_and_allows_metadata_mention() -> None:
-    calls: list[dict] = []
-    now = {'value': 1000.0}
-
-    def fake_reply(payload, timeout_seconds=30):
-        calls.append({'payload': payload, 'timeout_seconds': timeout_seconds})
-        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
-
-
-def test_topic_probe_skips_groups_without_chat_gate() -> None:
-    calls: list[dict] = []
-    now = {'value': 1000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1138387946":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1138387946']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: False))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: calls.append({'gid': gid}) or _recent(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 's', 'run_id': 'r'}))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['1138387946']['next_topic_probe_at'] == 1
-
-
-def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
+def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None:
     recent = _recent('1072756612')
     recent['entries'][0]['text'] = '图片:[media_ref=qq_image:9001:0]'
     recent['entries'][0]['source_facts'] = [{
@@ -441,25 +360,27 @@ def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
     assert 'available_recent_images' not in payload['current_user_message']
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
-    with Patch(openclaw_persistent_backend, 'assemble_qqma_tick_memory_prompt', lambda **kwargs: {
-        'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
-        'l1_injected_message_ids': ['9001'],
-        'l1_injected_message_refs': [{
-            'message_id': '9001',
-            'ts': '1970-01-01T02:44:40+00:00',
-            'role': 'user',
-            'user_id': '1001',
-            'group_id': '1072756612',
-            'text': '[图片 media_ref=qq_image:9001:0 source_message_id=9001]',
-        }],
-        'l1_image_source_facts': [{
-            'type': 'qq_chat_image_path',
-            'index': 0,
-            'path': '/tmp/qqma-proactive-image.jpg',
-            'source_message_id': '9001',
-            'media_ref': 'qq_image:9001:0',
-        }],
-    }):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(openclaw_persistent_backend.MemoryService, 'assemble_tick_prompt', lambda self, **kwargs: {
+            'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
+            'l1_injected_message_ids': ['9001'],
+            'l1_injected_message_refs': [{
+                'message_id': '9001',
+                'ts': '1970-01-01T02:44:40+00:00',
+                'role': 'user',
+                'user_id': '1001',
+                'group_id': '1072756612',
+                'text': '[图片 media_ref=qq_image:9001:0 source_message_id=9001]',
+            }],
+            'l1_image_source_facts': [{
+                'type': 'qq_chat_image_path',
+                'index': 0,
+                'path': '/tmp/qqma-proactive-image.jpg',
+                'source_message_id': '9001',
+                'media_ref': 'qq_image:9001:0',
+            }],
+        }))
+        stack.enter_context(Patch(openclaw_persistent_backend, '_mark_qqma_l1_prompt_injected', lambda **kwargs: None))
         req = openclaw_persistent_backend._build_worker_request(
             payload,
             45,
@@ -474,191 +395,6 @@ def test_topic_payload_exposes_selected_recent_context_image_refs() -> None:
     assert '/tmp/qqma-proactive-image.jpg' not in req['message']
     assert '图片:[media_ref=' not in req['message']
     assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
-
-
-def test_topic_probe_submits_with_one_recent_user_message() -> None:
-    calls: list[dict] = []
-    now = {'value': 1000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"894271601":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['894271601'].get('last_topic_probe_activity_marker') is None
-
-
-def test_topic_probe_missing_run_identity_is_not_counted_as_submitted() -> None:
-    calls: list[dict] = []
-    events: list[tuple[str, dict]] = []
-    now = {'value': 1000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"894271601":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['894271601']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['894271601'].get('last_topic_probe_activity_marker') is None
-
-
-def test_topic_probe_skips_when_group_main_route_has_pending_run() -> None:
-    calls: list[dict] = []
-    events: list[tuple[str, dict]] = []
-    now = {'value': 1000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"111840729":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['111840729']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'route_has_pending_run', lambda **kwargs: kwargs.get('group_id') == '111840729'))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_one_user_message(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': 'run-topic'}))
-        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['111840729'].get('last_topic_probe_activity_marker') is None
-    assert state['groups']['111840729']['next_topic_probe_at'] == 1
-
-
-def test_topic_probe_waits_for_new_group_message_after_one_tick() -> None:
-    calls: list[dict] = []
-    events: list[tuple[str, dict]] = []
-    now = {'value': 1000.0}
-    latest_message = {'value': '9002'}
-
-    def fake_reply(payload, timeout_seconds=30):
-        calls.append({'payload': payload, 'timeout_seconds': timeout_seconds})
-        return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test', 'run_id': f'run-{len(calls)}'}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 1.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_with_latest_message(latest_message['value'], gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', fake_reply))
-        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-
-        first = scheduler.run_once()
-        second = scheduler.run_once()
-        latest_message['value'] = '9003'
-        third = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert first['topic_probes_submitted'] == 0
-    assert second['topic_probes_submitted'] == 0
-    assert third['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
-
-
-def test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply() -> None:
-    calls: list[dict] = []
-    events: list[tuple[str, dict]] = []
-    now = {'value': 10_000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent_latest_user_already_answered(gid, now=now['value'])))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, 'audit', lambda event, **kwargs: events.append((event, kwargs))))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-    assert state['groups']['1072756612'].get('last_topic_probe_activity_marker') is None
-
-
-def test_topic_probe_skips_when_only_old_context_exists() -> None:
-    calls: list[dict] = []
-    now = {'value': 10_000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], old=True)))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
-
-
-def test_topic_probe_skips_context_older_than_30_minutes() -> None:
-    calls: list[dict] = []
-    now = {'value': 10_000.0}
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{"groups":{"1072756612":{"next_topic_probe_at":1}}}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: ['1072756612']))
-        stack.enter_context(Patch(scheduler, 'is_feature_enabled', lambda gid, feature: True))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'], age_seconds=1860)))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
-
-    assert result['topic_probes_submitted'] == 0
-    assert calls == []
 
 
 def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None:
@@ -878,7 +614,6 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
         for offset in range(4):
             scheduler.record_inbound_activity(
@@ -922,7 +657,6 @@ def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_next_topic_due', lambda current=None: 9999.0))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
         for native_id in native_ids:
             scheduler.record_inbound_activity(
@@ -1028,7 +762,8 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
         'group': {'group_id': ''},
     }
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(openclaw_persistent_backend, 'assemble_front_prompt', fake_assemble))
+        stack.enter_context(Patch(openclaw_persistent_backend.MemoryService, 'assemble_front_prompt', lambda self, **kwargs: fake_assemble(**kwargs)))
+        stack.enter_context(Patch(openclaw_persistent_backend, '_mark_qqma_l1_prompt_injected', lambda **kwargs: None))
         lines = openclaw_persistent_backend._qqma_memory_v2_context_lines(payload, current_text='我现在这条消息你能看到什么记忆')
 
     assert captured['user_id'] == '534612161'
@@ -1058,7 +793,6 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         _patch_noop_non_topic_ticks(stack)
@@ -1145,7 +879,6 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         _patch_noop_non_topic_ticks(stack)
@@ -1392,7 +1125,6 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         _patch_noop_non_topic_ticks(stack)
@@ -1448,7 +1180,6 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_group_ids_from_recent_context', lambda: []))
         stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         _patch_noop_non_topic_ticks(stack)
@@ -1472,25 +1203,18 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 
 if __name__ == '__main__':
-    test_topic_probe_interval_is_15_to_30_minutes_and_recent_window_stays_30_minutes()
-    test_arsenal_catalog_update_runs_once_at_beijing_1410()
+    test_proactive_tick_uses_single_10_minute_window()
+    test_arsenal_catalog_update_runs_once_at_beijing_1510()
     test_arsenal_catalog_update_accepts_each_configured_weekday()
     test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()
     test_arsenal_catalog_update_failed_start_retries_without_marking_day_complete()
     test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker()
     test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start()
     test_arsenal_catalog_update_ignores_legacy_false_success_marker()
-    test_arsenal_catalog_update_does_not_run_before_beijing_1410_or_on_weekends()
+    test_arsenal_catalog_update_does_not_run_before_beijing_1510_or_on_weekends()
     test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path()
     test_obsolete_user_followup_state_is_purged_without_submit()
-    test_topic_probe_uses_group_recent_context_and_allows_metadata_mention()
-    test_topic_probe_skips_groups_without_chat_gate()
-    test_topic_payload_exposes_selected_recent_context_image_refs()
-    test_topic_probe_submits_with_one_recent_user_message()
-    test_topic_probe_waits_for_new_group_message_after_one_tick()
-    test_topic_probe_skips_latest_user_message_that_already_has_assistant_reply()
-    test_topic_probe_skips_when_only_old_context_exists()
-    test_topic_probe_skips_context_older_than_30_minutes()
+    test_group_tick_payload_exposes_selected_recent_context_image_refs()
     test_weekly_user_asset_tax_runs_once_per_week_without_model_submit()
     test_mirror_ignores_reply_delivery_mentions_without_json_user()
     test_mirror_accepts_only_allowed_proactive_poke_candidate()

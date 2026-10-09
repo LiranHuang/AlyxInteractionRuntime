@@ -61,6 +61,10 @@ class NapCatClientService:
             return state_runtime
         return self.runtime if self.runtime in {'napcat', 'snowluma'} else 'napcat'
 
+    def effective_runtime(self) -> str:
+        """Return the OneBot runtime that will handle the next API call."""
+        return self._effective_runtime()
+
     @staticmethod
     def _webui_headers(credential: str) -> dict[str, str]:
         return {'Content-Type': 'application/json', 'Authorization': f'Bearer {credential}'}
@@ -149,11 +153,13 @@ class NapCatClientService:
         expected_generation: int | None = None,
     ) -> dict[str, Any]:
         path = f"/{str(action).lstrip('/')}"
+        transport = self.effective_runtime()
         generation_ok, generation_error, account_state = self._generation_gate(expected_generation)
         if not generation_ok:
             audit(
                 'napcat_api_call_skipped_generation_mismatch',
                 action=path,
+                transport=transport,
                 error=generation_error,
                 active_self_id=str(account_state.get('active_self_id') or ''),
                 generation=int(account_state.get('generation') or 0),
@@ -166,6 +172,7 @@ class NapCatClientService:
                 'body': {'error': generation_error},
                 'error': generation_error,
                 'duration_ms': 0,
+                'transport': transport,
             }
         started_at = time.time()
         try:
@@ -174,13 +181,13 @@ class NapCatClientService:
             if not isinstance(body, dict):
                 body = {}
             ok = self.is_success(body, status_code)
-            res = {'ok': ok, 'status_code': status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms}
-            audit('napcat_api_call', action=path, ok=ok, status_code=status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
+            res = {'ok': ok, 'status_code': status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms, 'transport': transport}
+            audit('napcat_api_call', transport=transport, action=path, ok=ok, status_code=status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
             return res
         except Exception as exc:
             duration_ms = int((time.time() - started_at) * 1000)
-            audit('napcat_api_call_failed', action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
-            return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception', 'duration_ms': duration_ms}
+            audit('napcat_api_call_failed', transport=transport, action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
+            return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception', 'duration_ms': duration_ms, 'transport': transport}
 
     def call_background_api(self, action: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
         """Serialize non-urgent polling so Bridge/OIDB requests never overlap."""

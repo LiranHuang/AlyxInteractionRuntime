@@ -4495,6 +4495,18 @@ def agent_payment_authorize_click_verified(
     target_type = str(decision.get("target_type") or "").strip().lower()
     if target_type != "authorize_button":
         return False
+    if dispatch_uses_qqma_main_control(dispatch):
+        # QQMA has already verified the product, USD price and visible final
+        # authorize control from the current payment-page grid.  The shared
+        # coordinate_click schema intentionally carries only page, cell and
+        # reason, so do not require obsolete product/price fields that the
+        # public action cannot submit.  Keep execution fenced by the order's
+        # durable live-authorization contract and the resolved same-frame point.
+        return bool(
+            _page_type_value(metadata, default="") == "payment_page"
+            and relative_point
+            and dispatch_allows_live_final_execution(dispatch)
+        )
     return agent_payment_boundary_facts_verified(dispatch, metadata, decision, relative_point)
 
 

@@ -291,7 +291,9 @@ def message_transport(target_id: Any, *, is_group: bool, napcat_client: Any = No
     if napcat_client is None:
         from qq_agent_service.app.napcat_client import get_napcat_client
         napcat_client = get_napcat_client()
-    return 'napcat', napcat_client
+    runtime_getter = getattr(napcat_client, 'effective_runtime', None)
+    runtime = str(runtime_getter() if callable(runtime_getter) else 'napcat').strip().lower()
+    return (runtime if runtime in {'napcat', 'snowluma'} else 'napcat'), napcat_client
 
 
 def qqbot_reply_to_id(context: dict[str, Any] | None) -> str:

@@ -228,7 +228,7 @@ def apply_qqma_moderation_actions(
             is_group=True,
             napcat_client=get_napcat_client(),
         )
-        action_transport = transport_name if kind in {'recall', 'mute', 'unmute'} else 'napcat'
+        action_transport = transport_name
         if kind == 'recall':
             api_result = (
                 transport_client.delete_msg(evidence_message_id, group_id=gid)

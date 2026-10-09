@@ -140,6 +140,8 @@ def test_private_file_upload_eventchecker_reports_unknown_success():
         assert result['delivery_status'] == 'unknown'
         assert result['delivery_status_unknown'] is True
         assert result['delivery_status_reason'] == 'napcat_sendmsg_timeout_false_negative'
+        assert result['transport'] == 'napcat'
+        assert result['transport_duration_ms'] == 60
         assert result['napcat_duration_ms'] == 60
         assert len(fake.private_calls) == 1
 

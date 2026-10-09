@@ -124,7 +124,7 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
         is_group=False,
         napcat_client=get_napcat_client(),
     ) if uid else ('napcat', get_napcat_client())
-    if not uid or (transport_name == 'napcat' and not uid.isdigit()):
+    if not uid or (transport_name != 'qqbot' and not uid.isdigit()):
         audit('private_typing_status_skipped', route_key=route_key, session_id=session_id, reason='invalid_user_id', user_id=safe_user_id(uid))
         return False
     throttle_key = str(route_key or f'private:{uid}').strip()

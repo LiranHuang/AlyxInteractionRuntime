@@ -11,17 +11,16 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS, route_has_pending_run
-from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
 from qq_agent_service.app import qqma_recharge_watchdog
 from qq_agent_service.app import merit_economy
 from qq_agent_service.app import arsenal_catalog_update_flow
 from plugins.pocket_palou import runtime as pocket_palou
+from plugins.farm import runtime as ironblood_farm
 from plugins.alyx_daily_welfare import runtime as alyx_daily_welfare
 from plugins.moderation.actions import apply_qqma_moderation_actions
 
@@ -32,12 +31,11 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 
-TOPIC_PROBE_MIN_SECONDS = 900
-TOPIC_PROBE_MAX_SECONDS = 1800
+PROACTIVE_TICK_WINDOW_SECONDS = 10 * 60
 TICK_SECONDS = 15
 POCKET_PALOU_WORK_TICK_SECONDS = 60
+FARM_CROP_REMINDER_TICK_SECONDS = 60
 POCKET_PALOU_LEGENDARY_TICK_SECONDS = 900
-TOPIC_RECENT_WINDOW_SECONDS = 1800
 MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD = 0.78
 MEMORY_BUILD_TICK_THRESHOLD = 0.84
 MEMORY_BUILD_DRAIN_STEP_SECONDS = 60
@@ -52,7 +50,8 @@ L1_RECENT_MIN_USER_MESSAGES = 1
 L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
 GROUP_TICK_BATCH_SIZE = 20
-GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = 30 * 60
+GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = PROACTIVE_TICK_WINDOW_SECONDS
+GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_10m'
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
@@ -105,7 +104,7 @@ MEMORY_BUILD_SOURCE_POLICIES = {
         'include_user_recent': True,
     },
 }
-ARSENAL_CATALOG_UPDATE_HOUR = 14
+ARSENAL_CATALOG_UPDATE_HOUR = 15
 ARSENAL_CATALOG_UPDATE_MINUTE = 10
 ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4}
 ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
@@ -459,37 +458,6 @@ def _enqueue_memory_build_candidates(candidates: list[dict[str, Any]], *, signal
     return {'enqueued': len(accepted), 'skipped': False, 'rejected': skipped, 'subtype': candidate_subtype}
 
 
-def _group_ids_from_recent_context() -> list[str]:
-    root = get_qqmanager_memory_root() / 'group_recent_context'
-    if not root.exists():
-        return []
-    out: list[str] = []
-    for path in sorted(root.glob('*.md')):
-        gid = _safe_id(path.stem)
-        if gid and gid not in out:
-            out.append(gid)
-    return out
-
-
-def _next_topic_due(now: float | None = None) -> float:
-    base = _now() if now is None else float(now)
-    return base + random.randint(TOPIC_PROBE_MIN_SECONDS, TOPIC_PROBE_MAX_SECONDS)
-
-
-def _compact_recent_lines(entries: list[dict[str, Any]], *, limit: int = 12) -> str:
-    rows: list[str] = []
-    for item in list(entries or [])[-limit:]:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get('role') or '').strip()
-        uid = str(item.get('user_id') or '').strip()
-        text = ' '.join(str(item.get('text') or '').split())
-        if not text:
-            continue
-        rows.append(f'- {role} user_id={uid}: {text}')
-    return '\n'.join(rows) if rows else '- none'
-
-
 def _active_user_ids_from_recent_context(recent_ctx: dict[str, Any], *, limit: int = 8) -> list[str]:
     entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
     out: list[str] = []
@@ -518,48 +486,6 @@ def _latest_active_user_id_from_recent_context(recent_ctx: dict[str, Any]) -> st
         if uid:
             return uid
     return ''
-
-
-def _latest_user_context_marker(recent_ctx: dict[str, Any]) -> str:
-    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
-    for item in reversed(entries):
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('role') or '').strip() != 'user':
-            continue
-        message_id = str(item.get('message_id') or '').strip()
-        if message_id:
-            return f'message:{message_id}'
-        raw = json.dumps(
-            {
-                'ts': str(item.get('ts') or ''),
-                'user_id': str(item.get('user_id') or ''),
-                'text': str(item.get('text') or ''),
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-        return 'entry:' + hashlib.sha1(raw.encode('utf-8')).hexdigest()
-    return ''
-
-
-def _latest_user_message_has_later_assistant_reply(recent_ctx: dict[str, Any]) -> bool:
-    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
-    latest_user_index = -1
-    for index in range(len(entries) - 1, -1, -1):
-        item = entries[index]
-        if not isinstance(item, dict):
-            continue
-        if str(item.get('role') or '').strip() == 'user':
-            latest_user_index = index
-            break
-    if latest_user_index < 0:
-        return False
-    for item in entries[latest_user_index + 1:]:
-        if isinstance(item, dict) and str(item.get('role') or '').strip() == 'assistant':
-            return True
-    return False
-
 
 
 def _single_recent_text_is_disposable(text: str) -> bool:
@@ -595,33 +521,6 @@ def _preferred_poke_user_id(poke_candidates: list[str], latest_user_id: str) -> 
         return str(random.choices(candidates, weights=weights, k=1)[0])
     except Exception:
         return latest if latest in candidates else candidates[0]
-
-
-def _entry_timestamp_seconds(item: dict[str, Any]) -> float:
-    raw = str((item or {}).get('ts') or '').strip()
-    if not raw:
-        return 0.0
-    try:
-        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.timestamp()
-    except Exception:
-        return 0.0
-
-
-def _topic_recent_context_within_window(recent_ctx: dict[str, Any], *, now: float, window_seconds: int = TOPIC_RECENT_WINDOW_SECONDS) -> dict[str, Any]:
-    ctx = dict(recent_ctx or {})
-    entries = ctx.get('entries') if isinstance(ctx.get('entries'), list) else []
-    cutoff = float(now) - max(1, int(window_seconds or TOPIC_RECENT_WINDOW_SECONDS))
-    kept = [
-        item for item in entries
-        if isinstance(item, dict) and _entry_timestamp_seconds(item) >= cutoff
-    ]
-    ctx['entries'] = kept
-    ctx['recent_window_seconds'] = int(window_seconds or TOPIC_RECENT_WINDOW_SECONDS)
-    ctx['recent_window_filtered'] = True
-    return ctx
 
 
 def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
@@ -782,10 +681,35 @@ def _pending_window_metadata(group: dict[str, Any]) -> tuple[float, float]:
         # Compatibility for malformed pre-timeout rows: start their window now
         # rather than dropping or immediately flushing data with no usable age.
         started_at = _now()
-    deadline_at = _recorded_at_seconds(group.get('pending_deadline_at')) or (started_at + GROUP_TICK_PARTIAL_TIMEOUT_SECONDS)
+    configured_deadline_at = started_at + GROUP_TICK_PARTIAL_TIMEOUT_SECONDS
+    recorded_deadline_at = _recorded_at_seconds(group.get('pending_deadline_at'))
+    # Persisted windows created under the former 30-minute policy must adopt
+    # the current shorter deadline on restart instead of waiting out the stale
+    # value. Preserve an already-earlier deadline if one exists.
+    deadline_at = min(recorded_deadline_at, configured_deadline_at) if recorded_deadline_at else configured_deadline_at
     group['pending_started_at'] = started_at
     group['pending_deadline_at'] = deadline_at
     return started_at, deadline_at
+
+def _normalize_pending_window_deadlines(data: dict[str, Any]) -> int:
+    state = _group_batch_state(data)
+    groups = state.get('groups') if isinstance(state.get('groups'), dict) else {}
+    changed = 0
+    for raw_group in groups.values():
+        if not isinstance(raw_group, dict):
+            continue
+        before = (
+            _recorded_at_seconds(raw_group.get('pending_started_at')),
+            _recorded_at_seconds(raw_group.get('pending_deadline_at')),
+        )
+        _pending_window_metadata(raw_group)
+        after = (
+            _recorded_at_seconds(raw_group.get('pending_started_at')),
+            _recorded_at_seconds(raw_group.get('pending_deadline_at')),
+        )
+        if before != after:
+            changed += 1
+    return changed
 
 def _sealed_batch(group_id: str, rows: list[dict[str, Any]], *, seal_reason: str, sealed_at: float, window_started_at: float, window_deadline_at: float) -> dict[str, Any]:
     ids = [str(row.get('message_id') or '') for row in rows]
@@ -832,7 +756,7 @@ def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str
             raw_group['pending'] = []
             _pending_window_metadata(raw_group)
             continue
-        batch = _sealed_batch(str(gid), rows, seal_reason='timeout_30m', sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
+        batch = _sealed_batch(str(gid), rows, seal_reason=GROUP_TICK_TIMEOUT_SEAL_REASON, sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
         state['history'].append(batch)
         sealed.append(batch)
         raw_group['pending'] = []
@@ -1088,13 +1012,6 @@ def record_inbound_activity(*, route_scene: str, group_id: str | None, user_id: 
         # Sealed-batch capture owns group activation; never create the retired 5-message counter.
         return
     now = _now()
-    if scene == 'group':
-        with _LOCK:
-            data = _read_state()
-            groups = data.setdefault('groups', {})
-            group = groups.setdefault(gid, {})
-            group.setdefault('next_topic_probe_at', _next_topic_due(now))
-            _write_state(data)
     if not _mark_ingress_candidate_due(route_scene=scene, group_id=gid, user_id=uid, message_id=mid, now=now):
         return
     ret = evaluate_memory_build_trigger(
@@ -1202,10 +1119,6 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
         'subtype': 'l1_private_recent_candidate',
     }]
 
-
-def _process_due_topic_probes(data: dict[str, Any], now: float) -> tuple[dict[str, Any], int]:
-    # Group topic probes are superseded by durable sealed batches.
-    return data, 0
 
 def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
     state = data.setdefault('weekly_user_asset_tax', {})
@@ -1341,6 +1254,28 @@ def _process_pocket_palou_work(data: dict[str, Any], now: float | None = None) -
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         _mark_checked(state, current)
         audit('pocket_palou_work_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return data
+    state['last_result'] = result
+    checked_at = _mark_checked(state, current)
+    if int(result.get('sent') or 0) > 0:
+        state['last_sent_at'] = checked_at
+    return data
+
+
+def _process_farm_crop_reminders(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    current = _now() if now is None else float(now)
+    state = data.setdefault('farm_crop_reminders', {})
+    if not isinstance(state, dict):
+        state = {}
+        data['farm_crop_reminders'] = state
+    if _checked_recently(state, current, FARM_CROP_REMINDER_TICK_SECONDS):
+        return data
+    try:
+        result = ironblood_farm.crop_completion_tick()
+    except Exception as exc:
+        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+        _mark_checked(state, current)
+        audit('farm_crop_reminder_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return data
     state['last_result'] = result
     checked_at = _mark_checked(state, current)
@@ -1791,16 +1726,19 @@ def run_once() -> dict[str, Any]:
     # back by batch_id after reacquiring the lock so new ingress is preserved.
     with _LOCK:
         batch_work = _read_state()
+        migrated_pending_deadlines = _normalize_pending_window_deadlines(batch_work)
         newly_sealed = _seal_due_partial_batches(batch_work, now)
-        if newly_sealed:
+        if newly_sealed or migrated_pending_deadlines:
             _write_state(batch_work)
     group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
+    group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines
     alyx_welfare_result = alyx_daily_welfare.process_due(now=now)
     with _LOCK:
         data = _merge_processed_group_batches(_read_state(), batch_work)
         data.pop('followups', None)
         data.pop('activity', None)
+        data.pop('groups', None)
         data, memory_build_result = _process_memory_build_drain(data, now)
         if bool(memory_build_result.get('processed')):
             l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
@@ -1809,15 +1747,15 @@ def run_once() -> dict[str, Any]:
         data, lifecycle_result = _process_l2_lifecycle_maintenance(data, now)
         data, reliability_result = _process_memory_reliability_controls(data, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()
-        data, topics = _process_due_topic_probes(data, now)
         recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
         data = _process_weekly_user_asset_tax(data)
         data = _process_arsenal_catalog_update(data, now)
+        data = _process_farm_crop_reminders(data)
         data = _process_pocket_palou_work(data)
         data = _process_pocket_palou_legendary(data)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
         _write_state(data)
-    return {'topic_probes_submitted': topics, 'group_tick_batches': group_batch_result, 'alyx_daily_welfare': alyx_welfare_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
+    return {'group_tick_batches': group_batch_result, 'alyx_daily_welfare': alyx_welfare_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
 
 
 def _loop() -> None:

@@ -13505,22 +13505,24 @@ def test_qqma_recharge_tool_allows_logout_after_authorization_marker_even_when_c
     assert blocked is None
 
 
-def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_click() -> None:
+def test_store_page_runner_allows_main_control_generic_coordinate_click_to_authorize() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
 
     dispatch = {
         "target_product_name": "IX ATAC",
         "expected_usd_price": "24.99",
         "recharge_flow_mode": "qqma_intervention_recharge_flow",
+        "payment_confirmation": {"confirmed": True},
+        "order_authorization": {"authorized": True},
+        "final_purchase_execution": {"authorized": True, "mode": "live"},
     }
     command = {
         "action": "coordinate_click",
         "agent_decision": {
             "page_type": "payment_page",
             "target_type": "authorize_button",
-            "product_name": "IX ATAC",
-            "price_text": "$24.99 USD",
             "relative_point": [1092, 734],
+            "reason": "current payment grid verifies IX ATAC, $24.99 USD and the visible authorize button",
         },
     }
     metadata = {
@@ -13535,6 +13537,55 @@ def test_store_page_runner_allows_verified_payment_page_authorize_coordinate_cli
     assert plan.ok is True
     assert plan.flow_state["authorization_channel"] == "qqma_visual_authorization_click"
     assert plan.flow_state["authorization_button_verified"] is True
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    ["payment_confirmation", "order_authorization", "final_purchase_execution"],
+)
+def test_store_page_runner_main_control_generic_authorize_requires_live_order_fences(missing_field) -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    dispatch = {
+        "recharge_flow_mode": "qqma_intervention_recharge_flow",
+        "payment_confirmation": {"confirmed": True},
+        "order_authorization": {"authorized": True},
+        "final_purchase_execution": {"authorized": True, "mode": "live"},
+    }
+    dispatch.pop(missing_field)
+    command = {
+        "action": "coordinate_click",
+        "agent_decision": {
+            "page_type": "payment_page",
+            "target_type": "authorize_button",
+            "relative_point": [1092, 734],
+            "reason": "current payment grid verifies the target, USD price and authorize button",
+        },
+    }
+    metadata = {"page_type": "payment_page", "window_rect": [0, 0, 1600, 900]}
+
+    plan = runner.build_store_page_action(dispatch, command, metadata, execute=False)
+
+    assert plan.ok is False
+    assert any("payment_page coordinate_click requires QQMA visual verification" in item for item in plan.blockers)
+
+
+def test_store_page_runner_legacy_authorize_still_requires_structured_product_and_price() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    dispatch = {"target_product_name": "IX ATAC", "expected_usd_price": "24.99"}
+    command = {
+        "action": "coordinate_click",
+        "agent_decision": {
+            "page_type": "payment_page",
+            "target_type": "authorize_button",
+            "relative_point": [1092, 734],
+        },
+    }
+    metadata = {"page_type": "payment_page", "window_rect": [0, 0, 1600, 900]}
+
+    plan = runner.build_store_page_action(dispatch, command, metadata, execute=False)
+
+    assert plan.ok is False
+    assert any("payment_page coordinate_click requires QQMA visual verification" in item for item in plan.blockers)
 
 
 @pytest.mark.parametrize('dispatch', [

@@ -46,10 +46,14 @@ def test_outbound_and_napcat_timing_fields_are_preserved():
     events = []
 
     class FakeClient:
-        def send_group_segments(self, group_id, segments):
+        @staticmethod
+        def effective_runtime():
+            return 'snowluma'
+
+        def send_group_segments(self, group_id, segments, **_kwargs):
             return {'ok': True, 'status_code': 200, 'duration_ms': 7, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 'reply-1'}}}
 
-        def send_group_msg(self, group_id, message):
+        def send_group_msg(self, group_id, message, **_kwargs):
             return {'ok': True, 'status_code': 200, 'duration_ms': 5, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 'reply-2'}}}
 
     try:
@@ -72,7 +76,9 @@ def test_outbound_and_napcat_timing_fields_are_preserved():
         outbound.get_napcat_client = old_client
         outbound.audit = old_audit
     assert result['success'] is True
-    assert result['napcat_duration_ms'] == 7
+    assert result['transport'] == 'snowluma'
+    assert result['transport_duration_ms'] == 7
+    assert 'napcat_duration_ms' not in result
     assert result['outbound_elapsed_ms'] >= 0
     assert result['handler_elapsed_ms'] == 123
     assert result['elapsed_since_ingress_ms'] >= 0

@@ -5,4 +5,5 @@ After=network-online.target qqagent.service
 [Service]
 Type=oneshot
 WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent
 ExecStart=%h/.venvs/qqagent-wsl/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/team_match_tick.py

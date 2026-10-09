@@ -1335,7 +1335,7 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             if not _ledger_product_title_candidate(title):
                 continue
-            titles.append((ty, tx, title))
+            titles.append((ty, tx, title, float(word.get('height') or 0)))
         # The hint alone is not a card identity. Keep raw same-column title
         # candidates separate so incomplete price fragments remain auditable
         # without becoming mandatory detail visits or choosing model intent.
@@ -1354,6 +1354,25 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
         if not peers and len({item[2] for item in header_row}) > 1:
             header_row = [item for item in header_row if column_left < item[1] < column_right]
         header_names = list(dict.fromkeys(item[2] for item in header_row))
+        if not peers and len(header_names) == 1 and same_column:
+            # A lone USD group can belong to a large banner that starts below
+            # an unrelated compact card header.  Prefer one unique large title
+            # in the actual price column; ordinary body labels stay ineligible.
+            header_keys = {_catalog_title_key(item[2]) for item in header_row}
+            header_in_column = any(
+                column_left < item[1] < column_right and _catalog_title_key(item[2]) in header_keys
+                for item in header_row
+            )
+            large_same_column = [item for item in same_column if item[3] >= height * .03]
+            if not header_in_column and large_same_column:
+                large_first_y = min(item[0] for item in large_same_column)
+                large_header_row = [
+                    item for item in large_same_column
+                    if item[0] - large_first_y < height * .025
+                ]
+                large_header_names = list(dict.fromkeys(item[2] for item in large_header_row))
+                if len(large_header_names) == 1:
+                    header_names = large_header_names
         group['ocr_title_candidates'] = header_names if len(header_names) == 1 else []
         group['ocr_title_hint'] = min(aligned, default=(0, 0, ''), key=lambda item: abs(item[1] - px))[2]
         group['price_text'] = str(group['usd_tokens'][-1]['price_text'])

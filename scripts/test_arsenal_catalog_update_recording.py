@@ -1056,6 +1056,81 @@ def test_apply_recorded_run_keeps_observed_existing_product() -> None:
             assert 'remaining_delist_time' not in products[0]
 
 
+def test_apply_recorded_run_keeps_repeated_absence_on_same_beijing_date() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(
+            '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [
+    {"sku": "stale_discount", "name": "待复核优惠", "category": "discount", "status": "available", "usd_price": 1.99, "base_price_cny": 12}
+  ],
+  "entries": [{"slot": 1, "type": "product", "sku": "stale_discount"}],
+  "last_recording_product_run": {
+    "run_id": "run-first",
+    "applied_at": "2026-10-05T15:20:00+08:00",
+    "scan_date": "2026-10-05",
+    "retained_unobserved_skus": ["stale_discount"]
+  }
+}
+''',
+            encoding='utf-8',
+        )
+        with (
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(recording, 'beijing_iso', lambda: '2026-10-05T18:00:00+08:00'),
+        ):
+            result = recording.apply_recorded_run('run-same-day', scanned_categories=['discount'])
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['stale_discount']
+            assert arsenal_catalog.get_product('stale_discount') is not None
+
+
+def test_apply_recorded_run_auto_delists_repeated_absence_on_later_beijing_date() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(
+            '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [
+    {"sku": "stale_discount", "name": "确认下架优惠", "category": "discount", "status": "available", "usd_price": 1.99, "base_price_cny": 12},
+    {"sku": "live_discount", "name": "仍在售优惠", "category": "discount", "status": "available", "usd_price": 2.99, "base_price_cny": 18}
+  ],
+  "entries": [
+    {"slot": 1, "type": "product", "sku": "stale_discount"},
+    {"slot": 2, "type": "product", "sku": "live_discount"}
+  ],
+  "last_recording_product_run": {
+    "run_id": "run-first",
+    "applied_at": "2026-10-05T15:20:00+08:00",
+    "scan_date": "2026-10-05",
+    "retained_unobserved_skus": ["stale_discount"]
+  }
+}
+''',
+            encoding='utf-8',
+        )
+        with (
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(recording, 'beijing_iso', lambda: '2026-10-06T15:20:00+08:00'),
+        ):
+            result = recording.apply_recorded_run(
+                'run-next-date',
+                scanned_categories=['discount'],
+                observed_existing_skus=['live_discount'],
+            )
+            assert result['removed_skus'] == ['stale_discount']
+            assert result['retained_unobserved_skus'] == []
+            assert arsenal_catalog.get_product('stale_discount') is None
+            assert arsenal_catalog.get_product('live_discount') is not None
+            entries = arsenal_catalog.shop_front_config()['entries']
+            assert all(str(item.get('sku') or '') != 'stale_discount' for item in entries)
+
+
 def test_apply_recorded_run_refreshes_observed_existing_expired_product() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -4540,6 +4615,22 @@ def test_private_ocr_ledger_handles_wide_banner_and_multicolumn_cards() -> None:
         ('左侧商品标题', '$9.99'),
         ('右侧商品标题', '$6.99'),
     ]
+
+
+def test_lone_usd_group_uses_large_same_column_banner_title() -> None:
+    # Reduced geometry from 20261005T061943Z.  IS-6 is an unrelated compact
+    # card above the wide 辉煌战士 banner whose sale price sits in the right half.
+    frame = {'image_size': [2074, 1607], 'words': [
+        {'text': 'VIII IS-6', 'left': 394, 'top': 221, 'width': 179, 'height': 38},
+        {'text': '辉煌战士', 'left': 917, 'top': 760, 'width': 257, 'height': 64},
+        {'text': '剩余1', 'left': 1815, 'top': 775, 'width': 97, 'height': 41},
+        {'text': '$55.36  $34.99', 'left': 1263, 'top': 969, 'width': 273, 'height': 49},
+        {'text': 'X Kampfpanzer 50 t', 'left': 995, 'top': 1071, 'width': 338, 'height': 38},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['price_text'] == '$34.99'
+    assert group['ocr_title_hint'] == '辉煌战士'
+    assert group['ocr_title_candidates'] == ['辉煌战士']
 
 
 def test_backend_ledger_updates_without_model_submission_and_never_moves() -> None:

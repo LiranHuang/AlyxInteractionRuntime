@@ -118,6 +118,19 @@ def _is_expired_at(value: Any, *, now: datetime) -> bool:
     return expires <= now
 
 
+def _beijing_date_from_iso(value: Any) -> str:
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    try:
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    except ValueError:
+        return ''
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=BEIJING_TZ)
+    return parsed.astimezone(BEIJING_TZ).date().isoformat()
+
+
 def bind_catalog_run(payload: dict[str, Any], *, active_run_id: str) -> dict[str, Any]:
     """Bind scan-time recordings to the catalog run that owns apply/publish."""
     bound = dict(payload)
@@ -1244,22 +1257,50 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
-    # A completed scan is a bounded observation, not proof that every omitted
-    # card was delisted.  Keep unobserved products pending review; only the
-    # catalog's explicit expiry/manual-retirement paths remove them.
+    # A single completed scan is a bounded observation, not proof that every
+    # omitted card was delisted.  Keep the first absence pending review.  If a
+    # different run on a later Beijing date scans the category and the product
+    # is still absent, the repeated absence is explicit delisting evidence.
     removed_skus: list[str] = []
     retained_unobserved_skus: list[str] = []
     categories_set = set(categories)
+    current_scan_date = _beijing_date_from_iso(now_iso)
+    previous_run = payload.get('last_recording_product_run')
+    previous_run = previous_run if isinstance(previous_run, dict) else {}
+    previous_scan_date = str(previous_run.get('scan_date') or '').strip()
+    if not previous_scan_date:
+        previous_scan_date = _beijing_date_from_iso(previous_run.get('applied_at'))
+    previous_unobserved_skus = {
+        str(item or '').strip()
+        for item in previous_run.get('retained_unobserved_skus', [])
+        if str(item or '').strip()
+    } if isinstance(previous_run.get('retained_unobserved_skus'), list) else set()
+    can_confirm_prior_absence = bool(
+        previous_scan_date
+        and current_scan_date
+        and previous_scan_date < current_scan_date
+        and str(previous_run.get('run_id') or '').strip() != _safe_id(run_id)
+    )
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
         if category in categories_set and status == 'available' and sku and sku not in seen_live_skus:
-            retained_unobserved_skus.append(sku)
+            if can_confirm_prior_absence and sku in previous_unobserved_skus:
+                removed_skus.append(sku)
+            else:
+                retained_unobserved_skus.append(sku)
+    if removed_skus:
+        removed_set = set(removed_skus)
+        next_products = [
+            product for product in next_products
+            if str(product.get('sku') or '').strip() not in removed_set
+        ]
     payload['products'] = next_products
     payload['last_recording_product_run'] = {
         'run_id': _safe_id(run_id),
         'applied_at': now_iso,
+        'scan_date': current_scan_date,
         'scanned_categories': list(categories),
         'record_count': len(records),
         'removed_skus': removed_skus,

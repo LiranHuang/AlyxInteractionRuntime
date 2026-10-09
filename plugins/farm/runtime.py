@@ -15,12 +15,14 @@ from PIL import Image, ImageDraw, ImageFont
 
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_profile_service import load_user_profile
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
+from qq_agent_service.app.outbound_service import send_group_text
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -79,6 +81,7 @@ STATUS_COMMANDS = {'铁血农场', '我的农场', '农场'}
 OTHER_STATUS_COMMANDS = {'他的农场', '她的农场', 'ta的农场', 'TA的农场', '对方农场'}
 FARM_COMMANDS = {'种田', '农场种田', '种植', '农场种植'}
 HARVEST_COMMANDS = {'收获', '农场收获', '收菜'}
+CROP_REMINDER_COMMANDS = {'土豆好了提醒我', '作物好了提醒我', '成熟了提醒我', '作物成熟提醒我', '农场成熟提醒'}
 CARE_COMMANDS = {'施肥', '浇水', '农场施肥', '农场浇水'}
 CARE_BOTH_COMMANDS = {'施肥浇水', '浇水施肥', '农场施肥浇水', '农场浇水施肥'}
 STEAL_COMMANDS = {'偷菜', '农场偷菜'}
@@ -948,6 +951,10 @@ def _normalize_fields(u: dict[str, Any]) -> list[dict[str, Any]]:
             'rotation_bonus': bool(item.get('rotation_bonus', False)),
             'disease_chance': max(0.0, min(CONTINUOUS_CROP_DISEASE_MAX, float(item.get('disease_chance') or 0.0))),
             'continuous_yield_penalty': min(CONTINUOUS_CROP_YIELD_PENALTY_MAX, _safe_positive_int(item.get('continuous_yield_penalty'), 0)),
+            'reminder_group_id': str(item.get('reminder_group_id') or ''),
+            'reminder_user_id': str(item.get('reminder_user_id') or ''),
+            'reminder_requested_at': str(item.get('reminder_requested_at') or ''),
+            'reminder_sent_at': str(item.get('reminder_sent_at') or ''),
         })
     if not fields:
         fields = _starter_fields()
@@ -1566,6 +1573,99 @@ def _wither_window_text(ready_at: datetime) -> str:
 
 def _clear_field(field: dict[str, Any]) -> None:
     field.update({'crop': '', 'seed': '', 'planted_at': '', 'ready_at': '', 'base_ready_at': '', 'care_speedups': [], 'rotation_bonus': False, 'disease_chance': 0.0, 'continuous_yield_penalty': 0})
+    for key in ('reminder_group_id', 'reminder_user_id', 'reminder_requested_at', 'reminder_sent_at'):
+        field.pop(key, None)
+
+
+def _set_crop_reminder(uid: str, u: dict[str, Any], ctx: dict[str, Any]) -> str:
+    group_id = str(ctx.get('group_id') or '').strip()
+    if str(ctx.get('scene') or '') != 'group' or not group_id:
+        return '请在想接收提醒的群里发送“作物好了提醒我”喵。'
+    active = [field for field in _normalize_fields(u) if str(field.get('crop') or '').strip() and _parse_beijing_iso(str(field.get('ready_at') or ''))]
+    if not active:
+        return '当前没有正在生长的作物可设置提醒喵。'
+    requested_at = beijing_iso()
+    for field in active:
+        field['reminder_group_id'] = group_id
+        field['reminder_user_id'] = str(uid)
+        field['reminder_requested_at'] = requested_at
+        field['reminder_sent_at'] = ''
+    crops: dict[str, int] = {}
+    for field in active:
+        crop = str(field.get('crop') or '')
+        crops[crop] = crops.get(crop, 0) + 1
+    crop_text = '、'.join(f'{name}×{count}' if count > 1 else name for name, count in crops.items())
+    return f'记住了：{crop_text}成熟后会在本群提醒你喵。'
+
+
+def crop_completion_tick(*, dry_run: bool = False, send_func: Any | None = None, now: datetime | None = None) -> dict[str, Any]:
+    current = now or beijing_now()
+    due_by_target: dict[tuple[str, str], list[dict[str, str]]] = {}
+    checked = 0
+    with _StateLock():
+        data = _load()
+        for uid, user in (data.get('users') or {}).items():
+            if not isinstance(user, dict):
+                continue
+            for field in _normalize_fields(user):
+                group_id = str(field.get('reminder_group_id') or '').strip()
+                reminder_uid = str(field.get('reminder_user_id') or uid).strip()
+                ready_at_text = str(field.get('ready_at') or '')
+                ready_at = _parse_beijing_iso(ready_at_text)
+                if not group_id or not reminder_uid or not ready_at or str(field.get('reminder_sent_at') or '').strip():
+                    continue
+                checked += 1
+                if ready_at > current:
+                    continue
+                due_by_target.setdefault((group_id, reminder_uid), []).append({
+                    'slot': str(field.get('slot') or ''),
+                    'crop': str(field.get('crop') or ''),
+                    'ready_at': ready_at_text,
+                    'requested_at': str(field.get('reminder_requested_at') or ''),
+                })
+    due_count = sum(len(rows) for rows in due_by_target.values())
+    if dry_run:
+        return {'checked': checked, 'due': due_count, 'sent': 0, 'failed': 0, 'dry_run': True}
+    sender = send_func or send_group_text
+    sent = 0
+    failed = 0
+    for (group_id, reminder_uid), rows in due_by_target.items():
+        crops: dict[str, int] = {}
+        for row in rows:
+            crop = row['crop']
+            crops[crop] = crops.get(crop, 0) + 1
+        crop_text = '、'.join(f'{name}×{count}' if count > 1 else name for name, count in crops.items())
+        text = f'农场提醒：{crop_text}已经成熟，可以发送“收获”啦。'
+        try:
+            result = sender(
+                group_id,
+                text,
+                source='farm_crop_complete',
+                context={'group_id': group_id, 'owner_id': reminder_uid, 'fields': [row['slot'] for row in rows]},
+                dedupe_ttl_seconds=3600,
+                mention_user_ids=[reminder_uid],
+            )
+            ok = bool((result or {}).get('success', True))
+        except Exception as exc:
+            ok = False
+            audit('farm_crop_complete_send_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(reminder_uid), error_type=exc.__class__.__name__, error_message=str(exc)[:200])
+        if not ok:
+            failed += 1
+            continue
+        sent += 1
+        sent_at = beijing_iso()
+        with _StateLock():
+            data = _load()
+            user = (data.get('users') or {}).get(reminder_uid)
+            if isinstance(user, dict):
+                fields = _normalize_fields(user)
+                row_keys = {(row['slot'], row['ready_at'], row['requested_at']) for row in rows}
+                for field in fields:
+                    key = (str(field.get('slot') or ''), str(field.get('ready_at') or ''), str(field.get('reminder_requested_at') or ''))
+                    if key in row_keys and str(field.get('reminder_group_id') or '') == group_id:
+                        field['reminder_sent_at'] = sent_at
+                _save(data)
+    return {'checked': checked, 'due': due_count, 'sent': sent, 'failed': failed, 'dry_run': False}
 
 
 def _extract_mentioned_user_ids(context: dict[str, Any]) -> list[str]:
@@ -5645,7 +5745,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     if text in HELP_COMMANDS:
         return {'handled': True, 'reply': _help(), 'action': 'farm_help'}
     commandish = (
-        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS | TERRAIN_COMMANDS | TERRAIN_SELECTION_COMMANDS
+        text in STATUS_COMMANDS | OTHER_STATUS_COMMANDS | FARM_COMMANDS | HARVEST_COMMANDS | CROP_REMINDER_COMMANDS | CARE_COMMANDS | CARE_BOTH_COMMANDS | BUY_FIELD_COMMANDS | FISH_COMMANDS | FISHING_SPOT_COMMANDS | FISHING_CONTEST_COMMANDS | SHOP_COMMANDS | CROP_SHOP_COMMANDS | FISHING_SHOP_COMMANDS | FURNITURE_COMMANDS | BUILDING_COMMANDS | SPECIALIZATION_COMMANDS | NPC_COMMANDS | NPC_STATUS_COMMANDS | NPC_VISIT_COMMANDS | NPC_WEEKLY_COMMANDS | NPC_SUBMIT_COMMANDS | NPC_DROP_COMMANDS | PROCESS_COMMANDS | DISASTER_COMMANDS | HOUSE_COMMANDS | SELL_COMMANDS | STEAL_COMMANDS | ORDER_COMMANDS | LOGISTICS_COMMANDS | DEX_COMMANDS | RANK_COMMANDS | TV_COMMANDS | TERRAIN_COMMANDS | TERRAIN_SELECTION_COMMANDS
         or text.startswith(FISH_CHUM_PREFIXES)
         or text.startswith(NPC_ACCEPT_PREFIXES)
         or text.startswith(SELL_PREFIXES)
@@ -5721,6 +5821,8 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
                     reply += _maybe_trigger_npc_encounter(u, 'farm')
                 elif text in HARVEST_COMMANDS:
                     reply = _harvest(uid, u)
+                elif text in CROP_REMINDER_COMMANDS:
+                    reply = _set_crop_reminder(uid, u, ctx)
                 elif _is_care_command(text):
                     reply = _care_crop(uid, u, data, ctx, text)
                 elif text in STEAL_COMMANDS or re.match(r'^(偷菜|农场偷菜)\s*\S+', text):

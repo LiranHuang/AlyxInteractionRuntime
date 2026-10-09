@@ -2641,8 +2641,9 @@ async def napcat_webhook(request: Request):
     expected_token = NAPCAT_CFG['napcat']['auth']['token']
     if NAPCAT_CFG['napcat']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
         raise HTTPException(status_code=401, detail='bad_napcat_token')
-    ingress_transport = str(request.headers.get('x-qqagent-transport') or 'napcat').strip().lower()
-    if ingress_transport not in {'napcat', 'napcat_history', 'qqbot'}:
+    configured_onebot_runtime = get_napcat_client().effective_runtime()
+    ingress_transport = str(request.headers.get('x-qqagent-transport') or configured_onebot_runtime).strip().lower()
+    if ingress_transport not in {'napcat', 'snowluma', 'napcat_history', 'qqbot'}:
         audit('inbound_transport_rejected', {
             'transport': ingress_transport,
             'post_type': str(body.get('post_type') or ''),
@@ -2650,10 +2651,12 @@ async def napcat_webhook(request: Request):
         })
         raise HTTPException(status_code=400, detail='invalid_transport')
 
-    if ingress_transport in {'napcat', 'napcat_history'}:
+    if ingress_transport in {'napcat', 'snowluma', 'napcat_history'}:
         account_ok, account_error, account_state = validate_napcat_inbound_account(body.get('self_id'))
         if not account_ok:
             audit('inbound_napcat_account_ignored', {
+                'transport': ingress_transport,
+                'onebot_runtime': configured_onebot_runtime,
                 'reason': account_error,
                 'observed_self_id': str(body.get('self_id') or ''),
                 'active_self_id': str(account_state.get('active_self_id') or ''),
@@ -2670,9 +2673,11 @@ async def napcat_webhook(request: Request):
 
     _cleanup_join_state()
     post_type = str(body.get('post_type', '') or '')
-    if ingress_transport == 'napcat' and _is_napcat_stale_replay_message(body):
+    if ingress_transport in {'napcat', 'snowluma'} and _is_napcat_stale_replay_message(body):
         age = _napcat_stale_replay_age_seconds(body)
         audit('inbound_napcat_stale_replay_ignored', {
+            'transport': ingress_transport,
+            'onebot_runtime': configured_onebot_runtime,
             'age_seconds': int(age or 0),
             'max_age_seconds': NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS,
             'post_type': post_type,
@@ -2731,6 +2736,8 @@ async def napcat_webhook(request: Request):
     ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
     if ignored_system_event:
         audit('inbound_napcat_system_event_ignored', {
+            'transport': ingress_transport,
+            'onebot_runtime': configured_onebot_runtime,
             'reason': ignore_reason,
             'post_type': str(body.get('post_type', '') or ''),
             'notice_type': str(body.get('notice_type', '') or ''),
@@ -2791,10 +2798,13 @@ async def napcat_webhook(request: Request):
     route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
     envelope = normalize_napcat_event(body, route_key)
     envelope_metadata = envelope.setdefault('metadata', {})
-    if ingress_transport in {'napcat', 'napcat_history'} and isinstance(envelope_metadata, dict):
+    if ingress_transport in {'napcat', 'snowluma', 'napcat_history'} and isinstance(envelope_metadata, dict):
         envelope_metadata['napcat_account_generation'] = int(body.get('_qqagent_napcat_generation') or 0)
-        envelope_metadata['napcat_ingress_transport'] = ingress_transport
+        envelope_metadata['onebot_runtime'] = configured_onebot_runtime
+        envelope_metadata['ingress_transport'] = ingress_transport
     audit('inbound_napcat_raw', {
+        'transport': ingress_transport,
+        'onebot_runtime': configured_onebot_runtime,
         'post_type': str(body.get('post_type', '') or ''),
         'message_type': str(body.get('message_type', '') or ''),
         'group_id': str(body.get('group_id', '') or ''),
@@ -2808,6 +2818,8 @@ async def napcat_webhook(request: Request):
     audit('inbound_napcat_envelope', envelope)
     if str(body.get('post_type', '') or '') == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
         audit('inbound_napcat_self_message_ignored', {
+            'transport': ingress_transport,
+            'onebot_runtime': configured_onebot_runtime,
             'message_id': str(body.get('message_id', '') or ''),
             'post_type': str(body.get('post_type', '') or ''),
             'message_sent_type': str(body.get('message_sent_type', '') or ''),
