@@ -1176,27 +1176,48 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
     width, height = image_size
     existing = [word for word in words
                 if re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(word.get('text') or ''))]
-    crop_boxes = [(
-        int(width * .145), int(height * .185),
-        int(width * .225), int(height * .265),
-    )]
-    if any(.12 * width <= float(item.get('left') or 0) <= .25 * width
-           and .15 * height <= float(item.get('top') or 0) <= .30 * height for item in existing):
-        return words
     from PIL import Image, ImageEnhance, ImageOps
+    import cv2
+    import numpy as np
     augmented = list(words)
     with Image.open(image_path) as source:
         source = source.convert('RGB')
-        for crop_left, crop_top, crop_right, crop_bottom in crop_boxes:
-            crop = source.crop((crop_left, crop_top, crop_right, crop_bottom))
-            pixels = (crop.get_flattened_data() if hasattr(crop, 'get_flattened_data') else crop.getdata())
-            teal_pixels = sum(
-                1 for red, green, blue in pixels
-                if red < 90 and 80 <= green <= 220 and 80 <= blue <= 220
-                and abs(green - blue) <= 90
-            )
-            if teal_pixels < 20:
+        pixels = np.asarray(source)
+        red, green, blue = (pixels[:, :, index].astype(np.int16) for index in range(3))
+        teal_mask = (
+            (red < 120) & (green >= 70) & (green <= 230)
+            & (blue >= 70) & (blue <= 230)
+            & (np.abs(green - blue) <= 100) & ((green - red) >= 20)
+        )
+        _, _, component_stats, _ = cv2.connectedComponentsWithStats(
+            teal_mask.astype(np.uint8), 8,
+        )
+        marker_boxes: list[tuple[int, int, int, int]] = []
+        for left, top, marker_width, marker_height, area in component_stats[1:]:
+            fill_ratio = float(area) / max(int(marker_width) * int(marker_height), 1)
+            if not (
+                .011 * width <= marker_width <= .030 * width
+                and .025 * height <= marker_height <= .065 * height
+                and area >= .0002 * width * height and fill_ratio >= .65
+                and .10 * width <= left <= .82 * width
+            ):
                 continue
+            if any(
+                abs(float(item.get('left') or 0) - float(left)) < width * .05
+                and abs(float(item.get('top') or 0) - float(top)) < height * .06
+                for item in existing
+            ):
+                continue
+            marker_boxes.append((int(left), int(top), int(marker_width), int(marker_height)))
+        # A store page exposes at most a few card columns.  Bounding secondary
+        # OCR prevents decorative teal artwork from multiplying OCR work.
+        candidates = sorted(marker_boxes, key=lambda box: (box[1], box[0]))[:4]
+        for marker_left, marker_top, marker_width, marker_height in candidates:
+            crop_left = max(marker_left - int(width * .012), 0)
+            crop_top = max(marker_top - int(height * .015), 0)
+            crop_right = min(marker_left + int(width * .07), width)
+            crop_bottom = min(marker_top + marker_height + int(height * .025), height)
+            crop = source.crop((crop_left, crop_top, crop_right, crop_bottom))
             crop = ImageEnhance.Contrast(ImageOps.grayscale(crop)).enhance(2.5)
             crop = crop.resize((max(crop.width * 4, 1), max(crop.height * 4, 1))).convert('RGB')
             temporary = None
@@ -1219,14 +1240,14 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
                 continue
             if any(
                 re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(item.get('text') or ''))
-                and abs(float(item.get('left') or 0) - crop_left) < width * .08
-                and abs(float(item.get('top') or 0) - crop_top) < height * .08
+                and abs(float(item.get('left') or 0) - marker_left) < width * .08
+                and abs(float(item.get('top') or 0) - marker_top) < height * .08
                 for item in augmented
             ):
                 continue
             augmented.append({
-                'text': fraction, 'left': crop_left, 'top': crop_top,
-                'width': crop_right - crop_left, 'height': crop_bottom - crop_top,
+                'text': fraction, 'left': marker_left, 'top': marker_top,
+                'width': marker_width, 'height': marker_height,
                 'confidence': min((float(item.get('confidence') or 0) for item in tokens), default=0),
                 'source': 'secondary_purchase_marker_ocr',
             })

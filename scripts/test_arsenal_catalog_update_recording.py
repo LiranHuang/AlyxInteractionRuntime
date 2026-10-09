@@ -5964,7 +5964,7 @@ def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -
 
     image_path = tmp_path / 'shop.png'
     image = Image.new('RGB', (1298, 1007), 'black')
-    ImageDraw.Draw(image).rectangle((203, 203, 226, 244), fill=(30, 150, 145))
+    ImageDraw.Draw(image).rectangle((203, 553, 226, 594), fill=(30, 150, 145))
     image.save(image_path)
     fake_ocr = SimpleNamespace(ocr_words_from_image=lambda _path: [
         {'text': '1', 'left': 87, 'top': 88, 'width': 63, 'height': 80, 'confidence': 99},
@@ -5972,10 +5972,11 @@ def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -
     ])
     with patch.object(runner, '_CATALOG_LEDGER_OCR', fake_ocr):
         words = runner._augment_purchase_marker_ocr(str(image_path), [
-            {'text': '6', 'left': 213, 'top': 213, 'width': 17, 'height': 19},
+            {'text': '6', 'left': 213, 'top': 563, 'width': 17, 'height': 19},
         ], [1298, 1007])
     recovered = words[-1]
     assert recovered['text'] == '1/6'
+    assert recovered['top'] == 553
     assert recovered['source'] == 'secondary_purchase_marker_ocr'
 
 
