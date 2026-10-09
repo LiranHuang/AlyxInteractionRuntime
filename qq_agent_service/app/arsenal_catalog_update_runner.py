@@ -1134,8 +1134,16 @@ def _catalog_title_key(value: Any) -> str:
 
 
 def _purchase_marker_family_key(value: Any) -> str:
-    """Normalize carousel quantities without merging distinct named families."""
-    return re.sub(r'x\d+$', '', _catalog_title_key(value), flags=re.I)
+    """Normalize carousel quantities and bounded OCR numeral confusions.
+
+    Roman ``II`` in model-like product names is commonly read as ``Il``,
+    ``I1``, ``l1`` or ``11``.  Fold only a two-character confusable token that
+    sits directly between a numeric model fragment and a Chinese name suffix;
+    this keeps ordinary words and real numeric quantities distinct.  The key is
+    private reconciliation state and never rewrites the catalog title.
+    """
+    key = re.sub(r'x\d+$', '', _catalog_title_key(value), flags=re.I)
+    return re.sub(r'(?<=\d)[il1]{2}(?=[\u4e00-\u9fff])', 'ii', key)
 
 
 def _remember_verified_purchase_marker_family(state: dict[str, Any], source_category: str,

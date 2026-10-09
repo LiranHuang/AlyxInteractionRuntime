@@ -6183,6 +6183,37 @@ def test_verified_purchase_marker_family_does_not_reopen_after_carousel_refresh(
         }) == {}
 
 
+@pytest.mark.parametrize('ocr_title', [
+    'Obj. 777 II集装箱 x1',
+    'Obj.777 Il集装箱 x3',
+    'Obj. 777 I1集装箱 x11',
+    'Obj.777 l1集装箱 x3',
+    'Obj. 777 11集装箱 x1',
+    'Obj.777 ll集装箱 x7',
+])
+def test_purchase_marker_family_folds_bounded_roman_two_ocr_confusions(ocr_title: str) -> None:
+    assert runner._purchase_marker_family_key(ocr_title) == 'obj777ii集装箱'
+
+
+def test_purchase_marker_family_roman_fold_does_not_merge_unbounded_numbers() -> None:
+    assert runner._purchase_marker_family_key('Project 11 Bundle x3') == 'project11bundle'
+    assert runner._purchase_marker_family_key('T-44-100集装箱 x1') == 't44100集装箱'
+
+
+def test_verified_roman_two_family_settles_confusable_ocr_marker() -> None:
+    state = _verified_category_state('discount', verified_purchase_marker_families=[{
+        'source_category': 'discount',
+        'family_key': runner._purchase_marker_family_key('Obj. 777 II集装箱 x3'),
+        'model_confirmed_title': 'Obj. 777 II集装箱 x3',
+    }])
+    row = {
+        'ocr_title_candidates': ['Obj.777 l1集装箱 x1'],
+        'requires_detail_reason': 'purchase_count_marker',
+        'purchase_count_text': '1/3',
+    }
+    assert runner._purchase_marker_family_already_verified(state, 'discount', row) is True
+
+
 def test_purchase_marker_binding_outranks_split_price_evidence(tmp_path: Path) -> None:
     with (
         patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
