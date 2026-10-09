@@ -2631,7 +2631,33 @@ def _family_member_from_recording(payload: dict[str, Any], capture: dict[str, An
         'labels': [str(item).strip() for item in (payload.get('labels') or []) if str(item).strip()],
         'remaining_delist_time': str(payload.get('remaining_delist_time') or '').strip(),
         'screenshot_path': screenshot,
+        '_frame_digest': _screenshot_digest(screenshot),
     }
+
+
+def _screenshot_digest(value: Any) -> str:
+    path = Path(str(value or '').strip())
+    if not path.is_file():
+        return ''
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _note_family_navigation_frame(state: dict[str, Any], capture: dict[str, Any]) -> None:
+    traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
+    if not traversal:
+        return
+    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    digest = _screenshot_digest(screenshot)
+    if not digest:
+        return
+    frames = traversal.setdefault('navigation_frame_digests', [])
+    if digest not in frames:
+        frames.append(digest)
+    state['family_traversal'] = traversal
 
 
 def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
@@ -2666,8 +2692,23 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     if not observed:
         traversal = {'first_member_key': key, 'current_member_key': key,
                      'observed_members': [member], 'unchanged_count': 0,
+                     'first_member_frame_digest': str(member.get('_frame_digest') or ''),
+                     'navigation_frame_digests': [],
                      'entry_product': dict(state.get('active_ledger_product') or {})}
     elif key == traversal.get('current_member_key'):
+        current_digest = str(member.get('_frame_digest') or '')
+        first_digest = str(traversal.get('first_member_frame_digest') or '')
+        intervening = {
+            str(item) for item in traversal.get('navigation_frame_digests') or []
+            if str(item) and str(item) not in {first_digest, current_digest}
+        }
+        if (key == traversal.get('first_member_key') and len(observed) == 1
+                and current_digest and intervening):
+            # A mixed-currency paged family may contain only one recordable USD
+            # member.  Backend-observed distinct detail frames prove traversal;
+            # the model-confirmed return to the first USD member closes it.
+            payload['family_members'] = observed
+            return {'ok': True}
         # A->A is not a wrap, even if a click returned a newly captured image.
         misses = int(traversal.get('unchanged_count') or 0) + 1
         traversal['unchanged_count'] = misses
@@ -3692,6 +3733,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         candidate = _bind_product_detail_candidate(paths, capture, bound_detail_before_action)
         if candidate:
             _save_last_product_detail_capture(paths, bound_detail_before_action, candidate)
+        _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
         _advance_ledger_viewport_generation(state)

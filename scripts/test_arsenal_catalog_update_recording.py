@@ -156,6 +156,24 @@ def test_family_recording_rejects_nonfirst_cycles_and_member_limit() -> None:
         assert len(complete_record['family_members']) == 3
 
 
+def test_mixed_currency_paged_family_closes_after_backend_observed_non_usd_frame() -> None:
+    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
+        paths = runner.artifact_paths('mixed-family')
+        first = {
+            'title': '强力组合', 'price_text': '$34.99', 'screenshot_path': 'first.png',
+            '_frame_digest': 'usd-first',
+        }
+        payload = {}
+        assert runner._collect_paged_family_recording(paths, 'mixed-family', payload, first)['recording_pending']
+        state = runner._load_scan_state(paths)
+        state['family_traversal']['navigation_frame_digests'] = ['gold-member', 'usd-return']
+        runner._save_scan_state(paths, state)
+
+        returned = {**first, 'screenshot_path': 'returned.png', '_frame_digest': 'usd-return'}
+        assert runner._collect_paged_family_recording(paths, 'mixed-family', payload, returned) == {'ok': True}
+        assert payload['family_members'] == [first]
+
+
 def test_waiting_capture_initial_shop_entry_has_no_current_category() -> None:
     resolved = runner._resolve_catalog_semantics(
         'coordinate_click', {'action': 'coordinate_click', 'grid_cell': 'R02C24'}, {},
