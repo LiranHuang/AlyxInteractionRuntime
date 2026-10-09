@@ -6074,6 +6074,10 @@ def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(t
                         if row.get('evidence_id') == active.get('evidence_id')
                         and row.get('observation_id') == active.get('observation_id'))
         assert resolved['disposition'] == 'detail_opened'
+        verified, = saved_state['verified_purchase_marker_families']
+        assert verified['source_category'] == 'tank'
+        assert verified['family_key'] == 'concept1b'
+        assert verified['model_confirmed_title'] == 'Concept 1B'
         _, unresolved = runner._backend_ledger_gate(saved_state, 'tank')
         assert all(row.get('observation_id') != resolved.get('observation_id') for row in unresolved)
 
@@ -6083,6 +6087,39 @@ def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(t
                 'run_id': 'purchase-marker-open', 'grid_cell': 'R05C08',
                 'product_title': 'W IX WZ-114', 'price_text': '',
             })
+
+
+def test_verified_purchase_marker_family_does_not_reopen_after_carousel_refresh(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(recording, 'run_already_recorded_product', return_value=False),
+        patch.object(recording, 'find_existing_product', return_value=None),
+    ):
+        paths = runner.artifact_paths('purchase-marker-carousel')
+        screenshot = paths['store_scans'] / 'raw_observation_carousel.png'
+        screenshot.parent.mkdir(parents=True, exist_ok=True)
+        screenshot.write_bytes(b'carousel')
+        runner._write_json(paths['page_fact'], {'screenshot_path': str(screenshot)})
+        runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+            'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1298, 1007], 'words': [
+                {'text': 'Ambassador集装箱 x5', 'left': 247, 'top': 104, 'width': 220, 'height': 27},
+                {'text': '1/3', 'left': 203, 'top': 141, 'width': 56, 'height': 30},
+                {'text': 'Ambassador高级集装箱 x7', 'left': 592, 'top': 104, 'width': 260, 'height': 29},
+                {'text': '3/6', 'left': 548, 'top': 141, 'width': 56, 'height': 30},
+            ],
+        })
+        state = _verified_category_state('discount', verified_purchase_marker_families=[{
+            'source_category': 'discount', 'family_key': 'ambassador集装箱',
+            'model_confirmed_title': 'Ambassador集装箱 x1',
+        }])
+        runner._update_backend_shop_ledger(paths, state, 'purchase-marker-carousel', 'discount')
+        rows = state['backend_usd_ledger']
+        ordinary = next(row for row in rows if row['ocr_title_candidates'] == ['Ambassador集装箱 x5'])
+        premium = next(row for row in rows if row['ocr_title_candidates'] == ['Ambassador高级集装箱 x7'])
+        assert ordinary['disposition'] == 'detail_opened'
+        assert ordinary['resolution_source'] == 'prior_model_confirmed_marker_family_open'
+        assert premium['disposition'] == 'requires_detail'
+        assert runner._backend_ledger_gate(state, 'discount') == ('backend_ledger_unresolved', [premium])
 
 
 def test_purchase_marker_binding_outranks_split_price_evidence(tmp_path: Path) -> None:

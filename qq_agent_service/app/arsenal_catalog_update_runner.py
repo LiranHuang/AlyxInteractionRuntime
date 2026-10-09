@@ -1133,6 +1133,48 @@ def _catalog_title_key(value: Any) -> str:
     return re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', text)
 
 
+def _purchase_marker_family_key(value: Any) -> str:
+    """Normalize carousel quantities without merging distinct named families."""
+    return re.sub(r'x\d+$', '', _catalog_title_key(value), flags=re.I)
+
+
+def _remember_verified_purchase_marker_family(state: dict[str, Any], source_category: str,
+                                               title: str, binding: dict[str, Any]) -> None:
+    family_key = _purchase_marker_family_key(title)
+    if not family_key:
+        return
+    verified = state.setdefault('verified_purchase_marker_families', [])
+    if any(item.get('source_category') == source_category and item.get('family_key') == family_key
+           for item in verified if isinstance(item, dict)):
+        return
+    verified.append({
+        'source_category': source_category,
+        'family_key': family_key,
+        'model_confirmed_title': title,
+        'evidence_id': str(binding.get('evidence_id') or ''),
+        'observation_id': str(binding.get('observation_id') or ''),
+        'verified_at': datetime.now(timezone.utc).isoformat(),
+    })
+
+
+def _purchase_marker_family_already_verified(state: dict[str, Any], source_category: str,
+                                             row: dict[str, Any]) -> bool:
+    candidate_keys = {
+        _purchase_marker_family_key(title)
+        for title in row.get('ocr_title_candidates') or []
+        if _purchase_marker_family_key(title)
+    }
+    if len(candidate_keys) != 1:
+        return False
+    family_key = next(iter(candidate_keys))
+    return any(
+        isinstance(item, dict)
+        and item.get('source_category') == source_category
+        and item.get('family_key') == family_key
+        for item in state.get('verified_purchase_marker_families') or []
+    )
+
+
 _LEDGER_NON_PRODUCT_TITLE_KEYS = {
     _catalog_title_key(value) for value in (
         '可能包含', '可能包含以下物品', '包含', '包含以下内容', '内含',
@@ -1721,6 +1763,11 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
                         product_title=confirmed_title, price_text=row.get('price_text'), source_category=source_category)
                     if existing:
                         _observe_existing_product(state, existing, source_category)
+        if (row.get('disposition') == 'requires_detail'
+                and row.get('requires_detail_reason') == 'purchase_count_marker'
+                and _purchase_marker_family_already_verified(state, source_category, row)):
+            row['disposition'] = 'detail_opened'
+            row['resolution_source'] = 'prior_model_confirmed_marker_family_open'
         if screenshot not in row['screenshots']:
             row['screenshots'].append(screenshot)
     _save_scan_state(paths, state)
@@ -3631,6 +3678,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             # the viewport gate; any USD detail is still handled by the normal
             # recording flow and can promote this row to ``recorded`` later.
             _resolve_bound_ledger_evidence(state, binding, 'detail_opened')
+            _remember_verified_purchase_marker_family(
+                state,
+                source_category,
+                str(binding.get('declared_product_title') or payload.get('product_title') or ''),
+                binding,
+            )
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and page_type == 'product_detail_page' and bound_detail_before_action:
         # Ordinary detail controls (including family navigation) may refresh a
