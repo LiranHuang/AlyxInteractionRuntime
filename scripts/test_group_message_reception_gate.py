@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient
 import app as qqagent_app
-from qq_agent_service.app.config_service import load_runtime_config
+from qq_agent_service.app import config_service, outbound_service
+from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config
 
 assert str(Path(qqagent_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
 
@@ -30,11 +31,10 @@ def _load_main():
     return module
 
 
-def test_group_message_reception_gate_uses_allowed_groups_as_single_entry_list() -> None:
-    main = _load_main()
-    old_load = main.load_runtime_config
+def test_group_message_access_uses_allowed_groups_as_single_ingress_egress_list() -> None:
+    old_load = config_service.load_runtime_config
     try:
-        main.load_runtime_config = lambda: {
+        config_service.load_runtime_config = lambda: {
             'acl': {'allowed_groups': ['1072756612', '766842021']},
             'groups': {
                 'registry': {
@@ -43,11 +43,11 @@ def test_group_message_reception_gate_uses_allowed_groups_as_single_entry_list()
                 }
             },
         }
-        assert main._group_message_reception_gate('1072756612') == (True, '')
-        assert main._group_message_reception_gate('766842021') == (True, '')
-        assert main._group_message_reception_gate('1051881741') == (False, 'group_not_allowed')
+        assert group_message_access_decision('1072756612') == (True, '')
+        assert group_message_access_decision('766842021') == (True, '')
+        assert group_message_access_decision('1051881741') == (False, 'group_not_allowed')
     finally:
-        main.load_runtime_config = old_load
+        config_service.load_runtime_config = old_load
 
 
 def test_canonical_acl_excludes_removed_group() -> None:
@@ -57,24 +57,69 @@ def test_canonical_acl_excludes_removed_group() -> None:
 
 
 def test_removed_group_is_rejected_before_capture_and_allowed_group_passes() -> None:
-    main = _load_main()
-    old_load = main.load_runtime_config
+    old_load = config_service.load_runtime_config
     try:
-        main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        assert main._group_message_reception_gate('1138387946') == (False, 'group_not_allowed')
-        assert main._group_message_reception_gate('1072756612') == (True, '')
+        config_service.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
+        assert group_message_access_decision('1138387946') == (False, 'group_not_allowed')
+        assert group_message_access_decision('1072756612') == (True, '')
     finally:
-        main.load_runtime_config = old_load
+        config_service.load_runtime_config = old_load
+
+
+def test_group_outbound_uses_the_same_allowed_groups_decision() -> None:
+    calls: list[tuple[str, str]] = []
+
+    class FakeTransport:
+        def send_group_msg(self, group_id, message, **_kwargs):
+            calls.append((str(group_id), str(message)))
+            return {'ok': True, 'status_code': 200, 'body': {'data': {'message_id': 'outbound-1'}}, 'duration_ms': 1}
+
+        def send_group_segments(self, group_id, segments, **_kwargs):
+            calls.append((str(group_id), '[segments]'))
+            return {'ok': True, 'status_code': 200, 'body': {'data': {'message_id': 'outbound-2'}}, 'duration_ms': 1}
+
+    old_load = config_service.load_runtime_config
+    old_transport = outbound_service._outbound_message_transport
+    old_write_memory = outbound_service._write_group_outbound_memory
+    old_audit = outbound_service.audit
+    try:
+        config_service.load_runtime_config = lambda: {
+            'acl': {'allowed_groups': ['1051881741']},
+            'groups': {'registry': {}},
+        }
+        outbound_service._outbound_message_transport = lambda *_args, **_kwargs: ('napcat', FakeTransport())
+        outbound_service._write_group_outbound_memory = lambda *_args, **_kwargs: None
+        outbound_service.audit = lambda *_args, **_kwargs: None
+
+        allowed = outbound_service.send_group_text('1051881741', '名单内消息', source='unit_group_access')
+        denied_text = outbound_service.send_group_text('894271601', '名单外消息', source='unit_group_access')
+        denied_segments = outbound_service.send_group_segments('894271601', [{'type': 'text', 'data': {'text': '名单外消息'}}], source='unit_group_access')
+
+        assert allowed['success'] is True, allowed
+        assert calls == [('1051881741', '名单内消息')], calls
+        assert denied_text == {'success': False, 'skipped': True, 'reason': 'group_not_allowed', 'delivery_status': 'blocked'}
+        assert denied_segments == {'success': False, 'skipped': True, 'reason': 'group_not_allowed', 'delivery_status': 'blocked'}
+    finally:
+        config_service.load_runtime_config = old_load
+        outbound_service._outbound_message_transport = old_transport
+        outbound_service._write_group_outbound_memory = old_write_memory
+        outbound_service.audit = old_audit
+
+
+def test_proactive_topic_delivery_has_no_legacy_chat_gate_owner() -> None:
+    source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_mirror.py').read_text(encoding='utf-8')
+    assert "is_feature_enabled(group_id, 'chat_gate')" not in source
+    assert 'chat_gate_disabled_suppressed' not in source
 
 
 def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_route() -> None:
     main = _load_main()
     logs: list[tuple[str, dict]] = []
-    old_load = main.load_runtime_config
+    old_load = config_service.load_runtime_config
     old_audit = main.audit
     old_auth_enabled = main.NAPCAT_CFG['napcat']['auth']['enabled']
     try:
-        main.load_runtime_config = lambda: {
+        config_service.load_runtime_config = lambda: {
             'acl': {'allowed_groups': ['1072756612']},
             'groups': {
                 'registry': {
@@ -102,12 +147,14 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
         assert 'inbound_napcat_raw' not in event_types, event_types
         assert 'inbound_napcat_envelope' not in event_types, event_types
     finally:
-        main.load_runtime_config = old_load
+        config_service.load_runtime_config = old_load
         main.audit = old_audit
         main.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
 
 
 if __name__ == '__main__':
-    test_group_message_reception_gate_uses_allowed_groups_as_single_entry_list()
+    test_group_message_access_uses_allowed_groups_as_single_ingress_egress_list()
+    test_group_outbound_uses_the_same_allowed_groups_decision()
+    test_proactive_topic_delivery_has_no_legacy_chat_gate_owner()
     test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_route()
-    print('OK: group message reception gate verified')
+    print('OK: unified group message ingress/egress gate verified')

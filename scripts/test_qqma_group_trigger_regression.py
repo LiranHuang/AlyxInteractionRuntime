@@ -27,14 +27,14 @@ def replay(main, event: dict) -> tuple[dict, dict]:
     old = {
         'auth': main.NAPCAT_CFG['napcat']['auth']['enabled'],
         'validate': main.validate_napcat_inbound_account,
-        'gate': main._group_message_reception_gate,
+        'gate': main.group_message_access_decision,
         'guarded': main._process_napcat_message_guarded,
         'audit': main.audit,
     }
     try:
         main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
         main.validate_napcat_inbound_account = lambda self_id: (True, '', {'generation': 1})
-        main._group_message_reception_gate = lambda group_id: (True, '')
+        main.group_message_access_decision = lambda group_id: (True, '')
         main.audit = lambda *args, **kwargs: None
         def capture(*args, **kwargs):
             captured['args'] = args
@@ -51,7 +51,7 @@ def replay(main, event: dict) -> tuple[dict, dict]:
     finally:
         main.NAPCAT_CFG['napcat']['auth']['enabled'] = old['auth']
         main.validate_napcat_inbound_account = old['validate']
-        main._group_message_reception_gate = old['gate']
+        main.group_message_access_decision = old['gate']
         main._process_napcat_message_guarded = old['guarded']
         main.audit = old['audit']
 

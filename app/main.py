@@ -41,7 +41,7 @@ from qq_agent_service.app.admin_console import (
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
-from qq_agent_service.app.config_service import get_napcat_adapter_config_path, load_runtime_config  # type: ignore
+from qq_agent_service.app.config_service import get_napcat_adapter_config_path, group_message_access_decision, load_runtime_config  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
@@ -2381,7 +2381,7 @@ def _handle_user_poke_to_self(body: dict[str, Any]) -> dict[str, Any]:
         audit('inbound_user_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
         return {'accepted': True, 'ignored': True, 'reason': 'missing_user_id'}
     if group_id:
-        allowed, deny_reason = _group_message_reception_gate(group_id)
+        allowed, deny_reason = group_message_access_decision(group_id)
         if not allowed:
             audit('inbound_user_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
             return {'accepted': True, 'ignored': True, 'reason': deny_reason}
@@ -2410,18 +2410,6 @@ def _handle_user_poke_to_self(body: dict[str, Any]) -> dict[str, Any]:
         'error': str(result.get('error') or '')[:120],
     })
     return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': success}
-
-
-def _group_message_reception_gate(group_id: str | int | None) -> tuple[bool, str]:
-    gid = str(group_id or '').strip()
-    if not gid:
-        return False, 'missing_group_id'
-    cfg = load_runtime_config()
-    acl = cfg.get('acl') if isinstance(cfg.get('acl'), dict) else {}
-    allowed_groups = {str(item).strip() for item in (acl.get('allowed_groups') or []) if str(item).strip()}
-    if gid not in allowed_groups:
-        return False, 'group_not_allowed'
-    return True, ''
 
 
 def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
@@ -2750,7 +2738,7 @@ async def napcat_webhook(request: Request):
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': ignore_reason})
 
     if post_type == 'message' and str(body.get('message_type', '') or '') == 'group':
-        allowed, deny_reason = _group_message_reception_gate(body.get('group_id'))
+        allowed, deny_reason = group_message_access_decision(body.get('group_id'))
         if not allowed:
             audit('inbound_group_message_reception_denied', {
                 'reason': deny_reason,

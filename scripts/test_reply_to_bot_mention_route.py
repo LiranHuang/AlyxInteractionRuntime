@@ -32,14 +32,14 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
     captured: dict[str, object] = {}
     old_auth_enabled = main.NAPCAT_CFG['napcat']['auth']['enabled']
     old_validate = main.validate_napcat_inbound_account
-    old_group_gate = main._group_message_reception_gate
+    old_group_gate = main.group_message_access_decision
     old_reply_check = main._message_replies_to_bot
     old_guarded = main._process_napcat_message_guarded
     old_audit = main.audit
     try:
         main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
         main.validate_napcat_inbound_account = lambda self_id: (True, '', {'generation': 9})
-        main._group_message_reception_gate = lambda group_id: (True, '')
+        main.group_message_access_decision = lambda group_id: (True, '')
         main._message_replies_to_bot = lambda segments, self_id: (True, {
             'ok': True,
             'quote_message_id': '-1',
@@ -83,7 +83,7 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
     finally:
         main.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
         main.validate_napcat_inbound_account = old_validate
-        main._group_message_reception_gate = old_group_gate
+        main.group_message_access_decision = old_group_gate
         main._message_replies_to_bot = old_reply_check
         main._process_napcat_message_guarded = old_guarded
         main.audit = old_audit

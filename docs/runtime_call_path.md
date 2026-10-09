@@ -75,7 +75,7 @@ router 做：
 
 说明：
 
-- `acl.allowed_groups` 是基础聊天准入，不代表所有业务功能都开放。
+- `acl.allowed_groups` 是群消息接收与发送共用的唯一基础准入名单，不代表所有业务功能都开放。
 - 这与 `groups.registry.<group_id>.features.<feature>` 是两层治理，不可混淆。
 
 ### 4.3 Group feature gate

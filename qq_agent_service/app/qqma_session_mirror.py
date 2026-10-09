@@ -19,7 +19,6 @@ from qq_agent_service.app.outbound_service import send_group_reply, send_private
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
@@ -1108,22 +1107,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
             proactive_group_topic = str((turn_context or {}).get('task_type') or '').strip() == 'group_proactive_topic'
-            if proactive_group_topic and not is_feature_enabled(group_id, 'chat_gate'):
-                _mark_terminal_output_seen(route_key, output_id, ts)
-                if terminal_run_id:
-                    terminal_run_ids.add(terminal_run_id)
-                    _complete_terminal_route_runs(route_key, [terminal_run_id], status='chat_gate_disabled_suppressed', output_id=output_id)
-                extend_route_observe_window(route_key)
-                audit(
-                    'qqma_mirror_proactive_topic_chat_gate_disabled_suppressed',
-                    route_key=route_key,
-                    session_id=session_id,
-                    output_id=output_id,
-                    group_id=safe_group_id(group_id),
-                    run_id=terminal_run_id,
-                    reply_preview=preview_text(text, 160),
-                )
-                continue
             metadata_message_id = str(metadata.get('message_id') or '').strip()
             if not output_is_interim and proactive_group_topic and metadata_message_id and _group_message_has_later_assistant_reply(group_id, metadata_message_id):
                 _mark_terminal_output_seen(route_key, output_id, ts)

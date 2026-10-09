@@ -66,6 +66,19 @@ def load_runtime_config() -> dict[str, Any]:
         return {}
 
 
+def group_message_access_decision(group_id: str | int | None) -> tuple[bool, str]:
+    """Return the canonical QQA group message ingress/egress decision."""
+    gid = str(group_id or '').strip()
+    if not gid:
+        return False, 'missing_group_id'
+    cfg = load_runtime_config()
+    acl = cfg.get('acl') if isinstance(cfg.get('acl'), dict) else {}
+    allowed_groups = {str(item).strip() for item in (acl.get('allowed_groups') or []) if str(item).strip()}
+    if gid not in allowed_groups:
+        return False, 'group_not_allowed'
+    return True, ''
+
+
 def get_config_section(name: str, default: Any = None) -> Any:
     cfg = load_runtime_config()
     value = cfg.get(str(name or '').strip())

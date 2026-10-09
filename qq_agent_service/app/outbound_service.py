@@ -12,7 +12,7 @@ from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_bot_identity
+from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
@@ -1207,6 +1207,10 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
 
 
 def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False, strip_affinity_display: bool = True) -> dict[str, Any]:
+    allowed, deny_reason = group_message_access_decision(group_id)
+    if not allowed:
+        audit('outbound_group_message_access_denied', source=str(source or ''), group_id=safe_group_id(group_id), reason=deny_reason)
+        return {'success': False, 'skipped': True, 'reason': deny_reason, 'delivery_status': 'blocked'}
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
@@ -1339,6 +1343,10 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
 
 
 def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
+    allowed, deny_reason = group_message_access_decision(group_id)
+    if not allowed:
+        audit('outbound_group_message_access_denied', source=str(source or ''), group_id=safe_group_id(group_id), reason=deny_reason)
+        return {'success': False, 'skipped': True, 'reason': deny_reason, 'delivery_status': 'blocked'}
     transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
     segments = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'outbound_segments', drop_at_segments=False)
     if transport_name != 'qqbot':

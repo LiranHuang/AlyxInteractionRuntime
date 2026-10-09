@@ -89,13 +89,14 @@ group feature 唯一治理方式：
 
 ### ACL
 
-- `acl.allowed_groups` 表示基础聊天准入
+- `acl.allowed_groups` 是群消息接收与发送共用的唯一基础准入名单
 - `acl.private_allowed_users` 表示私聊基础准入
 - `acl.group_open_access` 表示群基础开放准入的例外集合
 
 ### Feature gate
 
 - `groups.registry.<group_id>.features.<feature>` 表示具体能力是否开放
+- feature gate 只限制对应业务能力，不得再充当基础消息发送白名单
 
 例如：
 

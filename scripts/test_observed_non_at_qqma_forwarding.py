@@ -865,7 +865,7 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
 
     patches = [
         Patch(main, 'audit', lambda *args, **kwargs: None),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', fake_capture),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
@@ -928,7 +928,7 @@ def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
     events: list[tuple[str, dict]] = []
     patches = [
         Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
@@ -1021,7 +1021,7 @@ def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
     events: list[tuple[str, dict]] = []
     patches = [
         Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
@@ -1087,7 +1087,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
 
     patches = [
         Patch(main, 'audit', lambda *args, **kwargs: None),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
         Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target image recall'))),
@@ -1135,7 +1135,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
 
     patches = [
         Patch(main, 'audit', lambda *args, **kwargs: None),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
         Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', Path(state_dir.name) / 'group_message_recall_restrictions.json'),
         Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
@@ -1283,7 +1283,7 @@ def test_main_group_target_user_text_is_not_recalled():
 
     patches = [
         Patch(main, 'audit', lambda *args, **kwargs: None),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
         Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
@@ -1390,7 +1390,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
         Patch(main, 'threading', type('ThreadModule', (), {'Thread': FakeThread})),
         Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
         Patch(main, '_process_napcat_message_guarded', fake_process),
-        Patch(main, '_group_message_reception_gate', lambda group_id: (True, '')),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: False),
         Patch(main, 'staging_outbound_dry_run', lambda: False),

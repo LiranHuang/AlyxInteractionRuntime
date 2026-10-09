@@ -37,12 +37,14 @@ groups:
 - Unknown group: default `false`.
 - `is_group_enabled(group_id)` is base group enable check.
 - `is_feature_enabled(group_id, feature)` is the only feature gate entry.
-- `acl.allowed_groups` only means base chat allow list, not business-feature allow list.
+- `acl.allowed_groups` is the single base group-message allow list for both inbound reception and outbound delivery; it is not a business-feature allow list.
+- `group_message_access_decision(group_id)` is the only runtime decision owner for that ingress/egress rule.
+- Feature flags may restrict their own business capability, but must not become a second base message-delivery allow list.
 
 ## Add a new official group
 
-1. Edit `qq_agent_service/config/config.yaml` -> `groups.registry`.
-2. Add group id, `enabled`, and feature flags explicitly.
+1. Add the group id once to `qq_agent_service/config/config.yaml` -> `acl.allowed_groups` to enable base message reception and delivery.
+2. Add `groups.registry` metadata and feature flags only for the business capabilities that group needs.
 3. Keep new features conservative (default false) until validated.
 4. Restart services.
 
