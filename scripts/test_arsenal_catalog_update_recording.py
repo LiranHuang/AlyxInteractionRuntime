@@ -5861,3 +5861,105 @@ def test_model_confirmed_alias_never_resolves_ambiguous_or_different_raw_title()
     ]}
     assert runner._model_confirmed_ledger_alias_match(
         distinct, 'discount', distinct['backend_usd_ledger'][-1]) == ('', '')
+
+
+def test_purchase_count_marker_creates_concept_1b_detail_obligation_without_usd() -> None:
+    frame = {'image_size': [1298, 1007], 'words': [
+        {'text': 'W IX WZ-114', 'left': 247, 'top': 104, 'width': 154, 'height': 27},
+        {'text': 'W VIII Object 252U', 'left': 592, 'top': 104, 'width': 206, 'height': 29},
+        {'text': 'W X Concept 1B', 'left': 936, 'top': 106, 'width': 178, 'height': 26},
+        {'text': '1/2', 'left': 899, 'top': 141, 'width': 56, 'height': 30},
+        {'text': '保底奖励0/30', 'left': 168, 'top': 707, 'width': 145, 'height': 24},
+        {'text': '10 000', 'left': 306, 'top': 578, 'width': 78, 'height': 24},
+        {'text': '7 500', 'left': 655, 'top': 573, 'width': 93, 'height': 33},
+        {'text': '16500', 'left': 995, 'top': 576, 'width': 93, 'height': 27},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['ocr_title_candidates'] == ['W X Concept 1B']
+    assert group['purchase_count_text'] == '1/2'
+    assert group['requires_detail_reason'] == 'purchase_count_marker'
+    assert group['price_text'] == '' and group['usd_tokens'] == []
+
+
+def test_purchase_count_marker_overrides_existing_catalog_skip(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(recording, 'run_already_recorded_product', return_value=False),
+        patch.object(recording, 'find_existing_product', return_value={
+            'sku': 'concept', 'name': 'W X Concept 1B', 'category': 'tank', 'usd_price': 34.99,
+        }),
+    ):
+        paths = runner.artifact_paths('purchase-marker-existing')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            'ok': True, 'screenshot_path': screenshot, 'image_size': [1298, 1007], 'words': [
+                {'text': 'W X Concept 1B', 'left': 936, 'top': 106, 'width': 178, 'height': 26},
+                {'text': '1/2', 'left': 899, 'top': 141, 'width': 56, 'height': 30},
+                {'text': '$34.99', 'left': 995, 'top': 576, 'width': 93, 'height': 27},
+            ],
+        })
+        state = _verified_category_state('tank')
+        runner._update_backend_shop_ledger(paths, state, 'purchase-marker-existing', 'tank')
+        row, = state['backend_usd_ledger']
+        assert row['price_text'] == '$34.99'
+        assert row['purchase_count_text'] == '1/2'
+        assert row['disposition'] == 'requires_detail'
+        assert runner._backend_ledger_gate(state, 'tank') == ('backend_ledger_unresolved', [row])
+
+
+def test_marker_card_without_usd_blocks_forward_progress_but_unmarked_title_does_not() -> None:
+    current = {'screenshot_path': 'current.png', 'source_category': 'tank', 'viewport_generation': 4}
+    marker = {
+        'source_category': 'tank', 'viewport_generation': 4, 'screenshots': ['current.png'],
+        'price_text': '', 'ocr_title_candidates': ['W X Concept 1B'],
+        'purchase_count_text': '2/2', 'requires_detail_reason': 'purchase_count_marker',
+        'disposition': 'requires_detail',
+    }
+    unmarked = {
+        'source_category': 'tank', 'viewport_generation': 4, 'screenshots': ['current.png'],
+        'price_text': '', 'ocr_title_candidates': ['W IX WZ-114'], 'disposition': 'requires_detail',
+    }
+    state = _verified_category_state(
+        'tank', backend_usd_ledger=[marker, unmarked], ledger_current_shop_frame=current,
+        ledger_viewport_generation=4,
+    )
+    assert runner._backend_ledger_gate(state, 'tank') == ('backend_ledger_unresolved', [marker])
+
+
+def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(tmp_path: Path) -> None:
+    calls = []
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, '_grid_cell_raw_point', return_value=[1020.0, 300.0]),
+        patch.object(runner, '_observe_current_page', lambda paths: _post_action_capture(paths, page_type='product_detail_page')),
+        patch.object(runner, '_run_windows_store_page_action',
+                     lambda _paths, _command: calls.append('clicked') or SimpleNamespace(
+                         returncode=0, stdout='{"executed": true}', stderr='')),
+    ):
+        paths = runner.artifact_paths('purchase-marker-open')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            'ok': True, 'screenshot_path': screenshot, 'image_size': [1298, 1007], 'words': [
+                {'text': 'W X Concept 1B', 'left': 936, 'top': 106, 'width': 178, 'height': 26},
+                {'text': '1/2', 'left': 899, 'top': 141, 'width': 56, 'height': 30},
+            ],
+        })
+        runner._save_scan_state(paths, _verified_category_state('tank'))
+        result = _run_catalog_action('open_product_detail', {
+            'run_id': 'purchase-marker-open', 'grid_cell': 'R05C19',
+            'product_title': 'Concept 1B', 'price_text': '',
+        })
+        assert result['status'] == 'store_page_action_executed'
+        assert calls == ['clicked']
+        active = runner._load_scan_state(paths)['active_ledger_product']
+        assert active['requires_detail_reason'] == 'purchase_count_marker'
+        assert active['purchase_count_text'] == '1/2'
+
+        _prime_current_grid(paths, stamp='20260908T120001Z')
+        with pytest.raises(ValueError, match='purchase-count marker'):
+            _run_catalog_action('open_product_detail', {
+                'run_id': 'purchase-marker-open', 'grid_cell': 'R05C08',
+                'product_title': 'W IX WZ-114', 'price_text': '',
+            })
