@@ -6034,6 +6034,13 @@ def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(t
         active = runner._load_scan_state(paths)['active_ledger_product']
         assert active['requires_detail_reason'] == 'purchase_count_marker'
         assert active['purchase_count_text'] == '1/2'
+        saved_state = runner._load_scan_state(paths)
+        resolved = next(row for row in saved_state['backend_usd_ledger']
+                        if row.get('evidence_id') == active.get('evidence_id')
+                        and row.get('observation_id') == active.get('observation_id'))
+        assert resolved['disposition'] == 'detail_opened'
+        _, unresolved = runner._backend_ledger_gate(saved_state, 'tank')
+        assert all(row.get('observation_id') != resolved.get('observation_id') for row in unresolved)
 
         _prime_current_grid(paths, stamp='20260908T120001Z')
         with pytest.raises(ValueError, match='purchase-count marker'):
@@ -6041,3 +6048,41 @@ def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(t
                 'run_id': 'purchase-marker-open', 'grid_cell': 'R05C08',
                 'product_title': 'W IX WZ-114', 'price_text': '',
             })
+
+
+def test_purchase_marker_binding_outranks_split_price_evidence(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, '_grid_cell_raw_point', return_value=[1020.0, 300.0]),
+    ):
+        paths = runner.artifact_paths('purchase-marker-split')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        state = _verified_category_state(
+            'discount', ledger_viewport_generation=6,
+            backend_usd_ledger=[
+                {
+                    'source_category': 'discount', 'viewport_generation': 6,
+                    'screenshots': [screenshot], 'evidence_id': 'marker',
+                    'observation_id': 'marker:6', 'price_text': '',
+                    'ocr_title_candidates': ['强力组合'], 'price_bbox': [898, 138, 58, 31],
+                    'purchase_count_text': '2/2',
+                    'requires_detail_reason': 'purchase_count_marker',
+                    'disposition': 'requires_detail',
+                },
+                {
+                    'source_category': 'discount', 'viewport_generation': 6,
+                    'screenshots': [screenshot], 'evidence_id': 'price',
+                    'observation_id': 'price:6', 'price_text': '$34.99',
+                    'ocr_title_candidates': ['强力组合'], 'price_bbox': [961, 567, 172, 34],
+                    'purchase_count_text': '', 'requires_detail_reason': '',
+                    'disposition': 'requires_detail',
+                },
+            ],
+        )
+        binding = runner._bind_open_to_ledger_evidence(paths, state, 'discount', {
+            'grid_cell': 'R05C20', 'product_title': '强力组合', 'price_text': '$34.99',
+        })
+        assert binding['evidence_id'] == 'marker'
+        assert binding['requires_detail_reason'] == 'purchase_count_marker'
+        assert binding['purchase_count_text'] == '2/2'

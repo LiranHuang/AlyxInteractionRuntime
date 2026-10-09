@@ -1624,7 +1624,7 @@ def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
                        or row.get('requires_detail_reason') == 'purchase_count_marker')
                   and (str(row.get('product_title') or '').strip()
                        or any(str(title or '').strip() for title in row.get('ocr_title_candidates') or []))
-                  and row.get('disposition') not in {'existing_catalog', 'recorded'}]
+                  and row.get('disposition') not in {'detail_opened', 'existing_catalog', 'recorded'}]
     if boundary_y is not None:
         # The model supplies the different section heading's current-frame
         # location. OCR supplies only existing price geometry, never the heading
@@ -1699,19 +1699,27 @@ def _bind_open_to_ledger_evidence(paths: dict[str, Path], state: dict[str, Any],
         )
     screenshot = _current_capture_path(paths)
     viewport_generation = _ledger_viewport_generation(state)
-    candidates = [
+    current_rows = [
         item for item in state.get('backend_usd_ledger', [])
         if item.get('source_category') == source_category
         and item.get('viewport_generation', 0) == viewport_generation
         and screenshot in item.get('screenshots', [])
-        and (
-            (usd is not None
-             and arsenal_catalog_update_recording.usd_price_from_text(item.get('price_text')) == usd)
-            or (not declared_price
-                and item.get('requires_detail_reason') == 'purchase_count_marker'
-                and marker_title_matches(item))
-        )
     ]
+    # A purchase-count marker is an independent obligation to execute the
+    # detail click. OCR can emit the marker and the USD price as two evidence
+    # groups for one card, so title-matched marker evidence must outrank a
+    # price-only row even when the model also supplies a visible USD price.
+    marker_candidates = [
+        item for item in current_rows
+        if item.get('requires_detail_reason') == 'purchase_count_marker'
+        and marker_title_matches(item)
+    ]
+    price_candidates = [
+        item for item in current_rows
+        if usd is not None
+        and arsenal_catalog_update_recording.usd_price_from_text(item.get('price_text')) == usd
+    ]
+    candidates = marker_candidates or price_candidates
     point = _grid_cell_raw_point(paths, payload.get('grid_cell'))
     if not candidates or point is None:
         return {}
@@ -1744,7 +1752,7 @@ def _resolve_bound_ledger_evidence(state: dict[str, Any], binding: dict[str, Any
     evidence_id = str(binding.get('evidence_id') or '')
     observation_id = str(binding.get('observation_id') or '')
     source_category = str(binding.get('source_category') or '')
-    if not evidence_id or disposition not in {'existing_catalog', 'recorded'}:
+    if not evidence_id or disposition not in {'detail_opened', 'existing_catalog', 'recorded'}:
         return False
     for item in state.get('backend_usd_ledger', []):
         if item.get('source_category') != source_category or item.get('evidence_id') != evidence_id:
@@ -3494,6 +3502,13 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         candidate = _bind_product_detail_candidate(paths, capture, payload)
         if candidate:
             _save_last_product_detail_capture(paths, payload, candidate)
+        binding = dict(payload.get('_backend_ledger_binding') or {})
+        if binding.get('requires_detail_reason') == 'purchase_count_marker':
+            # The marker contract requires an actual detail open, not a new
+            # catalog record. Once the executor confirms the click, release
+            # the viewport gate; any USD detail is still handled by the normal
+            # recording flow and can promote this row to ``recorded`` later.
+            _resolve_bound_ledger_evidence(state, binding, 'detail_opened')
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and page_type == 'product_detail_page' and bound_detail_before_action:
         # Ordinary detail controls (including family navigation) may refresh a
