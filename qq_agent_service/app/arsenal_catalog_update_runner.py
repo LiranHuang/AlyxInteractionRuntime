@@ -530,7 +530,8 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         {'sku': str(item.get('sku') or '').strip(), 'category': _category_key(str(item.get('category') or '')), 'observed_source_category': _category_key(str(item.get('observed_source_category') or item.get('category') or '')), 'name': str(item.get('name') or '').strip(), 'usd_price': item.get('usd_price')}
         for item in (state.get('observed_existing_products') or []) if isinstance(item, dict) and str(item.get('sku') or '').strip()
     ]
-    progress = {'current_category': current_category, 'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category), 'completed_categories': completed, 'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed], 'observed_existing_products': observed_existing[-12:], 'required_recovery_action': str(state.get('required_recovery_action') or ''), 'next_target_category': next_category, 'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category), 'last_action': str(last_action or ''), 'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '', 'last_completed_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_complete' else ''}
+    unavailable = [item for item in state.get('unavailable_categories') or [] if isinstance(item, dict)]
+    progress = {'current_category': current_category, 'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category), 'completed_categories': completed, 'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed], 'unavailable_categories': unavailable, 'observed_existing_products': observed_existing[-12:], 'required_recovery_action': str(state.get('required_recovery_action') or ''), 'next_target_category': next_category, 'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category), 'last_action': str(last_action or ''), 'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '', 'last_completed_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_complete' else '', 'last_unavailable_category': source_key if str(last_action or '') == 'category_unavailable' else '', 'last_unavailable_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_unavailable' else ''}
     observations = state.get('backend_category_ledger') or []
     if observations:
         latest = observations[-1]
@@ -577,9 +578,9 @@ _TURN_VISUAL_CONTRACT = (
 
 
 CATALOG_CATEGORY_PROGRESS_CONTRACT = (
-    'next_target_category = FIRST UNFINISHED. Only a successful category_complete advances that target; cards/ledger/rail clicks do not. '
-    "At a scanned boundary, finish this page's current-category USD cards, then category_complete; do not open next-section cards. Follow its boundary schema. "
-    'No later rail until success. A manual rail jump is not evidence of coverage: reacquire the unfinished target, never complete from the wrong section. OCR headings are advisory only.'
+    'next_target_category is FIRST UNSETTLED, not proof its rail exists. Only category_complete or evidenced category_unavailable advances it. '
+    "At a boundary, finish this page's current-category USD cards, then category_complete; do not open next-section cards. "
+    'If 活动优惠 is absent, compare icon semantics plus central title and use category_unavailable; never bind another icon. Manual rail jump is not evidence. OCR is advisory only.'
 )
 
 
@@ -596,7 +597,9 @@ def _catalog_category_phase_guidance(scan_progress: dict[str, Any]) -> str:
         )
     if target:
         label = str(scan_progress.get('next_target_category_label') or target)
-        return f'Acquire the first unfinished target {label}/{target}. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE
+        unavailable = (' Dynamic 活动优惠 may be absent: if its parachute-box icon is not present and the visible central title belongs to another category, use category_unavailable with both visual facts; never click a substitute icon.'
+                       if target == 'activity_offer' else '')
+        return f'Acquire the first unsettled target {label}/{target}.' + unavailable + ' ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE
     return ''
 
 
@@ -640,6 +643,13 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
                 f' Last result already marked {completed_label} complete and all target categories are complete; '
                 'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); on a product detail, click the visible X using coordinate_click plus that same-frame grid_cell; never emit a legacy page-exit action. if it is garage, call logout_account; only verified login_page is terminal.'
             )
+    if scan_progress.get('last_action') == 'category_unavailable':
+        unavailable_label = str(scan_progress.get('last_unavailable_category_label') or '').strip()
+        next_label = str(scan_progress.get('next_target_category_label') or '').strip()
+        guidance += (
+            f' Backend accepted same-frame visual evidence that {unavailable_label} is unavailable this run; do not search for or bind another category to it. '
+            + (f'Proceed to {next_label} using its own icon semantics and central title.' if next_label else '')
+        )
     if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
         guidance += (
             ' After logout_account, terminal=true confirms verified logout; report completion without another action. '
@@ -704,11 +714,11 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     lines = [
         '【QQMA arsenal catalog update task v2】',
         '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
-        '2) Read visible text, quantities, page state, and coordinates only from the newest same-frame grid image. Never reuse an older frame. Waiting observes loading/blank transitions or refreshes a rejection frame.',
-        '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use the shop cart; scan activity_offer -> hot -> discount -> tank -> container. Use the current left-rail target control; verify central category title and orange-highlighted icon. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
-        '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover clipped titles. Re-read; resume forward after recovery. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
+        '2) Read all UI evidence only from the newest same-frame grid image. Never reuse an older frame. Waiting observes transitions or refreshes a rejected frame.',
+        '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
+        '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
         '5) Inspect visible USD cards: known/recorded => skip; unknown => open_product_detail. A 1/2-style purchase-count card must be opened even if known; use empty price_text only when it has no USD. Other missing/incomplete prices require scroll_store. Follow the open_product_detail schema for same-card title, price and coordinate binding. Skip other gold/free offers. Backend owns the ledger; QQMA never submits inventory. Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录。',
-        '6) Record detail facts only through recording_product. Follow its whole-detail layout selection contract before choosing ordinary, all_visible, or paged_next; a selected member title is not the whole offer. Backend binds screenshots and aggregates family recordings. Never enter payment.',
+        '6) Record detail facts only through recording_product. Follow its whole-detail layout selection contract for ordinary, all_visible, or paged_next; one selected member is not the whole offer. Backend binds family records. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
@@ -2816,9 +2826,50 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
     return result
 
 
+def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], run_id: str,
+                                 source_category: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Settle one dynamic absent category from explicit model visual evidence."""
+    completed = set(state.get('completed_categories') or [])
+    completed.add(source_category)
+    state['completed_categories'] = sorted(completed)
+    state.pop('current_category', None)
+    rows = [item for item in state.get('unavailable_categories') or []
+            if isinstance(item, dict) and item.get('source_category') != source_category]
+    rows.append({
+        'source_category': source_category,
+        'screenshot_path': _current_capture_path(paths),
+        'activity_offer_icon_present': False,
+        'observed_rail_icon_semantics': str(payload.get('observed_rail_icon_semantics') or '').strip(),
+        'visible_central_title': str(payload.get('visible_central_title') or '').strip(),
+        'reason': str(payload.get('reason') or '').strip(),
+    })
+    state['unavailable_categories'] = rows
+    last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
+    last_actions[source_category] = 'category_unavailable'
+    state['category_last_actions'] = last_actions
+    _save_scan_state(paths, state)
+    result = {
+        'ok': True,
+        'status': 'category_unavailable_accepted',
+        'run_id': run_id,
+        'source_category': source_category,
+        'terminal': False,
+        'executed': False,
+        'unavailable_evidence': rows[-1],
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            _load_current_page_fact(paths), state=state,
+            last_action='category_unavailable', source_category=source_category,
+        ),
+    }
+    command = {'action': 'category_unavailable', 'agent_decision': payload}
+    _append_command_history(paths, command, result)
+    write_runner_status(paths['status'], result)
+    return result
+
+
 def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
-    if action not in {'waiting', 'coordinate_click', 'open_product_detail', 'scroll_store', 'category_complete', 'logout_account', 'abort_scan'}:
+    if action not in {'waiting', 'coordinate_click', 'open_product_detail', 'scroll_store', 'category_complete', 'category_unavailable', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
     # Every catalog action must explain the screenshot evidence behind the
     # decision. Validate before any state/capture access so rejected calls do
@@ -2834,12 +2885,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         'open_product_detail': {'page_type', 'grid_cell', 'product_title', 'price_text', 'reason'},
         'abort_scan': {'reason'},
         'category_complete': {'source_category', 'boundary_status', 'boundary_grid_cell', 'reason'},
+        'category_unavailable': {'page_type', 'source_category', 'activity_offer_icon_present',
+                                 'observed_rail_icon_semantics', 'visible_central_title', 'reason'},
     }
     # Run/routing identity may be present on internal callers, but must not
     # expand the semantic fields owned by an action. Existing frame/routing
     # mirrors are rebound below, never used as model evidence.
     internal_fields = {'action', 'run_id', 'target_type', 'grid_json', 'visual_grid_json', 'relative_point', 'window_rect'}
-    ignored_source = {'source_category'} if action != 'category_complete' else set()
+    ignored_source = {'source_category'} if action not in {'category_complete', 'category_unavailable'} else set()
     foreign_fields = set(payload) - owned_fields[action] - internal_fields - ignored_source
     if foreign_fields:
         raise ValueError(f'{action} contains fields owned by another action: {", ".join(sorted(foreign_fields))}')
@@ -2849,6 +2902,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError('next_category_visible requires boundary_grid_cell locating the different central section heading in the newest grid image; this does not click or change category')
         elif 'boundary_grid_cell' in payload:
             raise ValueError('boundary_grid_cell belongs only to next_category_visible completion')
+    if action == 'category_unavailable':
+        if str(payload.get('page_type') or '').strip() != 'shop_page':
+            raise ValueError('category_unavailable requires page_type=shop_page')
+        if _category_key(str(payload.get('source_category') or '')) != 'activity_offer':
+            raise ValueError('category_unavailable is allowed only for dynamic activity_offer')
+        if payload.get('activity_offer_icon_present') is not False:
+            raise ValueError('category_unavailable requires activity_offer_icon_present=false')
+        if not str(payload.get('observed_rail_icon_semantics') or '').strip():
+            raise ValueError('category_unavailable requires observed_rail_icon_semantics')
+        visible_title = str(payload.get('visible_central_title') or '').strip()
+        visible_category = _category_key(visible_title)
+        if visible_category not in TARGET_CATEGORIES or visible_category == 'activity_offer':
+            raise ValueError('category_unavailable requires a visible recognized non-activity central title')
     # Retain the public declaration before adding routing or translating open
     # into an executor click. This audit belongs beside, never inside, the
     # Windows command; it is not UI evidence and is not exposed to the model.
@@ -3032,7 +3098,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
              or arsenal_catalog_update_recording.usd_price_from_text(str(payload['price_text']))
              == arsenal_catalog_update_recording.usd_price_from_text(str(family_entry['price_text'])))
     )
-    if traversal and not family_reopen and (page_type == 'shop_page' or action in {'category_complete', 'logout_account'}) and action != 'waiting':
+    if traversal and not family_reopen and (page_type == 'shop_page' or action in {'category_complete', 'category_unavailable', 'logout_account'}) and action != 'waiting':
         result = {
             'ok': False,
             'status': 'family_recording_incomplete',
@@ -3072,6 +3138,24 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
         write_runner_status(paths['status'], result)
         return result
+    if action == 'category_unavailable':
+        source_category = _category_key(str(payload.get('source_category') or ''))
+        expected_category = next((key for key in TARGET_CATEGORIES
+                                  if key not in set(state.get('completed_categories') or [])), '')
+        if source_category != expected_category:
+            result = {
+                'ok': False, 'status': 'category_unavailable_wrong_order', 'run_id': run_id,
+                'terminal': False, 'executed': False, 'source_category': source_category,
+                'reason': 'category_unavailable must settle the first unsettled canonical category',
+                'recovery_hint': f'Inspect the first unsettled category {expected_category}; only dynamic activity_offer can be marked unavailable.',
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    _load_current_page_fact(paths), state=state, last_action=action),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
+        return _category_unavailable_result(paths, state, run_id, source_category, payload)
+
     if action == 'category_complete':
         if source_category not in TARGET_CATEGORIES:
             raise ValueError('category_complete requires source_category')

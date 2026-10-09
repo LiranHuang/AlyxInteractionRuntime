@@ -12,7 +12,7 @@ export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 
 export const ARSENAL_CATALOG_ACTIONS = [
   "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete",
-  "recording_product", "logout_account", "abort_scan",
+  "category_unavailable", "recording_product", "logout_account", "abort_scan",
 ] as const;
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 
@@ -57,6 +57,7 @@ export type ArsenalCatalogToolParams =
   | ({ action: "open_product_detail"; page_type: "shop_page"; grid_cell: string; product_title: string; price_text: string } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: "next_category_visible"; boundary_grid_cell: string } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: ArsenalCatalogNonNextBoundaryStatus } & ArsenalCommonActionReason)
+  | ({ action: "category_unavailable"; page_type: "shop_page"; source_category: "活动优惠" | "activity_offer"; activity_offer_icon_present: false; observed_rail_icon_semantics: string; visible_central_title: string } & ArsenalCommonActionReason)
   | ({ action: "abort_scan" } & ArsenalCommonActionReason)
   | ({ action: "recording_product"; is_family_product: false; price_text: string } & ArsenalCatalogDetailFacts)
   | ({ action: "recording_product"; is_family_product: true; family_display_mode: "all_visible"; product_title: string; family_members: ArsenalCatalogFamilyMember[]; price_text?: ""; labels?: string[]; contents?: string[]; remaining_delist_time: string; reason: string })

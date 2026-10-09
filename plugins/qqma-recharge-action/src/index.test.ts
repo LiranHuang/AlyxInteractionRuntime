@@ -175,7 +175,7 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
-  it("exposes eight closed arsenal_catalog_action variants", () => {
+  it("exposes nine closed arsenal_catalog_action variants", () => {
     expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
     expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
     const valid = [
@@ -187,6 +187,7 @@ describe("qqma recharge plugin metadata", () => {
       { action: "scroll_store", page_type: "shop_page", wheel_delta: 240, reason: "reveal the clipped current-card title" },
       { action: "category_complete", source_category: "优惠", boundary_status: "end_of_results", reason: "boundary visible" },
       { action: "category_complete", source_category: "活动优惠", boundary_status: "next_category_visible", boundary_grid_cell: "R10C12:2", reason: "hot heading visible and every activity-offer USD card above it is finished" },
+      { action: "category_unavailable", page_type: "shop_page", source_category: "活动优惠", activity_offer_icon_present: false, observed_rail_icon_semantics: "visible diamond, percent, tank and cube icons; no parachute-box", visible_central_title: "当红爆款", reason: "same-frame icon and title evidence refutes activity_offer" },
       { action: "logout_account", page_type: "garage_page", reason: "finished" },
       { action: "abort_scan", reason: "control unreadable" },
     ];
@@ -206,13 +207,20 @@ describe("qqma recharge plugin metadata", () => {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category, boundary_status: "bottom", reason: "not a scan target" })).toBe(false);
     }
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status: "no_new_products", reason: "empty ledger" })).toBe(false);
+    const unavailable = valid[8]!;
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, activity_offer_icon_present: true })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, source_category: "当红爆款" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, observed_rail_icon_semantics: "" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, visible_central_title: "" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, visible_central_title: "unknown heading" })).toBe(false);
     for (const request of valid) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, run_id: "private" })).toBe(false);
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, source_category: "foreign" })).toBe(false);
     }
     const click = valid[1]!;
     const product = valid[2]!;
-    for (const price_text of [undefined, "", "$4.", "$4.9", "$4499", "1500金币"]) {
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, price_text: "" })).toBe(true);
+    for (const price_text of [undefined, "$4.", "$4.9", "$4499", "1500金币"]) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, price_text })).toBe(false);
     }
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, page_type: "product_detail_page" })).toBe(true);
@@ -291,7 +299,7 @@ describe("qqma recharge plugin metadata", () => {
     const transportNormalized = normalizer.normalizeOpenAIStrictToolParameters(normalized, false);
     expect(transportNormalized).toMatchObject({ type: "object", additionalProperties: true });
     expect((transportNormalized.properties as Record<string, { enum?: string[] }>).action.enum).toEqual([
-      "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan",
+      "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan",
     ]);
     expect(transportNormalized.anyOf).toBeUndefined();
     expect(transportNormalized.oneOf).toBeUndefined();

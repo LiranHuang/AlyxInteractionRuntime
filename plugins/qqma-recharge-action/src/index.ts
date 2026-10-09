@@ -159,11 +159,14 @@ const CATALOG_OPEN_PRODUCT_DETAIL = Type.Object({
   page_type: Type.Literal("shop_page"),
   grid_cell: ARSENAL_GRID_CELL,
   product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
-  price_text: Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$", description: "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped. If the price or currency is clipped, offscreen, or ambiguous, use scroll_store or reframe; do not open." }),
+  price_text: Type.Union([
+    Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$" }),
+    Type.Literal(""),
+  ], { description: "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Normally submit the exact USD price. Empty is accepted only when the backend ledger has bound a standalone purchase-count marker such as 1/2 to this exact title/card; the backend rejects every other empty price. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped unless the bound purchase-count marker requires detail verification. If the price or currency is clipped, offscreen, or ambiguous without such a backend marker, use scroll_store or reframe; do not open." }),
   reason: ARSENAL_ACTION_REASON,
 }, {
   additionalProperties: false,
-  description: "Open one physical product card only after price_text has same-frame USD evidence. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label does not make a previously inspected gold-only family a new USD offer.",
+  description: "Open one physical product card only after price_text has same-frame USD evidence, except when the backend ledger explicitly requires detail verification for a bound standalone purchase-count marker. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label alone does not make a previously inspected gold-only family a new USD offer; only the backend-bound marker obligation authorizes the empty-price exception.",
 });
 const CATALOG_BOUNDARY_GRID_CELL = Type.String({
   pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
@@ -181,6 +184,18 @@ const CATALOG_CATEGORY_COMPLETE = Type.Union([
   Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_NEXT_CATEGORY_BOUNDARY_STATUS, boundary_grid_cell: CATALOG_BOUNDARY_GRID_CELL, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
   Type.Object({ action: Type.Literal("category_complete"), source_category: CATALOG_SOURCE_CATEGORY, boundary_status: CATALOG_OTHER_BOUNDARY_STATUS, reason: CATALOG_BOUNDARY_REASON }, { additionalProperties: false }),
 ]);
+const CATALOG_CATEGORY_UNAVAILABLE = Type.Object({
+  action: Type.Literal("category_unavailable"),
+  page_type: Type.Literal("shop_page"),
+  source_category: Type.String({ enum: ["活动优惠", "activity_offer"] }),
+  activity_offer_icon_present: Type.Literal(false),
+  observed_rail_icon_semantics: Type.String({ minLength: 1, description: "Describe the visible left-rail icon shapes and explicitly distinguish them from the parachute-suspended-box activity_offer icon. Never use icon order or position." }),
+  visible_central_title: Type.String({ enum: ["当红爆款", "hot", "优惠", "discount", "坦克", "tank", "集装箱", "container"], description: "Exact recognized non-activity central section title visible in the same newest grid image." }),
+  reason: ARSENAL_ACTION_REASON,
+}, {
+  additionalProperties: false,
+  description: "Refute the dynamic activity_offer candidate only when the newest shop frame shows no parachute-suspended-box rail icon and a different central title. This settles absence without clicking or reclassifying another category. OCR cannot trigger it.",
+});
 const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 
 const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
@@ -189,6 +204,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
   CATALOG_OPEN_PRODUCT_DETAIL,
   ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
   CATALOG_CATEGORY_COMPLETE,
+  CATALOG_CATEGORY_UNAVAILABLE,
   RECORDING_PRODUCT_PARAMETERS,
   ARSENAL_COMMON_LOGOUT_PARAMETERS,
   CATALOG_ABORT,
@@ -198,7 +214,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
 // Keep the closed union as the single validator in allOf, while the root object
 // makes the action menu and reason visible to model-facing OpenAI projections.
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
-  action: Type.String({ enum: ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"] }),
+  action: Type.String({ enum: ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"] }),
   reason: ARSENAL_ACTION_REASON,
 }, {
   additionalProperties: true,

@@ -2478,9 +2478,9 @@ def test_catalog_active_category_guidance_cannot_advance_from_card_or_rail(last_
     guidance = runner._bridge_tool_guidance(progress)
     assert progress['next_target_category'] == 'discount'
     assert 'Unfinished scan target remains 优惠/discount' in guidance
-    assert 'Only a successful category_complete advances that target' in guidance
+    assert 'Only category_complete or evidenced category_unavailable advances it' in guidance
     assert 'reacquire this unfinished target' in guidance
-    assert 'manual rail jump is not evidence' in guidance
+    assert 'Manual rail jump is not evidence' in guidance
     assert 'category_start_order:' not in guidance
     assert guidance.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
     # The repair does not guess the clicked icon or add a special navigation action.
@@ -2497,7 +2497,7 @@ def test_catalog_phase_guidance_advances_only_with_completed_state() -> None:
         last_action='category_complete', source_category='discount',
     )
     guidance = runner._bridge_tool_guidance(progress)
-    assert 'Acquire the first unfinished target 坦克/tank' in guidance
+    assert 'Acquire the first unsettled target 坦克/tank' in guidance
     assert 'category_start_order:' in guidance
     assert 'already orange-selected and its central title is visible' in guidance
     assert 'without another rail click' in guidance
@@ -2507,8 +2507,68 @@ def test_catalog_phase_guidance_advances_only_with_completed_state() -> None:
              'backend_category_ledger': [{'ok': True, 'headings': [{'label': '坦克'}]}]}
     guidance = runner._bridge_tool_guidance(runner._scan_progress_payload(state, last_action='coordinate_click'))
     assert 'Unfinished scan target remains 优惠/discount' in guidance
-    assert 'manual rail jump is not evidence' in guidance
+    assert 'Manual rail jump is not evidence' in guidance
     assert 'advisory, not automatic completion or navigation' in guidance
+
+
+def test_dynamic_activity_offer_can_be_visually_refuted_without_binding_another_category(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'):
+        paths = runner.artifact_paths('activity-unavailable')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, {'current_category': 'activity_offer'})
+        result = _run_catalog_action('category_unavailable', {
+            'run_id': 'activity-unavailable',
+            'page_type': 'shop_page',
+            'source_category': '活动优惠',
+            'activity_offer_icon_present': False,
+            'observed_rail_icon_semantics': 'visible diamond, percent, tank and cube icons; no parachute-suspended box',
+            'visible_central_title': '当红爆款',
+            'reason': 'newest frame has no activity icon and its central heading is hot',
+        })
+    assert result['status'] == 'category_unavailable_accepted'
+    assert result['executed'] is False and result['terminal'] is False
+    state = runner._load_scan_state(paths)
+    assert state['completed_categories'] == ['activity_offer']
+    assert state.get('current_category') is None
+    assert state.get('visited_categories') in (None, [])
+    evidence, = state['unavailable_categories']
+    assert evidence['source_category'] == 'activity_offer'
+    assert evidence['activity_offer_icon_present'] is False
+    assert evidence['visible_central_title'] == '当红爆款'
+    progress = result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']
+    guidance = result['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
+    assert progress['next_target_category'] == 'hot'
+    assert progress['last_unavailable_category'] == 'activity_offer'
+    assert 'do not search for or bind another category to it' in guidance
+    assert 'Proceed to 当红爆款' in guidance
+
+
+def test_category_unavailable_rejects_weak_or_wrong_category_evidence(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'):
+        paths = runner.artifact_paths('activity-unavailable-invalid')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, {})
+        base = {
+            'run_id': 'activity-unavailable-invalid', 'page_type': 'shop_page',
+            'source_category': 'activity_offer', 'activity_offer_icon_present': False,
+            'observed_rail_icon_semantics': 'diamond and tank; no parachute-box',
+            'visible_central_title': '当红爆款', 'reason': 'same-frame visual contradiction',
+        }
+        for override, message in [
+            ({'activity_offer_icon_present': True}, 'activity_offer_icon_present=false'),
+            ({'observed_rail_icon_semantics': ''}, 'observed_rail_icon_semantics'),
+            ({'visible_central_title': '活动优惠'}, 'visible recognized non-activity central title'),
+            ({'visible_central_title': 'unknown heading'}, 'visible recognized non-activity central title'),
+            ({'source_category': 'hot'}, 'only for dynamic activity_offer'),
+        ]:
+            with pytest.raises(ValueError, match=message):
+                runner.run_catalog_action('category_unavailable', {**base, **override})
+
+        runner._save_scan_state(paths, _verified_category_state(
+            'hot', completed_categories=['activity_offer']))
+        wrong_order = runner.run_catalog_action('category_unavailable', base)
+        assert wrong_order['status'] == 'category_unavailable_wrong_order'
+        assert wrong_order['terminal'] is False and wrong_order['executed'] is False
 
 
 def test_recording_product_request_binds_the_active_catalog_run() -> None:
@@ -3206,7 +3266,7 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
     assert text.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
     required = [
         'until terminal=true', 'newest same-frame grid image',
-        'scan activity_offer -> hot -> discount -> tank -> container', 'category_complete',
+        'settle activity_offer -> hot -> discount -> tank -> container', 'category_complete',
         'left-rail target control', 'central category title', 'orange-highlighted',
         'popup must be resolved before any shop action',
         'no visible price means unknown currency',

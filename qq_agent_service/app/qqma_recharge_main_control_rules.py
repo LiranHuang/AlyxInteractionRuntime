@@ -40,7 +40,7 @@ QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
     '哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；金币、奖杯、徽章等其他形状均不得冒充目标栏目。'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE = (
-    'category_start_order: first identify the orange-selected rail shape; if it is not the next target, click the exact mapped target icon from the newest frame and reclassify; never scroll while the wrong/non-target rail is selected; only when the exact target icon is visibly orange-selected but the target central title is absent, use scroll_store with wheel_delta=-1800 to reacquire; a visible central title match verifies category_start.'
+    'category_start_order: first identify rail shapes and the central title. If the exact next-target icon exists but is not selected, click only that icon and reclassify; never bind a substitute icon to the candidate. Dynamic 活动优惠 may be absent: when no parachute-box icon exists and a different central title is visible, arsenal scan uses category_unavailable instead of clicking. Only when the exact target icon is orange-selected but its title is clipped may scroll_store reacquire it; a matching title verifies category_start.'
 )
 QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE = (
     'page_type_owner: 普通截图的 page_type 初始为 waiting_for_judgment，由 QQMA 根据 current_grid_source 判断并在动作参数中写入；'
@@ -57,7 +57,7 @@ def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_rec
         (
             f'栏目切换：{tool_name}(action=coordinate_click,page_type=shop_page,grid_cell=同帧左栏目标按钮格子,reason=当前截图的栏目控件证据)。'
             '禁用旧帧、自造网格数据和 relative_point。'
-            + ('栏目事实仅在 category_complete 时填写 source_category。' if tool_name == 'arsenal_catalog_action' else '代充不使用 category_complete 或 source_category。')
+            + ('栏目事实仅在 category_complete/category_unavailable 时填写 source_category。' if tool_name == 'arsenal_catalog_action' else '代充不使用 category_complete、category_unavailable 或 source_category。')
         ),
     ]
 

@@ -4,7 +4,7 @@ export declare const RECHARGE_PAGE_TYPES: readonly ["garage_page", "lobby_page",
 export type RechargePageType = ArsenalPageType;
 export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
-export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "recording_product", "logout_account", "abort_scan"];
+export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"];
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 export type ArsenalCommonActionReason = {
     reason: string;
@@ -77,6 +77,13 @@ export type ArsenalCatalogToolParams = ArsenalCommonWaiting | ArsenalCommonCoord
     action: "category_complete";
     source_category: ArsenalCatalogSourceCategory;
     boundary_status: ArsenalCatalogNonNextBoundaryStatus;
+} & ArsenalCommonActionReason) | ({
+    action: "category_unavailable";
+    page_type: "shop_page";
+    source_category: "活动优惠" | "activity_offer";
+    activity_offer_icon_present: false;
+    observed_rail_icon_semantics: string;
+    visible_central_title: string;
 } & ArsenalCommonActionReason) | ({
     action: "abort_scan";
 } & ArsenalCommonActionReason) | ({
