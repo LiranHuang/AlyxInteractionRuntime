@@ -5959,6 +5959,40 @@ def test_purchase_count_marker_creates_concept_1b_detail_obligation_without_usd(
     assert group['price_text'] == '' and group['usd_tokens'] == []
 
 
+def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -> None:
+    from PIL import Image, ImageDraw
+
+    image_path = tmp_path / 'shop.png'
+    image = Image.new('RGB', (1298, 1007), 'black')
+    ImageDraw.Draw(image).rectangle((203, 203, 226, 244), fill=(30, 150, 145))
+    image.save(image_path)
+    fake_ocr = SimpleNamespace(ocr_words_from_image=lambda _path: [
+        {'text': '1', 'left': 87, 'top': 88, 'width': 63, 'height': 80, 'confidence': 99},
+        {'text': '/6', 'left': 149, 'top': 77, 'width': 148, 'height': 101, 'confidence': 95},
+    ])
+    with patch.object(runner, '_CATALOG_LEDGER_OCR', fake_ocr):
+        words = runner._augment_purchase_marker_ocr(str(image_path), [
+            {'text': '6', 'left': 213, 'top': 213, 'width': 17, 'height': 19},
+        ], [1298, 1007])
+    recovered = words[-1]
+    assert recovered['text'] == '1/6'
+    assert recovered['source'] == 'secondary_purchase_marker_ocr'
+
+
+def test_hero_purchase_marker_above_title_marks_usd_group() -> None:
+    frame = {'image_size': [1298, 1007], 'words': [
+        {'text': '1/6', 'left': 203, 'top': 203, 'width': 67, 'height': 41},
+        {'text': 'Ambassador高级集装箱 x20', 'left': 228, 'top': 485, 'width': 485, 'height': 39},
+        {'text': '$79.84', 'left': 618, 'top': 641, 'width': 85, 'height': 27},
+        {'text': '$64.99', 'left': 703, 'top': 641, 'width': 85, 'height': 27},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['ocr_title_candidates'] == ['Ambassador高级集装箱 x20']
+    assert group['price_text'] == '$64.99'
+    assert group['purchase_count_text'] == '1/6'
+    assert group['requires_detail_reason'] == 'purchase_count_marker'
+
+
 def test_purchase_count_marker_overrides_existing_catalog_skip(tmp_path: Path) -> None:
     with (
         patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),

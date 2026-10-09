@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -1163,6 +1164,75 @@ def _ledger_frame_path(paths: dict[str, Path], screenshot: str) -> Path:
     return paths['task_root'] / 'ledger_frames' / (hashlib.sha256(screenshot.encode()).hexdigest() + '.json')
 
 
+def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
+                                 image_size: list[int]) -> list[dict[str, Any]]:
+    """Recover fraction badges that full-frame OCR reduced to one digit.
+
+    This is OCR evidence only.  It neither identifies a category nor decides a
+    product outcome; the ledger still requires model-selected detail entry.
+    """
+    if len(image_size) != 2 or _CATALOG_LEDGER_OCR is None:
+        return words
+    width, height = image_size
+    existing = [word for word in words
+                if re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(word.get('text') or ''))]
+    crop_boxes = [(
+        int(width * .145), int(height * .185),
+        int(width * .225), int(height * .265),
+    )]
+    if any(.12 * width <= float(item.get('left') or 0) <= .25 * width
+           and .15 * height <= float(item.get('top') or 0) <= .30 * height for item in existing):
+        return words
+    from PIL import Image, ImageEnhance, ImageOps
+    augmented = list(words)
+    with Image.open(image_path) as source:
+        source = source.convert('RGB')
+        for crop_left, crop_top, crop_right, crop_bottom in crop_boxes:
+            crop = source.crop((crop_left, crop_top, crop_right, crop_bottom))
+            pixels = (crop.get_flattened_data() if hasattr(crop, 'get_flattened_data') else crop.getdata())
+            teal_pixels = sum(
+                1 for red, green, blue in pixels
+                if red < 90 and 80 <= green <= 220 and 80 <= blue <= 220
+                and abs(green - blue) <= 90
+            )
+            if teal_pixels < 20:
+                continue
+            crop = ImageEnhance.Contrast(ImageOps.grayscale(crop)).enhance(2.5)
+            crop = crop.resize((max(crop.width * 4, 1), max(crop.height * 4, 1))).convert('RGB')
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as handle:
+                    temporary = handle.name
+                crop.save(temporary)
+                recovered = _CATALOG_LEDGER_OCR.ocr_words_from_image(temporary)
+            finally:
+                if temporary:
+                    Path(temporary).unlink(missing_ok=True)
+            tokens = sorted(
+                (item for item in recovered
+                 if re.fullmatch(r'[\d/／]+', re.sub(r'\s+', '', str(item.get('text') or '')))),
+                key=lambda item: float(item.get('left') or 0),
+            )
+            fraction = ''.join(re.sub(r'\s+', '', str(item.get('text') or '')).replace('／', '/')
+                               for item in tokens)
+            if not re.fullmatch(r'\d+/\d+', fraction):
+                continue
+            if any(
+                re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(item.get('text') or ''))
+                and abs(float(item.get('left') or 0) - crop_left) < width * .08
+                and abs(float(item.get('top') or 0) - crop_top) < height * .08
+                for item in augmented
+            ):
+                continue
+            augmented.append({
+                'text': fraction, 'left': crop_left, 'top': crop_top,
+                'width': crop_right - crop_left, 'height': crop_bottom - crop_top,
+                'confidence': min((float(item.get('confidence') or 0) for item in tokens), default=0),
+                'source': 'secondary_purchase_marker_ocr',
+            })
+    return augmented
+
+
 def _capture_backend_ledger_frame(paths: dict[str, Path], capture: dict[str, Any]) -> dict[str, Any]:
     """Read every screenshot privately. Never classify a page or choose a control."""
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
@@ -1180,6 +1250,7 @@ def _capture_backend_ledger_frame(paths: dict[str, Path], capture: dict[str, Any
         with Image.open(image_path) as image:
             size = list(image.size)
         words = _CATALOG_LEDGER_OCR.ocr_words_from_image(image_path)
+        words = _augment_purchase_marker_ocr(image_path, words, size)
         failure = _CATALOG_LEDGER_OCR._rapidocr_failure()
         if failure:
             raise RuntimeError(failure)
@@ -1420,6 +1491,24 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             title_candidates.append((top - ty, abs(tx - mx), title))
         if not title_candidates:
+            # Wide hero cards place the count badge above the large title.
+            # Accept one nearby title below only when its left edge remains in
+            # the badge's card column; this does not apply to ordinary compact
+            # cards, whose title-above relationship was handled first.
+            for word in words:
+                title = str(word.get('text') or '').strip()
+                if not title or word is marker or '$' in title or marker_pattern.fullmatch(title):
+                    continue
+                tx = float(word.get('left') or 0)
+                ty = float(word.get('top') or 0)
+                if not (0 < ty - top <= height * .38 and abs(tx - left) <= width * .08):
+                    continue
+                if re.fullmatch(r'[\d\s.,xX×%+\-]+', title) or re.match(r'^(剩余|购买|限购|\d+天|\d+小时)', title):
+                    continue
+                if len(_catalog_title_key(title)) < 4 or not _ledger_product_title_candidate(title):
+                    continue
+                title_candidates.append((ty - top, abs(tx - left), title))
+        if not title_candidates:
             continue
         title_candidates.sort(key=lambda item: (item[0], item[1]))
         best = title_candidates[0]
@@ -1431,6 +1520,18 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
             group for group in groups
             if {_catalog_title_key(item) for item in group.get('ocr_title_candidates') or []} == {title_key}
         ]
+        if not matching_groups:
+            def quantity_family_key(value: str) -> str:
+                return re.sub(r'(?:x|×)\d+$', '', _catalog_title_key(value), flags=re.I)
+            title_family = quantity_family_key(title)
+            family_groups = [
+                group for group in groups
+                if title_family and {
+                    quantity_family_key(item) for item in group.get('ocr_title_candidates') or []
+                } == {title_family}
+            ]
+            if len(family_groups) == 1:
+                matching_groups = family_groups
         marker_fields = {
             'purchase_count_text': f'{match.group(1)}/{match.group(2)}',
             'requires_detail_reason': 'purchase_count_marker',
