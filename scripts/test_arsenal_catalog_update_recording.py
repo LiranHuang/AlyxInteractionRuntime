@@ -5693,6 +5693,40 @@ def test_pending_family_reopens_only_original_entry_without_losing_members() -> 
             assert runner._load_scan_state(paths)['family_traversal'] == traversal
 
 
+def test_pending_family_reopens_original_ledger_bound_entry_fields() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(
+                returncode=0, stdout='{"executed": true}', stderr='')) as move,
+            patch.object(runner, '_capture_after_runner_action', side_effect=lambda paths, *, action: _post_action_capture(
+                paths, page_type='product_detail_page')),
+        ):
+            paths = runner.artifact_paths('family-ledger-reopen')
+            _prime_current_grid(paths)
+            traversal = {
+                'first_member_key': '强力组合|34.99',
+                'current_member_key': '强力组合|34.99',
+                'observed_members': [{'title': '强力组合', 'price_text': '$34.99'}],
+                'entry_product': {
+                    'source_category': 'discount',
+                    'declared_product_title': '强力组合',
+                    'declared_price_text': '',
+                    'requires_detail_reason': 'purchase_count_marker',
+                },
+            }
+            runner._save_scan_state(paths, _verified_category_state('discount', family_traversal=traversal))
+            recovered = _run_catalog_action('open_product_detail', {
+                'run_id': 'family-ledger-reopen', 'grid_cell': 'R08C19',
+                'product_title': '强力组合', 'price_text': '$34.99',
+                'reason': 'reopen the ledger-bound original family entry',
+            })
+            assert recovered['ok'] is True
+            move.assert_called_once()
+            assert runner._load_scan_state(paths)['family_traversal'] == traversal
+
+
 def test_bound_detail_recording_can_refresh_frame_then_record_without_clicking() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with (

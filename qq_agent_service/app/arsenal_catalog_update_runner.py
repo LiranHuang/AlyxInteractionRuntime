@@ -3340,13 +3340,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     required_recovery_action = str(state.get('required_recovery_action') or '')
     traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
     family_entry = traversal.get('entry_product') if isinstance(traversal.get('entry_product'), dict) else {}
+    family_entry_title = str(
+        family_entry.get('product_title') or family_entry.get('declared_product_title') or ''
+    ).strip()
+    family_entry_price = str(
+        family_entry.get('price_text') or family_entry.get('declared_price_text') or ''
+    ).strip()
     family_reopen = bool(
-        traversal and action == 'open_product_detail' and family_entry.get('product_title')
+        traversal and action == 'open_product_detail' and family_entry_title
         and source_category == family_entry.get('source_category')
-        and _catalog_title_key(str(payload.get('product_title') or '')) == _catalog_title_key(str(family_entry['product_title']))
-        and (not payload.get('price_text') or not family_entry.get('price_text')
+        and _catalog_title_key(str(payload.get('product_title') or '')) == _catalog_title_key(family_entry_title)
+        and (not payload.get('price_text') or not family_entry_price
              or arsenal_catalog_update_recording.usd_price_from_text(str(payload['price_text']))
-             == arsenal_catalog_update_recording.usd_price_from_text(str(family_entry['price_text'])))
+             == arsenal_catalog_update_recording.usd_price_from_text(family_entry_price))
     )
     if traversal and not family_reopen and (page_type == 'shop_page' or action in {'category_complete', 'category_unavailable', 'logout_account'}) and action != 'waiting':
         result = {
