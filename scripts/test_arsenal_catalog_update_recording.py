@@ -6150,6 +6150,45 @@ def test_purchase_count_marker_does_not_reopen_exact_family_member_recorded_this
         assert row['disposition'] == 'recorded'
 
 
+def test_purchase_count_marker_does_not_reopen_same_run_member_repeated_under_another_category(tmp_path: Path) -> None:
+    lookups: list[str] = []
+
+    def recorded_in_run(_run_id: str, *, product_title: object, price_text: object,
+                        source_category: object = '') -> bool:
+        lookups.append(str(source_category))
+        return str(source_category) == ''
+
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, '_grid_cell_raw_point', return_value=[700.0, 680.0]),
+        patch.object(recording, 'run_already_recorded_product', side_effect=recorded_in_run),
+        patch.object(recording, 'find_existing_product', return_value=None),
+        patch.object(runner, '_run_windows_store_page_action',
+                     side_effect=AssertionError('cross-category repeated member must not reopen')) as move,
+    ):
+        paths = runner.artifact_paths('purchase-marker-cross-category-recorded')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1335, 992], 'words': [
+                {'text': 'Obj. 777 II集装箱 x1', 'left': 600, 'top': 580, 'width': 260, 'height': 28},
+                {'text': '1/3', 'left': 600, 'top': 615, 'width': 56, 'height': 30},
+                {'text': '$0.99', 'left': 770, 'top': 860, 'width': 80, 'height': 27},
+            ],
+        })
+        runner._save_scan_state(paths, _verified_category_state('container'))
+        result = _run_catalog_action('open_product_detail', {
+            'run_id': 'purchase-marker-cross-category-recorded',
+            'grid_cell': 'R12C14',
+            'product_title': 'Obj. 777 II集装箱 x1',
+            'price_text': '$0.99',
+        })
+        assert result['status'] == 'existing_product_already_recorded'
+        assert result['skipped_click'] is True
+        assert '' in lookups
+        move.assert_not_called()
+
+
 def test_marker_card_without_usd_blocks_forward_progress_but_unmarked_title_does_not() -> None:
     current = {'screenshot_path': 'current.png', 'source_category': 'tank', 'viewport_generation': 4}
     marker = {

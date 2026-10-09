@@ -3535,7 +3535,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None
             and arsenal_catalog_update_recording.run_already_recorded_product(
                 run_id, product_title=title, price_text=price_text,
-                source_category=source_category,
+                # One exact family member recorded earlier in this scan is
+                # already verified even when the storefront repeats it under
+                # another rail. Keep its first backend category as canonical;
+                # a repeated presentation must not trigger another click or a
+                # second temporary category record.
+                source_category='',
             )
         )
         if forced_hot_detail or family_reopen or (marker_detail and not marker_member_already_recorded):
