@@ -2557,8 +2557,7 @@ def test_category_unavailable_rejects_weak_or_wrong_category_evidence(tmp_path: 
         for override, message in [
             ({'activity_offer_icon_present': True}, 'activity_offer_icon_present=false'),
             ({'observed_rail_icon_semantics': ''}, 'observed_rail_icon_semantics'),
-            ({'visible_central_title': '活动优惠'}, 'visible recognized non-activity central title'),
-            ({'visible_central_title': 'unknown heading'}, 'visible recognized non-activity central title'),
+            ({'visible_central_title': '活动优惠'}, 'visible non-activity central title'),
             ({'source_category': 'hot'}, 'only for dynamic activity_offer'),
         ]:
             with pytest.raises(ValueError, match=message):
@@ -2569,6 +2568,25 @@ def test_category_unavailable_rejects_weak_or_wrong_category_evidence(tmp_path: 
         wrong_order = runner.run_catalog_action('category_unavailable', base)
         assert wrong_order['status'] == 'category_unavailable_wrong_order'
         assert wrong_order['terminal'] is False and wrong_order['executed'] is False
+
+
+def test_dynamic_activity_offer_absence_accepts_visible_non_target_shop_title(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'):
+        paths = runner.artifact_paths('activity-unavailable-resource')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, {'current_category': 'activity_offer'})
+        result = _run_catalog_action('category_unavailable', {
+            'run_id': 'activity-unavailable-resource',
+            'page_type': 'shop_page',
+            'source_category': 'activity_offer',
+            'activity_offer_icon_present': False,
+            'observed_rail_icon_semantics': 'selected coin/resource icon; diamond, percent, tank and cube are visible; no parachute-box',
+            'visible_central_title': '资源',
+            'reason': 'same frame visibly shows the resource section and no activity-offer icon',
+        })
+    assert result['status'] == 'category_unavailable_accepted'
+    assert result['unavailable_evidence']['visible_central_title'] == '资源'
+    assert result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']['next_target_category'] == 'hot'
 
 
 def test_recording_product_request_binds_the_active_catalog_run() -> None:

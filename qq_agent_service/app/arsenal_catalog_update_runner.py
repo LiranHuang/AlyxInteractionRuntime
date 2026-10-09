@@ -2912,9 +2912,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not str(payload.get('observed_rail_icon_semantics') or '').strip():
             raise ValueError('category_unavailable requires observed_rail_icon_semantics')
         visible_title = str(payload.get('visible_central_title') or '').strip()
-        visible_category = _category_key(visible_title)
-        if visible_category not in TARGET_CATEGORIES or visible_category == 'activity_offer':
-            raise ValueError('category_unavailable requires a visible recognized non-activity central title')
+        if not visible_title or _category_key(visible_title) == 'activity_offer':
+            raise ValueError('category_unavailable requires a visible non-activity central title')
     # Retain the public declaration before adding routing or translating open
     # into an executor click. This audit belongs beside, never inside, the
     # Windows command; it is not UI evidence and is not exposed to the model.

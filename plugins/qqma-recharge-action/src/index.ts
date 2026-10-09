@@ -190,7 +190,7 @@ const CATALOG_CATEGORY_UNAVAILABLE = Type.Object({
   source_category: Type.String({ enum: ["活动优惠", "activity_offer"] }),
   activity_offer_icon_present: Type.Literal(false),
   observed_rail_icon_semantics: Type.String({ minLength: 1, description: "Describe the visible left-rail icon shapes and explicitly distinguish them from the parachute-suspended-box activity_offer icon. Never use icon order or position." }),
-  visible_central_title: Type.String({ enum: ["当红爆款", "hot", "优惠", "discount", "坦克", "tank", "集装箱", "container"], description: "Exact recognized non-activity central section title visible in the same newest grid image." }),
+  visible_central_title: Type.String({ minLength: 1, description: "Exact non-activity central section title visible in the same newest grid image. It may be a non-target shop section such as 资源; never rename it to a target category." }),
   reason: ARSENAL_ACTION_REASON,
 }, {
   additionalProperties: false,

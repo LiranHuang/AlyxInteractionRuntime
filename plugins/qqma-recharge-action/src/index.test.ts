@@ -212,7 +212,7 @@ describe("qqma recharge plugin metadata", () => {
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, source_category: "当红爆款" })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, observed_rail_icon_semantics: "" })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, visible_central_title: "" })).toBe(false);
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, visible_central_title: "unknown heading" })).toBe(false);
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, visible_central_title: "资源" })).toBe(true);
     for (const request of valid) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, run_id: "private" })).toBe(false);
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, source_category: "foreign" })).toBe(false);
