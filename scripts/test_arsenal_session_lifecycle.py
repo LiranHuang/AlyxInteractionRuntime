@@ -340,7 +340,7 @@ def test_late_real_final_preserves_the_prior_gateway_terminal_audit() -> None:
             assert turn['gateway_terminal_receipt']['ended_at'] == 456
 
 
-@pytest.mark.parametrize('failure', ['', 'active', 'identity', 'writer', 'timeout', 'verify_timeout', 'archive', 'catalog_changed', 'other_changed', 'replacement', 'repair_then_retry', 'changed_retry'])
+@pytest.mark.parametrize('failure', ['', 'active', 'identity', 'writer', 'timeout', 'verify_timeout', 'archive', 'catalog_changed', 'other_changed', 'replacement', 'repair_then_retry', 'changed_retry', 'cas_changed_retry'])
 @pytest.mark.parametrize('terminal_status', ['killed', 'done'])
 def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, monkeypatch, failure, terminal_status):
     from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
@@ -361,6 +361,8 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='manual abort', state='BUSINESS_FAILED')
     snapshot = {**_snapshot(), 'status': terminal_status, 'activeWriterRunId': 'turn-1'}
+    if failure == 'cas_changed_retry':
+        snapshot['lastRunId'] = 'turn-1'
     if failure == 'active':
         snapshot['hasActiveRun'] = True
     if failure == 'identity':
@@ -384,6 +386,9 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
         calls.append(kwargs)
         if failure == 'timeout':
             raise RuntimeError('gateway_sessions_delete_outcome_unknown:local_ack_timeout')
+        if failure == 'cas_changed_retry' and len(calls) == 1:
+            snapshot['updatedAt'] += 1
+            raise RuntimeError('gateway_sessions_delete_failed:Session changed before deletion. Retry.')
         if failure in {'repair_then_retry', 'changed_retry'} and len(calls) == 1:
             raise RuntimeError('gateway_sessions_delete_failed:Error: Archive exceeds size limit')
         deleted = True
@@ -433,6 +438,18 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
                     lifecycle.cleanup_failed_session('run-1', operator_user_id='master', reason='retry after repair', retry_after_repair=True)
                 assert len(calls) == 1
                 assert lifecycle.load_lease()['released_at'] is None
+            elif failure == 'cas_changed_retry':
+                result = lifecycle.cleanup_failed_session(
+                    'run-1', operator_user_id='master',
+                    reason='retry one explicit CAS rejection', retry_after_repair=True)
+                assert result['manual_cleanup']['outcome'] == 'cleaned'
+                assert result['manual_cleanup']['cas_updated_at_refresh'] == {
+                    'previous': snapshot['updatedAt'] - 1,
+                    'current': snapshot['updatedAt'],
+                }
+                assert result['manual_cleanup_history'][0]['outcome'] == 'held_for_manual_reconciliation'
+                assert lifecycle.load_lease()['released_at'] is not None
+                assert len(calls) == 2
             elif failure == 'timeout':
                 with pytest.raises(lifecycle.LifecycleInvariantError, match='already_attempted'):
                     lifecycle.cleanup_failed_session('run-1', operator_user_id='master', reason='retry after repair', retry_after_repair=True)

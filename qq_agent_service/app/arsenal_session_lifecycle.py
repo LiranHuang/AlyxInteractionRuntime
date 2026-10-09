@@ -1043,8 +1043,42 @@ def cleanup_failed_session(
             'expectedLifecycleRevision': snapshot['lifecycleRevision'],
             'expectedSessionUpdatedAt': snapshot['updatedAt'],
         }
-        if previous and previous.get('request') != request:
-            raise LifecycleConflict('manual_cleanup_retry_identity_changed')
+        cas_updated_at_refresh = False
+        if previous:
+            old_request = previous.get('request') if isinstance(previous.get('request'), dict) else {}
+            immutable_request_fields = (
+                'key', 'agentId', 'deleteTranscript',
+                'expectedSessionId', 'expectedLifecycleRevision',
+            )
+            old_updated_at = old_request.get('expectedSessionUpdatedAt')
+            new_updated_at = request.get('expectedSessionUpdatedAt')
+            explicit_cas_change = 'changed before deletion' in str(previous.get('error') or '').casefold()
+            same_target = all(old_request.get(key) == request.get(key) for key in immutable_request_fields)
+            stable_terminal_writer = (
+                str(snapshot.get('lastRunId') or '').strip()
+                == str(record.get('openclaw_run_id') or '').strip()
+                and str(snapshot.get('status') or '').strip() in {'done', 'failed', 'killed'}
+                and snapshot.get('hasActiveRun') is False
+                and snapshot.get('activeRunIds') == []
+            )
+            preservation_unchanged = (
+                previous.get('business_files_before') == before
+                and previous.get('other_session_identity_digest_before') == others
+            )
+            cas_updated_at_refresh = bool(
+                explicit_cas_change
+                and same_target
+                and not previous.get('retry_after_repair')
+                and isinstance(old_updated_at, int) and not isinstance(old_updated_at, bool)
+                and isinstance(new_updated_at, int) and not isinstance(new_updated_at, bool)
+                and new_updated_at > old_updated_at
+                and stable_terminal_writer
+                and preservation_unchanged
+            )
+            if old_request != request and not cas_updated_at_refresh:
+                raise LifecycleConflict('manual_cleanup_retry_identity_changed')
+            if not preservation_unchanged:
+                raise LifecycleConflict('manual_cleanup_retry_preservation_changed')
         cleanup = {
             'operator_user_id': operator_user_id, 'reason': reason.strip(),
             'requested_at': now_iso(), 'outcome': 'in_flight', 'request': request,
@@ -1054,6 +1088,11 @@ def cleanup_failed_session(
         if previous:
             record.setdefault('manual_cleanup_history', []).append(previous)
             cleanup['retry_after_repair'] = True
+            if cas_updated_at_refresh:
+                cleanup['cas_updated_at_refresh'] = {
+                    'previous': previous['request']['expectedSessionUpdatedAt'],
+                    'current': request['expectedSessionUpdatedAt'],
+                }
         record['manual_cleanup'] = cleanup
         _write_json(_record_path(requested), record)
         try:

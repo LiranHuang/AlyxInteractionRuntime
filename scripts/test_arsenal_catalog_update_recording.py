@@ -4822,6 +4822,45 @@ def test_scroll_audits_backend_ledger_without_any_model_inventory_step() -> None
             move.assert_not_called()
 
 
+def test_forward_scroll_reveals_bottom_clipped_purchase_marker() -> None:
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
+            patch.object(runner, '_run_windows_store_page_action',
+                         return_value=SimpleNamespace(returncode=0, stdout='{"executed": true}', stderr='')) as move, \
+            patch.object(runner, '_capture_after_runner_action',
+                         side_effect=lambda paths, *, action: _post_action_capture(paths, page_type='shop_page')):
+        paths = runner.artifact_paths('bottom-marker-forward')
+        _prime_current_grid(paths)
+        screenshot = str(runner._current_capture_path(paths))
+        runner._save_scan_state(paths, _verified_category_state(
+            'discount', ledger_viewport_generation=4,
+            ledger_current_shop_frame={
+                'screenshot_path': screenshot,
+                'source_category': 'discount',
+                'viewport_generation': 4,
+            },
+            backend_usd_ledger=[{
+                'source_category': 'discount', 'viewport_generation': 4,
+                'screenshots': [screenshot], 'evidence_id': 'bottom-marker',
+                'observation_id': 'bottom-marker:4', 'price_text': '',
+                'ocr_title_candidates': ['Obj. 777 II集装箱 x11'],
+                'price_bbox': [553, 940, 55, 30], 'image_size': [1298, 1007],
+                'purchase_count_text': '3/3',
+                'requires_detail_reason': 'purchase_count_marker',
+                'disposition': 'requires_detail',
+            }],
+        ))
+        result = _run_catalog_action('scroll_store', {
+            'run_id': 'bottom-marker-forward', 'wheel_delta': -480,
+            'reason': 'Reveal the artwork and price below the clipped marker title',
+        })
+        assert result['ok'] is True
+        assert result['status'] == 'store_page_action_executed'
+        move.assert_called_once()
+        command = json.loads(paths['command'].read_text(encoding='utf-8'))
+        assert command['agent_decision']['wheel_delta'] == -480
+
+
 @pytest.mark.parametrize('delta', [-1800, -240, 240])
 def test_clipped_title_allows_model_selected_scroll_without_resolving_or_discarding_ledger(delta: int) -> None:
     with tempfile.TemporaryDirectory() as tmp, \
