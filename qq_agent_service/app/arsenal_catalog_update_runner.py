@@ -3524,12 +3524,23 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not re.fullmatch(r'\$\d+\.\d{2}', price_text) and not (marker_detail and not price_text):
             raise ValueError('open_product_detail requires the complete visible USD price from this same card; use scroll_store for incomplete prices. Only a backend-ledger purchase-count marker permits empty price_text for mandatory detail verification')
         forced_hot_detail = source_category == 'hot' and any(name in title for name in HOT_REQUIRED_DETAIL_PRODUCTS)
-        if forced_hot_detail or family_reopen or marker_detail:
+        marker_member_already_recorded = bool(
+            marker_detail and title
+            and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None
+            and arsenal_catalog_update_recording.run_already_recorded_product(
+                run_id, product_title=title, price_text=price_text,
+                source_category=source_category,
+            )
+        )
+        if forced_hot_detail or family_reopen or (marker_detail and not marker_member_already_recorded):
             # Forced hot products always proceed to the detail click, including exact matches.
+            # A marker still overrides the persistent catalog, but not an exact
+            # family member already committed by this same scan. Reopening that
+            # member cannot add evidence and can restart a settled carousel.
             already_recorded = False
             existing = None
         elif title and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None:
-            already_recorded = arsenal_catalog_update_recording.run_already_recorded_product(
+            already_recorded = marker_member_already_recorded or arsenal_catalog_update_recording.run_already_recorded_product(
                 run_id, product_title=title, price_text=price_text, source_category=source_category)
             existing = arsenal_catalog_update_recording.find_existing_product(
                 product_title=title, price_text=price_text, source_category=source_category)

@@ -6082,6 +6082,40 @@ def test_purchase_count_marker_overrides_existing_catalog_skip(tmp_path: Path) -
         assert runner._backend_ledger_gate(state, 'tank') == ('backend_ledger_unresolved', [row])
 
 
+def test_purchase_count_marker_does_not_reopen_exact_family_member_recorded_this_run(tmp_path: Path) -> None:
+    with (
+        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+        patch.object(runner, '_grid_cell_raw_point', return_value=[650.0, 600.0]),
+        patch.object(recording, 'run_already_recorded_product', return_value=True),
+        patch.object(recording, 'find_existing_product', return_value=None),
+        patch.object(runner, '_run_windows_store_page_action',
+                     side_effect=AssertionError('same-run family member must not reopen')) as move,
+    ):
+        paths = runner.artifact_paths('purchase-marker-family-member-recorded')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1335, 992], 'words': [
+                {'text': 'Obj. 777 II集装箱 x11', 'left': 595, 'top': 510, 'width': 270, 'height': 28},
+                {'text': '3/3', 'left': 595, 'top': 548, 'width': 56, 'height': 30},
+                {'text': '$9.99', 'left': 760, 'top': 810, 'width': 80, 'height': 27},
+            ],
+        })
+        runner._save_scan_state(paths, _verified_category_state('discount'))
+        result = _run_catalog_action('open_product_detail', {
+            'run_id': 'purchase-marker-family-member-recorded',
+            'grid_cell': 'R10C13',
+            'product_title': 'Obj. 777 II集装箱 x11',
+            'price_text': '$9.99',
+        })
+        assert result['status'] == 'existing_product_already_recorded'
+        assert result['skipped_click'] is True
+        move.assert_not_called()
+        saved = runner._load_scan_state(paths)
+        row, = saved['backend_usd_ledger']
+        assert row['disposition'] == 'recorded'
+
+
 def test_marker_card_without_usd_blocks_forward_progress_but_unmarked_title_does_not() -> None:
     current = {'screenshot_path': 'current.png', 'source_category': 'tank', 'viewport_generation': 4}
     marker = {
