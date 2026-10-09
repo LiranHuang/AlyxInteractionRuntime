@@ -6120,6 +6120,9 @@ def test_verified_purchase_marker_family_does_not_reopen_after_carousel_refresh(
         assert ordinary['resolution_source'] == 'prior_model_confirmed_marker_family_open'
         assert premium['disposition'] == 'requires_detail'
         assert runner._backend_ledger_gate(state, 'discount') == ('backend_ledger_unresolved', [premium])
+        assert runner._bind_open_to_ledger_evidence(paths, state, 'discount', {
+            'product_title': 'Ambassador集装箱 x5', 'price_text': '', 'grid_cell': 'R05C05',
+        }) == {}
 
 
 def test_purchase_marker_binding_outranks_split_price_evidence(tmp_path: Path) -> None:

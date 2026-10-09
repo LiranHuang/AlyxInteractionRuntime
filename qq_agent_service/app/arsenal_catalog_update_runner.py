@@ -1873,6 +1873,7 @@ def _bind_open_to_ledger_evidence(paths: dict[str, Path], state: dict[str, Any],
         if item.get('source_category') == source_category
         and item.get('viewport_generation', 0) == viewport_generation
         and screenshot in item.get('screenshots', [])
+        and item.get('disposition') == 'requires_detail'
     ]
     # A purchase-count marker is an independent obligation to execute the
     # detail click. OCR can emit the marker and the USD price as two evidence
