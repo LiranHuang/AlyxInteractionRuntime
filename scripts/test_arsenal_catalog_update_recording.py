@@ -4822,7 +4822,7 @@ def test_scroll_audits_backend_ledger_without_any_model_inventory_step() -> None
             move.assert_not_called()
 
 
-def test_forward_scroll_reveals_bottom_clipped_purchase_marker() -> None:
+def test_forward_scroll_reveals_incomplete_purchase_marker_card_regardless_of_badge_position() -> None:
     with tempfile.TemporaryDirectory() as tmp, \
             patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
             patch.object(runner, '_run_windows_store_page_action',
@@ -4844,7 +4844,10 @@ def test_forward_scroll_reveals_bottom_clipped_purchase_marker() -> None:
                 'screenshots': [screenshot], 'evidence_id': 'bottom-marker',
                 'observation_id': 'bottom-marker:4', 'price_text': '',
                 'ocr_title_candidates': ['Obj. 777 II集装箱 x11'],
-                'price_bbox': [553, 940, 55, 30], 'image_size': [1298, 1007],
+                # The badge itself is in the middle of a tall card while the
+                # card's price remains below the viewport.  Badge position is
+                # not evidence that the whole card is visible.
+                'price_bbox': [595, 553, 55, 30], 'image_size': [1335, 1024],
                 'purchase_count_text': '3/3',
                 'requires_detail_reason': 'purchase_count_marker',
                 'disposition': 'requires_detail',

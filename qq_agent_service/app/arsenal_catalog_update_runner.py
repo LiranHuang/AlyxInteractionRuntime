@@ -567,7 +567,7 @@ _LEDGER_RECOVERY_HINT = (
     'A 1/2-style purchase-count marker requires opening that card even when known; use empty price_text only when the marked card has no visible USD. '
     'Use open_product_detail with the CURRENT visible card title, price and artwork, even for a known card when reconciliation is needed: the backend skips known cards without clicking and reconciles their evidence. '
     'Record unknown cards with a complete visible USD price before scrolling or completing the category. Never copy a disputed OCR price or repeatedly reopen an already recorded card. '
-    'Incomplete card evidence needs viewport adjustment, not an invented title or price: a small negative scroll is allowed when every unresolved purchase marker is clipped at the bottom with no visible price; use a small positive scroll (e.g. +240) to recover a title clipped above. Reverse scrolling remains available while the ledger is unresolved. '
+    'Incomplete card evidence needs viewport adjustment, not an invented title or price: unresolved purchase-count evidence without a complete visible price never blocks a model-selected forward scroll; use it to reveal the rest of the same card, then open any 1/2-style card once its title and artwork are bindable. Use a small positive scroll (e.g. +240) to recover a title clipped above. Reverse scrolling remains available while the ledger is unresolved. '
     'A refreshed shop frame replaces the previous frame for this check; historical OCR observations are audit evidence, not permanent product obligations.'
 )
 
@@ -1818,33 +1818,22 @@ def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
     return ('backend_ledger_unresolved' if unresolved else ''), unresolved
 
 
-def _forward_scroll_reveals_clipped_marker(unresolved: list[dict[str, Any]]) -> bool:
-    """Allow the model to expose a marker card clipped below the viewport.
+def _forward_scroll_can_complete_marker_evidence(unresolved: list[dict[str, Any]]) -> bool:
+    """Do not turn incomplete purchase-count evidence into a scroll barrier.
 
-    A bottom-edge purchase marker can establish that a detail visit is needed
-    before the card artwork or price is clickable.  Blocking forward movement
-    in that state creates a deadlock: the card cannot be bound until it is
-    revealed, while the ledger prevents revealing it.  This exception is
-    deliberately geometric and narrow; OCR still does not choose a product or
-    a category, and any complete USD/card evidence continues to block scrolling.
+    The OCR ledger owns neither card geometry nor product identity.  A count
+    marker can require a later detail visit, but without a complete visible
+    price it cannot prove that the model has already seen the whole card.  The
+    marker may sit near the middle of a tall card while its price remains below
+    the viewport, so marker position is not a valid clipping test.  Permit the
+    model-selected forward scroll only when every blocker is such an incomplete
+    marker; complete USD evidence still blocks movement until reconciled.
     """
     if not unresolved:
         return False
     for row in unresolved:
         if (row.get('requires_detail_reason') != 'purchase_count_marker'
                 or str(row.get('price_text') or '').strip()):
-            return False
-        bbox = row.get('price_bbox')
-        image_size = row.get('image_size')
-        if (not isinstance(bbox, list) or len(bbox) != 4
-                or not isinstance(image_size, list) or len(image_size) != 2):
-            return False
-        try:
-            marker_bottom = float(bbox[1]) + float(bbox[3])
-            image_height = float(image_size[1])
-        except (TypeError, ValueError):
-            return False
-        if image_height <= 0 or marker_bottom < image_height * 0.85:
             return False
     return True
 
@@ -3584,13 +3573,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 return result
 
     if action == 'scroll_store' and payload['wheel_delta'] < 0:
-        # Forward scan cannot abandon unresolved USD cards.  The one exception
-        # is a marker at the bottom edge whose artwork/price is still below the
-        # viewport: forward movement is then required to make the model-owned
-        # card selection possible. Reverse movement remains available without
-        # requiring resolution; OCR never chooses the movement direction.
+        # Forward scan cannot abandon unresolved USD cards. Purchase-count-only
+        # evidence is not a complete card, though: the marker may be mid-frame
+        # while the rest of its tall card remains below the viewport. Forward
+        # movement must stay available so the model can complete the evidence
+        # and own the later card selection. Reverse movement remains available;
+        # OCR never chooses the movement direction.
         viewport_blocker, unresolved = _backend_ledger_gate(state, source_category)
-        if viewport_blocker and not _forward_scroll_reveals_clipped_marker(unresolved):
+        if viewport_blocker and not _forward_scroll_can_complete_marker_evidence(unresolved):
             result = {
                 'ok': False, 'status': viewport_blocker, 'run_id': run_id, 'terminal': False,
                 'source_category': source_category,
