@@ -3783,7 +3783,6 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
         or str(branch_flag or '').strip()
         or requested_chapter_delta is not None
         or chapter_unlocked
-        or chapter_unlock_requested
     )
 
     if applied == 0 and trust_applied == 0 and not story_state_requested and not requested_key_memories:

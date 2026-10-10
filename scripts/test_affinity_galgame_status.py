@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1229,6 +1230,92 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
         tmp.cleanup()
 
 
+def test_all_chapter_boundaries_reject_invalid_unlock_without_writes_and_accept_expected_event():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        for current, target in zip(ups.CHAPTER_STORYLINE, ups.CHAPTER_STORYLINE[1:]):
+            current_no = int(current['chapter'])
+            target_no = int(target['chapter'])
+            boundary = int(current['progress_range'][1])
+            target_low = int(target['progress_range'][0])
+            score_cap = int(target['required_affinity']) - 1
+            trust_cap = int(target['required_trust']) - 1
+            expected = ups._chapter_unlock_interaction(current, target)
+            uid = f'chapter-boundary-{current_no}'
+
+            profile = ups.load_user_profile(uid)
+            aff = ups._ensure_affinity(profile)
+            aff['score'] = score_cap
+            aff['affinity_score'] = score_cap
+            aff['trust_score'] = trust_cap
+            aff['chapter_progress'] = boundary
+            aff['chapter'] = current_no
+            aff['recent_message_ids'] = []
+            ups.save_user_profile(profile)
+            before = copy.deepcopy(ups.load_user_profile(uid)['affinity'])
+
+            invalid = ups.apply_affinity_delta(
+                uid,
+                0,
+                0.99,
+                'trust_build',
+                '错误目标章节事件',
+                group_id='replay',
+                message_id=f'invalid-{current_no}',
+                event_type='relationship_positive',
+                delta_trust=0,
+                chapter_unlock={
+                    'requested': True,
+                    'target_chapter': current_no,
+                    'field': expected['field'],
+                    'event_id': expected['event_id'],
+                    'interaction_type': expected['types'][0],
+                    'evidence': '故意构造的错误目标章节',
+                    'image_prompt': 'test only',
+                    'confidence': 0.99,
+                },
+            )
+
+            assert invalid['updated'] is False
+            assert invalid['reason'] == 'chapter_unlock_target_mismatch'
+            assert invalid['chapter_unlock_requested'] is True
+            assert invalid['chapter_unlocked'] is False
+            assert ups.load_user_profile(uid)['affinity'] == before
+
+            unlocked = ups.apply_affinity_delta(
+                uid,
+                0,
+                0.99,
+                'trust_build',
+                '合法门槛事件回放',
+                group_id='replay',
+                message_id=f'unlock-{current_no}',
+                event_type='relationship_positive',
+                delta_trust=0,
+                chapter_unlock={
+                    'requested': True,
+                    'target_chapter': target_no,
+                    'field': expected['field'],
+                    'event_id': expected['event_id'],
+                    'interaction_type': expected['types'][0],
+                    'evidence': f'第 {current_no} 章门槛互动已真实完成',
+                    'image_prompt': f'chapter {current_no} to {target_no}',
+                    'confidence': 0.99,
+                },
+            )
+
+            assert unlocked['updated'] is True
+            assert unlocked['chapter_unlocked'] is True
+            assert int(unlocked['chapter']) == target_no
+            assert int(unlocked['chapter_progress']) == target_low
+            assert int(unlocked['new_score']) == int(target['required_affinity'])
+            assert int(unlocked['new_trust']) == int(target['required_trust'])
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 if __name__ == '__main__':
     test_affinity_status_hides_score_but_shows_galgame_state()
     test_affinity_trusts_qqma_delta_without_reason_tag_whitelist()
@@ -1266,4 +1353,5 @@ if __name__ == '__main__':
     test_chapter_delta_uses_profile_chapter_at_boundary_gap()
     test_chapter_delta_accumulates_inside_current_chapter_and_matches_nodes()
     test_chapter_progress_never_regresses_on_later_low_hint_event()
+    test_all_chapter_boundaries_reject_invalid_unlock_without_writes_and_accept_expected_event()
     print('OK: affinity galgame relationship status verified')
