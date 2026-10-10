@@ -431,14 +431,19 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     if chapter_progress in (None, ''):
         chapter_progress = storyline.get('chapter_progress')
     chapter_title = str(storyline.get('title') or '').strip()
-    if include_details and (str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title):
+    # Story state is model input, not optional display detail.  A key dialogue,
+    # promise, or shared activity can satisfy the chapter-unlock event without
+    # mentioning "剧情" or "好感" explicitly.  Hiding this block on ordinary
+    # turns prevents Alyx from recognizing the event and emitting the unlock
+    # signal, even though the persistence layer still enforces the lock.
+    if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
         title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
         progress_part = f' · {chapter_progress}%' if str(chapter_progress or '').strip() else ''
         lines.append(f'剧情: 第{chapter or 1}章{title_part}{progress_part}')
     unlock = storyline.get('chapter_unlock_interaction') if isinstance(storyline.get('chapter_unlock_interaction'), dict) else {}
     target_chapter = unlock.get('target_chapter') if unlock.get('target_chapter') not in (None, '') else storyline.get('target_chapter')
     target_chapter_no = int(target_chapter or 0) if str(target_chapter or '').isdigit() else 0
-    if include_details and unlock and target_chapter_no:
+    if unlock and target_chapter_no:
         target_chapter_data = {}
         try:
             from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE

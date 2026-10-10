@@ -412,6 +412,14 @@ def main() -> None:
         '负面印象: 不喜欢patch-on-patch和fallback兜底；避免虚假修复',
         'facts: 经常讨论 WOTB、组队、军团相关话题；会提醒群昵称格式' * 30,
     ])
+    ordinary_story_payload = dict(long_payload)
+    ordinary_story_payload['current_user_message'] = '今晚一起把答应过的事情完成吧'
+    ordinary_story_payload['content'] = ordinary_story_payload['current_user_message']
+    ordinary_story_message = _message_text_for_payload(ordinary_story_payload)
+    assert '剧情: 第3章《信任建立》 · 40%' in ordinary_story_message, 'ordinary turns must inject the exact story progress percentage so Alyx can recognize trigger events'
+    assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in ordinary_story_message, 'ordinary turns must inject the active chapter caps'
+    assert 'field:"chapter_3_to_4_unlock"' in ordinary_story_message, 'ordinary turns must expose the canonical chapter-unlock output contract'
+    assert '关键记忆:' not in ordinary_story_message, 'ordinary turns should keep optional relationship memories demand-gated'
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
     assert '【当前用户消息】\n请说明关系；这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
