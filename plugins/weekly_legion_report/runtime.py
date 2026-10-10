@@ -4,7 +4,6 @@ import ast
 import json
 import re
 import shutil
-import subprocess
 import csv
 import contextlib
 import yaml
@@ -47,7 +46,7 @@ WEEKLY_ALYX_HERO_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_header_expressi
 WEEKLY_ALYX_COMMENTARY_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_commentary_sitting.png'
 WEEKLY_ALYX_REFERENCE_IMAGE = WEEKLY_ALYX_HERO_IMAGE
 WEEKLY_ALYX_FALLBACK_IMAGE = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/avatars/Alyx.png')
-WEEKLY_ALYX_IMAGE_GENERATOR = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/scripts/generate_image.py')
+_WAI_SERVICE: Any | None = None
 WEEKLY_HEADER_ASSET_BY_KEY = {
     'stats': 'section_header_progress.png',
     'weekly_heat': 'section_header_topics.png',
@@ -60,6 +59,14 @@ WEEKLY_HEADER_ASSET_BY_KEY = {
 WEEKLY_PANEL_ASSETS = (
     'topic_card_blank.png',
 )
+
+
+def configure_wai_service(service: Any | None) -> None:
+    """Bind the plugin-owned WAI service; this runtime never submits ComfyUI itself."""
+    global _WAI_SERVICE
+    _WAI_SERVICE = service
+
+
 WEEKLY_SECTION_PANEL_ASSETS = {
     'hero': 'section_panel_heat.png',
     'stats': 'section_panel_stats.png',
@@ -3292,40 +3299,25 @@ def _generate_weekly_alyx_illustration(week_id: str, group_id: str, illustration
         f'{prompt}'
     )
     negative = 'furry head, animal face, cat head, paw hands, animal snout, extra fingers, bad hands, blurry, low quality, text, watermark'
-    if WEEKLY_ALYX_IMAGE_GENERATOR.exists():
+    if _WAI_SERVICE is not None:
         try:
-            env = dict(os.environ)
-            env.setdefault('COMFYUI_AUTO_START', '0')
-            generation_started = time.time()
-            proc = subprocess.run(
-                [
-                    'python3', str(WEEKLY_ALYX_IMAGE_GENERATOR), '--provider', 'comfyui', 'generate',
-                    '--model', 'wai-illustrious-v17',
-                    '--prompt', full_prompt,
-                    '--negative-prompt', negative,
-                    '--output', str(out_dir),
-                    '--timeout', '90',
-                    'width=512',
-                    'height=768',
-                ],
-                cwd=str(WEEKLY_ALYX_IMAGE_GENERATOR.parent),
-                env=env,
-                text=True,
-                capture_output=True,
-                timeout=120,
-            )
-            generated = sorted(
-                [p for p in out_dir.glob('*.png') if p.stat().st_mtime >= generation_started - 1],
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            if proc.returncode == 0 and generated:
-                final = out_dir / f'alyx_illustration_{int(time.time())}.png'
-                if generated[0] != final:
-                    shutil.copy2(generated[0], final)
+            generated = _WAI_SERVICE.generate({
+                'contract': 'weekly_legion_report',
+                'profile': 'alyx_sfw',
+                'prompt': full_prompt,
+                'negative_prompt': negative,
+                'output_dir': str(out_dir),
+                'filename_prefix': 'alyx_weekly',
+                'width': 512,
+                'height': 768,
+                'timeout_seconds': 90,
+            })
+            media_path = str(generated.get('media_path') or '').strip() if isinstance(generated, dict) else ''
+            if media_path and Path(media_path).is_file():
+                final = Path(media_path)
                 _log('weekly_report_alyx_illustration_generated', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'path': str(final)})
                 return str(final)
-            _log('weekly_report_alyx_illustration_generate_failed', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'returncode': proc.returncode, 'stderr': proc.stderr[-400:]})
+            _log('weekly_report_alyx_illustration_generate_failed', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'reason': 'comfyui_wai_missing_media_path'})
         except Exception as exc:
             _log('weekly_report_alyx_illustration_generate_failed', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'error': str(exc)[:240]})
     for fallback in (WEEKLY_ALYX_REFERENCE_IMAGE, WEEKLY_ALYX_FALLBACK_IMAGE):

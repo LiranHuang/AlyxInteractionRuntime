@@ -51,6 +51,7 @@ class PluginHost:
             logger=self.services.logger, transport=self.services.transport, backend=self.services.backend,
             storage=self.services.storage, scheduler=self.services.scheduler, media=self.services.media,
             economy=self.services.economy, memory=self.services.memory, multimodal=self.services.multimodal,
+            service_lookup=self.get_service,
         )
         plugin = factory(manifest.config, plugin_services)
         setup = getattr(plugin, 'setup', None)

@@ -1289,12 +1289,12 @@ def test_weekly_top_stats_use_template_counter_labels_once():
 def test_dynamic_renderer_uses_clean_public_report_surface():
     with tempfile.TemporaryDirectory() as td:
         old_state = weekly.STATE_BASE
-        old_generator = weekly.WEEKLY_ALYX_IMAGE_GENERATOR
+        old_wai_service = weekly._WAI_SERVICE
         old_paste_asset = weekly._paste_weekly_asset
         used_assets: list[str] = []
         try:
             weekly.STATE_BASE = Path(td)
-            weekly.WEEKLY_ALYX_IMAGE_GENERATOR = Path(td) / 'missing_generate_image.py'
+            weekly.configure_wai_service(None)
 
             def record_asset(canvas, name, box, *args, **kwargs):
                 used_assets.append(str(name))
@@ -1345,7 +1345,7 @@ def test_dynamic_renderer_uses_clean_public_report_surface():
             assert 'commentary_panel_blank.png' not in used_assets
         finally:
             weekly.STATE_BASE = old_state
-            weekly.WEEKLY_ALYX_IMAGE_GENERATOR = old_generator
+            weekly.configure_wai_service(old_wai_service)
             weekly._paste_weekly_asset = old_paste_asset
 
 

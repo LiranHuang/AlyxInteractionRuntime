@@ -19,6 +19,7 @@ class WeeklyLegionReportPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        weekly_legion_report.configure_wai_service(services.plugin_service('comfyui_wai'))
 
     def should_handle(self, context: PluginContext) -> bool:
         legacy = context.to_legacy()

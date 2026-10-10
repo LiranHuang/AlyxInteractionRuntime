@@ -26,12 +26,19 @@ class MultimodalStub:
         assert kwargs['memory']['l2'][0]['text'] == 'l2'
         return '生成文本'
 
-    def generate_image(self, **kwargs):
-        return str(self.image)
-
     def synthesize_voice(self, **kwargs):
         assert kwargs['text'] == '生成文本'
         return str(self.audio)
+
+
+class WAIStub:
+    def __init__(self, image: Path):
+        self.image = image
+
+    def generate(self, request):
+        assert request['contract'] == 'multimodal_companion'
+        assert request['profile'] == 'general'
+        return {'media_path': str(self.image)}
 
 
 def main() -> None:
@@ -39,7 +46,11 @@ def main() -> None:
         service = MultimodalStub(Path(tmp))
         plugin = MultimodalCompanionPlugin(
             config={'scope': {'default': 'enabled'}, 'memory': {'enabled': True}},
-            services=PluginServices(multimodal=service, memory=MemoryStub()),
+            services=PluginServices(
+                multimodal=service,
+                memory=MemoryStub(),
+                service_lookup=lambda name: WAIStub(service.image) if name == 'comfyui_wai' else None,
+            ),
         )
         for label, mode in [('文本', 'text'), ('图片', 'image'), ('语音', 'voice'), ('全部', 'combined')]:
             result = plugin.on_message(PluginContext(content=f'多模态 {label} 测试', user_id='1', group_id='2'))
@@ -50,7 +61,7 @@ def main() -> None:
         assert combined.reply.count('AUDIO:') == 1
         disabled = MultimodalCompanionPlugin(
             config={'scope': {'default': 'disabled'}},
-            services=PluginServices(multimodal=service),
+            services=PluginServices(multimodal=service, service_lookup=lambda name: WAIStub(service.image) if name == 'comfyui_wai' else None),
         ).on_message(PluginContext(content='多模态 图片 测试', group_id='9'))
         assert disabled.type == PluginResultType.PASS
         normal = plugin.on_message(PluginContext(content='普通消息', group_id='2'))

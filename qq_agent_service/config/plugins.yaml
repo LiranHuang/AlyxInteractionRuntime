@@ -200,6 +200,52 @@ plugins:
       max_chars: 6
     expiry:
       check_interval_seconds: 300
+- name: comfyui_wai
+  module: plugins.comfyui_wai.plugin
+  factory: create_plugin
+  priority: 44
+  enabled: true
+  permissions:
+  - comfyui_wai.generate
+  - comfyui_wai.probe
+  state_dir: qq_agent_service/state/plugins/comfyui_wai
+  config:
+    base_url: http://127.0.0.1:8188
+    workflow_path: qq_agent_service/config/comfyui/wai_api.json
+    checkpoint: waiIllustriousSDXL_v170.safetensors
+    probe_timeout_seconds: 3
+    request_timeout_seconds: 15
+    download_timeout_seconds: 60
+    timeout_seconds: 240
+    poll_interval_seconds: 1
+    allowed_output_roots:
+    - qq_agent_service/state/plugins/comfyui_wai/generated
+    - qq_agent_service/state/plugins/multimodal_companion/generated
+    - qq_agent_service/assets/nfsw_image
+    - qq_agent_service/state/weekly_reports
+    default_profile: general
+    profiles:
+      general:
+        output_dir: qq_agent_service/state/plugins/multimodal_companion/generated
+        width: 768
+        height: 768
+        filename_prefix: qqa_multimodal
+        positive_suffix: masterpiece, best quality, detailed, safe for work
+        negative_prompt: nsfw, nude, explicit, low quality, worst quality, blurry, watermark, text
+      alyx_sfw:
+        width: 832
+        height: 1216
+        filename_prefix: alyx_sfw
+        identity_prompt: 1girl, solo, adult woman, 18-year-old adult woman, young adult woman, anime catgirl, British shorthair silver shaded catgirl, petite slim adult body, very pale white-silver short fluffy bob hair, white-silver hair, white-silver cat ears, fluffy white-silver tail, red collar with small golden bell, natural green eyes, dark green irises, dark pupils, soft white eye highlights, gentle eyes, neutral white balance, natural skin tones, human girl face, human body, human hands
+        positive_suffix: masterpiece, best quality, detailed
+        negative_prompt: bad quality, worst quality, worst detail, sketch, censor, watermark, text, signature, child, teen, loli, underage, minor-looking, chibi, furry, animal face, animal snout, paw hands, fox ears, fox tail, huge fluffy tail, blue hair, grey hair, gray hair, dark gray hair, green hair, green skin, green tint, green color cast, green ambient lighting, green shadows, red eyes, red pupils, glowing eyes, sharp eyes, piercing gaze, detached bell, missing collar, multiple girls, duplicate body, nsfw, nude, explicit
+      alyx_nsfw:
+        width: 832
+        height: 1216
+        filename_prefix: alyx_wai
+        identity_prompt: 1girl, solo, adult woman, 18-year-old adult woman, young adult woman, anime catgirl, British shorthair silver shaded catgirl, petite slim adult body, very pale white-silver short fluffy bob hair, white-silver hair, white-silver cat ears, fluffy white-silver tail, red collar with small golden bell, natural green eyes, dark green irises, dark pupils, soft white eye highlights, gentle eyes, neutral white balance, natural skin tones, human girl face, human body, human hands
+        positive_suffix: masterpiece, best quality, detailed
+        negative_prompt: bad quality, worst quality, worst detail, sketch, censor, watermark, text, signature, child, teen, loli, underage, minor-looking, chibi, furry, animal face, animal snout, paw hands, fox ears, fox tail, huge fluffy tail, blue hair, grey hair, gray hair, dark gray hair, green hair, green skin, green tint, green color cast, green ambient lighting, green shadows, red eyes, red pupils, glowing eyes, sharp eyes, piercing gaze, detached bell, missing collar, multiple girls, duplicate body
 - name: weekly_legion_report
   module: plugins.weekly_legion_report.plugin
   factory: create_plugin
@@ -245,19 +291,6 @@ plugins:
       text:
         provider: qqa_persistent
         timeout_seconds: 120
-      image:
-        provider: comfyui
-        base_url: http://127.0.0.1:8188
-        workflow_path: qq_agent_service/config/comfyui/multimodal_companion_api.json
-        prompt_token: '{{prompt}}'
-        seed_token: '{{seed}}'
-        output_node_ids:
-        - '7'
-        probe_timeout_seconds: 3
-        request_timeout_seconds: 15
-        download_timeout_seconds: 60
-        timeout_seconds: 240
-        poll_interval_seconds: 1
       voice:
         provider: windows_speech
         voice: Microsoft Huihui Desktop

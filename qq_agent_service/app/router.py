@@ -132,8 +132,6 @@ def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 CUTSCENE_TIMEOUT_MS = 240000
-WAI_GENERATE_IMAGE_SCRIPT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/skills/nsfw-image/scripts/generate_image.py')
-WAI_CUTSCENE_MODEL = 'wai-illustrious-v17'
 CUTSCENE_OUTPUT_DIR = SERVICE_ROOT / 'assets/nfsw_image'
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
@@ -240,41 +238,30 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
             'chapter_progress': chapter_progress,
             'animation_node': animation_node,
             'animation_title': animation_title,
-            'route': 'wai-illustrious-v17',
+            'route': 'comfyui_wai_plugin',
             'chapter_unlocked': is_chapter_unlock,
         }})
-        cmd = [
-            'python3', str(WAI_GENERATE_IMAGE_SCRIPT),
-            '--provider', 'comfyui',
-            'generate',
-            '--model', WAI_CUTSCENE_MODEL,
-            '--output', str(CUTSCENE_OUTPUT_DIR),
-            '--timeout', str(max(30, int(CUTSCENE_TIMEOUT_MS / 1000))),
-            '--prompt', prompt,
-            'filename_prefix=alyx_chapter_cutscene',
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(30, int(CUTSCENE_TIMEOUT_MS / 1000) + 30))
-        if proc.returncode != 0:
-            audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
-                'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-                'scene_id': scene_id, 'error': (proc.stderr or proc.stdout or '')[:300], 'return_code': int(proc.returncode),
-            }})
-            return ''
-        raw = str(proc.stdout or '').strip()
-        media_path = ''
-        for line in raw.splitlines():
-            m = re.search(r'^Saved:\s*(.+?)(?:\s+\(|$)', line.strip())
-            if m:
-                media_path = str(m.group(1) or '').strip()
+        wai = _plugin_service('comfyui_wai')
+        if wai is None:
+            raise RuntimeError('comfyui_wai_plugin_unavailable')
+        generated = wai.generate({
+            'contract': 'qqma_cutscene',
+            'profile': 'alyx_sfw',
+            'prompt': prompt,
+            'output_dir': str(CUTSCENE_OUTPUT_DIR),
+            'filename_prefix': 'alyx_chapter_cutscene',
+            'timeout_seconds': max(30, int(CUTSCENE_TIMEOUT_MS / 1000)),
+        })
+        media_path = str(generated.get('media_path') or '').strip() if isinstance(generated, dict) else ''
         if not media_path:
             audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
                 'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-                'scene_id': scene_id, 'error': 'no_saved_media_path_from_wai_cli',
+                'scene_id': scene_id, 'error': 'no_media_path_from_comfyui_wai_plugin',
             }})
             return ''
         audit_events.append({'event_type': 'cutscene_generation_succeeded', 'payload': {
             'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-            'scene_id': scene_id, 'media_path': media_path, 'route': 'wai-illustrious-v17',
+            'scene_id': scene_id, 'media_path': media_path, 'route': 'comfyui_wai_plugin',
         }})
         return media_path
     except Exception as exc:

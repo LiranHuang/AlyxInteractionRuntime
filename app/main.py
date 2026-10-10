@@ -107,6 +107,40 @@ def _plugin_route_service(name: str):
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
     return plugin_runtime().dispatch_named_legacy(name, content, context)
+
+
+@app.post('/internal/comfyui-wai-generate')
+async def internal_comfyui_wai_generate(request: Request):
+    """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        service = _plugin_route_service('comfyui_wai')
+        if service is None:
+            raise RuntimeError('comfyui_wai_plugin_unavailable')
+        result = service.generate(body)
+    except ValueError as exc:
+        unified_audit('internal_comfyui_wai_rejected', error_type=exc.__class__.__name__)
+        raise HTTPException(status_code=400, detail=str(exc)[:200])
+    except Exception as exc:
+        unified_audit(
+            'internal_comfyui_wai_failed',
+            contract=str(body.get('contract') or '')[:80],
+            error_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=502, detail='comfyui_wai_generation_failed')
+    unified_audit(
+        'internal_comfyui_wai_finished',
+        contract=str(result.get('contract') or '')[:80],
+        profile=str(result.get('profile') or '')[:80],
+        prompt_id=str(result.get('prompt_id') or '')[:120],
+    )
+    return result
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
 MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS = 300

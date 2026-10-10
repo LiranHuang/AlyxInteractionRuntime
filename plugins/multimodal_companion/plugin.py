@@ -79,6 +79,18 @@ class MultimodalCompanionPlugin:
             'l3': list(l3.get('items') or []) if isinstance(l3, dict) else [],
         }
 
+    def _generate_wai_image(self, *, prompt: str) -> str:
+        service = self.services.plugin_service('comfyui_wai')
+        result = service.generate({
+            'contract': 'multimodal_companion',
+            'profile': 'general',
+            'prompt': prompt,
+        })
+        path = str(result.get('media_path') or '').strip() if isinstance(result, dict) else ''
+        if not path:
+            raise RuntimeError('comfyui_wai_missing_media_path')
+        return path
+
     def on_message(self, context: PluginContext) -> PluginResult:
         parsed = self._parse(context.content)
         if parsed is None:
@@ -108,7 +120,7 @@ class MultimodalCompanionPlugin:
             if mode in {'text', 'combined'}:
                 text_reply = str(service.generate_text(prompt=prompt, context=legacy_context, memory=memory) or '').strip()
             if mode in {'image', 'combined'}:
-                image_path = str(service.generate_image(prompt=prompt, context=legacy_context, memory=memory) or '').strip()
+                image_path = self._generate_wai_image(prompt=prompt)
             if mode == 'voice':
                 voice_text = str(service.generate_text(prompt=prompt, context=legacy_context, memory=memory) or '').strip()
                 audio_path = str(service.synthesize_voice(text=voice_text, context=legacy_context) or '').strip()
@@ -172,10 +184,14 @@ class MultimodalCompanionPlugin:
             return {'configured': False, 'activation_ready': False, 'memory_available': self.services.memory is not None}
         provider = getattr(self.services.multimodal, 'probe', None)
         result = provider() if callable(provider) else {'activation_ready': True}
+        wai = self.services.plugin_service('comfyui_wai')
+        wai_probe = wai.probe() if callable(getattr(wai, 'probe', None)) else {'ready': True}
         return {
             'configured': True,
             'memory_available': self.services.memory is not None,
             **(result if isinstance(result, dict) else {}),
+            'image': wai_probe,
+            'activation_ready': bool((result or {}).get('activation_ready', True)) and bool(wai_probe.get('ready', False)),
         }
 
     def shutdown(self) -> None:

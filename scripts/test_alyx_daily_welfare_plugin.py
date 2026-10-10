@@ -67,7 +67,8 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     assert payload['persistent_session_key'].endswith(':alyx-daily-welfare')
     assert payload['disable_route_polling'] is True
     assert payload['group']['group_id'] == '111840729'
-    assert 'WAI v17' in payload['content']
+    assert 'WAI_PROMPT:' in payload['content']
+    assert 'MEDIA:' not in payload['content']
     assert '乳头、阴部、肛门仍必须被不透明衣物完整遮住' in payload['content']
     assert 'Alyx 可爱猫娘的第一人称口吻' in payload['content']
     assert '轻傲娇或猫猫式关心' in payload['content']
@@ -84,18 +85,31 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
 
 def test_execute_submits_validated_media_and_group_caption() -> None:
     sent: list[tuple[str, str]] = []
+    requests: list[dict] = []
     runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
         image = Path(td) / 'fresh.png'
         image.write_bytes(b'png')
-        reply = f'早上好，团友们今天也稳稳向前走喵。\nMEDIA:{image}'
+        plan = '早上好，团友们今天也稳稳向前走喵。\nWAI_PROMPT: adult Alyx by the sunny window'
+
+        class FakeWAI:
+            def generate(self, request):
+                requests.append(dict(request))
+                return {'media_path': str(image), 'prompt_id': 'wai-1'}
+
+        expected = f'早上好，团友们今天也稳稳向前走喵。\nMEDIA:{image}'
         with contextlib.ExitStack() as stack:
             stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
-            stack.enter_context(Patch(runtime, '_wait_for_deliverable', lambda result, timeout_seconds: reply))
+            stack.enter_context(Patch(runtime, '_wait_for_generation_plan', lambda result, timeout_seconds: plan))
+            stack.enter_context(Patch(runtime, '_WAI_SERVICE', FakeWAI()))
             stack.enter_context(Patch(runtime, 'send_group_reply', lambda group_id, text, **kwargs: sent.append((group_id, text)) or {'success': True, 'message_id': '9001'}))
             result = runtime._execute({'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
     assert result['sent'] is True
-    assert sent == [('111840729', reply)]
+    assert result['wai_prompt_id'] == 'wai-1'
+    assert requests[0]['contract'] == 'alyx_daily_welfare'
+    assert requests[0]['profile'] == 'alyx_sfw'
+    assert requests[0]['prompt'] == 'adult Alyx by the sunny window'
+    assert sent == [('111840729', expected)]
 
 
 def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 from __future__ import annotations
 
 import json
@@ -6,23 +7,18 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import yaml
-
+from plugins.comfyui_wai.plugin import ComfyUIWAIService
 from plugins.multimodal_companion.plugin import MultimodalCompanionPlugin
-from qqa_plugin_sdk import PluginServices
-from qq_agent_service.app.multimodal_service_adapter import (
-    ProductionMultimodalService,
-    build_multimodal_service,
-)
+from qqa_plugin_sdk import PluginContext, PluginServices
 
 
-IMAGE_BYTES = b'\x89PNG\r\n\x1a\nproduction-adapter-test'
+IMAGE_BYTES = b'\x89PNG\r\n\x1aproduction-wai-plugin-test'
 
 
 class ComfyHandler(BaseHTTPRequestHandler):
-    workflow = {}
+    workflows: list[dict] = []
 
-    def log_message(self, format, *args):
+    def log_message(self, _format, *_args):
         return None
 
     def _json(self, value):
@@ -36,27 +32,31 @@ class ComfyHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/system_stats':
             self._json({'system': {'status': 'ok'}})
-            return
-        if self.path == '/history/prompt-1':
-            self._json({'prompt-1': {'outputs': {'9': {'images': [
-                {'filename': 'result.png', 'subfolder': '', 'type': 'output'},
-            ]}}}})
-            return
-        if self.path.startswith('/view?'):
+        elif self.path.startswith('/history/'):
+            prompt_id = self.path.rsplit('/', 1)[-1]
+            self._json({prompt_id: {'outputs': {'7': {'images': [{'filename': 'result.png', 'subfolder': '', 'type': 'output'}]}}}})
+        elif self.path.startswith('/view?'):
             self.send_response(200)
             self.send_header('Content-Type', 'image/png')
             self.send_header('Content-Length', str(len(IMAGE_BYTES)))
             self.end_headers()
             self.wfile.write(IMAGE_BYTES)
-            return
-        self.send_error(404)
+        else:
+            self.send_error(404)
 
     def do_POST(self):
         assert self.path == '/prompt'
         size = int(self.headers.get('Content-Length') or 0)
-        payload = json.loads(self.rfile.read(size).decode('utf-8'))
-        ComfyHandler.workflow = payload['prompt']
-        self._json({'prompt_id': 'prompt-1'})
+        ComfyHandler.workflows.append(json.loads(self.rfile.read(size).decode('utf-8'))['prompt'])
+        self._json({'prompt_id': f'prompt-{len(ComfyHandler.workflows)}'})
+
+
+class TextVoiceService:
+    def generate_text(self, **_kwargs):
+        return 'text'
+
+    def synthesize_voice(self, **_kwargs):
+        return '/tmp/voice.wav'
 
 
 def main() -> None:
@@ -64,54 +64,51 @@ def main() -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            workflow = root / 'workflow.json'
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workflow = root / 'wai.json'
             workflow.write_text(json.dumps({
-                '6': {'inputs': {'text': '{{prompt}}'}, 'class_type': 'CLIPTextEncode'},
+                '1': {'inputs': {'ckpt_name': '{{checkpoint}}'}},
+                '2': {'inputs': {'text': '{{prompt}}'}},
+                '3': {'inputs': {'text': '{{negative_prompt}}'}},
+                '4': {'inputs': {'width': '{{width}}', 'height': '{{height}}'}},
+                '5': {'inputs': {'seed': '{{seed}}', 'steps': '{{steps}}', 'cfg': '{{cfg}}'}},
+                '7': {'inputs': {'filename_prefix': '{{filename_prefix}}'}},
             }), encoding='utf-8')
-            provider_config = {
-                'enabled': True,
-                'output_dir': str(root / 'output'),
-                'text': {'provider': 'qqa_persistent'},
-                'image': {
-                    'provider': 'comfyui',
-                    'base_url': f'http://127.0.0.1:{server.server_port}',
-                    'workflow_path': str(workflow),
-                    'prompt_token': '{{prompt}}',
-                    'probe_timeout_seconds': 1,
-                    'request_timeout_seconds': 1,
-                    'download_timeout_seconds': 1,
-                    'timeout_seconds': 2,
-                    'poll_interval_seconds': 0.01,
+            config = {
+                'base_url': f'http://127.0.0.1:{server.server_port}',
+                'workflow_path': str(workflow),
+                'allowed_output_roots': [str(root / 'out')],
+                'profiles': {
+                    'general': {'output_dir': str(root / 'out'), 'width': 768, 'height': 768, 'checkpoint': 'wai.safetensors', 'negative_prompt': 'safe'},
+                    'alyx_sfw': {'output_dir': str(root / 'out'), 'identity_prompt': 'Alyx identity', 'positive_suffix': 'quality', 'negative_prompt': 'sfw-negative'},
+                    'alyx_nsfw': {'output_dir': str(root / 'out'), 'identity_prompt': 'Alyx identity', 'negative_prompt': 'adult-negative'},
                 },
-                'voice': {'provider': 'windows_speech'},
+                'poll_interval_seconds': 0.01,
             }
-            service = ProductionMultimodalService(provider_config)
-            assert service.status()['activation_ready'] is False
-            probe = service.probe()
-            assert probe['image']['ready'] is True
-            assert probe['voice']['ready'] is True
-            assert probe['activation_ready'] is True
-            image = Path(service.generate_image(prompt='中文星空', context={}, memory={}))
-            assert image.read_bytes() == IMAGE_BYTES
-            assert ComfyHandler.workflow['6']['inputs']['text'] == '中文星空'
+            wai = ComfyUIWAIService(config)
+            assert wai.probe()['ready'] is True
+            callers = [('multimodal_companion', 'general'), ('qqma_cutscene', 'alyx_sfw'), ('weekly_legion_report', 'alyx_sfw'), ('alyx_daily_welfare', 'alyx_sfw'), ('qqma_nsfw', 'alyx_nsfw')]
+            for contract, profile in callers:
+                result = wai.generate({'contract': contract, 'profile': profile, 'prompt': f'{contract} scene', 'output_dir': str(root / 'out'), 'seed': 42})
+                assert result['contract'] == contract
+                assert Path(result['media_path']).read_bytes() == IMAGE_BYTES
+            assert len(ComfyHandler.workflows) == len(callers)
+            assert ComfyHandler.workflows[0]['2']['inputs']['text'] == 'multimodal_companion scene'
+            assert ComfyHandler.workflows[1]['2']['inputs']['text'] == 'Alyx identity, qqma_cutscene scene, quality'
+            assert ComfyHandler.workflows[-1]['3']['inputs']['text'] == 'adult-negative'
 
-            config_path = root / 'plugins.yaml'
-            config_path.write_text(yaml.safe_dump({'plugins': [{
-                'name': 'multimodal_companion',
-                'config': {'providers': provider_config},
-            }]}), encoding='utf-8')
-            built = build_multimodal_service(config_path)
-            assert isinstance(built, ProductionMultimodalService)
-            plugin = MultimodalCompanionPlugin(services=PluginServices(multimodal=built))
-            assert plugin.admin_schema()['status']['activation_ready'] is True
-            assert plugin.admin_action('probe_services')['activation_ready'] is True
+            plugin = MultimodalCompanionPlugin(
+                config={'scope': {'private_enabled': True}, 'commands': {'prefix': '多模态'}},
+                services=PluginServices(multimodal=TextVoiceService(), service_lookup=lambda name: wai if name == 'comfyui_wai' else None),
+            )
+            reply = plugin.on_message(PluginContext(content='多模态 图片 星空', user_id='u1'))
+            assert reply.payload['image_path']
+            assert ComfyHandler.workflows[-1]['2']['inputs']['text'] == '星空'
+        print('OK: all WAI caller contracts use the one comfyui_wai plugin owner')
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(timeout=2)
-    print('PASS: production multimodal provider probe, ComfyUI workflow, image download, and activation gate')
 
 
 if __name__ == '__main__':

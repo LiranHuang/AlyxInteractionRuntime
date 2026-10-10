@@ -24,6 +24,7 @@ class PluginServices:
     economy: EconomyService | None = None
     memory: MemoryService | None = None
     multimodal: MultimodalService | None = None
+    service_lookup: Callable[[str], Any | None] | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         if self.logger is not None:
@@ -43,3 +44,12 @@ class PluginServices:
         if self.multimodal is None:
             raise RuntimeError('multimodal service is not configured')
         return self.multimodal
+
+    def plugin_service(self, name: str) -> Any:
+        """Resolve a service owned by another enabled QQA plugin."""
+        if self.service_lookup is None:
+            raise RuntimeError('plugin service lookup is not configured')
+        service = self.service_lookup(str(name or '').strip())
+        if service is None:
+            raise RuntimeError(f'plugin service is not configured: {name}')
+        return service

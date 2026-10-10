@@ -15,14 +15,6 @@ class MultimodalService(Protocol):
         memory: dict[str, Any],
     ) -> str: ...
 
-    def generate_image(
-        self,
-        *,
-        prompt: str,
-        context: dict[str, Any],
-        memory: dict[str, Any],
-    ) -> str: ...
-
     def synthesize_voice(
         self,
         *,

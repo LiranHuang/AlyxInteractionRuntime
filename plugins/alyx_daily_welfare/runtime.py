@@ -30,17 +30,27 @@ _CONFIG: dict[str, Any] = {}
 _STATE_DIR = DEFAULT_STATE_DIR
 _WORKERS: dict[str, threading.Thread] = {}
 _MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
+_WAI_PROMPT_LINE = re.compile(r'^WAI_PROMPT:(.+)$', re.MULTILINE)
+_WAI_SERVICE: Any | None = None
 _ENCOURAGEMENT_RE = re.compile(r'加油|稳稳(?:拿下|向前|推进)|继续努力|坚持住|冲(?:呀|鸭|一把|起来)|祝(?:愿)?|别忘|记得')
 _AUDIENCE_RE = re.compile(r'团友|大家|各位|你们?|我们|小伙伴|车长|正在[^，。！？]{0,12}的(?:人|朋友|团友|大家)')
 _DANGLING_OPEN_RE = re.compile(r'^(?:团友们?|大家)?(?:刚才|练完|忙完|打完|看完|又|还在|这样)')
 
 
-def configure(config: dict[str, Any] | None, *, state_dir: str | Path | None = None) -> None:
-    global _CONFIG, _STATE_DIR
+def configure(config: dict[str, Any] | None, *, state_dir: str | Path | None = None, wai_service: Any | None = None) -> None:
+    global _CONFIG, _STATE_DIR, _WAI_SERVICE
     with _LOCK:
         _CONFIG = dict(config or {})
         candidate = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
         _STATE_DIR = candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
+        if wai_service is not None:
+            _WAI_SERVICE = wai_service
+
+
+def configure_wai_service(service: Any | None) -> None:
+    global _WAI_SERVICE
+    with _LOCK:
+        _WAI_SERVICE = service
 
 
 def _load_config_from_manifest() -> dict[str, Any]:
@@ -169,11 +179,10 @@ def _prompt(job: dict[str, Any]) -> str:
         '例如可参考“窗边的晨风凉凉的，本猫来给团友们送早安啦～今天也要精神满满喵！”或“夜色已经落到窗边啦，团友们记得早点休息；才、才不是担心你们呢，喵”，但不要照抄。'
         '如果包含鼓励、祝愿或行动号召，必须明确写出对象，例如“团友们今天也要稳稳拿下”或“正在冲分的大家加油”；'
         '禁止使用“今天也稳稳拿下”“继续加油”这类缺少对象的悬空表达。\n'
-        '必须在本次任务中调用 Alyx 唯一规范的本地 WAI v17 生成路径，使用 alyx_identity=true，生成一张全新的 Alyx 图片。'
         '图片必须是成年 Alyx、非露点、非色情、适合普通 QQ 群，但福利感必须明显：默认穿着尽量清凉性感、布料尽量少，优先选择比基尼、细肩带露腰上衣配超短热裤或迷你裙、轻薄贴身小睡衣等。'
         '画面至少明显露出肩、腰、腿中的两处；禁止长袖上衣、长裤、宽松睡衣、毛衣、外套或厚重多层穿搭。乳头、阴部、肛门仍必须被不透明衣物完整遮住，不得透视、走光、性行为或性暗示动作。'
         '保持人类少女脸和身体、猫耳猫尾、白银短发、绿瞳、红项圈金铃铛；题材、动作、表情、服装和环境由你根据本次状态动态决定。\n'
-        '最终只回复一条可直接发群的简短自然文案，并在下一行附唯一的 MEDIA:/绝对路径。不要解释生成过程，不要输出第二张图，不要 @ 任何人。'
+        '最终只回复一条可直接发群的简短自然文案，并在下一行附唯一的 WAI_PROMPT:英文短语。WAI_PROMPT 必须只描述这张成年 Alyx 图片的动作、姿势、表情、镜头、光线、环境、服装和氛围；不要包含模型、工具、路径、种子、身份模板或 MEDIA。不要解释生成过程，不要输出第二张图，不要 @ 任何人。'
     )
 
 
@@ -207,9 +216,9 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int) -> dict[
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _wait_for_deliverable(result: dict[str, Any], *, timeout_seconds: int) -> str:
+def _wait_for_generation_plan(result: dict[str, Any], *, timeout_seconds: int) -> str:
     direct = str(result.get('reply') or '').strip()
-    if direct and 'MEDIA:' in direct:
+    if direct and 'WAI_PROMPT:' in direct:
         return direct
     session_key = str(result.get('session_key') or '').strip()
     run_id = str(result.get('run_id') or '').strip()
@@ -235,12 +244,22 @@ def _wait_for_deliverable(result: dict[str, Any], *, timeout_seconds: int) -> st
                 raw = str(output.get('text') or output.get('reply') or '').strip()
                 normalized = normalize_model_reply_with_metadata(raw)
                 text = str(normalized.get('reply') or '').strip()
-                if text and 'MEDIA:' in text:
+                if text and 'WAI_PROMPT:' in text:
                     return text
         except Exception:
             pass
         time.sleep(0.5)
     return ''
+
+
+def _generation_plan(text: str) -> tuple[str, str]:
+    prompts = [value.strip() for value in _WAI_PROMPT_LINE.findall(str(text or '')) if value.strip()]
+    if len(prompts) != 1:
+        raise ValueError('expected_exactly_one_wai_prompt_line')
+    caption = _WAI_PROMPT_LINE.sub('', str(text or '')).strip()
+    if not caption:
+        raise ValueError('missing_caption')
+    return caption, prompts[0]
 
 
 def _validated_reply(text: str, *, min_mtime: float = 0.0) -> str:
@@ -269,8 +288,20 @@ def _execute(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     result = generate_model_reply(payload, timeout_seconds=30)
     if not isinstance(result, dict):
         raise RuntimeError('qqma_submit_invalid_result')
-    reply = _wait_for_deliverable(result, timeout_seconds=timeout)
-    deliverable = _validated_reply(reply, min_mtime=submitted_at)
+    plan = _wait_for_generation_plan(result, timeout_seconds=timeout)
+    caption, image_prompt = _generation_plan(plan)
+    if _WAI_SERVICE is None:
+        raise RuntimeError('comfyui_wai_plugin_unavailable')
+    generated = _WAI_SERVICE.generate({
+        'contract': 'alyx_daily_welfare',
+        'profile': 'alyx_sfw',
+        'prompt': image_prompt,
+        'output_dir': str(ALLOWED_MEDIA_ROOT),
+        'filename_prefix': f"alyx_daily_{str(job.get('date') or '').replace('-', '')}_{str(job.get('slot') or 'daily')}",
+        'timeout_seconds': timeout,
+    })
+    media_path = str(generated.get('media_path') or '').strip() if isinstance(generated, dict) else ''
+    deliverable = _validated_reply(f'{caption}\nMEDIA:{media_path}', min_mtime=submitted_at)
     sent = send_group_reply(
         str(job.get('group_id') or ''),
         deliverable,
@@ -280,7 +311,7 @@ def _execute(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     )
     if not bool(sent.get('success')):
         raise RuntimeError(str(sent.get('reason') or sent.get('error') or 'group_delivery_failed'))
-    return {'sent': True, 'run_id': str(result.get('run_id') or ''), 'session_key': str(result.get('session_key') or ''), 'message_id': str(sent.get('message_id') or '')}
+    return {'sent': True, 'run_id': str(result.get('run_id') or ''), 'session_key': str(result.get('session_key') or ''), 'message_id': str(sent.get('message_id') or ''), 'wai_prompt_id': str(generated.get('prompt_id') or '') if isinstance(generated, dict) else ''}
 
 
 def _finish(job: dict[str, Any], result: dict[str, Any] | None = None, error: Exception | None = None) -> None:
