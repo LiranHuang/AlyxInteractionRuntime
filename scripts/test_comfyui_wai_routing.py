@@ -110,8 +110,14 @@ def test_internal_endpoint_delegates_to_plugin_service() -> None:
     tree = ast.parse((ROOT / 'app' / 'main.py').read_text(encoding='utf-8'))
     function = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_comfyui_wai_generate')
     calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+    handler_names = {
+        item.id
+        for handler in (node for node in ast.walk(function) if isinstance(node, ast.ExceptHandler))
+        for item in ast.walk(handler.type) if isinstance(item, ast.Name)
+    }
     assert any(isinstance(call.func, ast.Name) and call.func.id == '_plugin_route_service' and call.args and isinstance(call.args[0], ast.Constant) and call.args[0].value == 'comfyui_wai' for call in calls)
     assert any(isinstance(call.func, ast.Attribute) and call.func.attr == 'generate' for call in calls)
+    assert 'ComfyUIWAIError' in handler_names
 
 
 if __name__ == '__main__':

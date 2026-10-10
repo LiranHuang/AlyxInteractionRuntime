@@ -62,6 +62,7 @@ from plugins.niuniu import runtime as niuniu_duel  # type: ignore
 from plugins.non_at_business.runtime import route as non_at_group_route  # type: ignore
 from plugins.join_workflows import review as join_request_review, card_rename as join_card_rename, welcome as join_welcome  # type: ignore
 from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
+from plugins.comfyui_wai.plugin import ComfyUIWAIError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
@@ -123,7 +124,7 @@ async def internal_comfyui_wai_generate(request: Request):
         if service is None:
             raise RuntimeError('comfyui_wai_plugin_unavailable')
         result = service.generate(body)
-    except ValueError as exc:
+    except (ValueError, ComfyUIWAIError) as exc:
         unified_audit('internal_comfyui_wai_rejected', error_type=exc.__class__.__name__)
         raise HTTPException(status_code=400, detail=str(exc)[:200])
     except Exception as exc:
