@@ -1141,6 +1141,27 @@ export async function runFlow(caller, req) {
 
   const finalMessage = String(req.message || 'ping');
   const agentParams = { sessionKey, message: finalMessage, deliver: false, idempotencyKey: agentIdempotencyKey(req, sessionKey) };
+  const openclawIdentity = req.openclaw_identity && typeof req.openclaw_identity === 'object'
+    ? req.openclaw_identity
+    : null;
+  if (openclawIdentity) {
+    const channel = String(openclawIdentity.channel || '').trim().toLowerCase();
+    const to = String(openclawIdentity.to || '').trim();
+    const groupId = String(openclawIdentity.group_id || '').trim();
+    if (!channel || !to) throw phaseError('agent_submit', new Error('invalid_openclaw_identity'));
+    agentParams.channel = channel;
+    agentParams.to = to;
+    if (groupId) agentParams.groupId = groupId;
+    emitPhase('worker_openclaw_identity_attached', {
+      channel,
+      chat_type: String(openclawIdentity.chat_type || ''),
+      source_channel: String(openclawIdentity.source_channel || ''),
+      source_transport: String(openclawIdentity.source_transport || ''),
+      has_source_account_id: Boolean(String(openclawIdentity.source_account_id || '').trim()),
+      has_group_id: Boolean(groupId),
+      has_sender_id: Boolean(String(openclawIdentity.sender_id || '').trim()),
+    });
+  }
   if (String(req.agent_id || '').trim()) {
     agentParams.agentId = String(req.agent_id || '').trim();
   }

@@ -948,6 +948,8 @@ def _submit_observed_non_at_to_qqma(
     forward_image_segments: list[dict] | None = None,
     high_frequency_context: dict[str, Any] | None = None,
     raw_message_id: str = '',
+    transport: str = 'napcat',
+    account_id: str = '',
 ) -> list[dict]:
     events: list[dict] = []
     text = str(cleaned or '').strip()
@@ -989,6 +991,13 @@ def _submit_observed_non_at_to_qqma(
             'mention_sender': False,
             'mention_user_ids': [],
             'quote_message_id': str(raw_message_id or '').strip(),
+        },
+        '_openclaw_ingress': {
+            'user_trigger': True,
+            'transport': str(transport or 'napcat').strip().lower(),
+            'account_id': str(account_id or '').strip(),
+            'user_id': str(user_id or '').strip(),
+            'group_id': str(group_id or '').strip(),
         },
     }
     quoted_message, quoted_attachments, quoted_attachment_audit = _resolve_quoted_message(message_segments, _observed_cache_message_id(message_id))
@@ -1107,6 +1116,8 @@ def _submit_selected_observed_non_at(
     raw_message_id: str = '',
     submit_reason: str = 'observed_non_at',
     high_frequency_context: dict[str, Any] | None = None,
+    transport: str = 'napcat',
+    account_id: str = '',
 ) -> None:
     if submit_reason == 'high_frequency':
         hf = high_frequency_context if isinstance(high_frequency_context, dict) else {}
@@ -1143,6 +1154,8 @@ def _submit_selected_observed_non_at(
         force_team_match_tool=team_match_keyword_hit,
         forward_image_segments=forward_image_segments,
         high_frequency_context=high_frequency_context,
+        transport=transport,
+        account_id=account_id,
     ))
 
 def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
@@ -2293,7 +2306,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'napcat', reply_to_bot_mention: bool = False) -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'napcat', reply_to_bot_mention: bool = False, account_id: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     inbound_transport = str(transport or 'napcat').strip().lower()
     if inbound_transport not in {'napcat', 'qqbot'}:
@@ -2633,6 +2646,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 raw_message_id=str(raw_message_id or ''),
                 submit_reason='high_frequency',
                 high_frequency_context=high_frequency_context,
+                transport=inbound_transport,
+                account_id=account_id,
             )
             return '__NO_REPLY__', audit_events
         has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
@@ -2697,6 +2712,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             forward_image_segments=_forward_image_segments,
             raw_message_id=str(raw_message_id or ''),
             submit_reason='observed_non_at',
+            transport=inbound_transport,
+            account_id=account_id,
         )
         return '__NO_REPLY__', audit_events
 
@@ -2953,6 +2970,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_quota_info: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    payload_preview['_openclaw_ingress'] = {
+        'user_trigger': True,
+        'transport': inbound_transport,
+        'account_id': str(account_id or '').strip(),
+        'user_id': str(user_id or '').strip(),
+        'group_id': str(group_id or '').strip(),
+    }
     payload_preview['_trace_id'] = trace_id
     if ingress_started_at > 0:
         payload_preview['_ingress_started_at'] = float(ingress_started_at)

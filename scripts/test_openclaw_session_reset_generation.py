@@ -10,7 +10,7 @@ from qq_agent_service.app import openclaw_persistent_backend as b
 
 def main() -> None:
     active_agent_id = b.get_active_chat_agent_id()
-    active_prefix = f'agent:{active_agent_id}:conv:'
+    active_prefix = f'agent:{active_agent_id}:qqbot:'
     with tempfile.TemporaryDirectory() as tmp:
         session_map = Path(tmp) / 'openclaw_sessions.json'
         conversations = Path(tmp) / 'conversations.json'

@@ -5,6 +5,7 @@ import copy
 import glob
 import hashlib
 import json
+import re
 import tempfile
 import threading
 import time
@@ -237,9 +238,40 @@ def route_key_for(scene: str, group_id: str | None = None, user_id: str | None =
 
 
 def session_key_for_route(route_key: str, reset_generation: str = '') -> str:
-    seed = f'{route_key}:{reset_generation}' if reset_generation else route_key
-    digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:12]
-    return f'agent:{get_active_chat_agent_id()}:conv:{digest}'
+    """Return an OpenClaw-native session key for a canonical QQA route.
+
+    OpenClaw derives chat type and peer scope from ``:direct:``/``:group:``
+    segments.  The previous opaque ``:conv:<hash>`` keys preserved isolation
+    inside QQA but made channel plugins (including Active Memory) unable to
+    recover the upstream identity.
+    """
+
+    kind, separator, remainder = str(route_key or '').strip().partition(':')
+    if not separator or kind not in {'private', 'group'}:
+        raise ValueError(f'unsupported QQMA route key: {route_key!r}')
+
+    peer_id, lane_separator, lane = remainder.partition(':') if kind == 'private' else (remainder, '', '')
+
+    def component(value: str, fallback: str) -> str:
+        raw = str(value or '').strip()
+        if not raw:
+            return fallback
+        cleaned = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-')
+        if not cleaned:
+            cleaned = fallback
+        if cleaned != raw or len(cleaned) > 80:
+            digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:10]
+            cleaned = f'{cleaned[:68]}-{digest}'.strip('-')
+        return cleaned
+
+    chat_type = 'group' if kind == 'group' else 'direct'
+    key = f'agent:{get_active_chat_agent_id()}:qqbot:{chat_type}:{component(peer_id, "unknown")}'
+    if lane_separator and lane:
+        key += f':thread:{component(lane, "lane")}'
+    if reset_generation:
+        reset_digest = hashlib.sha256(str(reset_generation).encode('utf-8')).hexdigest()[:12]
+        key += f':reset:{reset_digest}'
+    return key
 
 
 def _upsert_route_in_data(data: dict[str, Any], *, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> tuple[str, dict[str, Any]]:

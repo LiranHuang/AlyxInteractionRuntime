@@ -2056,6 +2056,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         trusted_identity=bool(metadata.get('identity_trusted', False)),
         transport=str(metadata.get('transport') or 'napcat'),
         reply_to_bot_mention=reply_to_bot_mention,
+        account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
     )
     audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     for event in audit_events:

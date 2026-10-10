@@ -39,6 +39,113 @@ def test_normal_qqma_turn_does_not_enable_ambient_tools() -> None:
     assert backend._extra_system_prompt_for_payload(payload) == ''
 
 
+def test_upstream_private_identity_crosses_real_worker_boundary() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '记住我喜欢蓝色',
+        'user': {'user_id': 'user-100', 'role': 'user'},
+        'group': {'group_id': '', 'allowed': True},
+        'current_speaker': {'user_id': 'user-100'},
+        '_openclaw_ingress': {
+            'user_trigger': True,
+            'transport': 'qqbot',
+            'account_id': 'bot-account',
+            'user_id': 'user-100',
+            'group_id': '',
+        },
+    }
+    req = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:qqbot:direct:user-100', False, 'test', {'timeout_seconds': 45},
+    )
+    assert req['openclaw_identity'] == {
+        'channel': 'webchat',
+        'source_channel': 'qqbot',
+        'source_transport': 'qqbot',
+        'chat_type': 'direct',
+        'to': 'user-100',
+        'peer_id': 'user-100',
+        'sender_id': 'user-100',
+        'source_account_id': 'bot-account',
+    }
+
+    script = f"""
+import {{ runFlow }} from {json.dumps(backend.WORKER_PATH.as_uri())};
+const request = JSON.parse(process.env.QQMA_TEST_REQUEST);
+const calls = [];
+const caller = async (method, params) => {{
+  calls.push({{ method, params }});
+  if (method === 'agent') return {{ runId: 'identity-test-run' }};
+  return null;
+}};
+await runFlow(caller, request);
+process.stdout.write(JSON.stringify(calls));
+"""
+    env = dict(os.environ)
+    env['QQMA_TEST_REQUEST'] = json.dumps({**req, 'submit_only': True})
+    completed = subprocess.run(
+        ['node', '--input-type=module', '-e', script], env=env, text=True, capture_output=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    calls = json.loads(completed.stdout)
+    params = next(call['params'] for call in calls if call['method'] == 'agent')
+    assert params['sessionKey'] == 'agent:qqmanageragent:qqbot:direct:user-100'
+    assert params['channel'] == 'webchat'
+    assert params['to'] == 'user-100'
+    assert 'accountId' not in params
+    assert 'groupId' not in params
+
+
+def test_upstream_group_identity_uses_group_scope_and_sender_remains_explicit() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '群聊消息',
+        'user': {'user_id': 'sender-200', 'role': 'user'},
+        'group': {'group_id': 'group-300', 'allowed': True},
+        '_openclaw_ingress': {'user_trigger': True, 'account_id': 'bot-account'},
+    }
+    req = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:qqbot:group:group-300', False, 'test', {'timeout_seconds': 45},
+    )
+    assert req['openclaw_identity']['chat_type'] == 'group'
+    assert req['openclaw_identity']['to'] == 'group-300'
+    assert req['openclaw_identity']['group_id'] == 'group-300'
+    assert req['openclaw_identity']['sender_id'] == 'sender-200'
+
+
+def test_machine_payload_does_not_impersonate_user_ingress() -> None:
+    payload = {
+        'task_type': 'qqma_recharge_dispatch',
+        'current_user_message': 'machine task',
+        'user': {'user_id': 'user-100', 'role': 'user'},
+        'group': {'group_id': '', 'allowed': True},
+    }
+    req = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:qqbot:direct:user-100', False, 'test', {'timeout_seconds': 45},
+    )
+    assert 'openclaw_identity' not in req
+
+
+def test_napcat_self_id_is_not_forwarded_as_qqbot_account() -> None:
+    payload = {
+        'task_type': 'chat',
+        'current_user_message': '普通私聊',
+        'user': {'user_id': '10001', 'role': 'user'},
+        'group': {'group_id': '', 'allowed': True},
+        '_openclaw_ingress': {
+            'user_trigger': True,
+            'transport': 'napcat',
+            'account_id': '2267236706',
+        },
+    }
+    req = backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:qqbot:direct:10001', False, 'test', {'timeout_seconds': 45},
+    )
+    assert req['openclaw_identity']['channel'] == 'webchat'
+    assert req['openclaw_identity']['source_channel'] == 'qqbot'
+    assert req['openclaw_identity']['source_transport'] == 'napcat'
+    assert 'source_account_id' not in req['openclaw_identity']
+
+
 def test_capability_wording_does_not_enable_unrelated_tool_calls() -> None:
     payload = {
         'task_type': 'chat',
@@ -52,7 +159,7 @@ def test_capability_wording_does_not_enable_unrelated_tool_calls() -> None:
 
 
 def test_gateway_worker_cannot_forward_message_tool_only_mode() -> None:
-    worker = (backend.BASE / 'node_helpers/openclaw_gateway_worker.js').read_text()
+    worker = (backend.BASE / 'node_helpers/openclaw_gateway_worker.js').read_text(encoding='utf-8')
     assert 'agentParams.sourceReplyDeliveryMode' not in worker
 
 
@@ -195,7 +302,7 @@ def test_direct_catalog_request_crosses_worker_boundary_without_subagent_tools_a
     # Exercise the real runFlow boundary. A gateway that receives either the
     # old request field or subagent-only agent parameter must reject it.
     script = f"""
-import {{ runFlow }} from {json.dumps(str(backend.WORKER_PATH))};
+import {{ runFlow }} from {json.dumps(backend.WORKER_PATH.as_uri())};
 const request = JSON.parse(process.env.QQMA_TEST_REQUEST);
 const calls = [];
 const caller = async (method, params) => {{

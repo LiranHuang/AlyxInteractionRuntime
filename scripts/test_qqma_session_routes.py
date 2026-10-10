@@ -11,12 +11,14 @@ def test_group_route_shared_by_group_id():
     assert route_key_for('group', '469117293', '111') == 'group:469117293'
     assert route_key_for('group', '469117293', '222') == 'group:469117293'
     assert session_key_for_route('group:469117293') == session_key_for_route('group:469117293')
+    assert session_key_for_route('group:469117293').startswith('agent:qqmanageragent:qqbot:group:469117293')
 
 
 def test_private_route_by_user_id():
     assert route_key_for('private', '', '111') == 'private:111'
     assert route_key_for('private', '', '222') == 'private:222'
     assert session_key_for_route('private:111') != session_key_for_route('private:222')
+    assert session_key_for_route('private:111').startswith('agent:qqmanageragent:qqbot:direct:111')
 
 
 def test_private_recharge_lane_isolated_from_main_private_route():
@@ -25,6 +27,15 @@ def test_private_recharge_lane_isolated_from_main_private_route():
     assert normal == 'private:111'
     assert recharge == 'private:111:recharge'
     assert session_key_for_route(normal) != session_key_for_route(recharge)
+    assert ':direct:111:thread:recharge' in session_key_for_route(recharge)
+
+
+def test_session_reset_preserves_openclaw_identity_shape():
+    normal = session_key_for_route('private:user:with spaces')
+    reset = session_key_for_route('private:user:with spaces', 'generation-2')
+    assert ':qqbot:direct:user:thread:with-spaces' in normal
+    assert reset.startswith(normal)
+    assert ':reset:' in reset
 
 
 def test_observed_group_route_reuses_main_group_session():

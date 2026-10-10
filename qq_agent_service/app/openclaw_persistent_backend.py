@@ -47,8 +47,9 @@ QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '普通 @/proactive tick 同能力；不做入口关键词、攻击检测、计数器预判；动作仅为请求，执行结果由执行层校验；无动作省略或空数组。'
 )
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-image-placeholder-v2'
+QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
-    f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
+    f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
 
 
@@ -1510,6 +1511,42 @@ def _bounded_idempotency_key(value: Any) -> str:
     return re.sub(r'[^A-Za-z0-9._:-]', '-', raw)[:160].strip('-')
 
 
+def _openclaw_identity_for_payload(payload: dict[str, Any]) -> dict[str, str]:
+    """Translate a trusted QQA ingress identity into OpenClaw agent fields."""
+
+    ingress = payload.get('_openclaw_ingress')
+    if not isinstance(ingress, dict) or not bool(ingress.get('user_trigger')):
+        return {}
+    group_id = str((payload.get('group') or {}).get('group_id') or ingress.get('group_id') or '').strip()
+    user_id = str((payload.get('user') or {}).get('user_id') or ingress.get('user_id') or '').strip()
+    chat_type = 'group' if group_id else 'direct'
+    peer_id = group_id or user_id
+    if not peer_id or not user_id:
+        return {}
+    identity = {
+        # QQA reaches the generic Agent RPC as an interactive client, which
+        # OpenClaw models as its built-in webchat surface. The original QQ
+        # provider and direct/group scope remain explicit in the session key
+        # and source metadata below.
+        'channel': 'webchat',
+        'source_channel': 'qqbot',
+        'source_transport': str(ingress.get('transport') or '').strip().lower(),
+        'chat_type': chat_type,
+        'to': peer_id,
+        'peer_id': peer_id,
+        'sender_id': user_id,
+    }
+    # Preserve QQBot account ownership as source metadata. It must not be sent
+    # as webchat.accountId because that belongs to a different provider scope.
+    transport = str(ingress.get('transport') or '').strip().lower()
+    account_id = str(ingress.get('account_id') or '').strip() if transport == 'qqbot' else ''
+    if account_id:
+        identity['source_account_id'] = account_id
+    if group_id:
+        identity['group_id'] = group_id
+    return identity
+
+
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
     initial_image_facts = _image_facts_for_payload(payload)
     direct_image_read = bool(initial_image_facts) and (
@@ -1543,6 +1580,9 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
         'latency_category': _latency_category_for_payload(prompt_payload),
     }
+    openclaw_identity = _openclaw_identity_for_payload(payload)
+    if openclaw_identity:
+        req['openclaw_identity'] = openclaw_identity
     explicit_idempotency_key = _bounded_idempotency_key(payload.get('idempotency_key'))
     if explicit_idempotency_key:
         req['idempotency_key'] = explicit_idempotency_key
