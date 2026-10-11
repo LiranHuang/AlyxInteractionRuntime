@@ -17,7 +17,7 @@ from qq_agent_service.app.user_profile_service import get_affinity_context, load
 from qq_agent_service.app.napcat_client import get_napcat_client
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
-from qq_agent_service.app.reply_normalizer import normalize_model_reply, final_outbound_text_guard
+from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
 from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
 from qq_agent_service.app.state import append_turn
@@ -512,8 +512,15 @@ def _recall_duplicate_message(message_id: str, *, source: str = '', target_id: s
 
 
 def _prepare_text(text: str, source: str) -> str:
-    normalized = normalize_model_reply(text)
-    guarded = final_outbound_text_guard(normalized)
+    normalized = normalize_outbound_reply(text)
+    if bool(normalized.get('no_reply')):
+        audit(
+            'outbound_silence_token_suppressed',
+            source=str(source or ''),
+            json_shell_detected=bool(normalized.get('json_shell_detected')),
+        )
+        return ''
+    guarded = final_outbound_text_guard(str(normalized.get('reply') or ''))
     return guarded
 
 
@@ -929,6 +936,8 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
 
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
+    if not prepared:
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
@@ -1152,6 +1161,8 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
 
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
+    if not prepared:
+        return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
