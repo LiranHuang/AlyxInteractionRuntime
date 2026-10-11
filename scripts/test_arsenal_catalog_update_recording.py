@@ -4803,11 +4803,20 @@ def test_backend_ledger_failure_is_not_empty_inventory() -> None:
         assert runner._backend_ledger_gate(state, 'discount')[0] == 'ledger_ocr_failed:RuntimeError'
 
 
-def test_scroll_audits_backend_ledger_without_any_model_inventory_step() -> None:
+def test_scroll_preserves_model_viewport_control_despite_unresolved_ocr_ledger() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
-            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('unresolved ledger cannot scroll')) as move,
+            patch.object(
+                runner,
+                '_run_windows_store_page_action',
+                return_value=SimpleNamespace(returncode=0, stdout='{"executed": true}', stderr=''),
+            ) as move,
+            patch.object(
+                runner,
+                '_capture_after_runner_action',
+                side_effect=lambda paths, *, action: _post_action_capture(paths, page_type='shop_page'),
+            ),
         ):
             paths = runner.artifact_paths('backend-scroll')
             _prime_current_grid(paths)
@@ -4817,9 +4826,15 @@ def test_scroll_audits_backend_ledger_without_any_model_inventory_step() -> None
                 'price_text': '$9.99', 'ocr_title_candidates': ['全新商品'],
                 'disposition': 'requires_detail', 'screenshots': [str(screenshot)],
             }]))
-            result = _run_catalog_action('scroll_store', {'run_id': 'backend-scroll'})
-            assert result['status'] == 'backend_ledger_unresolved'
-            move.assert_not_called()
+            result = _run_catalog_action('scroll_store', {
+                'run_id': 'backend-scroll', 'wheel_delta': -500,
+                'reason': 'small model-selected viewport adjustment reveals the next heading',
+            })
+            assert result['status'] == 'store_page_action_executed'
+            assert result['store_action_result']['executed'] is True
+            move.assert_called_once()
+            command = json.loads(paths['command'].read_text(encoding='utf-8'))
+            assert command['agent_decision']['wheel_delta'] == -500
 
 
 def test_forward_scroll_reveals_incomplete_purchase_marker_card_regardless_of_badge_position() -> None:
@@ -5484,7 +5499,7 @@ def test_same_product_saved_detail_price_supersedes_provisional_entry_price() ->
             assert 'active_ledger_product' not in state
 
 
-def test_ledger_rejection_exposes_fallible_candidates_and_current_frame_recovery() -> None:
+def test_category_completion_ledger_rejection_exposes_fallible_candidates_and_current_frame_recovery() -> None:
     with (
         tempfile.TemporaryDirectory() as tmp,
         patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
@@ -5498,13 +5513,17 @@ def test_ledger_rejection_exposes_fallible_candidates_and_current_frame_recovery
             'source_category': 'discount', 'price_text': '$15.00', 'disposition': 'requires_detail',
             'ocr_title_candidates': ['钢铁捕食者'], 'screenshots': [runner._current_capture_path(paths)],
         }]))
-        for action, extra in [('scroll_store', {}), ('category_complete', {'source_category': 'discount', 'boundary_status': 'bottom'})]:
-            result = _run_catalog_action(action, {'run_id': 'ledger-recovery-contract', **extra})
-            assert result['status'] == 'backend_ledger_unresolved'
-            assert result['terminal'] is False and result['executed'] is False
-            assert result['unresolved_backend_usd_ledger'][0]['ocr_title_candidates'] == ['钢铁捕食者']
-            assert 'fallible OCR observations' in result['recovery_hint']
-            assert 'CURRENT visible card' in result['recovery_hint']
+        result = _run_catalog_action('category_complete', {
+            'run_id': 'ledger-recovery-contract',
+            'source_category': 'discount',
+            'boundary_status': 'bottom',
+        })
+        assert result['status'] == 'backend_ledger_unresolved'
+        assert result['terminal'] is False and result['executed'] is False
+        assert result['unresolved_backend_usd_ledger'][0]['ocr_title_candidates'] == ['钢铁捕食者']
+        assert 'fallible OCR observations' in result['recovery_hint']
+        assert 'OCR ledger never vetoes scroll_store' in result['recovery_hint']
+        assert 'CURRENT visible card' in result['recovery_hint']
 
 
 def test_open_ledger_binding_requires_grid_geometry_and_a_unique_nearest_group() -> None:
