@@ -970,6 +970,20 @@ def _global_identity_key(product: dict[str, Any]) -> tuple[str, str, float]:
     )
 
 
+def _cross_surface_offer_key(product: dict[str, Any]) -> tuple[str, float]:
+    """Identify one offer across provisional push and verified shop surfaces.
+
+    Push remains lifecycle-isolated by ``_global_identity_key`` unless the
+    same run later records the exact title and cash price under a target shop
+    category. That second model-submitted detail is authoritative category
+    evidence; OCR observations alone never call this promotion path.
+    """
+    return (
+        _normalize_title(product.get('name')),
+        round(_float_price(product.get('usd_price')), 2),
+    )
+
+
 def _preserve_existing_family_metadata(product: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
     row = dict(product)
     for key in ('series_key', 'family_key', 'family_label', 'family_name'):
@@ -1237,35 +1251,51 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         if sku and str(item.get('status') or 'available') != 'retired':
             existing_by_identity.setdefault(_identity_key(item), sku)
             existing_by_global_identity.setdefault(_global_identity_key(item), sku)
-    recorded_products: dict[str, dict[str, Any]] = {}
-    recorded_by_global_identity: dict[tuple[str, str, float], str] = {}
-    record_source_categories = set(categories)
-    record_source_categories.add(PUSH_SOURCE_CATEGORY)
+    expanded_record_products: list[dict[str, Any]] = []
     for item in records:
         if not isinstance(item, dict):
             continue
         record_source_category = _source_category(item.get('source_category'))
-        if record_source_category not in record_source_categories:
+        if record_source_category not in {*categories, PUSH_SOURCE_CATEGORY}:
             continue
-        for product in _products_from_record(item):
-            category = str(product.get('category') or '').strip()
-            if category not in (*TARGET_SOURCE_CATEGORIES, 'push'):
-                continue
-            global_key = _global_identity_key(product)
-            matched_sku = (
-                existing_by_global_identity.get(global_key)
-                or existing_by_identity.get(_identity_key(product))
-                or recorded_by_global_identity.get(global_key)
-            )
-            if matched_sku:
-                existing_product = existing_by_sku.get(matched_sku) or recorded_products.get(matched_sku) or {}
-                product = _preserve_existing_family_metadata(product, existing_product)
-                product['sku'] = matched_sku
-                # A submitted detail is fresh evidence even without a timer.
-                # Known-card skips arrive separately as observed_existing_skus;
-                # matching identity here deduplicates the SKU, not its facts.
-            recorded_products[str(product.get('sku') or '')] = product
-            recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
+        expanded_record_products.extend(
+            product for product in _products_from_record(item)
+            if str(product.get('category') or '').strip() in (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
+        )
+    verified_shop_offer_keys = {
+        _cross_surface_offer_key(product)
+        for product in expanded_record_products
+        if str(product.get('category') or '').strip() in TARGET_SOURCE_CATEGORIES
+    }
+    # A pre-shop push placement is provisional. When the model later opens
+    # and records the exact offer in a verified shop category during the same
+    # run, keep only that real category record.
+    expanded_record_products = [
+        product for product in expanded_record_products
+        if not (
+            str(product.get('category') or '').strip() == PUSH_SOURCE_CATEGORY
+            and _cross_surface_offer_key(product) in verified_shop_offer_keys
+        )
+    ]
+
+    recorded_products: dict[str, dict[str, Any]] = {}
+    recorded_by_global_identity: dict[tuple[str, str, float], str] = {}
+    for product in expanded_record_products:
+        global_key = _global_identity_key(product)
+        matched_sku = (
+            existing_by_global_identity.get(global_key)
+            or existing_by_identity.get(_identity_key(product))
+            or recorded_by_global_identity.get(global_key)
+        )
+        if matched_sku:
+            existing_product = existing_by_sku.get(matched_sku) or recorded_products.get(matched_sku) or {}
+            product = _preserve_existing_family_metadata(product, existing_product)
+            product['sku'] = matched_sku
+            # A submitted detail is fresh evidence even without a timer.
+            # Known-card skips arrive separately as observed_existing_skus;
+            # matching identity here deduplicates the SKU, not its facts.
+        recorded_products[str(product.get('sku') or '')] = product
+        recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
     seen_live_skus: set[str] = set(observed_existing)
@@ -1283,9 +1313,18 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         for sku, product in existing_by_sku.items():
             if _family_presence_key(product) in observed_family_keys:
                 seen_live_skus.add(sku)
+    reclassified_push_skus = sorted({
+        str(product.get('sku') or '').strip()
+        for product in existing
+        if str(product.get('category') or '').strip() == PUSH_SOURCE_CATEGORY
+        and _cross_surface_offer_key(product) in verified_shop_offer_keys
+        and str(product.get('sku') or '').strip()
+    })
     next_products: list[dict[str, Any]] = []
     for product in existing:
         sku = str(product.get('sku') or '').strip()
+        if sku in reclassified_push_skus:
+            continue
         if sku in recorded_products:
             incoming = recorded_products.pop(sku)
             # The merge owner returns the complete row; replacing avoids
@@ -1374,6 +1413,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
+        'reclassified_push_skus': reclassified_push_skus,
         'filtered_existing_skus': [],
         'filtered_existing_keys': [],
         'observed_existing_skus': sorted(observed_existing),
@@ -1391,6 +1431,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'added_skus': added_skus,
         'updated_skus': updated_skus,
         'deduped_skus': deduped_skus,
+        'reclassified_push_skus': reclassified_push_skus,
         'filtered_existing_skus': [],
         'filtered_existing_keys': [],
         'product_count': final_product_count,

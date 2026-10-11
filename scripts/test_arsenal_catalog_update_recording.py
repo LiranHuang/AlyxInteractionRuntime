@@ -342,6 +342,50 @@ def test_popup_recording_products_enter_push_shop_front_section() -> None:
             assert '--推送--' not in ironblood_arsenal._shop_front_menu('test-user').split('--推送--', 1)[1]
 
 
+def test_verified_shop_record_promotes_same_offer_out_of_provisional_push() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(
+            '''{
+  "version": 1,
+  "updated_at": "",
+  "products": [
+    {"sku": "wotb_auto_push_丰厚优惠_usd", "name": "丰厚优惠", "category": "push", "status": "available", "usd_price": 5.99, "base_price_cny": 33, "expires_at": "2026-10-16T21:12:45+00:00"}
+  ],
+  "entries": []
+}
+''',
+            encoding='utf-8',
+        )
+        with (
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+        ):
+            common = {
+                'run_id': 'run-push-promotion',
+                'product_title': '丰厚优惠',
+                'labels': [],
+                'contents': ['I级黑箱子 x5'],
+                'price_text': '$5.99',
+                'is_family_product': False,
+                'remaining_delist_time': '6天9时',
+            }
+            assert recording.record_product({**common, 'source_category': 'push'})['ok'] is True
+            assert recording.record_product({**common, 'source_category': 'hot'})['ok'] is True
+
+            result = recording.apply_recorded_run(
+                'run-push-promotion', scanned_categories=['hot'])
+
+            products = arsenal_catalog.shop_front_config()['products']
+            assert result['reclassified_push_skus'] == ['wotb_auto_push_丰厚优惠_usd']
+            assert [item['category'] for item in products if item['name'] == '丰厚优惠'] == ['hot']
+            promoted, = [item for item in products if item['name'] == '丰厚优惠']
+            assert promoted['sku'] == 'wotb_auto_hot_丰厚优惠_usd'
+            assert promoted['remaining_delist_time'] == '6天9时'
+            assert promoted['expires_at'] != '2026-10-16T21:12:45+00:00'
+
+
 def test_catalog_update_target_categories_keep_push_as_pre_shop_popup_only() -> None:
     assert runner.TARGET_CATEGORIES == ('activity_offer', 'hot', 'discount', 'tank', 'container')
     assert runner.TARGET_CATEGORY_LABELS == ('活动优惠', '当红爆款', '优惠', '坦克', '集装箱')
@@ -3347,6 +3391,8 @@ def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
         'popup must be resolved before any shop action',
         'no visible price means unknown currency',
         'non-payment view/details control',
+        'provisional 推送/push',
+        'Push never settles a matching shop card',
         'Explicit non-USD/gold/free or news/task popup: close X',
         'Never click or scroll the page behind it',
         'Verify the orange rail/category', 'boundary', 'wheel_delta=-1800',
