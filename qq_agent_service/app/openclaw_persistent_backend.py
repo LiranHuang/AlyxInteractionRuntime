@@ -477,7 +477,11 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
             label = event_id or event_title
             if event_id and event_title:
                 label += f'《{event_title[:32]}》'
-            lines.append(f'解锁印象画: {label}（门槛互动触发后使用WAI生成，并输出解锁字段: {unlock_field}）')
+            lines.append(
+                f'解锁印象画: {label}'
+                f'（门槛互动触发后使用 Alyx 图片技能（alyx-image-character-template）'
+                f'在当前回合生成，并输出解锁字段: {unlock_field}）'
+            )
         lines.append(
             "解锁字段格式: affinity.chapter_unlock={requested:true,"
             f"target_chapter:{target_chapter_no},field:\"{unlock_field}\",event_id:\"{event_id}\","

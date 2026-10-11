@@ -44,6 +44,8 @@ def test_ordinary_turn_keeps_story_state_and_unlock_contract() -> None:
     text = '\n'.join(_user_affinity_prompt_lines(_payload(), current_text='今晚一起把答应过的事情完成吧'))
     assert '剧情: 第3章《信任建立》 · 59%' in text
     assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in text
+    assert '使用 Alyx 图片技能（alyx-image-character-template）在当前回合生成' in text
+    assert '使用WAI生成' not in text
     assert 'field:"chapter_3_to_4_unlock"' in text
     assert 'event_id:"chapter_3_trust_bridge"' in text
     assert '关键记忆:' not in text
