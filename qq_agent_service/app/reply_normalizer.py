@@ -11,6 +11,14 @@ from plugins.moderation.actions import normalize_moderation_actions
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
+CORRUPTED_SILENCE_PREFIX_RE = re.compile(r'^(?:NO_REPLY|__NO_REPLY__)\s*(?P<suffix>.+)$', re.IGNORECASE | re.DOTALL)
+CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
+    r'''^[\s"'`,;:{}\[\]\\]*["']?(?:'''
+    r'user_id|message_id|message_confidence|safety|reason|scene|affinity|impression|'
+    r'item_changes|moderation_actions|memory_build_evidence|meme_learning|metadata'
+    r''')["']?\s*[:：]''',
+    re.IGNORECASE | re.DOTALL,
+)
 
 DEFAULT_AFFINITY_META: dict[str, Any] = {
     'delta': 0,
@@ -391,6 +399,19 @@ def detect_json_shell(text: str) -> bool:
     return s.startswith('{') and any(k in s for k in ['"reply"', '"safety"', '"reason"', '"ok"'])
 
 
+def _looks_like_corrupted_silence_output(text: str) -> bool:
+    """Recognize a truncated QQMA contract that starts with a silence token.
+
+    A partially emitted JSON object can lose its opening ``{"reply":"`` and
+    leave text such as ``NO_REPLY\"\"\"message_confidence\": {...}``.  It is not
+    a user-facing answer: delivering it leaks contract metadata and defeats the
+    silence token.  Only suppress a suffix that starts like a known contract
+    field so legitimate prose mentioning NO_REPLY still passes through.
+    """
+    match = CORRUPTED_SILENCE_PREFIX_RE.match(str(text or '').strip())
+    return bool(match and CONTRACT_FIELD_AFTER_SILENCE_RE.match(match.group('suffix')))
+
+
 def _find_embedded_json_shell(text: str) -> str:
     s = str(text or '').strip()
     if not s:
@@ -534,6 +555,9 @@ def extract_clean_reply(value: Any, max_depth: int = 5) -> tuple[str, bool, bool
             s = current.strip()
             if not s:
                 return '', detected, True, depth
+            if _looks_like_corrupted_silence_output(s):
+                audit('reply_corrupted_silence_fragment_suppressed', preview=preview_text(s, 120))
+                return 'NO_REPLY', True, False, depth
             peeled, media_paths = _peel_leading_media_directives(s)
             if media_paths and (peeled.startswith('{') or peeled.startswith('[')):
                 reply, nested_detected, blocked, nested_depth = extract_clean_reply(peeled, max_depth=max_depth - depth)

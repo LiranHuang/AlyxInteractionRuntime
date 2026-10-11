@@ -11,6 +11,7 @@ MEDIA_PREFIXED_JSON_REPLY = 'MEDIA:/tmp/cat.png\n\n{"user_id":"123456789","reply
 MEDIA_SAME_LINE_JSON_REPLY = 'MEDIA:/tmp/cat.png {"reply":"图来了喵","safety":"ok","reason":"image","affinity":{"delta":1,"confidence":0.9,"reason_tag":"image_reply","reason":"带图回复"}}'
 EMPTY_JSON_REPLY = '{"user_id":"1310066977","reply":"","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""}}'
 EMBEDDED_STICKER_JSON_REPLY = 'This is the "疯狂星期四 v50" meme written in classical Chinese. Quite creative actually. Let me respond in character.\n\n{"user_id":"1239258344","reply":"好家伙，连疯狂星期四v50都能写成古文祭文了是吧？\n[[sticker:cat_meme_tease]]\n你这不是求V50，你这是要开坛作法召唤肯德基祖师爷喵。","safety":"ok","reason":"","affinity":{"delta":0,"confidence":0.5,"reason_tag":"humor","reason":"幽默回应文言文版 v50 梗"}}'
+CORRUPTED_SILENCE_FRAGMENT = 'NO_REPLY"""message_confidence": {"score":0.5,"stance":"uncertain"}'
 
 
 def test_non_json_reply_shell_extracts_reply_text() -> None:
@@ -65,6 +66,27 @@ def test_empty_json_reply_is_silence_not_format_error() -> None:
     assert outbound['reply'] == ''
 
 
+def test_corrupted_silence_fragment_is_not_delivered_as_text() -> None:
+    variants = [
+        CORRUPTED_SILENCE_FRAGMENT,
+        'NO_REPLY","message_confidence":{"score":0.5,"stance":"uncertain"}',
+        '__NO_REPLY__ , "affinity":{"delta_affinity":0}',
+    ]
+    for raw in variants:
+        assert normalize_model_reply(raw) == 'NO_REPLY'
+        assert normalize_model_reply_with_metadata(raw)['reply'] == 'NO_REPLY'
+        outbound = normalize_outbound_reply(raw)
+        assert outbound['no_reply'] is True
+        assert outbound['reply'] == ''
+        assert outbound['segments'] == []
+
+    # The guard is deliberately narrow: ordinary prose that mentions the
+    # protocol token must remain visible.
+    prose = 'NO_REPLY 是什么意思？'
+    assert normalize_model_reply(prose) == prose
+    assert normalize_outbound_reply(prose)['reply'] == prose
+
+
 def test_embedded_json_shell_discards_preamble_and_keeps_sticker_token() -> None:
     expected = '好家伙，连疯狂星期四v50都能写成古文祭文了是吧？\n[[sticker:cat_meme_tease]]\n你这不是求V50，你这是要开坛作法召唤肯德基祖师爷喵。'
     assert normalize_model_reply(EMBEDDED_STICKER_JSON_REPLY) == expected
@@ -85,5 +107,6 @@ if __name__ == '__main__':
     test_media_prefixed_json_shell_unwraps_reply_and_keeps_media()
     test_same_line_media_json_shell_unwraps_reply_and_keeps_media()
     test_empty_json_reply_is_silence_not_format_error()
+    test_corrupted_silence_fragment_is_not_delivered_as_text()
     test_embedded_json_shell_discards_preamble_and_keeps_sticker_token()
     print('OK: loose reply extraction verified')
