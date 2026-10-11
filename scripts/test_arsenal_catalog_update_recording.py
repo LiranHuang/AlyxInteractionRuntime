@@ -571,6 +571,46 @@ def test_recorded_detail_delist_timer_sets_expires_at_for_sweep() -> None:
             assert product['expires_at'] == (fixed_now + timedelta(days=1, hours=2, minutes=30)).isoformat()
 
 
+def test_passive_ocr_timer_updates_exact_existing_family_without_establishing_presence() -> None:
+    observed = datetime(2026, 10, 11, 23, 16, tzinfo=ZoneInfo('Asia/Shanghai'))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(json.dumps({
+            'version': 1, 'updated_at': '', 'entries': [], 'products': [
+                {'sku': 'strv-x1', 'name': 'Strv K集装箱 x1', 'category': 'discount',
+                 'status': 'available', 'usd_price': .99, 'series_key': 'strv-k'},
+                {'sku': 'strv-x3', 'name': 'Strv K集装箱 x3', 'category': 'discount',
+                 'status': 'available', 'usd_price': 2.99, 'series_key': 'strv-k'},
+                {'sku': 'other', 'name': '其他礼包', 'category': 'discount',
+                 'status': 'available', 'usd_price': .99},
+            ],
+        }, ensure_ascii=False), encoding='utf-8')
+        with (
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(recording, 'beijing_now', return_value=observed),
+        ):
+            result = recording.apply_recorded_run(
+                'passive-timer-family', scanned_categories=['discount'],
+                observed_existing_skus=['strv-x1', 'strv-x3', 'other'],
+                passive_delist_observations=[{
+                    'source': 'backend_ocr_ledger', 'source_category': 'discount',
+                    'product_title': 'Strv K集装箱 x1', 'price_text': '$0.99',
+                    'remaining_delist_time': '9时', 'observed_at': observed.isoformat(),
+                }],
+            )
+            assert result['passive_delist_updated_skus'] == ['strv-x1', 'strv-x3']
+            products = {item['sku']: item for item in arsenal_catalog.shop_front_config()['products']}
+            expected = (observed + timedelta(hours=9)).isoformat()
+            assert products['strv-x1']['remaining_delist_time'] == '9时'
+            assert products['strv-x1']['expires_at'] == expected
+            assert products['strv-x3']['remaining_delist_time'] == '9时'
+            assert products['strv-x3']['expires_at'] == expected
+            assert 'remaining_delist_time' not in products['other']
+            assert 'expires_at' not in products['other']
+
+
 def test_recording_requires_string_remaining_delist_time_but_allows_empty() -> None:
     base = {
         'run_id': 'remaining-required', 'product_title': '限时礼包', 'price_text': '$5.99',
@@ -6071,6 +6111,39 @@ def test_purchase_count_marker_creates_concept_1b_detail_obligation_without_usd(
     assert group['purchase_count_text'] == '1/2'
     assert group['requires_detail_reason'] == 'purchase_count_marker'
     assert group['price_text'] == '' and group['usd_tokens'] == []
+
+
+def test_card_countdown_ocr_binds_to_same_strv_card_without_creating_a_gate() -> None:
+    frame = {'image_size': [1298, 1007], 'words': [
+        {'text': 'Strv K集装箱 x1', 'left': 580, 'top': 131, 'width': 190, 'height': 28},
+        {'text': '1/3', 'left': 555, 'top': 169, 'width': 56, 'height': 30},
+        {'text': '①9时', 'left': 555, 'top': 467, 'width': 65, 'height': 28},
+        {'text': '$0.99', 'left': 673, 'top': 610, 'width': 62, 'height': 25},
+        # A navigation/header duration cannot bind to the product card.
+        {'text': '0天', 'left': 805, 'top': 55, 'width': 48, 'height': 24},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['remaining_delist_time'] == '9时'
+    assert group['remaining_delist_bbox'] == [555.0, 467.0, 65.0, 28.0]
+    assert group['purchase_count_text'] == '1/3'
+    state = {
+        'ledger_current_shop_frame': {
+            'screenshot_path': 'same.png', 'source_category': 'discount', 'viewport_generation': 0,
+        },
+        'backend_usd_ledger': [{
+            **group, 'source_category': 'discount', 'viewport_generation': 0,
+            'screenshots': ['same.png'], 'disposition': 'existing_catalog',
+        }],
+    }
+    assert runner._backend_ledger_gate(state, 'discount') == ('', [])
+
+
+def test_countdown_without_price_or_purchase_marker_creates_no_ledger_product() -> None:
+    frame = {'image_size': [1298, 1007], 'words': [
+        {'text': '普通金币商品', 'left': 580, 'top': 131, 'width': 190, 'height': 28},
+        {'text': '2天', 'left': 555, 'top': 467, 'width': 65, 'height': 28},
+    ]}
+    assert runner._ledger_price_groups(frame) == []
 
 
 def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -> None:

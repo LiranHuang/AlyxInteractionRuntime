@@ -1619,8 +1619,89 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
             'ocr_title_hint': title,
             **marker_fields,
         })
+    _attach_card_countdowns(groups, words, width=width, height=height)
     groups.sort(key=lambda item: (float(item['bbox'][1]), float(item['bbox'][0])))
     return groups
+
+
+def _normalized_card_countdown(value: Any) -> str:
+    """Return one strict storefront countdown, never a general OCR duration."""
+    text = re.sub(r'\s+', '', str(value or '')).replace('小時', '小时').replace('時', '时')
+    text = re.sub(r'^(?:剩余|剩餘)', '', text)
+    # The storefront clock glyph is frequently OCR'd as a circled symbol and
+    # remains part of the same token (for example ``①9时``).
+    text = re.sub(r'^[^0-9]+', '', text)
+    match = re.fullmatch(r'(?:(\d+)天)?(?:(\d+)(?:小时|时))?', text)
+    if not match or not any(part is not None for part in match.groups()):
+        return ''
+    days = int(match.group(1) or 0)
+    hours = int(match.group(2) or 0)
+    if days * 24 + hours <= 0:
+        return ''
+    return (f'{days}天' if days else '') + (f'{hours}时' if hours else '')
+
+
+def _attach_card_countdowns(groups: list[dict[str, Any]], words: list[dict[str, Any]],
+                            *, width: float, height: float) -> None:
+    """Attach an OCR timer only to one same-card title/price group.
+
+    Countdown evidence is passive catalog metadata. It never creates a group,
+    changes a disposition, or participates in scroll/category/action gates.
+    """
+    for word in words:
+        countdown = _normalized_card_countdown(word.get('text'))
+        if not countdown:
+            continue
+        left = float(word.get('left') or 0)
+        top = float(word.get('top') or 0)
+        word_width = max(float(word.get('width') or 0), 1.0)
+        word_height = max(float(word.get('height') or 0), 1.0)
+        cx = left + word_width / 2
+        cy = top + word_height / 2
+        if cx < width * .14 or top < height * .18:
+            continue
+        candidates: list[tuple[float, dict[str, Any]]] = []
+        for group in groups:
+            titles = {
+                _catalog_title_key(title)
+                for title in group.get('ocr_title_candidates') or []
+                if _ledger_product_title_candidate(title)
+            }
+            if len(titles) != 1:
+                continue
+            title_words = [
+                item for item in words
+                if _catalog_title_key(item.get('text')) in titles
+            ]
+            if not title_words:
+                continue
+            title = min(title_words, key=lambda item: abs(
+                float(item.get('left') or 0) + float(item.get('width') or 0) / 2 - cx))
+            title_top = float(title.get('top') or 0)
+            if not (title_top < top and top - title_top <= height * .55):
+                continue
+            bbox = group.get('bbox') if isinstance(group.get('bbox'), list) else []
+            if len(bbox) != 4:
+                continue
+            gx = float(bbox[0]) + float(bbox[2]) / 2
+            gy = float(bbox[1])
+            has_usd = bool(group.get('usd_tokens'))
+            if has_usd and not (top < gy and gy - top <= height * .45):
+                continue
+            if not has_usd and not (cy >= float(bbox[1]) and cy - float(bbox[1]) <= height * .55):
+                continue
+            horizontal = abs(cx - gx)
+            if horizontal > width * .16:
+                continue
+            candidates.append((horizontal + abs(gy - cy) * .08, group))
+        candidates.sort(key=lambda item: item[0])
+        if not candidates or (len(candidates) > 1 and abs(candidates[1][0] - candidates[0][0]) < 1.0):
+            continue
+        group = candidates[0][1]
+        if group.get('remaining_delist_time'):
+            continue
+        group['remaining_delist_time'] = countdown
+        group['remaining_delist_bbox'] = [left, top, word_width, word_height]
 
 
 def _ledger_evidence_id(screenshot: str, group: dict[str, Any]) -> str:
@@ -1629,6 +1710,8 @@ def _ledger_evidence_id(screenshot: str, group: dict[str, Any]) -> str:
         'bbox': group.get('bbox'),
         'usd_tokens': group.get('usd_tokens'),
         'purchase_count_text': group.get('purchase_count_text'),
+        'remaining_delist_time': group.get('remaining_delist_time'),
+        'remaining_delist_bbox': group.get('remaining_delist_bbox'),
     }
     return hashlib.sha256(json.dumps(evidence, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:32]
 
@@ -1755,6 +1838,9 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
                 'usd_tokens': list(group.get('usd_tokens') or []),
                 'purchase_count_text': str(group.get('purchase_count_text') or ''),
                 'requires_detail_reason': str(group.get('requires_detail_reason') or ''),
+                'remaining_delist_time': str(group.get('remaining_delist_time') or ''),
+                'remaining_delist_bbox': list(group.get('remaining_delist_bbox') or []),
+                'countdown_observed_at': datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
                 'disposition': 'requires_detail',
                 'screenshots': [],
             }
@@ -1923,7 +2009,40 @@ def _bind_open_to_ledger_evidence(paths: dict[str, Path], state: dict[str, Any],
         'grid_cell': str(payload.get('grid_cell') or ''),
         'requires_detail_reason': str(selected.get('requires_detail_reason') or ''),
         'purchase_count_text': str(selected.get('purchase_count_text') or ''),
+        'remaining_delist_time': str(selected.get('remaining_delist_time') or ''),
+        'countdown_observed_at': str(selected.get('countdown_observed_at') or ''),
     }
+
+
+def _passive_delist_observations(state: dict[str, Any]) -> list[dict[str, str]]:
+    """Expose only resolved same-card timers to the final catalog merge."""
+    observations: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for row in state.get('backend_usd_ledger') or []:
+        if not isinstance(row, dict) or row.get('disposition') not in {'existing_catalog', 'recorded'}:
+            continue
+        title = str(row.get('confirmed_product_title') or '').strip()
+        price = str(row.get('confirmed_price_text') or row.get('price_text') or '').strip()
+        remaining = _normalized_card_countdown(row.get('remaining_delist_time'))
+        observed_at = str(row.get('countdown_observed_at') or '').strip()
+        category = str(row.get('source_category') or '').strip()
+        if not title or not remaining or not observed_at or category not in TARGET_CATEGORIES:
+            continue
+        if arsenal_catalog_update_recording.usd_price_from_text(price) is None:
+            continue
+        key = (category, _catalog_title_key(title), price, remaining)
+        if key in seen:
+            continue
+        seen.add(key)
+        observations.append({
+            'source_category': category,
+            'product_title': title,
+            'price_text': price,
+            'remaining_delist_time': remaining,
+            'observed_at': observed_at,
+            'source': 'backend_ocr_ledger',
+        })
+    return observations
 
 
 def _resolve_bound_ledger_evidence(state: dict[str, Any], binding: dict[str, Any], disposition: str,
@@ -2913,6 +3032,7 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
         run_id,
         scanned_categories=list(TARGET_CATEGORIES),
         observed_existing_skus=observed_existing,
+        passive_delist_observations=_passive_delist_observations(state),
     )
     _write_json(paths['final_apply'], apply_result)
     try:

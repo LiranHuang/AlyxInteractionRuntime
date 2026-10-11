@@ -1143,7 +1143,66 @@ def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -
     return deduped, removed_skus
 
 
-def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = None, observed_existing_skus: list[str] | None = None) -> dict[str, Any]:
+def _passive_delist_timer_by_identity(
+    observations: list[dict[str, Any]] | None,
+) -> dict[tuple[str, str, float], dict[str, str]]:
+    """Normalize OCR-ledger timers without letting them establish presence."""
+    timers: dict[tuple[str, str, float], dict[str, str]] = {}
+    for item in observations or []:
+        if not isinstance(item, dict) or item.get('source') != 'backend_ocr_ledger':
+            continue
+        category = _source_category(item.get('source_category'))
+        title = str(item.get('product_title') or '').strip()
+        price = _price_fact(item.get('price_text'))
+        remaining = str(item.get('remaining_delist_time') or '').strip()
+        observed_at = _recorded_at_base(item.get('observed_at'))
+        expires_at = _expires_at_from_delist_text(remaining, now=observed_at) if observed_at else ''
+        if category not in TARGET_SOURCE_CATEGORIES or not title or price is None or not expires_at:
+            continue
+        key = (category, _normalize_title(title), round(float(price.get('usd_price') or 0), 2))
+        candidate = {
+            'remaining_delist_time': remaining,
+            'expires_at': expires_at,
+            'observed_at': observed_at.isoformat(timespec='seconds'),
+        }
+        current = timers.get(key)
+        if current is None or candidate['observed_at'] < current['observed_at']:
+            timers[key] = candidate
+    return timers
+
+
+def _apply_passive_delist_timers(
+    products: list[dict[str, Any]],
+    timers: dict[tuple[str, str, float], dict[str, str]],
+) -> list[str]:
+    """Overlay timers on exact products and their already-owned family only."""
+    updated: set[str] = set()
+    for identity, timer in timers.items():
+        matched = [product for product in products if _identity_key(product) == identity]
+        if len(matched) != 1:
+            continue
+        targets = matched
+        series_key = str(matched[0].get('series_key') or '').strip()
+        category = str(matched[0].get('category') or '').strip()
+        if series_key:
+            targets = [
+                product for product in products
+                if str(product.get('category') or '').strip() == category
+                and str(product.get('series_key') or '').strip() == series_key
+            ]
+        for product in targets:
+            product['remaining_delist_time'] = timer['remaining_delist_time']
+            product['expires_at'] = timer['expires_at']
+            product.pop('expired_at', None)
+            sku = str(product.get('sku') or '').strip()
+            if sku:
+                updated.add(sku)
+    return sorted(updated)
+
+
+def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = None,
+                       observed_existing_skus: list[str] | None = None,
+                       passive_delist_observations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     path = _record_path(run_id)
     data = _read_json(path, {})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
@@ -1254,6 +1313,13 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         added_skus.append(sku)
         if sku:
             seen_live_skus.add(sku)
+    passive_delist_updated_skus = _apply_passive_delist_timers(
+        next_products,
+        _passive_delist_timer_by_identity(passive_delist_observations),
+    )
+    for sku in passive_delist_updated_skus:
+        if sku not in added_skus and sku not in updated_skus:
+            updated_skus.append(sku)
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
@@ -1311,6 +1377,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'filtered_existing_skus': [],
         'filtered_existing_keys': [],
         'observed_existing_skus': sorted(observed_existing),
+        'passive_delist_updated_skus': passive_delist_updated_skus,
     }
     arsenal_catalog._write_shop_front_payload(payload)
     arsenal_catalog._self_heal_shop_front_from_live_catalog()
@@ -1327,4 +1394,5 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'filtered_existing_skus': [],
         'filtered_existing_keys': [],
         'product_count': final_product_count,
+        'passive_delist_updated_skus': passive_delist_updated_skus,
     }
