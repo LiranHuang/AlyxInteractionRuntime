@@ -4,7 +4,7 @@ QQA is being split into three boundaries:
 
 - `qqa_core/`: transport-neutral runtime services such as message normalization, plugin dispatch, backend handoff, outbound delivery, health checks, and configuration loading.
 - `qqa_plugin_sdk/`: the public contract used by all QQA plugins. It defines `PluginContext`, `PluginResult`, `PluginManifest`, `PluginServices`, per-plugin group scope, and the `QQAPlugin` lifecycle.
-- `plugins/`: business capabilities implemented as isolated peer plugins. The configured production chain contains 28 canonical plugins; the `legacy_skills` bridge and obsolete `wotb_query` package have been removed. Games remain peer plugins such as `plugins/niuniu` or `plugins/farm`, not nested under `plugins/group_games`.
+- `plugins/`: business capabilities implemented as isolated peer plugins. The configured production chain contains 29 canonical plugins; the `legacy_skills` bridge and obsolete `wotb_query` package have been removed. Games remain peer plugins such as `plugins/niuniu` or `plugins/farm`, not nested under `plugins/group_games`.
 - `admin_ui/`: the QQAgent operator console. It should replace the current low-information web page with a clean runtime dashboard and plugin management UI.
 
 ## Result Contract
@@ -28,10 +28,12 @@ Each plugin owns its group scope. The core should provide common identity and gr
 
 `plugins/memory` is the canonical memory management boundary. It exposes `PluginServices.memory_service()` for L1/L2/L3 status, recall debugging, prompt inspection, retention controls, reliability audits, front prompt assembly, tick prompt assembly, and L1 consumption marking. Front, tick, and L1-consumption callers now go through `MemoryService`; recall/build/rewrite routing semantics remain unchanged.
 
+`qq_agent_service/config/plugins.yaml` is the sole production runtime manifest: it owns plugin order, enablement, permissions, state roots, and runtime configuration. Each `plugins/<name>/plugin.yaml` is a package identity descriptor for tooling and must agree with that manifest on `name`, `module`, and `factory`; it must not be treated as an alternate runtime configuration source.
+
 This keeps current behavior stable while establishing the migration path:
 
 1. Add or extend a plugin package under `plugins/<name>/`.
-2. Give it a `plugin.yaml` manifest and `create_plugin(config, services)` factory.
+2. Give it a `plugin.yaml` package identity descriptor and `create_plugin(config, services)` factory.
 3. Add it to `qq_agent_service/config/plugins.yaml` with an explicit priority and plugin-owned group scope.
 4. Import canonical plugin runtimes or public SDK services directly; do not recreate skill aliases or parallel runtime owners.
 5. Remove superseded one-off migration plugins after their callers and configuration entries are gone.

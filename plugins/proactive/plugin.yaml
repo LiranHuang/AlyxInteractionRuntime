@@ -1,0 +1,4 @@
+# Package identity metadata. Runtime policy is owned by qq_agent_service/config/plugins.yaml.
+name: proactive
+module: plugins.proactive.plugin
+factory: create_plugin

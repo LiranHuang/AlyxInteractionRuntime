@@ -31,12 +31,14 @@ Each real plugin should have:
 
 ```text
 plugins/<name>/
-├── plugin.yaml
+├── plugin.yaml              # package identity descriptor; runtime manifest is config/plugins.yaml
 ├── plugin.py
 ├── config.example.yaml
 ├── README.md
 └── tests or script-level regression tests
 ```
+
+`qq_agent_service/config/plugins.yaml` is the sole production runtime manifest. It owns plugin order, enablement, permissions, state roots, and runtime configuration. `plugins/<name>/plugin.yaml` is package identity metadata for tooling and must match the runtime manifest on `name`, `module`, and `factory`; it is not a second runtime configuration source.
 
 The SDK-level factory contract is:
 
@@ -196,7 +198,7 @@ Scope:
   - `plugins/team_match/` completed locally
   - `plugins/title/` completed locally
   - `plugins/arsenal/` completed locally as a separate non-game arsenal plugin
-- Each game plugin owns its `plugin.yaml`, `plugin.py`, `config.example.yaml`, `README.md`, `admin_schema()`, per-plugin group scope, state directory, and tests.
+- Each game plugin owns its `plugin.yaml` identity descriptor, `plugin.py`, `config.example.yaml`, `README.md`, `admin_schema()`, per-plugin group scope, state directory, and tests; its production configuration remains in the sole runtime manifest.
 - Migrate one game at a time from the temporary `group_games` boundary and legacy handler exclusions.
 - Current completed splits:
   - `plugins/deer` owns deer sign-in, helper sign-in, calendar, ranking, makeup, cancel, and help-lock commands through the plugin boundary while reusing the mature legacy implementation internally.
@@ -424,7 +426,7 @@ Acceptance:
 - The plugin directory owns the implementation code, not only a wrapper around `qq_agent_service/skills/*`.
 - Old skill and app compatibility aliases are absent; callers import canonical plugin runtimes or public service protocols.
 - Existing command behavior and focused tests pass.
-- The plugin still exposes manifest, config, group scope, admin schema, and rollback path.
+- The plugin still exposes a package identity descriptor, runtime-manifest configuration, group scope, admin schema, and rollback path.
 - The removed `legacy_skills` bridge stays absent, and non-at routes remain consistent with the migrated plugins.
 
 Rollback:
@@ -440,7 +442,7 @@ Completed:
 
 - Production `qq_agent_service/app/router.py` owns one lazy `qqa_core.PluginRuntime` and no longer imports `qq_agent_service/skills/router.py`.
 - The former `qq_agent_service/skills/router.py` external-import shim has been removed after tracked caller migration.
-- The configured chain contains 28 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
+- The configured chain contains 29 canonical plugins and no `legacy_skills` entry; missing, malformed, empty, or duplicate plugin configuration fails closed.
 - `qqa_core` exports the runtime/host boundary and `qqa_plugin_sdk` exports the stable plugin contracts. A static gate prevents these public packages from importing app, service, or plugin implementations.
 - Backend fallback policy remains explicit and disabled (`fallback_to_cli`, subprocess worker fallback, and default-session fallback are false).
 - Core gates cover configured order, failure isolation, lifecycle shutdown/reset, backend fallback policy, canonical envelope normalization, and direct production ownership.
