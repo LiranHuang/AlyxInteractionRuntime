@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -185,7 +186,7 @@ def update_possible_scene(
     scope = _possible_scene_scope(uid, gid)
     path = possible_scene_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path, timeout=5) as con:
+    with closing(sqlite3.connect(path, timeout=5)) as con:
         _ensure_possible_scene_schema(con)
         _expire_possible_scenes(con, current_time)
         rows = con.execute(
@@ -251,7 +252,7 @@ def get_possible_scenes(*, user_id: Any, group_id: Any, now: datetime | None = N
         return []
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     scope = _possible_scene_scope(uid, gid)
-    with sqlite3.connect(path, timeout=5) as con:
+    with closing(sqlite3.connect(path, timeout=5)) as con:
         _ensure_possible_scene_schema(con)
         _expire_possible_scenes(con, current_time)
         rows = con.execute(

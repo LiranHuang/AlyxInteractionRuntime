@@ -316,28 +316,6 @@ def recall_l2_for_front_prompt(
 def _l1_prompt_candidates(l1_packet: dict[str, Any]) -> list[dict[str, Any]]:
     entries = l1_packet.get('prompt_messages') if isinstance(l1_packet.get('prompt_messages'), list) else []
     out: list[dict[str, Any]] = []
-    possible_scenes = l1_packet.get('possible_scene') if isinstance(l1_packet.get('possible_scene'), list) else []
-    for scene in possible_scenes[:3]:
-        if not isinstance(scene, dict):
-            continue
-        text = _clean_text(scene.get('text'))
-        if not text:
-            continue
-        try:
-            number = int(scene.get('number'))
-            confidence = max(0.0, min(1.0, float(scene.get('confidence'))))
-        except (TypeError, ValueError):
-            continue
-        out.append({
-            'layer': 'L1',
-            'source': 'possible_scene',
-            'content': f'possible_scene #{number} (confidence={confidence:.2f}): {text}',
-            'role': 'scene',
-            'user_id': l1_packet.get('user_id'),
-            'group_id': l1_packet.get('group_id'),
-            'confidence': confidence,
-            'score': confidence,
-        })
     for entry in entries:
         if not isinstance(entry, dict):
             continue

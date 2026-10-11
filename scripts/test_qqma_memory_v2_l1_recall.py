@@ -382,8 +382,8 @@ def test_possible_scene_persists_replaces_and_expires_inside_l1() -> None:
                 possible_scene=scenes,
             )
             prompt = assemble_front_prompt(user_id='u1', group_id='', current_text='回来哪里呀', l1_packet=packet, recalled_l2=[], recalled_l3=[])['prompt_text']
-            assert 'possible_scene #1 (confidence=0.93): 主人正在上班' in prompt
-            assert 'possible_scene #2 (confidence=0.88): 主人今晚回家' in prompt
+            assert 'possible_scene #1' not in prompt
+            assert 'possible_scene #2' not in prompt
             assert prompt.count('【临时记忆】') == 1
             after_first_expiry = get_possible_scenes(user_id='u1', group_id='', now=started + timedelta(hours=13))
             assert after_first_expiry[0]['number'] == 1 and after_first_expiry[0]['text'] == '主人今晚回家'

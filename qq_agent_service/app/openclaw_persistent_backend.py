@@ -26,6 +26,8 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_system_prompt,
 )
 from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
+from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import get_wardrobe_state
+from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -46,7 +48,7 @@ QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '按 AGENTS.md「QQMA Group Moderation Policy」执行：QQMA 基于当前/近期完整上下文自主判断；明确证据显示持续挑衅/辱骂 Alyx 或 LeonYellow，或群内倒垃圾式骂人/持续人身攻击，输出适当 `moderation_actions`；证据不足或普通争执不动作。\n'
     '普通 @/proactive tick 同能力；不做入口关键词、攻击检测、计数器预判；动作仅为请求，执行结果由执行层校验；无动作省略或空数组。'
 )
-QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-injected-marked-no-recent-image-placeholder-v2'
+QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
     f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
@@ -508,6 +510,73 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
 
 def _user_profile_and_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
     return _user_affinity_prompt_lines(payload, current_text=current_text)
+
+
+def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    uid = str(speaker.get('user_id') or profile_ctx.get('user_id') or '').strip()
+    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
+
+    try:
+        wardrobe = get_wardrobe_state()
+    except Exception:
+        wardrobe = {'current_outfit': None, 'outfits': []}
+    current_outfit = wardrobe.get('current_outfit') if isinstance(wardrobe.get('current_outfit'), dict) else None
+    outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
+
+    try:
+        scenes = get_possible_scenes(user_id=uid, group_id=gid) if uid else []
+    except Exception:
+        scenes = []
+
+    if not uid and not current_outfit and not outfits and not scenes:
+        return []
+    lines = ['【Alyx服饰与场景】']
+    if current_outfit:
+        lines.append(
+            f"当前服饰: {str(current_outfit.get('id') or '')}「{str(current_outfit.get('name') or '')}」: "
+            f"{str(current_outfit.get('prompt') or '')}"
+        )
+    else:
+        lines.append('当前服饰: 未设置')
+    if outfits:
+        lines.append('衣柜:')
+        current_id = str(wardrobe.get('current_outfit_id') or '')
+        for outfit in outfits[:12]:
+            marker = '（当前）' if str(outfit.get('id') or '') == current_id else ''
+            lines.append(
+                f"- {str(outfit.get('id') or '')}{marker}「{str(outfit.get('name') or '')}」: "
+                f"{str(outfit.get('prompt') or '')}"
+            )
+    else:
+        lines.append('衣柜: 空')
+
+    current_scene = scenes[0] if scenes else None
+    potential_scenes = scenes[1:3] if len(scenes) > 1 else []
+    if current_scene:
+        lines.append(
+            f"当前场景: {str(current_scene.get('text') or '')} "
+            f"(confidence={float(current_scene.get('confidence') or 0.0):.2f})"
+        )
+    else:
+        lines.append('当前场景: 未记录')
+    if potential_scenes:
+        lines.append('潜在场景:')
+        for scene in potential_scenes:
+            lines.append(
+                f"- #{int(scene.get('number') or 0)} {str(scene.get('text') or '')} "
+                f"(confidence={float(scene.get('confidence') or 0.0):.2f})"
+            )
+    else:
+        lines.append('潜在场景: 无')
+    lines.extend([
+        '服饰连续性: 默认沿用当前服饰；只有当前用户明确要求换装时才改用衣柜中的其他服饰，不得把衣柜条目误当成用户记忆。',
+        '场景连续性: 当前场景可作为已记录上下文；潜在场景只是待验证假设，不得当成已发生事实。',
+        '`scene` 回写规则: number=1 维护当前场景；number=2..3 维护按时间顺序排列的潜在场景。延续/细化/纠正已有场景时更新对应槽位；新潜在场景只追加到下一个连续空槽；明确结束场景时用空 text 清除对应槽位；3 个槽位已满且没有明确替换依据时 confidence 必须低于 0.75，保持存储不变。',
+    ])
+    return lines
 
 
 def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
@@ -1366,6 +1435,7 @@ def _message_text_for_payload(payload: dict) -> str:
         if is_group:
             plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=10, selected_reason='group_scene_requires_moderation')
         plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
+        plan.add('alyx_presence', _alyx_presence_prompt_lines(payload), source='alyx_wardrobe+possible_scene', priority=25, selected_reason='outfit_and_scene_continuity_required')
         plan.add('observed_context', _observed_group_chat_context_lines(payload), source='payload.observed_group_chat', priority=30)
         plan.add('mentioned_users', _mentioned_user_context_lines(payload), source='payload.mentioned_users', priority=40)
         if quoted_present:
