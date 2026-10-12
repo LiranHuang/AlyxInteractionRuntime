@@ -132,7 +132,7 @@ def test_private_menu_and_full_order_flow():
             assert order['merit_used'] == 50
 
             credential_prompt = assert_handled(route('1'), '请发送登录邮箱和登录密码')
-            assert '订单状态：等待提交登录邮箱和密码，提交后自动确认收款并拉起游戏内购买。' in credential_prompt
+            assert '订单状态：等待提交登录邮箱和密码，提交后进入处理。' in credential_prompt
             assert '第一行：登录邮箱' in credential_prompt
             assert '第二行：登录密码' in credential_prompt
             assert '.com 后面的内容会作为密码' in credential_prompt
@@ -148,7 +148,8 @@ def test_private_menu_and_full_order_flow():
             assert 'DummyPass1234!' not in retry_prompt
             credentials_reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '邮箱信息已收到')
             assert '自动确认收款暂时失败' not in credentials_reply, credentials_reply
-            assert '等待 master 核验付款' in credentials_reply, credentials_reply
+            assert '订单状态：正在处理中。' in credentials_reply, credentials_reply
+            assert '等待 master 核验付款' not in credentials_reply, credentials_reply
             assert '人工处理' not in credentials_reply, credentials_reply
 
             order = only_order()
@@ -3211,29 +3212,22 @@ def test_payment_reply_uses_configured_qr_image_paths():
             assert 'image_path' not in default_qr, default_qr
 
 
-def test_confirm_payment_notice_includes_recharge_queue_and_eta():
+def test_confirm_payment_user_notice_only_reports_processing():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
-        with wallet_patch, deduct_patch, grant_patch, send_patch:
-            first = arsenal_orders.create_order('first-user', 'FirstUser', 'wotb_gold_8500', 0)
-            single_queue = arsenal_orders.recharge_queue_estimate(first)
-            assert single_queue['queue_order_count'] == 0, single_queue
-            assert single_queue['estimated_order_count'] == 1, single_queue
-            assert single_queue['estimated_minutes'] == 10, single_queue
-            arsenal_orders.cancel_order(str(first.get('order_id') or ''), 'first-user', 'test queue reset')
-
-            pending_a = arsenal_orders.create_order('pending-a', 'PendingA', 'wotb_gold_8500', 0)
-            pending_b = arsenal_orders.create_order('pending-b', 'PendingB', 'wotb_gold_8500', 0)
-            pending_queue = arsenal_orders.recharge_queue_estimate()
-            assert pending_queue['queue_order_count'] == 0, pending_queue
-
-            queue_a = arsenal_orders.create_order('queue-a', 'QueueA', 'wotb_gold_8500', 0)
-            queue_b = arsenal_orders.create_order('queue-b', 'QueueB', 'wotb_gold_8500', 0)
-            arsenal_orders.confirm_payment(str(queue_a.get('order_id') or ''), '534612161')
-            arsenal_orders.confirm_payment(str(queue_b.get('order_id') or ''), '534612161')
-
+        dispatch_patch = Patch(
+            ironblood_arsenal,
+            '_dispatch_confirmed_recharge_order',
+            lambda *_args, **_kwargs: {
+                'started': False,
+                'queued': True,
+                'reason': 'fixed_recharge_session_lane_busy',
+                'notice': '',
+            },
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, dispatch_patch:
             current = arsenal_orders.create_order('current-user', 'CurrentUser', 'wotb_gold_8500', 0)
             payment = ironblood_arsenal._payment_reply(current)  # noqa: SLF001
             assert '当前排队订单：' not in payment, payment
@@ -3242,11 +3236,12 @@ def test_confirm_payment_notice_includes_recharge_queue_and_eta():
             arsenal_orders.declare_paid(str(current.get('order_id') or ''), 'current-user')
             assert_handled(route(f"确认收款 {current.get('order_id')}", user_id='534612161', dry_run=False), '已确认收款')
             notice = calls['private'][0][1]
+            assert f"你的铁血军火库订单正在处理中：{current.get('order_id')}" in notice, notice
             assert '人工处理' not in notice, notice
-            assert str(pending_a.get('order_id') or '') not in notice, notice
-            assert str(pending_b.get('order_id') or '') not in notice, notice
-            assert '当前排队订单：2单' in notice, notice
-            assert '预计用时：约30分钟' in notice, notice
+            assert '当前排队订单：' not in notice, notice
+            assert '预计用时：' not in notice, notice
+            assert '尚未拉起' not in notice, notice
+            assert 'fixed_recharge_session_lane_busy' not in notice, notice
 
 
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
@@ -5266,13 +5261,12 @@ def test_arsenal_auto_confirms_payment_and_dispatches_any_time_after_credentials
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_auto_usd_test', 0)
             arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
             paid_reply = assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
-            assert '订单状态：等待提交登录邮箱和密码，提交后自动确认收款并拉起游戏内购买。' in paid_reply, paid_reply
+            assert '订单状态：等待提交登录邮箱和密码，提交后进入处理。' in paid_reply, paid_reply
 
-            reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '正在拉起游戏内购买')
-            assert '订单状态：已自动确认收款，正在拉起游戏内购买。' in reply, reply
-            assert '正在拉起游戏内购买' in reply, reply
-            assert '当前排队订单：0单' in reply, reply
-            assert '预计用时：约10分钟' in reply, reply
+            reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '订单状态：正在处理中。')
+            assert '正在拉起游戏内购买' not in reply, reply
+            assert '当前排队订单：' not in reply, reply
+            assert '预计用时：' not in reply, reply
             assert '自动执行窗口' not in reply, reply
             assert '已跳过 master 手动确认收款' not in reply, reply
             assert 'QQMA派发JSON' not in reply, reply
@@ -5327,10 +5321,12 @@ def test_auto_confirmed_order_reports_busy_lane_as_not_started():
             assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
 
             result = route('leon@example.com\nsecret-password', dry_run=False)
-            reply = assert_handled(result, '游戏内购买尚未拉起')
+            reply = assert_handled(result, '订单状态：正在处理中。')
 
     assert '正在拉起游戏内购买' not in reply
-    assert 'fixed_recharge_session_lane_busy' in reply
+    assert '尚未拉起' not in reply
+    assert 'fixed_recharge_session_lane_busy' not in reply
+    assert 'QQMA' not in reply
     assert result['action'] == 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
     assert result['auto_dispatch']['dispatch']['started'] is False
     assert calls.get('private'), calls

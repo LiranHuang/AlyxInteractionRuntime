@@ -165,20 +165,6 @@ def _format_money(value: Any) -> str:
     return f'{num:.2f}'.rstrip('0').rstrip('.')
 
 
-def _format_minutes(value: Any) -> str:
-    try:
-        minutes = max(1, int(round(float(value or 0))))
-    except Exception:
-        minutes = arsenal_orders.RECHARGE_MINUTES_PER_ORDER
-    if minutes < 60:
-        return f'约{minutes}分钟'
-    hours = minutes // 60
-    rest = minutes % 60
-    if rest == 0:
-        return f'约{hours}小时'
-    return f'约{hours}小时{rest}分钟'
-
-
 def _format_contents(value: Any) -> str:
     return '；'.join(_content_items(value))
 
@@ -1060,14 +1046,6 @@ def _order_create_error_reply(exc: Exception) -> str:
     return f'下单失败：{exc}'
 
 
-def _recharge_queue_notice(order: dict[str, Any]) -> str:
-    queue = arsenal_orders.recharge_queue_estimate(order)
-    return (
-        f"当前排队订单：{int(queue.get('queue_order_count') or 0)}单\n"
-        f"预计用时：{_format_minutes(queue.get('estimated_minutes'))}，Alyx 会盯着进度喵。"
-    )
-
-
 def _order_line(order: dict[str, Any]) -> str:
     return f"{order.get('order_id')}｜{order.get('item_name')}｜{order.get('status')}｜应付¥{_format_money(order.get('payable_cny'))}"
 
@@ -1283,6 +1261,14 @@ def _credential_prompt(*, server: str = 'asia') -> str:
         f'服务器默认：{str(server or "asia").upper()}\n'
         '如需切换服务器，回复 3 或“切换服务器”。\n'
         '密码会加密保存，订单完成/取消后会自动清除。'
+    )
+
+
+def _credentials_received_processing_reply() -> str:
+    return (
+        '邮箱信息已收到，Alyx 已加密收好喵。\n'
+        '订单状态：正在处理中。\n'
+        '为安全起见，订单完成后邮箱和密码会自动清除。'
     )
 
 
@@ -1603,7 +1589,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 'handled': True,
                 'reply': (
                     'Alyx 已记录付款声明喵。\n'
-                    '订单状态：等待提交登录邮箱和密码，提交后自动确认收款并拉起游戏内购买。\n\n'
+                    '订单状态：等待提交登录邮箱和密码，提交后进入处理。\n\n'
                     + _credential_prompt(server=str(acct.get('server') or 'asia'))
                 ),
                 'action': 'arsenal_collect_credentials',
@@ -1633,10 +1619,15 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         _set_session(user_id, 'qqma_chat', post_order_id=str(order.get('order_id') or ''))
         try:
             auto = _auto_confirm_and_dispatch_if_allowed(order, dry_run=bool(ctx.get('dry_run')))
-        except arsenal_orders.ArsenalOrderError as exc:
+        except arsenal_orders.ArsenalOrderError:
             auto = None
             notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
-            return {'handled': True, 'reply': f'邮箱信息已收到，Alyx 已加密收好喵。\n自动确认收款暂时失败：{exc}\n订单状态：等待 master 核验付款。', 'action': 'arsenal_credentials_submitted_auto_confirm_failed', 'master_notice': notice}
+            return {
+                'handled': True,
+                'reply': _credentials_received_processing_reply(),
+                'action': 'arsenal_credentials_submitted_auto_confirm_failed',
+                'master_notice': notice,
+            }
         if auto:
             confirmed = dict(auto.get('order') or order)
             launched = arsenal_orders.get_order(str(confirmed.get('order_id') or order_id)) or confirmed
@@ -1649,7 +1640,6 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                     dispatch_text,
                     dry_run=bool(ctx.get('dry_run')),
                 )
-                reply_status = '订单状态：已自动确认收款，正在拉起游戏内购买。'
                 action_name = 'arsenal_credentials_submitted_auto_confirmed'
             else:
                 master_notice = _notify_master(
@@ -1657,23 +1647,17 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                     dry_run=bool(ctx.get('dry_run')),
                     status_text='已确认收款，但代充流程尚未拉起\n' + dispatch_text,
                 )
-                reply_status = '订单状态：已自动确认收款，但游戏内购买尚未拉起。'
                 action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             return {
                 'handled': True,
-                'reply': (
-                    '邮箱信息已收到，Alyx 已加密收好喵。\n'
-                    + reply_status + '\n'
-                    + _recharge_queue_notice(confirmed)
-                    + dispatch_text
-                ),
+                'reply': _credentials_received_processing_reply(),
                 'action': action_name,
                 'order': confirmed,
                 'auto_dispatch': auto,
                 'master_notice': master_notice,
             }
         notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
-        return {'handled': True, 'reply': '邮箱信息已收到，Alyx 已加密收好喵。\n订单状态：等待 master 核验付款。\n为安全起见，订单完成后邮箱和密码会自动清除。', 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
+        return {'handled': True, 'reply': _credentials_received_processing_reply(), 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
     _clear_session(user_id)
     return _main_menu_response(user_id)
 
@@ -1789,9 +1773,7 @@ def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, An
     try:
         if action == '确认收款':
             order = arsenal_orders.confirm_payment(oid, user_id, note)
-            user_notice = f"你的铁血军火库订单已确认收款：{oid}"
-            if str(order.get('order_type') or '') != 'merit_recharge':
-                user_notice += '\n' + _recharge_queue_notice(order)
+            user_notice = f"你的铁血军火库订单正在处理中：{oid}"
             _notify_user(str(order.get('user_id') or ''), user_notice, dry_run=bool(ctx.get('dry_run')))
             dispatch_text = ''
             if str(order.get('order_type') or '') != 'merit_recharge':
