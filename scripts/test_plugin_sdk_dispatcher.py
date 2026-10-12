@@ -47,11 +47,12 @@ def test_legacy_context_roundtrip_preserves_existing_fields():
 
 
 def test_manifest_from_dict_defines_plugin_contract():
-    manifest = PluginManifest.from_dict({'name': 'x', 'module': 'plugins.x.plugin', 'priority': 7, 'permissions': ['media.send']})
+    manifest = PluginManifest.from_dict({'name': 'x', 'module': 'plugins.x.plugin', 'priority': 7, 'permissions': ['media.send'], 'depends_on': ['media']})
     assert manifest.name == 'x'
     assert manifest.module == 'plugins.x.plugin'
     assert manifest.priority == 7
     assert manifest.permissions == ['media.send']
+    assert manifest.depends_on == ['media']
 
 
 if __name__ == '__main__':

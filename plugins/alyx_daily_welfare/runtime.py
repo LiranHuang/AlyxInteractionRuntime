@@ -7,7 +7,7 @@ import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -32,25 +32,55 @@ _WORKERS: dict[str, threading.Thread] = {}
 _MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
 _WAI_PROMPT_LINE = re.compile(r'^WAI_PROMPT:(.+)$', re.MULTILINE)
 _WAI_SERVICE: Any | None = None
+_WAI_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _ENCOURAGEMENT_RE = re.compile(r'加油|稳稳(?:拿下|向前|推进)|继续努力|坚持住|冲(?:呀|鸭|一把|起来)|祝(?:愿)?|别忘|记得')
 _AUDIENCE_RE = re.compile(r'团友|大家|各位|你们?|我们|小伙伴|车长|正在[^，。！？]{0,12}的(?:人|朋友|团友|大家)')
 _DANGLING_OPEN_RE = re.compile(r'^(?:团友们?|大家)?(?:刚才|练完|忙完|打完|看完|又|还在|这样)')
 
 
-def configure(config: dict[str, Any] | None, *, state_dir: str | Path | None = None, wai_service: Any | None = None) -> None:
-    global _CONFIG, _STATE_DIR, _WAI_SERVICE
+class WelfareDependencyUnavailable(RuntimeError):
+    """A process-local plugin dependency has not been rebuilt yet."""
+
+
+def configure(
+    config: dict[str, Any] | None,
+    *,
+    state_dir: str | Path | None = None,
+    wai_service: Any | None = None,
+    wai_service_provider: Callable[[], Any] | None = None,
+) -> None:
+    global _CONFIG, _STATE_DIR, _WAI_SERVICE, _WAI_SERVICE_PROVIDER
     with _LOCK:
         _CONFIG = dict(config or {})
         candidate = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
         _STATE_DIR = candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
-        if wai_service is not None:
+        if wai_service_provider is not None:
+            _WAI_SERVICE_PROVIDER = wai_service_provider
+            _WAI_SERVICE = None
+        elif wai_service is not None:
             _WAI_SERVICE = wai_service
+            _WAI_SERVICE_PROVIDER = None
 
 
 def configure_wai_service(service: Any | None) -> None:
-    global _WAI_SERVICE
+    global _WAI_SERVICE, _WAI_SERVICE_PROVIDER
     with _LOCK:
         _WAI_SERVICE = service
+        _WAI_SERVICE_PROVIDER = None
+
+
+def _wai_service() -> Any:
+    with _LOCK:
+        provider = _WAI_SERVICE_PROVIDER
+        service = _WAI_SERVICE
+    if provider is not None:
+        try:
+            service = provider()
+        except Exception as exc:
+            raise WelfareDependencyUnavailable('comfyui_wai_plugin_unavailable') from exc
+    if service is None:
+        raise WelfareDependencyUnavailable('comfyui_wai_plugin_unavailable')
+    return service
 
 
 def _load_config_from_manifest() -> dict[str, Any]:
@@ -138,7 +168,7 @@ def _due_claims(cfg: dict[str, Any], now: float, state: dict[str, Any], *, limit
                 continue
             if status_value in {'claimed', 'running'} and now - float(item.get('claimed_at') or 0) < max(300, int(cfg.get('generation_timeout_seconds') or 240) + 60):
                 continue
-            if status_value == 'failed' and now < float(item.get('next_retry_at') or 0):
+            if status_value in {'failed', 'waiting_dependency'} and now < float(item.get('next_retry_at') or 0):
                 continue
             attempts += 1
             jobs[key] = {
@@ -283,6 +313,7 @@ def _validated_reply(text: str, *, min_mtime: float = 0.0) -> str:
 
 def _execute(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     timeout = max(60, int(cfg.get('generation_timeout_seconds') or 240))
+    wai_service = _wai_service()
     payload = _payload(job, cfg)
     submitted_at = time.time()
     result = generate_model_reply(payload, timeout_seconds=30)
@@ -290,9 +321,7 @@ def _execute(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError('qqma_submit_invalid_result')
     plan = _wait_for_generation_plan(result, timeout_seconds=timeout)
     caption, image_prompt = _generation_plan(plan)
-    if _WAI_SERVICE is None:
-        raise RuntimeError('comfyui_wai_plugin_unavailable')
-    generated = _WAI_SERVICE.generate({
+    generated = wai_service.generate({
         'contract': 'alyx_daily_welfare',
         'profile': 'alyx_sfw',
         'prompt': image_prompt,
@@ -325,18 +354,21 @@ def _finish(job: dict[str, Any], result: dict[str, Any] | None = None, error: Ex
             item.pop('last_error', None)
         else:
             cfg = _config()
+            waiting_for_dependency = isinstance(error, WelfareDependencyUnavailable)
             item.update({
-                'status': 'failed',
+                'status': 'waiting_dependency' if waiting_for_dependency else 'failed',
                 'failed_at': now,
                 'next_retry_at': now + max(30, int(cfg.get('retry_seconds') or 300)),
                 'last_error': f'{error.__class__.__name__}: {str(error)[:200]}',
             })
+            if waiting_for_dependency:
+                item['attempts'] = max(0, int(item.get('attempts') or 0) - 1)
         jobs[job['key']] = item
         state['updated_at'] = now
         _write_state(state)
         _WORKERS.pop(job['key'], None)
     audit(
-        'alyx_daily_welfare_sent' if error is None else 'alyx_daily_welfare_failed',
+        'alyx_daily_welfare_sent' if error is None else ('alyx_daily_welfare_waiting_dependency' if isinstance(error, WelfareDependencyUnavailable) else 'alyx_daily_welfare_failed'),
         group_id=safe_group_id(job.get('group_id')),
         slot=str(job.get('slot') or ''),
         job_key=str(job.get('key') or ''),

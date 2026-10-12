@@ -19,7 +19,11 @@ class AlyxDailyWelfarePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        runtime.configure(self.config, state_dir=services.state_dir, wai_service=services.plugin_service('comfyui_wai'))
+        runtime.configure(
+            self.config,
+            state_dir=services.state_dir,
+            wai_service_provider=lambda: services.plugin_service('comfyui_wai'),
+        )
 
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='scheduled_lifecycle_only')

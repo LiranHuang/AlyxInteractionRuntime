@@ -469,6 +469,8 @@ plugins:
   factory: create_plugin
   priority: 59
   enabled: true
+  depends_on:
+  - comfyui_wai
   permissions:
   - alyx_daily_welfare.schedule
   - alyx_daily_welfare.generate

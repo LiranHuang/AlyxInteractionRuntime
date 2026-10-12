@@ -53,6 +53,68 @@ def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
         host_module.importlib.import_module = original
 
 
+def test_declared_dependency_loads_before_consumer_regardless_of_manifest_order() -> None:
+    import qqa_core.plugin_host as host_module
+
+    calls: list[str] = []
+
+    class Plugin:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.service = self
+
+        def setup(self, services) -> None:
+            if self.name == 'consumer':
+                assert services.plugin_service('provider').name == 'provider'
+            calls.append(self.name)
+
+    original = host_module.importlib.import_module
+
+    class Module:
+        pass
+
+    def fake_import(name: str):
+        module = Module()
+        module.create_plugin = lambda _config, _services: Plugin(name)
+        return module
+
+    host_module.importlib.import_module = fake_import
+    try:
+        host = PluginHost([
+            PluginManifest(name='consumer', module='consumer', priority=10, depends_on=['provider']),
+            PluginManifest(name='provider', module='provider', priority=20),
+        ])
+        assert host.get_service('consumer').name == 'consumer'
+        assert calls == ['provider', 'consumer']
+        assert [loaded.name for loaded in host.plugins] == ['consumer', 'provider']
+    finally:
+        host_module.importlib.import_module = original
+
+
+def test_invalid_dependency_graph_fails_closed() -> None:
+    missing = PluginHost([
+        PluginManifest(name='consumer', module='consumer', depends_on=['disabled']),
+        PluginManifest(name='disabled', module='disabled', enabled=False),
+    ])
+    try:
+        missing.get_service('consumer')
+    except RuntimeError as exc:
+        assert str(exc) == 'plugin_dependency_unavailable: consumer -> disabled'
+    else:
+        raise AssertionError('disabled dependency must fail closed')
+
+    cycle = PluginHost([
+        PluginManifest(name='first', module='first', depends_on=['second']),
+        PluginManifest(name='second', module='second', depends_on=['first']),
+    ])
+    try:
+        cycle.get_service('first')
+    except RuntimeError as exc:
+        assert str(exc).startswith('plugin_dependency_cycle:')
+    else:
+        raise AssertionError('dependency cycle must fail closed')
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -107,6 +169,8 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
 
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
+    test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
+    test_invalid_dependency_graph_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     print('OK: Stage 9.14b PluginRuntime closure passed')

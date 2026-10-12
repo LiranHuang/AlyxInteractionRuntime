@@ -16,6 +16,7 @@ class PluginManifest:
     enabled: bool = True
     config: dict[str, Any] = field(default_factory=dict)
     permissions: list[str] = field(default_factory=list)
+    depends_on: list[str] = field(default_factory=list)
     state_dir: str = ''
 
     @classmethod
@@ -28,6 +29,7 @@ class PluginManifest:
             enabled=bool(data.get('enabled', True)),
             config=dict(data.get('config') or {}),
             permissions=[str(item) for item in (data.get('permissions') or [])],
+            depends_on=[str(item).strip() for item in (data.get('depends_on') or []) if str(item).strip()],
             state_dir=str(data.get('state_dir') or '').strip(),
         )
 

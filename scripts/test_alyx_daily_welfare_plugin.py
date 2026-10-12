@@ -112,6 +112,53 @@ def test_execute_submits_validated_media_and_group_caption() -> None:
     assert sent == [('111840729', expected)]
 
 
+def test_wai_service_provider_is_resolved_for_each_execution() -> None:
+    services = [object(), object()]
+    calls: list[object] = []
+
+    def provider():
+        service = services[len(calls)]
+        calls.append(service)
+        return service
+
+    with Patch(runtime, '_WAI_SERVICE', None), Patch(runtime, '_WAI_SERVICE_PROVIDER', provider):
+        assert runtime._wai_service() is services[0]
+        assert runtime._wai_service() is services[1]
+    assert calls == services
+
+
+def test_wai_service_provider_failure_is_retryable_dependency_wait() -> None:
+    def provider():
+        raise RuntimeError('plugin host is rebuilding')
+
+    with Patch(runtime, '_WAI_SERVICE', None), Patch(runtime, '_WAI_SERVICE_PROVIDER', provider):
+        try:
+            runtime._wai_service()
+        except runtime.WelfareDependencyUnavailable as exc:
+            assert str(exc) == 'comfyui_wai_plugin_unavailable'
+        else:
+            raise AssertionError('provider lookup failure must remain retryable')
+
+
+def test_dependency_wait_does_not_consume_business_attempt() -> None:
+    job = {'key': '2026-10-12:morning:111840729', 'group_id': '111840729', 'slot': 'morning', 'attempts': 1}
+    with tempfile.TemporaryDirectory() as td:
+        with Patch(runtime, '_STATE_DIR', Path(td)), Patch(runtime, '_CONFIG', _cfg()), Patch(runtime, '_WORKERS', {}), Patch(runtime, 'audit', lambda *args, **kwargs: None):
+            runtime._write_state({'jobs': {job['key']: {**job, 'status': 'running'}}})
+            runtime._finish(job, error=runtime.WelfareDependencyUnavailable('comfyui_wai_plugin_unavailable'))
+            item = runtime._read_state()['jobs'][job['key']]
+    assert item['status'] == 'waiting_dependency'
+    assert item['attempts'] == 0
+    assert item['next_retry_at'] > item['failed_at']
+
+
+def test_startup_rebuilds_welfare_dependency_before_scheduler() -> None:
+    source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+    dependency_init = source.index("_plugin_route_service('alyx_daily_welfare')")
+    scheduler_start = source.index('qqma_proactive_scheduler.start()')
+    assert dependency_init < scheduler_start
+
+
 def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:
     called: list[dict] = []
     runtime.configure(_cfg())

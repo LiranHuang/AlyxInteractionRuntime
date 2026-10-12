@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,17 +31,15 @@ class PluginHost:
     manifests: list[PluginManifest]
     services: PluginServices = field(default_factory=PluginServices)
     plugins: list[LoadedPlugin] = field(default_factory=list)
+    _loading: set[str] = field(default_factory=set, init=False, repr=False)
+    _load_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def load(self) -> None:
         """Load every enabled configured plugin exactly once, in configured priority order."""
-        loaded = list(self.plugins)
-        loaded_names = {str(getattr(getattr(item, 'manifest', None), 'name', getattr(item, 'name', ''))) for item in loaded}
         for manifest in self.manifests:
-            if manifest.enabled and manifest.name not in loaded_names:
-                loaded.append(self._load_manifest(manifest))
-                loaded_names.add(manifest.name)
-        loaded.sort(key=lambda item: item.priority)
-        self.plugins = loaded
+            if manifest.enabled:
+                self.get_plugin(manifest.name)
+        self.plugins.sort(key=lambda item: item.priority)
 
     def _load_manifest(self, manifest: PluginManifest) -> LoadedPlugin:
         module = importlib.import_module(manifest.module)
@@ -61,19 +60,30 @@ class PluginHost:
 
     def get_plugin(self, name: str) -> Any | None:
         """Target-load one enabled configured plugin without loading the full chain."""
-        target = str(name or '').strip()
-        if not target:
-            return None
-        for loaded in self.plugins:
-            if loaded.manifest.enabled and loaded.manifest.name == target:
+        with self._load_lock:
+            target = str(name or '').strip()
+            if not target:
+                return None
+            for loaded in self.plugins:
+                if loaded.manifest.enabled and loaded.manifest.name == target:
+                    return loaded.instance
+            manifest = next((item for item in self.manifests if item.enabled and item.name == target), None)
+            if manifest is None:
+                return None
+            if target in self._loading:
+                chain = ' -> '.join([*sorted(self._loading), target])
+                raise RuntimeError(f'plugin_dependency_cycle: {chain}')
+            self._loading.add(target)
+            try:
+                for dependency in manifest.depends_on:
+                    if self.get_plugin(dependency) is None:
+                        raise RuntimeError(f'plugin_dependency_unavailable: {target} -> {dependency}')
+                loaded = self._load_manifest(manifest)
+                self.plugins.append(loaded)
+                self.plugins.sort(key=lambda item: item.priority)
                 return loaded.instance
-        manifest = next((item for item in self.manifests if item.enabled and item.name == target), None)
-        if manifest is None:
-            return None
-        loaded = self._load_manifest(manifest)
-        self.plugins.append(loaded)
-        self.plugins.sort(key=lambda item: item.priority)
-        return loaded.instance
+            finally:
+                self._loading.discard(target)
 
     def get_service(self, name: str) -> Any | None:
         """Return a plugin-owned typed service with target-only lazy loading."""

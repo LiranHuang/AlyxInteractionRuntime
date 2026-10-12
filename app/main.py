@@ -849,6 +849,10 @@ async def _startup_weekly_auto_finalize() -> None:
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         )
+    welfare_service = _plugin_route_service('alyx_daily_welfare')
+    if welfare_service is None:
+        raise RuntimeError('alyx_daily_welfare_plugin_unavailable')
+    unified_audit('alyx_daily_welfare_dependencies_ready', plugin='alyx_daily_welfare', dependency='comfyui_wai')
     qqma_proactive_scheduler.start()
     _start_system_request_poll_thread()
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
