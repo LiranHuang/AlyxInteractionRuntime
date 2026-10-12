@@ -43,11 +43,75 @@ def _gateway_done_snapshot(**changes: object) -> dict:
     }
 
 
+def _gateway_failed_snapshot(**changes: object) -> dict:
+    return {
+        **_gateway_done_snapshot(),
+        'status': 'failed',
+        **changes,
+    }
+
+
 def test_failed_session_is_quiescent_only_for_explicit_failed_cleanup() -> None:
     record = {'openclaw_run_id': 'turn-1'}
     failed = _gateway_done_snapshot(status='failed')
     assert lifecycle._session_quiescence_blocker(record, failed) == 'session_not_quiescent'
     assert lifecycle._session_quiescence_blocker(record, failed, allow_failed=True) == ''
+
+
+def test_gateway_failed_turn_without_output_becomes_durable_failed_terminal(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(status, {'run_id': 'run-1', 'terminal': False, 'status': 'store_page_action_executed'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+
+    reconciled = lifecycle.reconcile_gateway_failed_turn('run-1', _gateway_failed_snapshot())
+
+    assert reconciled['state'] == 'BUSINESS_FAILED'
+    assert reconciled['failure_reason'] == 'openclaw_gateway_turn_failed_without_terminal_output'
+    assert reconciled['turn']['completion_receipt']['status'] == 'failed'
+    assert lifecycle._has_completion_receipt(reconciled) is True
+    terminal = json.loads(status.read_text(encoding='utf-8'))
+    assert terminal['terminal'] is True
+    assert terminal['ok'] is False
+    assert terminal['status'] == 'gateway_turn_failed'
+    assert terminal['gateway_terminal']['openclaw_run_id'] == 'turn-1'
+
+
+@pytest.mark.parametrize('changes', [
+    {'status': 'running', 'hasActiveRun': True, 'activeRunIds': ['turn-1']},
+    {'sessionId': 'replacement'},
+    {'lifecycleRevision': 'replacement-revision'},
+    {'lastRunId': 'foreign-turn'},
+    {'endedAt': None},
+    {'abortedLastRun': True},
+])
+def test_gateway_failed_turn_does_not_close_unproven_or_foreign_failure(tmp_path, monkeypatch, changes) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+
+    try:
+        lifecycle.reconcile_gateway_failed_turn('run-1', _gateway_failed_snapshot(**changes))
+    except (lifecycle.LifecycleConflict, lifecycle.LifecycleInvariantError):
+        pass
+    assert lifecycle.load_record('run-1')['state'] == 'TURN_RUNNING'
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -1223,6 +1287,59 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
         expected_session_updated_at=456,
         delete_transcript=True,
     )
+
+
+def test_coordinator_detects_outputless_gateway_failure_and_uses_existing_cleanup_path(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app import arsenal_catalog
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    archive = artifacts / 'session-1.jsonl.deleted.zst'
+    active = tmp_path / 'active.json'
+    catalog = tmp_path / 'catalog.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', catalog)
+    _write(status, {'terminal': False, 'run_id': 'run-1', 'status': 'store_page_action_executed'})
+    _write(catalog, {'products': ['unchanged']})
+    _write(active, {'run_id': 'run-1'})
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(b'official archive')
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+    rows = [
+        {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+        {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
+    ]
+    with (
+        patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
+            _gateway_failed_snapshot(updatedAt=456),
+            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+        ]),
+        patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
+        patch.object(openclaw_cli, 'delete_session', return_value={
+            'ok': True,
+            'key': lifecycle.SESSION_KEY,
+            'deleted': True,
+            'archived': [str(archive)],
+        }) as delete,
+    ):
+        cleaned = lifecycle.process_all_once()[0]
+
+    assert cleaned['state'] == 'CLEANED'
+    assert cleaned['failure_reason'] == 'openclaw_gateway_turn_failed_without_terminal_output'
+    assert cleaned['verification']['failure_evidence_unchanged'] is True
+    assert json.loads(status.read_text(encoding='utf-8'))['status'] == 'gateway_turn_failed'
+    assert not active.exists()
+    delete.assert_called_once()
 
 
 def _write_rotation_archive(

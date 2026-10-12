@@ -38,11 +38,13 @@ NONTERMINAL_STATES = {
     'BUSINESS_FAILED',
 }
 COORDINATOR_INTERVAL_SECONDS = 2.0
+GATEWAY_FAILURE_PROBE_INTERVAL_SECONDS = 15.0
 COORDINATOR_STOP = threading.Event()
 COORDINATOR_WAKE = threading.Event()
 COORDINATOR_THREAD: threading.Thread | None = None
 COORDINATOR_LAST_RUN_AT: str | None = None
 COORDINATOR_LAST_ERROR: str | None = None
+GATEWAY_FAILURE_PROBE_LAST_AT: dict[str, float] = {}
 
 
 class LifecycleConflict(RuntimeError):
@@ -411,13 +413,17 @@ def _has_completion_receipt(record: dict[str, Any]) -> bool:
     receipt = turn.get('completion_receipt')
     if not isinstance(receipt, dict) or receipt.get('source') != 'gateway_terminal':
         return False
+    state = str(record.get('state') or '')
+    status = str(receipt.get('status') or '').strip()
+    expected_terminal = (
+        (state == 'TURN_EXIT_WAIT' and status == 'done' and receipt.get('aborted_last_run') is False)
+        or (state == 'BUSINESS_FAILED' and status == 'failed' and receipt.get('aborted_last_run') is False)
+    )
     return (
-        record.get('state') == 'TURN_EXIT_WAIT'
+        expected_terminal
         and str(receipt.get('openclaw_run_id') or '').strip() == str(record.get('openclaw_run_id') or '').strip()
         and str(receipt.get('session_id') or '').strip() == str(record.get('expected_session_id') or '').strip()
         and str(receipt.get('lifecycle_revision') or '').strip() == str(record.get('expected_lifecycle_revision') or '').strip()
-        and receipt.get('status') == 'done'
-        and receipt.get('aborted_last_run') is False
         and isinstance(receipt.get('ended_at'), int)
         and not isinstance(receipt.get('ended_at'), bool)
         and receipt.get('ended_at') > 0
@@ -478,6 +484,82 @@ def reconcile_gateway_terminal_receipt(run_id: str, snapshot: dict[str, Any]) ->
         receipt['observed_at'] = now_iso()
         turn['completion_receipt'] = receipt
         record['turn'] = turn
+        record['updated_at'] = now_iso()
+        _write_json(_record_path(requested), record)
+        return record
+
+
+def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Turn an exact, quiescent Gateway failure into durable business failure.
+
+    A provider/runtime failure can end a tool-driving turn without emitting an
+    assistant output. The mirror then has nothing to deliver. Gateway's
+    identity-fenced terminal session snapshot is the canonical fallback receipt;
+    it closes the run but never resumes it or fabricates business success.
+    """
+    requested = str(run_id or '').strip()
+    with _locked():
+        record = _owned_record(requested)
+        if record.get('state') != 'TURN_RUNNING':
+            return record
+        if (
+            not bool(snapshot.get('exists'))
+            or str(snapshot.get('key') or '') != SESSION_KEY
+            or str(snapshot.get('agentId') or '') != AGENT_ID
+            or str(snapshot.get('sessionId') or '').strip() != str(record.get('expected_session_id') or '').strip()
+            or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
+        ):
+            raise LifecycleConflict('gateway_failed_turn_identity_mismatch')
+        if (
+            str(snapshot.get('status') or '').strip() != 'failed'
+            or snapshot.get('hasActiveRun') is not False
+            or snapshot.get('activeRunIds') != []
+            or snapshot.get('abortedLastRun') is not False
+        ):
+            return record
+        openclaw_run_id = str(record.get('openclaw_run_id') or '').strip()
+        if not openclaw_run_id or str(snapshot.get('lastRunId') or '').strip() != openclaw_run_id:
+            raise LifecycleInvariantError('gateway_failed_turn_run_mismatch')
+        ended_at = snapshot.get('endedAt')
+        if not isinstance(ended_at, int) or isinstance(ended_at, bool) or ended_at <= 0:
+            return record
+        if _session_quiescence_blocker(record, snapshot, allow_failed=True):
+            return record
+        receipt = {
+            'source': 'gateway_terminal',
+            'openclaw_run_id': openclaw_run_id,
+            'session_id': str(record.get('expected_session_id') or '').strip(),
+            'lifecycle_revision': str(record.get('expected_lifecycle_revision') or '').strip(),
+            'status': 'failed',
+            'ended_at': ended_at,
+            'aborted_last_run': snapshot.get('abortedLastRun'),
+            'observed_at': now_iso(),
+        }
+        status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+        runner_status = _read_json(status_path)
+        runner_status.update({
+            'run_id': requested,
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'ok': False,
+            'terminal': True,
+            'submitted': True,
+            'status': 'gateway_turn_failed',
+            'reason': 'openclaw_gateway_turn_failed_without_terminal_output',
+            'openclaw_run_id': openclaw_run_id,
+            'gateway_terminal': receipt,
+            'updated_at': now_iso(),
+        })
+        _write_json(status_path, runner_status)
+        turn = dict(record.get('turn') or {})
+        turn.update({
+            'gateway_status': 'failed',
+            'active_run_ids': [],
+            'no_inflight_tools_observed_at': now_iso(),
+            'completion_receipt': receipt,
+        })
+        record['turn'] = turn
+        record['state'] = 'BUSINESS_FAILED'
+        record['failure_reason'] = 'openclaw_gateway_turn_failed_without_terminal_output'
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
         return record
@@ -559,21 +641,35 @@ def _terminal_receipt_fence(record: dict[str, Any], snapshot: dict[str, Any] | N
         return {}
     ended_at = receipt.get('ended_at')
     run_id = str(receipt.get('openclaw_run_id') or '').strip()
+    receipt_status = str(receipt.get('status') or '').strip()
+    expected_terminal = (
+        (receipt_status == 'done' and receipt.get('aborted_last_run') is False)
+        or (receipt_status == 'failed' and receipt.get('aborted_last_run') is False)
+    )
     if (
         not run_id
         or run_id != str(record.get('openclaw_run_id') or '').strip()
         or not isinstance(ended_at, int)
         or isinstance(ended_at, bool)
         or ended_at <= 0
-        or receipt.get('status') != 'done'
-        or receipt.get('aborted_last_run') is not False
+        or not expected_terminal
         or str(receipt.get('session_id') or '').strip() != str(record.get('expected_session_id') or '').strip()
         or str(receipt.get('lifecycle_revision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
     ):
         return {}
-    fence = {'openclaw_run_id': run_id, 'ended_at': ended_at}
+    fence = {
+        'openclaw_run_id': run_id,
+        'ended_at': ended_at,
+        'status': receipt_status,
+        'aborted_last_run': receipt.get('aborted_last_run'),
+    }
     if isinstance(snapshot, dict):
-        if str(snapshot.get('lastRunId') or '').strip() == run_id and snapshot.get('endedAt') == ended_at:
+        if (
+            str(snapshot.get('lastRunId') or '').strip() == run_id
+            and snapshot.get('endedAt') == ended_at
+            and str(snapshot.get('status') or '').strip() == receipt_status
+            and snapshot.get('abortedLastRun') == receipt.get('aborted_last_run')
+        ):
             return fence
         return {}
     return fence
@@ -625,13 +721,17 @@ def _refresh_delete_request_after_cas_rejection(
             or str(snapshot.get('agentId') or '') != AGENT_ID
             or str(snapshot.get('sessionId') or '') != str(record.get('expected_session_id') or '')
             or str(snapshot.get('lifecycleRevision') or '') != str(record.get('expected_lifecycle_revision') or '')
-            or str(snapshot.get('status') or '') != 'done'
-            or snapshot.get('abortedLastRun') is not False
+            or str(snapshot.get('status') or '') != terminal_fence['status']
+            or snapshot.get('abortedLastRun') != terminal_fence['aborted_last_run']
             or snapshot.get('hasActiveRun') is not False
             or snapshot.get('activeRunIds') != []
             or str(snapshot.get('lastRunId') or '').strip() != terminal_fence['openclaw_run_id']
             or snapshot.get('endedAt') != terminal_fence['ended_at']
-            or _session_quiescence_blocker(record, snapshot)
+            or _session_quiescence_blocker(
+                record,
+                snapshot,
+                allow_failed=terminal_fence['status'] == 'failed',
+            )
         ):
             return None
         history = delete.get('fence_refresh_history') if isinstance(delete.get('fence_refresh_history'), list) else []
@@ -750,7 +850,7 @@ def build_delete_request(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any
             record['updated_at'] = now_iso()
             _write_json(_record_path(requested), record)
             raise LifecycleConflict('delete_ready_identity_mismatch')
-        blocker = _session_quiescence_blocker(record, snapshot)
+        blocker = _session_quiescence_blocker(record, snapshot, allow_failed=failed_terminal)
         if blocker:
             raise LifecycleInvariantError(f'delete_ready_{blocker}')
         updated_at = snapshot.get('updatedAt')
@@ -1883,6 +1983,13 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
     requested = str(run_id or '').strip()
     record = load_record(requested)
     state = str(record.get('state') or '')
+    snapshot: dict[str, Any] | None = None
+    if state == 'TURN_RUNNING':
+        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        record = reconcile_gateway_failed_turn(requested, snapshot)
+        state = str(record.get('state') or '')
+        if state == 'TURN_RUNNING':
+            return record
     if state in {'TURN_EXIT_WAIT', 'BUSINESS_FAILED'}:
         business = record.get('business') if isinstance(record.get('business'), dict) else {}
         turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
@@ -1896,12 +2003,13 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
                 return record
         elif not all((business.get('catalog_applied'), business.get('logout_verified'))):
             return record
-        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        if snapshot is None:
+            snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
         if not _has_completion_receipt(record):
             record = reconcile_gateway_terminal_receipt(requested, snapshot)
         if not _has_completion_receipt(record):
             return record
-        if _session_quiescence_blocker(record, snapshot):
+        if _session_quiescence_blocker(record, snapshot, allow_failed=state == 'BUSINESS_FAILED'):
             return record
         capture_predelete_digest(requested, list_session_identities(limit=5000))
         build_delete_request(requested, snapshot)
@@ -2012,14 +2120,24 @@ def process_all_once() -> list[dict[str, Any]]:
             if orphaned is not None:
                 results.append(orphaned)
             continue
-        if state not in {'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING'}:
+        if state not in {'TURN_RUNNING', 'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING'}:
             continue
+        if state == 'TURN_RUNNING':
+            now = time.monotonic()
+            last_probe = float(GATEWAY_FAILURE_PROBE_LAST_AT.get(str(record.get('arsenal_run_id') or ''), 0.0))
+            if last_probe and now - last_probe < GATEWAY_FAILURE_PROBE_INTERVAL_SECONDS:
+                continue
+            GATEWAY_FAILURE_PROBE_LAST_AT[str(record.get('arsenal_run_id') or '')] = now
         if state == 'BUSINESS_FAILED':
             turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
             if not _has_completion_receipt(record):
                 continue
         try:
-            results.append(process_run_once(str(record.get('arsenal_run_id') or '')))
+            requested = str(record.get('arsenal_run_id') or '')
+            result = process_run_once(requested)
+            results.append(result)
+            if str(result.get('state') or '') != 'TURN_RUNNING':
+                GATEWAY_FAILURE_PROBE_LAST_AT.pop(requested, None)
         except Exception as exc:
             if isinstance(exc, (LifecycleConflict, LifecycleInvariantError)):
                 try:
