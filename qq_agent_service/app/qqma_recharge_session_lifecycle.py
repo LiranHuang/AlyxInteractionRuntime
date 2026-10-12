@@ -3,8 +3,8 @@
 This module owns only the fixed recharge session.  It never starts a model turn,
 replays a dispatch, or mutates recharge-order artifacts.  A record is created
 before submission, bound to the returned Gateway run/incarnation, and is the
-sole authority permitted to request a conditional ``sessions.delete`` after a
-safe terminal report exists.
+sole authority permitted to request a conditional ``sessions.delete`` after
+safe terminal evidence exists.
 """
 from __future__ import annotations
 
@@ -37,12 +37,18 @@ _COORDINATOR_STOP = threading.Event()
 _COORDINATOR_THREAD: threading.Thread | None = None
 _SAFE_TERMINAL_STATUSES = frozenset({
     'purchase_completed',
+    'order_completed_by_operator',
     'authorization_click_skipped_no_purchase',
     'authorization_test_completed_no_purchase',
     'aborted_by_qqma',
     'product_out_of_stock',
     'order_cancelled_by_operator',
 })
+
+_ORDER_TERMINAL_STATUS_MAP = {
+    'completed': 'order_completed_by_operator',
+    'cancelled': 'order_cancelled_by_operator',
+}
 
 
 def _now() -> str:
@@ -432,7 +438,10 @@ def _verified_logout_and_payment(paths: dict[str, Path], status: str) -> bool:
     from qq_agent_service.app.qqma_recharge_login_worker import _logout_completed, _payment_authorization_completed, _payment_authorization_click_skipped
     if not _logout_completed(paths):
         return False
-    if status in {'aborted_by_qqma', 'product_out_of_stock', 'order_cancelled_by_operator'}:
+    if status in {
+        'aborted_by_qqma', 'product_out_of_stock', 'order_cancelled_by_operator',
+        'order_completed_by_operator',
+    }:
         return True
     return bool(_payment_authorization_completed(paths) or _payment_authorization_click_skipped(paths))
 
@@ -472,6 +481,49 @@ def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
             'report_path': str(record.get('terminal_report_path') or ''),
             'recorded_at': _now(),
         })
+    return record
+
+
+def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile a manually closed order without manufacturing a runner report.
+
+    The order store is authoritative for an operator completion/cancellation,
+    while the verified logout marker proves the shared game desktop is safe to
+    hand to another order.  Gateway identity and quiescence remain mandatory in
+    ``sweep_once`` before the fixed session can be deleted or the lane reused.
+    """
+    if str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
+        return record
+    try:
+        from qq_agent_service.app import arsenal_orders
+        order = arsenal_orders.get_order(str(record.get('order_id') or '')) or {}
+    except Exception:
+        return record
+    order_status = str(order.get('status') or '').strip()
+    terminal_status = _ORDER_TERMINAL_STATUS_MAP.get(order_status, '')
+    if not terminal_status:
+        return record
+    try:
+        from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+        paths = _artifact_paths(str(record.get('task_id') or ''))
+    except Exception:
+        return record
+    if not _verified_logout_and_payment(paths, terminal_status):
+        error = f'terminal_order_without_verified_logout:{order_status}'
+        if record.get('last_error') != error:
+            record.update(state='HOLD_TERMINAL_EVIDENCE', last_error=error)
+        return record
+    record.update(
+        state='TERMINAL_PENDING_DELETE',
+        last_error='',
+        terminal_evidence={
+            'status': terminal_status,
+            'source': 'order_state',
+            'order_status': order_status,
+            'report_path': '',
+            'recorded_at': _now(),
+        },
+    )
     return record
 
 
@@ -547,6 +599,7 @@ def sweep_once() -> dict[str, Any]:
                 return {'state': 'SUBMITTED_UNVERIFIED', 'deleted': False}
         before_refresh = json.dumps(record, ensure_ascii=False, sort_keys=True)
         record = _refresh_terminal_from_artifact(record)
+        record = _refresh_terminal_from_order(record)
         current_state = str(record.get('state') or '')
         if current_state not in {'TERMINAL_PENDING_DELETE', 'DELETE_IN_FLIGHT'}:
             if json.dumps(record, ensure_ascii=False, sort_keys=True) != before_refresh:

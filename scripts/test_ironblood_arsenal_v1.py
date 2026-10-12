@@ -5252,7 +5252,17 @@ def test_arsenal_auto_confirms_payment_and_dispatches_any_time_after_credentials
             'start_autonomous_login_runner',
             lambda dispatch, *, operator_user_id: {'started': True, 'pid': 456, 'mode': 'autonomous_login_bootstrap'},
         )
-        with wallet_patch, deduct_patch, grant_patch, send_patch, submit_patch, time_patch, runner_patch:
+        lane_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue.qqma_recharge_session_lifecycle,
+            'lane_available',
+            lambda: True,
+        )
+        lease_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue.qqma_recharge_session_lifecycle,
+            'acquire_submission',
+            lambda *_args, **_kwargs: {'acquired': True},
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, submit_patch, time_patch, runner_patch, lane_patch, lease_patch:
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_auto_usd_test', 0)
             arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
             paid_reply = assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
@@ -5282,6 +5292,51 @@ def test_arsenal_auto_confirms_payment_and_dispatches_any_time_after_credentials
             assert '【铁血军火库订单已拉起】' in notice, notice
             assert '状态：订单已拉起，runner 正在自主执行。' in notice, notice
             assert '等待核验付款' not in notice, notice
+
+
+def test_auto_confirmed_order_reports_busy_lane_as_not_started():
+    calls: dict = {}
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'wotb_busy_lane_test',
+                'name': '固定会话占用测试礼包',
+                'category': 'discount',
+                'base_price_cny': 36,
+                'usd_price': 6.99,
+                'status': 'available',
+                'order_enabled': True,
+            }],
+        }, ensure_ascii=False), encoding='utf-8')
+        wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
+        dispatch_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue,
+            'dispatch_order',
+            lambda *_args, **_kwargs: {
+                'started': False,
+                'queued': True,
+                'reason': 'fixed_recharge_session_lane_busy',
+                'notice': '',
+            },
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, dispatch_patch:
+            order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_busy_lane_test', 0)
+            arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
+            assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
+
+            result = route('leon@example.com\nsecret-password', dry_run=False)
+            reply = assert_handled(result, '游戏内购买尚未拉起')
+
+    assert '正在拉起游戏内购买' not in reply
+    assert 'fixed_recharge_session_lane_busy' in reply
+    assert result['action'] == 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
+    assert result['auto_dispatch']['dispatch']['started'] is False
+    assert calls.get('private'), calls
+    master_notice = calls['private'][0][1]
+    assert '【铁血军火库订单已拉起】' not in master_notice
+    assert '已确认收款，但代充流程尚未拉起' in master_notice
 
 
 def test_arsenal_auto_confirm_payment_window_is_always_open():
@@ -5333,7 +5388,17 @@ def test_qqma_recharge_queue_blocks_second_confirmed_order_until_active_finishes
                 'runner_info': dict(runner_info or {}),
             }) or {'submitted': True, 'session_key': 'test-session', 'run_id': 'test-run'},
         )
-        with wallet_patch, deduct_patch, grant_patch, send_patch, runner_patch, submit_patch:
+        lane_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue.qqma_recharge_session_lifecycle,
+            'lane_available',
+            lambda: True,
+        )
+        lease_patch = Patch(
+            ironblood_arsenal.qqma_recharge_queue.qqma_recharge_session_lifecycle,
+            'acquire_submission',
+            lambda *_args, **_kwargs: {'acquired': True},
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, runner_patch, submit_patch, lane_patch, lease_patch:
             first = arsenal_orders.create_order('u1', 'U1', 'wotb_usd_test', 0)
             second = arsenal_orders.create_order('u2', 'U2', 'wotb_usd_test', 0)
             for order in (first, second):
@@ -5441,15 +5506,15 @@ def test_frontend_recharge_flow_parameter_switches_confirmed_order_entry() -> No
                 'flow_mode': flow_mode,
                 'submit_session_async': submit_session_async,
             })
-            return {'notice': 'ok'}
+            return {'started': True, 'queued': False, 'notice': 'ok'}
 
         dispatch_patch = Patch(ironblood_arsenal.qqma_recharge_queue, 'dispatch_order', fake_dispatch_order)
         with dispatch_patch:
-            notice = ironblood_arsenal._dispatch_confirmed_recharge_order('ARMTEST', '534612161')
+            result = ironblood_arsenal._dispatch_confirmed_recharge_order('ARMTEST', '534612161')
     finally:
         ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = original_mode
 
-    assert notice == 'ok'
+    assert result['notice'] == 'ok'
     assert calls['order_id'] == 'ARMTEST'
     assert calls['operator_user_id'] == '534612161'
     assert calls['flow_mode'] == ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
@@ -5478,7 +5543,7 @@ def test_auto_confirmed_entry_submits_qqma_session_async() -> None:
                 'flow_mode': flow_mode,
                 'submit_session_async': submit_session_async,
             })
-            return {'notice': ''}
+            return {'started': True, 'queued': False, 'notice': ''}
 
         dispatch_patch = Patch(ironblood_arsenal.qqma_recharge_queue, 'dispatch_order', fake_dispatch_order)
         with dispatch_patch:

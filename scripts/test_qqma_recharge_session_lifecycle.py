@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from qq_agent_service.app import arsenal_orders
 from qq_agent_service.app import qqma_recharge_session_lifecycle as lifecycle
 from qq_agent_service.app import qqma_recharge_dispatcher as recharge_dispatcher
 from qq_agent_service.app import qqma_recharge_queue as recharge_queue
@@ -116,6 +117,55 @@ def test_running_or_identity_drift_never_deletes(monkeypatch: pytest.MonkeyPatch
     assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})['ok'] is True
     assert lifecycle.sweep_once()['state'] == 'HOLD_IDENTITY_DRIFT'
     assert not calls
+
+
+def test_operator_completed_order_with_verified_logout_releases_bound_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'completed'})
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, status: status == 'order_completed_by_operator')
+    calls: list[dict[str, object]] = []
+    reads = [_snapshot(), _snapshot(exists=False)]
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: dict(reads.pop(0)))
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli, 'delete_session',
+        lambda *_args, **kwargs: calls.append(kwargs) or {
+            'deleted': True, 'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': ['/archives/task-1.jsonl.zst'],
+        },
+    )
+
+    swept = lifecycle.sweep_once()
+
+    assert swept['state'] == 'CLEANED'
+    assert len(calls) == 1
+    history = json.loads((lifecycle.RUNS_DIR / 'task-1.json').read_text(encoding='utf-8'))
+    assert history['terminal_evidence']['source'] == 'order_state'
+    assert history['terminal_evidence']['status'] == 'order_completed_by_operator'
+
+
+def test_nonterminal_order_never_releases_done_gateway_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound(monkeypatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'processing'})
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_args: True)
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    assert lifecycle.sweep_once()['state'] == 'RUNNING'
+    assert calls == []
+
+
+def test_operator_completed_order_without_verified_logout_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound(monkeypatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'completed'})
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_args: False)
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    assert lifecycle.sweep_once()['state'] == 'HOLD_TERMINAL_EVIDENCE'
+    assert lifecycle.state()['last_error'] == 'terminal_order_without_verified_logout:completed'
+    assert calls == []
 
 
 def test_second_order_cannot_claim_fixed_lane_and_legacy_session_is_not_discovered(monkeypatch: pytest.MonkeyPatch) -> None:

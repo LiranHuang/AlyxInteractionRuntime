@@ -1143,8 +1143,15 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False, includ
     return '\n'.join(lines)
 
 
-def _notify_master(order: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
-    text = '【铁血军火库待处理订单】\n' + _order_detail(order, include_secret=True, include_master_actions=True) + '\n\n状态：等待核验付款'
+def _notify_master(
+    order: dict[str, Any], *, dry_run: bool = False,
+    status_text: str = '等待核验付款',
+) -> dict[str, Any]:
+    text = (
+        '【铁血军火库待处理订单】\n'
+        + _order_detail(order, include_secret=True, include_master_actions=True)
+        + f'\n\n状态：{str(status_text or "待处理").strip()}'
+    )
     masters = role_members('system_master') or ['534612161']
     sent: list[dict[str, Any]] = []
     for uid in masters:
@@ -1192,8 +1199,8 @@ def _dispatch_confirmed_recharge_order(
     dry_run: bool = False,
     include_runtime_notice: bool = True,
     submit_session_async: bool = False,
-) -> str:
-    result = qqma_recharge_queue.dispatch_order(
+) -> dict[str, Any]:
+    return qqma_recharge_queue.dispatch_order(
         order_id,
         operator_user_id,
         skip_final_authorization_click=skip_final_authorization_click,
@@ -1202,7 +1209,22 @@ def _dispatch_confirmed_recharge_order(
         flow_mode=_frontend_recharge_flow_mode(),
         submit_session_async=submit_session_async,
     )
-    return str(result.get('notice') or '')
+
+
+def _dispatch_outcome_text(result: dict[str, Any]) -> str:
+    notice = str(result.get('notice') or '').strip()
+    if result.get('started'):
+        return f'\n\n{notice}' if notice else ''
+    reason = str(result.get('reason') or 'unknown_dispatch_failure').strip()
+    if result.get('queued'):
+        summary = (
+            'QQMA代充尚未拉起：订单已保持为确认收款并进入等待。\n'
+            f'原因：{reason}'
+        )
+    else:
+        summary = f'QQMA代充启动失败：{reason}'
+    rendered = '\n\n'.join(part for part in (summary, notice) if part)
+    return f'\n\n{rendered}' if rendered else ''
 
 
 def _dispatch_next_queued_recharge_order(
@@ -1228,7 +1250,7 @@ def _auto_confirm_and_dispatch_if_allowed(order: dict[str, Any], *, dry_run: boo
         return None
     order_id = str(order.get('order_id') or '')
     confirmed = arsenal_orders.confirm_payment(order_id, AUTO_PAYMENT_CONFIRM_OPERATOR, AUTO_PAYMENT_CONFIRM_WINDOW_LABEL)
-    dispatch_text = _dispatch_confirmed_recharge_order(
+    dispatch = _dispatch_confirmed_recharge_order(
         order_id,
         AUTO_PAYMENT_CONFIRM_OPERATOR,
         skip_final_authorization_click=False,
@@ -1236,7 +1258,11 @@ def _auto_confirm_and_dispatch_if_allowed(order: dict[str, Any], *, dry_run: boo
         include_runtime_notice=False,
         submit_session_async=True,
     )
-    return {'order': confirmed, 'dispatch_text': dispatch_text}
+    return {
+        'order': confirmed,
+        'dispatch': dispatch,
+        'dispatch_text': _dispatch_outcome_text(dispatch),
+    }
 
 
 def _server_from_digit(text: str) -> str:
@@ -1614,20 +1640,34 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         if auto:
             confirmed = dict(auto.get('order') or order)
             launched = arsenal_orders.get_order(str(confirmed.get('order_id') or order_id)) or confirmed
-            master_notice = _notify_master_launch(
-                launched,
-                str(auto.get('dispatch_text') or ''),
-                dry_run=bool(ctx.get('dry_run')),
-            )
+            dispatch = auto.get('dispatch') if isinstance(auto.get('dispatch'), dict) else {}
+            dispatch_text = str(auto.get('dispatch_text') or '')
+            started = bool(dispatch.get('started'))
+            if started:
+                master_notice = _notify_master_launch(
+                    launched,
+                    dispatch_text,
+                    dry_run=bool(ctx.get('dry_run')),
+                )
+                reply_status = '订单状态：已自动确认收款，正在拉起游戏内购买。'
+                action_name = 'arsenal_credentials_submitted_auto_confirmed'
+            else:
+                master_notice = _notify_master(
+                    launched,
+                    dry_run=bool(ctx.get('dry_run')),
+                    status_text='已确认收款，但代充流程尚未拉起\n' + dispatch_text,
+                )
+                reply_status = '订单状态：已自动确认收款，但游戏内购买尚未拉起。'
+                action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             return {
                 'handled': True,
                 'reply': (
                     '邮箱信息已收到，Alyx 已加密收好喵。\n'
-                    '订单状态：已自动确认收款，正在拉起游戏内购买。\n'
+                    + reply_status + '\n'
                     + _recharge_queue_notice(confirmed)
-                    + str(auto.get('dispatch_text') or '')
+                    + dispatch_text
                 ),
-                'action': 'arsenal_credentials_submitted_auto_confirmed',
+                'action': action_name,
                 'order': confirmed,
                 'auto_dispatch': auto,
                 'master_notice': master_notice,
@@ -1756,12 +1796,13 @@ def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, An
             dispatch_text = ''
             if str(order.get('order_type') or '') != 'merit_recharge':
                 try:
-                    dispatch_text = _dispatch_confirmed_recharge_order(
+                    dispatch = _dispatch_confirmed_recharge_order(
                         oid,
                         user_id,
                         skip_final_authorization_click=False,
                         dry_run=bool(ctx.get('dry_run')),
                     )
+                    dispatch_text = _dispatch_outcome_text(dispatch)
                 except arsenal_orders.ArsenalOrderError as exc:
                     dispatch_text = f"\n\nQQMA派发JSON未生成：{exc}"
             return {'handled': True, 'reply': '已确认收款。\n' + _order_detail(order) + dispatch_text, 'action': 'arsenal_payment_confirmed'}
