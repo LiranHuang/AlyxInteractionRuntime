@@ -399,6 +399,27 @@ def test_catalog_update_target_categories_keep_push_as_pre_shop_popup_only() -> 
     assert dispatch['catalog_update']['target_category_labels'] == ['活动优惠', '当红爆款', '优惠', '坦克', '集装箱']
 
 
+def test_successful_catalog_run_dedupe_uses_post_schedule_start_window(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        for run_id in (
+            'arsenal-catalog-update-20260726T211000Z',  # 05:10 Beijing
+            'arsenal-catalog-update-20260727T071100Z',  # 15:11 Beijing
+        ):
+            paths = runner.artifact_paths(run_id)
+            runner._write_json(paths['final_apply'], {'ok': True, 'run_id': run_id})
+            runner._write_json(paths['status'], {
+                'ok': True, 'terminal': True, 'action': 'logout_account', 'run_id': run_id,
+            })
+
+        assert runner.successful_catalog_run_for_beijing_date('2026-07-27') == (
+            'arsenal-catalog-update-20260727T071100Z')
+        assert runner.successful_catalog_run_for_beijing_date(
+            '2026-07-27', not_before_hour=15, not_before_minute=10) == (
+                'arsenal-catalog-update-20260727T071100Z')
+        assert runner.successful_catalog_run_for_beijing_date(
+            '2026-07-27', not_before_hour=15, not_before_minute=12) == ''
+
+
 def test_pre_shop_popup_recording_binds_current_frame_to_push_without_a_card_click() -> None:
     with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
         paths = runner.artifact_paths('popup-frame')

@@ -130,15 +130,28 @@ def _catalog_update_marker_still_blocks_today(
     run_id = str(last_start_result.get('run_id') or '').strip() if isinstance(last_start_result, dict) else ''
     if marker_matches and isinstance(last_start_result, dict) and bool(last_start_result.get('started')) and run_id:
         try:
-            if arsenal_catalog_update_flow.catalog_run_finalized(run_id):
-                return True
             if arsenal_catalog_update_flow.active_catalog_run_id() == run_id:
                 return True
+            marker_finalized = arsenal_catalog_update_flow.catalog_run_finalized(run_id)
         except Exception as exc:
             state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
             return True
+        if marker_finalized and (
+            run_key.startswith('force:')
+            or last_start_result.get('schedule_window_qualified') is True
+        ):
+            return True
+    else:
+        marker_finalized = False
     try:
-        adopted_run_id = arsenal_catalog_update_flow.successful_catalog_run_for_beijing_date(run_key)
+        adopted_run_id = (
+            '' if run_key.startswith('force:') else
+            arsenal_catalog_update_flow.successful_catalog_run_for_beijing_date(
+                run_key,
+                not_before_hour=ARSENAL_CATALOG_UPDATE_HOUR,
+                not_before_minute=ARSENAL_CATALOG_UPDATE_MINUTE,
+            )
+        )
     except Exception as exc:
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         return True
@@ -147,7 +160,8 @@ def _catalog_update_marker_still_blocks_today(
             'run_id': adopted_run_id,
             'started': True,
             'submitted': True,
-            'reason': 'adopted_same_day_successful_run',
+            'reason': 'adopted_same_day_post_schedule_successful_run',
+            'schedule_window_qualified': True,
         }
         state['last_started_run_key'] = run_key
         state.pop('last_failure_result', None)
@@ -155,6 +169,13 @@ def _catalog_update_marker_still_blocks_today(
         state.pop('retry_needed', None)
         state.pop('last_error', None)
         return True
+    if marker_matches and marker_finalized:
+        state['last_ignored_pre_schedule_success'] = {
+            'run_id': run_id,
+            'reason': 'successful_run_began_before_schedule_window',
+        }
+        state.pop('last_started_run_key', None)
+        return False
     if not marker_matches:
         return False
     if not isinstance(last_start_result, dict) or not bool(last_start_result.get('started')):
@@ -1182,6 +1203,7 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
         'started': bool(result.get('started')),
         'submitted': bool(result.get('submitted')),
         'reason': str(result.get('reason') or ''),
+        'schedule_window_qualified': not forced,
     }
     if not start_result['started']:
         state['last_failure_result'] = start_result

@@ -196,7 +196,7 @@ def test_arsenal_catalog_update_adopts_same_day_success_instead_of_retrying_stal
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key: 'run-success' if date_key == '2026-07-27' else ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
         scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
 
@@ -207,7 +207,8 @@ def test_arsenal_catalog_update_adopts_same_day_success_instead_of_retrying_stal
         'run_id': 'run-success',
         'started': True,
         'submitted': True,
-        'reason': 'adopted_same_day_successful_run',
+        'reason': 'adopted_same_day_post_schedule_successful_run',
+        'schedule_window_qualified': True,
     }
     assert 'last_incomplete_result' not in state
     assert 'retry_needed' not in state
@@ -225,7 +226,7 @@ def test_arsenal_catalog_update_adopts_same_day_success_after_stale_marker_was_c
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key: 'run-success' if date_key == '2026-07-27' else ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
         stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
         scheduler._process_arsenal_catalog_update(data, monday_17_bj)
 
@@ -234,6 +235,43 @@ def test_arsenal_catalog_update_adopts_same_day_success_after_stale_marker_was_c
     assert state['last_start_result']['run_id'] == 'run-success'
     assert state['last_started_run_key'] == '2026-07-27'
     assert 'last_incomplete_result' not in state
+
+
+def test_arsenal_catalog_update_ignores_success_before_schedule_window() -> None:
+    calls: list[dict] = []
+    monday_16_bj = datetime(2026, 7, 27, 8, 0, tzinfo=timezone.utc).timestamp()
+    data = {
+        'arsenal_catalog_update': {
+            'last_started_run_key': '2026-07-27',
+            'last_start_result': {
+                'run_id': 'arsenal-catalog-update-20260726T211000Z',
+                'started': True,
+                'submitted': True,
+                'reason': 'adopted_same_day_successful_run',
+            },
+        }
+    }
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: True))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: ''))
+        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {
+            'run_id': 'arsenal-catalog-update-20260727T080000Z',
+            'task_id': 'arsenal-catalog-update-20260727T080000Z',
+            'started': True,
+            'submitted': True,
+        }))
+        scheduler._process_arsenal_catalog_update(data, monday_16_bj)
+
+    assert len(calls) == 1
+    state = data['arsenal_catalog_update']
+    assert state['last_ignored_pre_schedule_success'] == {
+        'run_id': 'arsenal-catalog-update-20260726T211000Z',
+        'reason': 'successful_run_began_before_schedule_window',
+    }
+    assert state['last_started_run_key'] == '2026-07-27'
+    assert state['last_start_result']['run_id'] == 'arsenal-catalog-update-20260727T080000Z'
 
 
 def test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start() -> None:

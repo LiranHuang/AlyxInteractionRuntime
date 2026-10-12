@@ -56,5 +56,14 @@ def catalog_run_finalized(run_id: str) -> bool:
     return arsenal_catalog_update_runner.catalog_run_finalized(run_id)
 
 
-def successful_catalog_run_for_beijing_date(date_key: str) -> str:
-    return arsenal_catalog_update_runner.successful_catalog_run_for_beijing_date(date_key)
+def successful_catalog_run_for_beijing_date(
+    date_key: str,
+    *,
+    not_before_hour: int = 0,
+    not_before_minute: int = 0,
+) -> str:
+    return arsenal_catalog_update_runner.successful_catalog_run_for_beijing_date(
+        date_key,
+        not_before_hour=not_before_hour,
+        not_before_minute=not_before_minute,
+    )

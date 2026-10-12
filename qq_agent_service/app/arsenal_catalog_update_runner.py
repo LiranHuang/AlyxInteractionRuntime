@@ -431,15 +431,28 @@ def catalog_run_finalized(run_id: str) -> bool:
     return isinstance(payload, dict) and payload.get('ok') is not False
 
 
-def successful_catalog_run_for_beijing_date(date_key: str) -> str:
-    """Return the newest durably successful run completed on a Beijing date."""
+def successful_catalog_run_for_beijing_date(
+    date_key: str,
+    *,
+    not_before_hour: int = 0,
+    not_before_minute: int = 0,
+) -> str:
+    """Return the newest successful run begun inside a Beijing-day window."""
     requested_date = str(date_key or '').strip()
     try:
-        datetime.strptime(requested_date, '%Y-%m-%d')
-    except ValueError:
+        requested_day = datetime.strptime(requested_date, '%Y-%m-%d').date()
+        cutoff_hour = int(not_before_hour)
+        cutoff_minute = int(not_before_minute)
+        if not 0 <= cutoff_hour <= 23 or not 0 <= cutoff_minute <= 59:
+            return ''
+    except (TypeError, ValueError):
         return ''
 
     beijing_tz = ZoneInfo('Asia/Shanghai')
+    cutoff = datetime(
+        requested_day.year, requested_day.month, requested_day.day,
+        cutoff_hour, cutoff_minute, tzinfo=beijing_tz,
+    )
     candidates: list[tuple[datetime, str]] = []
     for task_root in RUN_ARTIFACT_ROOT.glob('arsenal-catalog-update-*'):
         if not task_root.is_dir():
@@ -462,19 +475,14 @@ def successful_catalog_run_for_beijing_date(date_key: str) -> str:
             continue
         if str(status.get('run_id') or '') != run_id:
             continue
-        timestamp_text = str(status.get('updated_at') or '').strip()
         try:
-            if timestamp_text:
-                completed_at = datetime.fromisoformat(timestamp_text)
-                if completed_at.tzinfo is None:
-                    completed_at = completed_at.replace(tzinfo=timezone.utc)
-            else:
-                run_stamp = run_id.rsplit('-', 1)[-1]
-                completed_at = datetime.strptime(run_stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+            run_stamp = run_id.rsplit('-', 1)[-1]
+            started_at = datetime.strptime(run_stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
         except (TypeError, ValueError):
             continue
-        if completed_at.astimezone(beijing_tz).date().isoformat() == requested_date:
-            candidates.append((completed_at, run_id))
+        started_at_beijing = started_at.astimezone(beijing_tz)
+        if started_at_beijing.date() == requested_day and started_at_beijing >= cutoff:
+            candidates.append((started_at, run_id))
     return max(candidates, default=(datetime.min.replace(tzinfo=timezone.utc), ''))[1]
 
 
