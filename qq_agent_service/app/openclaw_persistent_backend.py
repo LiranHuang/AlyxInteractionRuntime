@@ -527,7 +527,7 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
     outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
 
     try:
-        scenes = get_possible_scenes(user_id=uid, group_id=gid) if uid else []
+        scenes = get_possible_scenes(user_id=uid, group_id=gid) if uid or gid else []
     except Exception:
         scenes = []
 
@@ -573,7 +573,7 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
         lines.append('潜在场景: 无')
     lines.extend([
         '服饰连续性: 默认沿用当前服饰；只有当前用户明确要求换装时才改用衣柜中的其他服饰，不得把衣柜条目误当成用户记忆。',
-        '场景连续性: 当前场景可作为已记录上下文；潜在场景只是待验证假设，不得当成已发生事实。',
+        '场景连续性: 群聊中的当前场景和潜在场景属于本群共享的全局状态，所有群成员沿用同一套场景；私聊场景仍按用户隔离。当前场景可作为已记录上下文；潜在场景只是待验证假设，不得当成已发生事实。',
         '`scene` 回写规则: number=1 维护当前场景；number=2..3 维护按时间顺序排列的潜在场景。延续/细化/纠正已有场景时更新对应槽位；新潜在场景只追加到下一个连续空槽；明确结束场景时用空 text 清除对应槽位；3 个槽位已满且没有明确替换依据时 confidence 必须低于 0.75，保持存储不变。',
     ])
     return lines

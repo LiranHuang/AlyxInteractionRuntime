@@ -175,7 +175,7 @@ def update_possible_scene(
     uid = _safe_id(user_id)
     gid = _safe_id(group_id)
     normalized = _normalize_scene_update(scene)
-    if not uid:
+    if not gid and not uid:
         return {'updated': False, 'reason': 'missing_user_id'}
     if not normalized:
         return {'updated': False, 'reason': 'invalid_scene'}
@@ -189,6 +189,8 @@ def update_possible_scene(
     with closing(sqlite3.connect(path, timeout=5)) as con:
         _ensure_possible_scene_schema(con)
         _expire_possible_scenes(con, current_time)
+        if gid:
+            _migrate_legacy_group_scene_scope(con, gid, current_time)
         rows = con.execute(
             'SELECT number, text, confidence, created_at, expires_at FROM possible_scene WHERE scope = ? ORDER BY number',
             (scope,),
@@ -248,13 +250,15 @@ def get_possible_scenes(*, user_id: Any, group_id: Any, now: datetime | None = N
     uid = _safe_id(user_id)
     gid = _safe_id(group_id)
     path = possible_scene_db_path()
-    if not uid or not path.exists():
+    if (not gid and not uid) or not path.exists():
         return []
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     scope = _possible_scene_scope(uid, gid)
     with closing(sqlite3.connect(path, timeout=5)) as con:
         _ensure_possible_scene_schema(con)
         _expire_possible_scenes(con, current_time)
+        if gid:
+            _migrate_legacy_group_scene_scope(con, gid, current_time)
         rows = con.execute(
             'SELECT number, text, confidence, created_at, updated_at, expires_at FROM possible_scene WHERE scope = ? ORDER BY number LIMIT ?',
             (scope, POSSIBLE_SCENE_LIMIT),
@@ -274,7 +278,7 @@ def get_possible_scenes(*, user_id: Any, group_id: Any, now: datetime | None = N
 
 
 def _possible_scene_scope(user_id: str, group_id: str) -> str:
-    return f'group:{group_id}:user:{user_id}' if group_id else f'private:{user_id}'
+    return f'group:{group_id}' if group_id else f'private:{user_id}'
 
 
 def _ensure_possible_scene_schema(con: sqlite3.Connection) -> None:
@@ -296,6 +300,51 @@ def _ensure_possible_scene_schema(con: sqlite3.Connection) -> None:
     columns = {str(row[1]) for row in con.execute('PRAGMA table_info(possible_scene)').fetchall()}
     if 'anchor_image' in columns:
         con.execute('ALTER TABLE possible_scene DROP COLUMN anchor_image')
+    con.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS possible_scene_scope_migration (
+          scope TEXT PRIMARY KEY,
+          migrated_at TEXT NOT NULL
+        )
+        '''
+    )
+
+
+def _migrate_legacy_group_scene_scope(con: sqlite3.Connection, group_id: str, now: datetime) -> None:
+    """Adopt the newest legacy per-user snapshot once, then let legacy rows expire by TTL."""
+    target_scope = f'group:{group_id}'
+    migrated = con.execute(
+        'SELECT 1 FROM possible_scene_scope_migration WHERE scope = ?',
+        (target_scope,),
+    ).fetchone()
+    if migrated:
+        return
+
+    target_exists = con.execute(
+        'SELECT 1 FROM possible_scene WHERE scope = ? LIMIT 1',
+        (target_scope,),
+    ).fetchone()
+    if not target_exists:
+        legacy_prefix = f'{target_scope}:user:'
+        legacy_scopes = [
+            (str(row[0]), str(row[1] or ''))
+            for row in con.execute('SELECT scope, MAX(updated_at) FROM possible_scene GROUP BY scope').fetchall()
+            if str(row[0]).startswith(legacy_prefix)
+        ]
+        if legacy_scopes:
+            source_scope = max(legacy_scopes, key=lambda item: (item[1], item[0]))[0]
+            rows = con.execute(
+                'SELECT number, text, confidence, created_at, updated_at, expires_at, source_message_id FROM possible_scene WHERE scope = ? ORDER BY number',
+                (source_scope,),
+            ).fetchall()
+            con.executemany(
+                'INSERT OR IGNORE INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [(target_scope, *row) for row in rows],
+            )
+    con.execute(
+        'INSERT OR IGNORE INTO possible_scene_scope_migration(scope, migrated_at) VALUES (?, ?)',
+        (target_scope, now.isoformat()),
+    )
 
 
 def _expire_possible_scenes(con: sqlite3.Connection, now: datetime) -> None:
