@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, router
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, qqma_recharge_session_lifecycle, router
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -3262,10 +3262,20 @@ def test_credentials_queue_reply_counts_orders_ahead_and_wait_time():
 
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
     calls: dict = {}
+    logout_evidence_calls: list[tuple[str, str]] = []
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         wallet_patch, deduct_patch, grant_patch, send_patch = install_test_wallet_and_notices(calls)
-        with wallet_patch, deduct_patch, grant_patch, send_patch:
+        lifecycle_patch = Patch(
+            qqma_recharge_session_lifecycle,
+            'record_operator_logout_evidence',
+            lambda order_id, operator_user_id: logout_evidence_calls.append((order_id, operator_user_id)) or {
+                'ok': True,
+                'recorded': True,
+                'state': 'CLEANED',
+            },
+        )
+        with wallet_patch, deduct_patch, grant_patch, send_patch, lifecycle_patch:
             order = arsenal_orders.create_order('10001', 'LeonYellow', 'wotb_gold_8500', 50)
             oid = order['order_id']
             arsenal_orders.declare_paid(oid, '10001')
@@ -3284,6 +3294,7 @@ def test_master_confirm_complete_clears_credentials_and_deducts_merit():
             assert pw.get('login_account') == ''
             assert pw.get('password_ciphertext') == ''
             assert 'secret-password' not in arsenal_orders.ORDERS_PATH.read_text(encoding='utf-8')
+            assert logout_evidence_calls == [(oid, '534612161')]
 
 
 def test_group_arsenal_keyword_in_instruction_does_not_consume_qqma_prompt():

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, qqma_recharge_queue, wotb_binding
+from qq_agent_service.app import arsenal_catalog, arsenal_giftcard_market, arsenal_orders, asset_service, qqma_recharge_queue, qqma_recharge_session_lifecycle, wotb_binding
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.time_service import beijing_iso, berlin_now
@@ -1810,6 +1810,7 @@ def _handle_master(text: str, ctx: dict[str, Any], user_id: str) -> dict[str, An
             if str(order.get('order_type') or '') == 'merit_recharge':
                 _notify_user(str(order.get('user_id') or ''), f"你的功勋充值订单已完成：{oid}\n已入账：{int(order.get('merit_credit') or 0)}功勋。", dry_run=bool(ctx.get('dry_run')))
                 return {'handled': True, 'reply': '功勋充值订单已完成并入账。\n' + _order_detail(order), 'action': 'arsenal_merit_recharge_completed'}
+            qqma_recharge_session_lifecycle.record_operator_logout_evidence(oid, user_id)
             _notify_user(str(order.get('user_id') or ''), f"你的铁血军火库订单已完成：{oid}\n邮箱凭据已清除。", dry_run=bool(ctx.get('dry_run')))
             next_queue = _dispatch_next_queued_recharge_order(
                 operator_user_id=user_id,

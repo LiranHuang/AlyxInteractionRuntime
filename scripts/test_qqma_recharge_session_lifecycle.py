@@ -168,6 +168,63 @@ def test_operator_completed_order_without_verified_logout_is_held(monkeypatch: p
     assert calls == []
 
 
+def test_qq_master_complete_command_records_logout_evidence_and_releases_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(
+        arsenal_orders,
+        'get_order',
+        lambda order_id: {'order_id': order_id, 'status': 'completed', 'order_type': 'wotb_recharge'},
+    )
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_args: False)
+    calls: list[dict[str, object]] = []
+    reads = [_snapshot(), _snapshot(exists=False)]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0)),
+    )
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'delete_session',
+        lambda *_args, **kwargs: calls.append(kwargs) or {
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': ['/archives/task-1.jsonl.zst'],
+        },
+    )
+
+    result = lifecycle.record_operator_logout_evidence(dispatch['source_order_id'], 'master-1')
+
+    assert result['ok'] is True and result['recorded'] is True
+    assert result['state'] == 'CLEANED'
+    assert len(calls) == 1
+    history = json.loads((lifecycle.RUNS_DIR / 'task-1.json').read_text(encoding='utf-8'))
+    assert history['terminal_evidence']['source'] == 'qq_master_complete_order_command'
+    assert history['terminal_evidence']['logout_evidence']['verified'] is True
+    assert history['operator_logout_evidence']['order_id'] == dispatch['source_order_id']
+
+
+def test_qq_master_complete_command_cannot_release_another_order_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _bound(monkeypatch)
+    monkeypatch.setattr(
+        arsenal_orders,
+        'get_order',
+        lambda order_id: {'order_id': order_id, 'status': 'completed', 'order_type': 'wotb_recharge'},
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    result = lifecycle.record_operator_logout_evidence('other-order', 'master-1')
+
+    assert result == {'ok': True, 'recorded': False, 'reason': 'different_recharge_session_order'}
+    assert lifecycle.state()['state'] == 'RUNNING'
+    assert calls == []
+
+
 def test_second_order_cannot_claim_fixed_lane_and_legacy_session_is_not_discovered(monkeypatch: pytest.MonkeyPatch) -> None:
     first = _dispatch('task-1', 'order-1')
     reads = [_snapshot(exists=False), _snapshot()]

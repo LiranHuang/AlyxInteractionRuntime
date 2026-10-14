@@ -49,6 +49,7 @@ _ORDER_TERMINAL_STATUS_MAP = {
     'completed': 'order_completed_by_operator',
     'cancelled': 'order_cancelled_by_operator',
 }
+_QQ_MASTER_LOGOUT_EVIDENCE_SOURCE = 'qq_master_complete_order_command'
 
 
 def _now() -> str:
@@ -446,6 +447,92 @@ def _verified_logout_and_payment(paths: dict[str, Path], status: str) -> bool:
     return bool(_payment_authorization_completed(paths) or _payment_authorization_click_skipped(paths))
 
 
+def _qq_master_logout_evidence(record: dict[str, Any]) -> dict[str, Any]:
+    evidence = record.get('operator_logout_evidence')
+    if not isinstance(evidence, dict):
+        return {}
+    if (
+        evidence.get('verified') is not True
+        or str(evidence.get('source') or '') != _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE
+        or str(evidence.get('order_id') or '') != str(record.get('order_id') or '')
+        or not str(evidence.get('operator_user_id') or '').strip()
+        or not str(evidence.get('recorded_at') or '').strip()
+    ):
+        return {}
+    return dict(evidence)
+
+
+def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dict[str, Any]:
+    """Record the QQ master ``完成订单`` command as explicit logout evidence.
+
+    The evidence only applies to the already-bound fixed lane for the same
+    order. Session deletion remains fenced by Gateway identity and quiescence
+    in ``sweep_once``.
+    """
+    normalized_order_id = str(order_id or '').strip()
+    normalized_operator = str(operator_user_id or '').strip()
+    if not normalized_order_id or not normalized_operator:
+        return {'ok': False, 'recorded': False, 'reason': 'missing_order_or_operator'}
+    try:
+        from qq_agent_service.app import arsenal_orders
+
+        order = arsenal_orders.get_order(normalized_order_id) or {}
+    except Exception as exc:
+        return {
+            'ok': False,
+            'recorded': False,
+            'reason': f'completed_order_unavailable:{exc.__class__.__name__}',
+        }
+    if str(order.get('status') or '') != 'completed':
+        return {'ok': False, 'recorded': False, 'reason': 'order_not_completed'}
+    if str(order.get('order_type') or '') == 'merit_recharge':
+        return {'ok': True, 'recorded': False, 'reason': 'non_qqma_order'}
+
+    evidence = {
+        'verified': True,
+        'source': _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
+        'order_id': normalized_order_id,
+        'operator_user_id': normalized_operator,
+        'recorded_at': _now(),
+    }
+    with _lock():
+        record = _read()
+        if not record:
+            return {'ok': True, 'recorded': False, 'reason': 'no_recharge_session_lease'}
+        if str(record.get('order_id') or '') != normalized_order_id:
+            return {'ok': True, 'recorded': False, 'reason': 'different_recharge_session_order'}
+        if str(record.get('state') or '') == 'CLEANED':
+            return {'ok': True, 'recorded': False, 'reason': 'recharge_session_already_cleaned'}
+        record['operator_logout_evidence'] = evidence
+        if str(record.get('state') or '') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE'}:
+            record.update(
+                state='TERMINAL_PENDING_DELETE',
+                last_error='',
+                terminal_evidence={
+                    'status': 'order_completed_by_operator',
+                    'source': _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
+                    'order_status': 'completed',
+                    'report_path': '',
+                    'recorded_at': evidence['recorded_at'],
+                    'logout_evidence': evidence,
+                },
+            )
+        _write(record)
+    audit(
+        'qqma_recharge_operator_logout_evidence_recorded',
+        task_id=str(record.get('task_id') or ''),
+        order_id=normalized_order_id,
+        operator_user_id=normalized_operator,
+    )
+    cleanup = sweep_once()
+    return {
+        'ok': True,
+        'recorded': True,
+        'cleanup': cleanup,
+        'state': str(cleanup.get('state') or state().get('state') or ''),
+    }
+
+
 def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
     if str(record.get('state') or '') not in {'RUNNING', 'TERMINAL_PENDING_DELETE'}:
         return record
@@ -508,7 +595,8 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
         paths = _artifact_paths(str(record.get('task_id') or ''))
     except Exception:
         return record
-    if not _verified_logout_and_payment(paths, terminal_status):
+    operator_logout_evidence = _qq_master_logout_evidence(record)
+    if not operator_logout_evidence and not _verified_logout_and_payment(paths, terminal_status):
         error = f'terminal_order_without_verified_logout:{order_status}'
         if record.get('last_error') != error:
             record.update(state='HOLD_TERMINAL_EVIDENCE', last_error=error)
@@ -518,10 +606,14 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
         last_error='',
         terminal_evidence={
             'status': terminal_status,
-            'source': 'order_state',
+            'source': (
+                _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE
+                if operator_logout_evidence else 'order_state'
+            ),
             'order_status': order_status,
             'report_path': '',
             'recorded_at': _now(),
+            **({'logout_evidence': operator_logout_evidence} if operator_logout_evidence else {}),
         },
     )
     return record
