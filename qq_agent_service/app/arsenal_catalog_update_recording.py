@@ -21,7 +21,7 @@ PRODUCT_IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 ACTIVITY_OFFER_SOURCE_CATEGORY = 'activity_offer'
 TARGET_SOURCE_CATEGORIES = (ACTIVITY_OFFER_SOURCE_CATEGORY, 'hot', 'discount', 'tank', 'container')
 PUSH_SOURCE_CATEGORY = 'push'
-PUSH_EXPIRY_DAYS = 5
+PUSH_EXPIRY_HOURS = 24
 RECORDED_SOURCE_CATEGORIES = (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
 SOURCE_CATEGORY_ALIASES = {
     '活动优惠': ACTIVITY_OFFER_SOURCE_CATEGORY,
@@ -86,7 +86,7 @@ def _push_expires_at(recorded_at: Any) -> str:
         return ''
     if observed_at.tzinfo is None:
         observed_at = observed_at.replace(tzinfo=timezone.utc)
-    return (observed_at + timedelta(days=PUSH_EXPIRY_DAYS)).isoformat(timespec='seconds')
+    return (observed_at + timedelta(hours=PUSH_EXPIRY_HOURS)).isoformat(timespec='seconds')
 
 
 def _recorded_at_base(recorded_at: Any) -> datetime | None:
@@ -869,7 +869,7 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
         expires_at = _expires_at_from_delist_text(remaining_delist_time, now=recorded_base)
     if source_category == PUSH_SOURCE_CATEGORY:
         # Preserve the original observation deadline for old and repeated
-        # applies; never derive a fresh five-day period at apply time.
+        # applies; never derive a fresh 24-hour period at apply time.
         expires_at = _push_expires_at(record.get('recorded_at')) or expires_at
     family_members = record.get('family_members') if isinstance(record.get('family_members'), list) else []
     if bool(record.get('is_family_product')) and family_members:
@@ -1094,7 +1094,7 @@ def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, A
         and str(existing.get('expires_at') or '').strip()
     ):
         # A push is one popup lifecycle: later replays or duplicate captures
-        # may enrich facts, but never restart its original five-day clock.
+        # may enrich facts, but never restart its original 24-hour clock.
         row['expires_at'] = existing['expires_at']
         if existing.get('expired_at') not in (None, ''):
             row['expired_at'] = existing['expired_at']

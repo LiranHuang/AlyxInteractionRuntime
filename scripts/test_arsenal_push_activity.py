@@ -104,10 +104,10 @@ def test_activity_offer_and_push_are_canonical_recording_categories() -> None:
 def test_push_expiry_is_observation_bound_and_missing_later_popup_does_not_delist() -> None:
     with isolated_catalog_state():
         run_id = 'push-expiry'
-        _record(run_id, 'push', '五天推送礼包', '$8.00')
+        _record(run_id, 'push', '24小时推送礼包', '$8.00')
         first = recording.apply_recorded_run(run_id, scanned_categories=['activity_offer'])
         assert first['ok'], first
-        sku = 'wotb_auto_push_五天推送礼包_usd'
+        sku = 'wotb_auto_push_24小时推送礼包_usd'
         push = _product(sku)
         record_data = json.loads(recording._record_path(run_id).read_text(encoding='utf-8'))
         recorded_at = record_data['records'][0]['recorded_at']
@@ -116,8 +116,8 @@ def test_push_expiry_is_observation_bound_and_missing_later_popup_does_not_delis
         observed_at = arsenal_catalog._parse_expires_at(recorded_at)
         assert expires_at is not None
         assert observed_at is not None
-        assert recording.PUSH_EXPIRY_DAYS == 5
-        assert expires_at - observed_at == timedelta(days=5)
+        assert recording.PUSH_EXPIRY_HOURS == 24
+        assert expires_at - observed_at == timedelta(hours=24)
         assert arsenal_catalog.product_is_available(push, expires_at - timedelta(seconds=1))
         assert not arsenal_catalog.product_is_available(push, expires_at)
 
@@ -137,7 +137,7 @@ def test_push_expiry_is_observation_bound_and_missing_later_popup_does_not_delis
         assert arsenal_catalog.get_product(sku) is None
 
 
-def test_duplicate_push_recording_preserves_the_first_five_day_deadline() -> None:
+def test_duplicate_push_recording_preserves_the_first_24_hour_deadline() -> None:
     with isolated_catalog_state():
         title = '固定生命周期推送礼包'
         first_at = beijing_now().replace(microsecond=0)
