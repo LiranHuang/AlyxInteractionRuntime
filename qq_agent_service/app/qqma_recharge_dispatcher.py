@@ -276,7 +276,7 @@ def submit_recharge_dispatch(
             f'调用：{RECHARGE_TOOL_COMMAND_TEMPLATE}，stdin JSON。',
         ]),
         tool_names_line,
-        (qqma_main_control_dispatch_rulebook_text() if main_control else '默认只监控：runner 本地 OCR/视觉自主推进；不要主动接管。'),
+        (qqma_main_control_dispatch_rulebook_text(dispatch) if main_control else '默认只监控：runner 本地 OCR/视觉自主推进；不要主动接管。'),
         initial_screenshot_handoff,
         (
             ''

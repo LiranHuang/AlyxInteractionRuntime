@@ -15,6 +15,7 @@
 
 ## 3. 商品页分流
 
+- `store_entry_hint=garage_right_promo_panel`：目标是推送商品时，QQMA 在稳定车库页使用通用 `coordinate_click(page_type=garage_page, grid_cell, reason)` 点击当前网格图中右侧商品优惠/促销推送卡，不得点击右上角购物车或先进入商店；同帧排除抽奖、新闻和其他活动卡，不得使用固定格子。
 - `product_popup`：shop 前推送弹窗，无 next/pager。
 - `push_product_page`：主动进入推送区后的后续商品页，必须有 next/pager。
 - `product_detail_page`：只应出现在 `shop_page` 之后。

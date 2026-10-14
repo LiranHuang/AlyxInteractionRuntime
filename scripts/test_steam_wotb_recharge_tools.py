@@ -16431,6 +16431,7 @@ def test_main_control_coordinate_click_rejects_buy_button_outside_product_detail
 def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
     rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
     text = rules.qqma_main_control_dispatch_rulebook_text()
+    push_text = rules.qqma_main_control_dispatch_rulebook_text({"store_entry_hint": "garage_right_promo_panel"})
 
     assert text.count("右上角绿色底白色购物车按钮") == 1
     assert '右上角绿色底白色购物车按钮' in text
@@ -16440,6 +16441,9 @@ def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
     assert "popup 绿色 CTA" in text
     assert "左侧竖栏箱子图标" in text
     assert "右侧活动卡、新闻卡、抽奖卡或推送商品卡" in text
+    assert "push_target_entry:" in push_text
+    assert "不得点击右上角购物车、不得先进入商店" in push_text
+    assert "右侧活动卡、新闻卡、抽奖卡或推送商品卡" not in push_text
 
 
 def test_qqma_recharge_tool_has_no_visual_handoff_hold_blocker() -> None:

@@ -49,6 +49,22 @@ QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE = (
 QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE = (
     '大厅/车库进入商店时，只能用当前截图选择右上角绿色底白色购物车按钮主体内的 grid_cell；16x24 网格优先选择 C23/C24 子格，不得把固定格子当作跨帧坐标；若进入资源兑换页，先用当前截图选择可见退出控件并等车库稳定后重新识别购物车主体；活动/轮播/促销 popup 必须先关闭，不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
 )
+QQMA_MAIN_CONTROL_PUSH_ENTRY_HINT = 'garage_right_promo_panel'
+QQMA_MAIN_CONTROL_PUSH_ENTRY_LINE = (
+    'push_target_entry: store_entry_hint=garage_right_promo_panel 表示目标是从车库右侧推送区进入的推送商品，不是商店栏目。'
+    '在稳定 garage_page 上不得点击右上角购物车、不得先进入商店；必须仅依据最新 current_grid_source 区分右侧卡片，'
+    '选择可见的商品优惠/促销推送卡主体，不要选择抽奖、新闻或其他活动卡。'
+    '调用 qqma_recharge_action(action=coordinate_click,page_type=garage_page,grid_cell=同帧推送卡内的格子,reason=当前截图中推送卡的视觉证据)；'
+    'store_entry_hint 只决定路由，不提供坐标，禁止沿用旧帧或固定 grid_cell。'
+)
+
+
+def qqma_main_control_store_entry_line(dispatch: dict[str, Any] | None = None) -> str:
+    """Render the one store-entry contract selected by the dispatch owner."""
+    route = dispatch if isinstance(dispatch, dict) else {}
+    if str(route.get('store_entry_hint') or '').strip() == QQMA_MAIN_CONTROL_PUSH_ENTRY_HINT:
+        return QQMA_MAIN_CONTROL_PUSH_ENTRY_LINE
+    return QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE
 
 
 def qqma_main_control_shop_category_rulebook_lines(*, tool_name: str = 'qqma_recharge_action', source_category_field: str = 'target_category') -> list[str]:
@@ -72,7 +88,7 @@ def qqma_main_control_pre_shop_rulebook_lines() -> list[str]:
     ]
 
 
-def qqma_main_control_rulebook_lines() -> list[str]:
+def qqma_main_control_rulebook_lines(dispatch: dict[str, Any] | None = None) -> list[str]:
     return [
         '【QQMA 主控代充最小入口 v5】',
         '主控只允许 qqma_recharge_action；不要输出 action JSON，不要手写 agent_decision 包装对象。',
@@ -83,13 +99,13 @@ def qqma_main_control_rulebook_lines() -> list[str]:
         QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
         *qqma_main_control_shop_category_rulebook_lines(),
         QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE,
-        QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE,
+        qqma_main_control_store_entry_line(dispatch),
         '商品详情页购买按钮用 page_type=product_detail_page 与当前截图的 grid_cell；授权后若仍在详情/商店/奖励或购买后弹窗，继续用 coordinate_click 选择当前截图左上区域的 ← 或 X 等动态退出控件，直到车库/登录页可见后才调用 logout_account。',
     ]
 
 
-def qqma_main_control_dispatch_rulebook_text() -> str:
-    return '\n'.join(qqma_main_control_rulebook_lines())
+def qqma_main_control_dispatch_rulebook_text(dispatch: dict[str, Any] | None = None) -> str:
+    return '\n'.join(qqma_main_control_rulebook_lines(dispatch))
 
 
 def qqma_main_control_system_prompt() -> str:

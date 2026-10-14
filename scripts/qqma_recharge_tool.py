@@ -28,6 +28,7 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
+    qqma_main_control_store_entry_line,
 )
 from qq_agent_service.app.qqma_recharge_tool_runtime import (
     build_tool_result_bridge,
@@ -1434,7 +1435,7 @@ def _main_control_decision_prompt(
         f'expected_usd={str(dispatch.get("expected_usd_price") or dispatch.get("max_usd_price") or "")}',
         QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
         'grid_cell_quadrants=Use RxxCyy for the full cell center, or RxxCyy:1..4 for a quarter-cell center: 1=top-left, 2=top-right, 3=bottom-left, 4=bottom-right.',
-        'pre_shop_entry_contract=shop_entry is only the right-top green button with the white cart icon; on a 16x24 grid choose a C23/C24 subcell inside the cart body from the current frame instead of treating one cell as a cross-frame coordinate; if resource exchange opens, exit and wait for a stable garage frame before identifying the cart again; activity/carousel/promo popups must be closed first with coordinate_click with page_type, grid_cell and reason on the visible dynamic upper-left X/back-arrow style exit control; if closing a product/promo invitation opens “拒绝本次邀请”, click the visible “确认” button with coordinate_click; never label popup CTA buttons as shop_entry',
+        qqma_main_control_store_entry_line(dispatch),
     ]
     # Previous page/category metadata is backend state, not evidence for the
     # returned image. Use the same image-only page contract as Arsenal.

@@ -254,7 +254,7 @@ ORDER_FLOW_STEPS: tuple[dict[str, Any], ...] = (
     {
         "id": "push_product",
         "owner": "QQMA image recognition + runner execution",
-        "entry": "Before the first confirmed shop_page, QQMA must distinguish product_popup vs push_product_page. product_popup is a promo/detail popup without a next switch; push_product_page appears only after entering the push area and must show the next switch/pager feature.",
+        "entry": "When store_entry_hint=garage_right_promo_panel, QQMA stays on the stable garage_page and uses same-frame coordinate_click on the visible right-side product promotion card instead of the top-right shop cart; it must distinguish that card from draw/news/event cards. After entry, QQMA distinguishes product_popup vs push_product_page: product_popup has no next switch, while push_product_page must show the next switch/pager feature.",
         "miss": "product_popup without target: exit/branch away from the popup context; push_product_page without target: click next pushed item and re-check target",
     },
     {

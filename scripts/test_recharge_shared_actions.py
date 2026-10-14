@@ -118,6 +118,36 @@ def test_prompt_does_not_request_legacy_model_routing():
     assert '标题 OCR 缺失或冲突不得假定已匹配' not in text
 
 
+def test_push_dispatch_routes_model_to_same_frame_garage_promo_card():
+    push = {'store_entry_hint': 'garage_right_promo_panel'}
+    push_text = qqma_main_control_dispatch_rulebook_text(push)
+    ordinary_text = qqma_main_control_dispatch_rulebook_text({'store_entry_hint': 'top_right_shop_cart'})
+
+    assert 'push_target_entry:' in push_text
+    assert '目标是从车库右侧推送区进入的推送商品，不是商店栏目' in push_text
+    assert '不得点击右上角购物车、不得先进入商店' in push_text
+    assert 'action=coordinate_click,page_type=garage_page' in push_text
+    assert '不要选择抽奖、新闻或其他活动卡' in push_text
+    assert '固定 grid_cell' in push_text
+    assert '只能用当前截图选择右上角绿色底白色购物车按钮' not in push_text
+
+    assert 'push_target_entry:' not in ordinary_text
+    assert '只能用当前截图选择右上角绿色底白色购物车按钮' in ordinary_text
+
+
+def test_push_followup_reuses_the_same_entry_contract():
+    dispatch = {
+        'target_product_name': '推送商品',
+        'expected_usd_price': '1.99',
+        'store_entry_hint': 'garage_right_promo_panel',
+    }
+    with patch.object(tool, '_payment_authorization_click_skipped', return_value=False), patch.object(tool, '_payment_authorization_completed', return_value=False):
+        prompt = tool._main_control_decision_prompt(dispatch, {}, {}, {}, decision_context={'page_type': 'garage_page'})
+
+    assert prompt.count('push_target_entry:') == 1
+    assert '不得点击右上角购物车、不得先进入商店' in prompt
+
+
 def test_main_control_generic_actions_do_not_consult_legacy_category_ledger():
     dispatch = {'recharge_flow_mode': 'qqma_intervention_recharge_flow', 'ingame_shop_category_hint': 'hot'}
     command = {'action': 'scroll_store', 'agent_decision': {'page_type': 'shop_page', 'wheel_delta': -1800}}
