@@ -165,6 +165,19 @@ def _format_money(value: Any) -> str:
     return f'{num:.2f}'.rstrip('0').rstrip('.')
 
 
+def _format_minutes(value: Any) -> str:
+    try:
+        minutes = max(1, int(round(float(value or 0))))
+    except Exception:
+        minutes = arsenal_orders.RECHARGE_MINUTES_PER_ORDER
+    if minutes < 60:
+        return f'约{minutes}分钟'
+    hours, rest = divmod(minutes, 60)
+    if rest == 0:
+        return f'约{hours}小时'
+    return f'约{hours}小时{rest}分钟'
+
+
 def _format_contents(value: Any) -> str:
     return '；'.join(_content_items(value))
 
@@ -1264,11 +1277,11 @@ def _credential_prompt(*, server: str = 'asia') -> str:
     )
 
 
-def _credentials_received_processing_reply() -> str:
+def _credentials_received_queue_reply(order: dict[str, Any]) -> str:
+    queue = arsenal_orders.recharge_queue_estimate(order)
     return (
-        '邮箱信息已收到，Alyx 已加密收好喵。\n'
-        '订单状态：正在处理中。\n'
-        '为安全起见，订单完成后邮箱和密码会自动清除。'
+        f"当前排队订单：{int(queue.get('queue_order_count') or 0)}单\n"
+        f"预计用时：{_format_minutes(queue.get('estimated_minutes'))}，Alyx 会盯着进度喵。"
     )
 
 
@@ -1624,7 +1637,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
             return {
                 'handled': True,
-                'reply': _credentials_received_processing_reply(),
+                'reply': _credentials_received_queue_reply(order),
                 'action': 'arsenal_credentials_submitted_auto_confirm_failed',
                 'master_notice': notice,
             }
@@ -1650,14 +1663,14 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             return {
                 'handled': True,
-                'reply': _credentials_received_processing_reply(),
+                'reply': _credentials_received_queue_reply(confirmed),
                 'action': action_name,
                 'order': confirmed,
                 'auto_dispatch': auto,
                 'master_notice': master_notice,
             }
         notice = _notify_master(order, dry_run=bool(ctx.get('dry_run')))
-        return {'handled': True, 'reply': _credentials_received_processing_reply(), 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
+        return {'handled': True, 'reply': _credentials_received_queue_reply(order), 'action': 'arsenal_credentials_submitted', 'master_notice': notice}
     _clear_session(user_id)
     return _main_menu_response(user_id)
 

@@ -146,9 +146,9 @@ def test_private_menu_and_full_order_flow():
             assert '第二行：登录密码' in retry_prompt
             assert 'qqma-test-account@example.com' not in retry_prompt
             assert 'DummyPass1234!' not in retry_prompt
-            credentials_reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '邮箱信息已收到')
+            credentials_reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '当前排队订单：0单')
             assert '自动确认收款暂时失败' not in credentials_reply, credentials_reply
-            assert '订单状态：正在处理中。' in credentials_reply, credentials_reply
+            assert '预计用时：约10分钟' in credentials_reply, credentials_reply
             assert '等待 master 核验付款' not in credentials_reply, credentials_reply
             assert '人工处理' not in credentials_reply, credentials_reply
 
@@ -327,7 +327,7 @@ def test_wotb_order_defaults_asia_and_server_menu_is_explicit_only():
             switched = assert_handled(route('2'), '服务器默认：EU')
             assert '请选择服务器' not in switched, switched
 
-            assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '邮箱信息已收到')
+            assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '当前排队订单：0单')
             saved = arsenal_orders.get_order(order['order_id'])
             assert saved and saved['wotb_account']['server'] == 'eu'
 
@@ -3244,6 +3244,22 @@ def test_confirm_payment_user_notice_only_reports_processing():
             assert 'fixed_recharge_session_lane_busy' not in notice, notice
 
 
+def test_credentials_queue_reply_counts_orders_ahead_and_wait_time():
+    with tempfile.TemporaryDirectory() as d:
+        reset_paths(Path(d))
+        first = arsenal_orders.create_order('first-user', 'FirstUser', 'wotb_gold_8500', 0)
+        second = arsenal_orders.create_order('second-user', 'SecondUser', 'wotb_gold_8500', 0)
+        arsenal_orders.confirm_payment(str(first.get('order_id') or ''), '534612161')
+        arsenal_orders.confirm_payment(str(second.get('order_id') or ''), '534612161')
+        current = arsenal_orders.create_order('current-user', 'CurrentUser', 'wotb_gold_8500', 0)
+
+        reply = ironblood_arsenal._credentials_received_queue_reply(current)
+
+    assert reply == '当前排队订单：2单\n预计用时：约30分钟，Alyx 会盯着进度喵。'
+    assert 'QQMA' not in reply
+    assert '尚未拉起' not in reply
+
+
 def test_master_confirm_complete_clears_credentials_and_deducts_merit():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
@@ -5263,10 +5279,9 @@ def test_arsenal_auto_confirms_payment_and_dispatches_any_time_after_credentials
             paid_reply = assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
             assert '订单状态：等待提交登录邮箱和密码，提交后进入处理。' in paid_reply, paid_reply
 
-            reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '订单状态：正在处理中。')
+            reply = assert_handled(route('leon@example.com\nsecret-password', dry_run=False), '当前排队订单：0单')
             assert '正在拉起游戏内购买' not in reply, reply
-            assert '当前排队订单：' not in reply, reply
-            assert '预计用时：' not in reply, reply
+            assert '预计用时：约10分钟' in reply, reply
             assert '自动执行窗口' not in reply, reply
             assert '已跳过 master 手动确认收款' not in reply, reply
             assert 'QQMA派发JSON' not in reply, reply
@@ -5321,9 +5336,10 @@ def test_auto_confirmed_order_reports_busy_lane_as_not_started():
             assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
 
             result = route('leon@example.com\nsecret-password', dry_run=False)
-            reply = assert_handled(result, '订单状态：正在处理中。')
+            reply = assert_handled(result, '当前排队订单：0单')
 
     assert '正在拉起游戏内购买' not in reply
+    assert '预计用时：约10分钟' in reply
     assert '尚未拉起' not in reply
     assert 'fixed_recharge_session_lane_busy' not in reply
     assert 'QQMA' not in reply
