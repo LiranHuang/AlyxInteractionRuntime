@@ -576,6 +576,7 @@ wotb_news:
   - '1072756612'
   - '111840729'
   - '894271601'
+  - '572532390'
   worker_endpoint: http://127.0.0.1:18916/generate
   min_confidence: 0.75
   max_new_items_per_run: 1
