@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -62,20 +63,24 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
                 'current_speaker': {'user_id': 'u2', 'group_id': 'g1'},
                 'user_profile_context': {'user_id': 'u2'},
             }
-            text = '\n'.join(_alyx_presence_prompt_lines(payload))
+            text = '\n'.join(_alyx_presence_prompt_lines(payload, current_text=payload['current_user_message']))
             assert text.count('【Alyx服饰与场景】') == 1
             assert '当前服饰: outfit_002「居家装」' in text
-            assert '- outfit_001「通勤装」' in text
-            assert '- outfit_002（当前）「居家装」' in text
+            assert '衣柜可选: 1套（用户明确换装时提供详情）' in text
+            assert text.count('outfit_002「居家装」') == 1
+            assert 'outfit_001「通勤装」' not in text
+            wardrobe_text = '\n'.join(_alyx_presence_prompt_lines(payload, current_text='换成衣柜里的通勤装'))
+            assert '- outfit_001「通勤装」' in wardrobe_text
+            assert wardrobe_text.count('outfit_002「居家装」') == 1
             assert '当前场景: Alyx 正在客厅和用户聊天 (confidence=0.96)' in text
             assert '- #2 稍后可能一起看电影 (confidence=0.88)' in text
-            assert '群聊中的当前场景和潜在场景属于本群共享的全局状态' in text
+            assert '群聊场景按群共享，私聊按用户隔离' in text
             for required in (
-                'number=1 维护当前场景',
-                'number=2..3 维护按时间顺序排列的潜在场景',
-                '新潜在场景只追加到下一个连续空槽',
-                '明确结束场景时用空 text 清除对应槽位',
-                'confidence 必须低于 0.75',
+                '#1 当前场景可作事实',
+                '#2-3 是按时间排列的待验证假设',
+                '新增潜在场景只写下一个连续空槽',
+                '结束时用空 text 清除',
+                'confidence<0.75、不写入',
             ):
                 assert required in text
 
@@ -123,7 +128,7 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
             path = Path(tmp) / 'scene.sqlite3'
             os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = str(path)
             started = datetime.now(timezone.utc) - timedelta(minutes=10)
-            with sqlite3.connect(path) as con:
+            with closing(sqlite3.connect(path)) as con:
                 _ensure_possible_scene_schema(con)
                 rows = [
                     ('group:g1:user:u1', 1, '旧用户场景', 0.91, started.isoformat(), started.isoformat(), (started + timedelta(hours=12)).isoformat(), 'm1'),
@@ -133,6 +138,7 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
                     'INSERT INTO possible_scene(scope, number, text, confidence, created_at, updated_at, expires_at, source_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                     rows,
                 )
+                con.commit()
 
             migrated = get_possible_scenes(user_id='u3', group_id='g1', now=started + timedelta(minutes=3))
             assert migrated[0]['text'] == '最近的群场景'
@@ -142,7 +148,7 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
                 now=started + timedelta(minutes=4),
             )['updated']
             assert get_possible_scenes(user_id='u1', group_id='g1', now=started + timedelta(minutes=5)) == []
-            with sqlite3.connect(path) as con:
+            with closing(sqlite3.connect(path)) as con:
                 assert con.execute("SELECT COUNT(*) FROM possible_scene_scope_migration WHERE scope = 'group:g1'").fetchone()[0] == 1
                 assert con.execute("SELECT COUNT(*) FROM possible_scene WHERE scope LIKE 'group:g1:user:%'").fetchone()[0] == 2
     finally:

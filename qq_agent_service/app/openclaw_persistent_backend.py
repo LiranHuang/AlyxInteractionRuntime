@@ -45,8 +45,8 @@ _CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
-    '按 AGENTS.md「QQMA Group Moderation Policy」执行：QQMA 基于当前/近期完整上下文自主判断；明确证据显示持续挑衅/辱骂 Alyx 或 LeonYellow，或群内倒垃圾式骂人/持续人身攻击，输出适当 `moderation_actions`；证据不足或普通争执不动作。\n'
-    '普通 @/proactive tick 同能力；不做入口关键词、攻击检测、计数器预判；动作仅为请求，执行结果由执行层校验；无动作省略或空数组。'
+    '按 AGENTS.md「QQMA Group Moderation Policy」基于当前/近期上下文判断；证据不足或普通争执不动作。'
+    '`moderation_actions` 仅为请求，由执行层校验；无动作时省略或置空。普通 @ 与 proactive tick 同规则，禁止入口关键词/计数器预判。'
 )
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
@@ -396,6 +396,10 @@ _AFFINITY_DETAIL_MARKERS = (
     '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
     '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
 )
+_WARDROBE_DETAIL_MARKERS = (
+    '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
+    '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
+)
 
 
 def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
@@ -480,9 +484,8 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
             if event_id and event_title:
                 label += f'《{event_title[:32]}》'
             lines.append(
-                f'解锁印象画: {label}'
-                f'（门槛互动触发后使用 Alyx 图片技能（alyx-image-character-template）'
-                f'在当前回合生成，并输出解锁字段: {unlock_field}）'
+                f'解锁印象画: {label}；门槛触发后使用 Alyx 图片技能'
+                f'（alyx-image-character-template）在当前回合生成；回写字段: {unlock_field}'
             )
         lines.append(
             "解锁字段格式: affinity.chapter_unlock={requested:true,"
@@ -502,7 +505,7 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
                 lines.append('该用户' + inventory_lines[0])
             policy = next((line for line in inventory_lines if line.startswith('猫猫士多店道具:')), '')
             if policy:
-                lines.append(policy.removeprefix('猫猫士多店道具: '))
+                lines.append('道具规则: 仅库存道具经 item_changes 消耗才算真实投喂/陪玩；禁止虚空投喂。')
     if len(lines) == 1:
         lines.append('- 无')
     return lines
@@ -512,7 +515,7 @@ def _user_profile_and_affinity_prompt_lines(payload: dict[str, Any], *, current_
     return _user_affinity_prompt_lines(payload, current_text=current_text)
 
 
-def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
+def _alyx_presence_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
@@ -541,17 +544,20 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
         )
     else:
         lines.append('当前服饰: 未设置')
-    if outfits:
-        lines.append('衣柜:')
-        current_id = str(wardrobe.get('current_outfit_id') or '')
-        for outfit in outfits[:12]:
-            marker = '（当前）' if str(outfit.get('id') or '') == current_id else ''
+    current_id = str(wardrobe.get('current_outfit_id') or '')
+    alternative_outfits = [outfit for outfit in outfits if str(outfit.get('id') or '') != current_id]
+    show_wardrobe = any(marker in str(current_text or '').lower() for marker in _WARDROBE_DETAIL_MARKERS)
+    if alternative_outfits and show_wardrobe:
+        lines.append('衣柜可选:')
+        for outfit in alternative_outfits[:11]:
             lines.append(
-                f"- {str(outfit.get('id') or '')}{marker}「{str(outfit.get('name') or '')}」: "
+                f"- {str(outfit.get('id') or '')}「{str(outfit.get('name') or '')}」: "
                 f"{str(outfit.get('prompt') or '')}"
             )
+    elif alternative_outfits:
+        lines.append(f'衣柜可选: {len(alternative_outfits)}套（用户明确换装时提供详情）')
     else:
-        lines.append('衣柜: 空')
+        lines.append('衣柜可选: 无')
 
     current_scene = scenes[0] if scenes else None
     potential_scenes = scenes[1:3] if len(scenes) > 1 else []
@@ -572,9 +578,8 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any]) -> list[str]:
     else:
         lines.append('潜在场景: 无')
     lines.extend([
-        '服饰连续性: 默认沿用当前服饰；只有当前用户明确要求换装时才改用衣柜中的其他服饰，不得把衣柜条目误当成用户记忆。',
-        '场景连续性: 群聊中的当前场景和潜在场景属于本群共享的全局状态，所有群成员沿用同一套场景；私聊场景仍按用户隔离。当前场景可作为已记录上下文；潜在场景只是待验证假设，不得当成已发生事实。',
-        '`scene` 回写规则: number=1 维护当前场景；number=2..3 维护按时间顺序排列的潜在场景。延续/细化/纠正已有场景时更新对应槽位；新潜在场景只追加到下一个连续空槽；明确结束场景时用空 text 清除对应槽位；3 个槽位已满且没有明确替换依据时 confidence 必须低于 0.75，保持存储不变。',
+        '连续性: 默认当前服饰；仅用户明确换装才切换衣柜，衣柜不是用户记忆。群聊场景按群共享，私聊按用户隔离；#1 当前场景可作事实，#2-3 是按时间排列的待验证假设。',
+        '`scene` 回写: 延续/细化/纠正时更新对应槽；新增潜在场景只写下一个连续空槽；结束时用空 text 清除；满3槽且无明确替换依据则 confidence<0.75、不写入。',
     ])
     return lines
 
@@ -1435,7 +1440,7 @@ def _message_text_for_payload(payload: dict) -> str:
         if is_group:
             plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=10, selected_reason='group_scene_requires_moderation')
         plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
-        plan.add('alyx_presence', _alyx_presence_prompt_lines(payload), source='alyx_wardrobe+possible_scene', priority=25, selected_reason='outfit_and_scene_continuity_required')
+        plan.add('alyx_presence', _alyx_presence_prompt_lines(payload, current_text=base), source='alyx_wardrobe+possible_scene', priority=25, selected_reason='outfit_and_scene_continuity_required')
         plan.add('observed_context', _observed_group_chat_context_lines(payload), source='payload.observed_group_chat', priority=30)
         plan.add('mentioned_users', _mentioned_user_context_lines(payload), source='payload.mentioned_users', priority=40)
         if quoted_present:

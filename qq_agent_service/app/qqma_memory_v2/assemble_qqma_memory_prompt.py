@@ -664,6 +664,7 @@ def _render_section(title: str, items: list[dict[str, Any]], *, current_user_id:
 
 
 def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_id: str = '') -> str:
+    """Render model-useful evidence metadata, excluding post-selection ranking internals."""
     parts: list[str] = []
     display_name = _display_name(item)
     subject_id = str(item.get('subject_user_id') or item.get('user_id') or '').strip()
@@ -673,7 +674,7 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
             parts.append(f'user_name={display_name}({subject_id[:32]})')
         else:
             parts.append(f'user_name={display_name}')
-    for key in ('subject_type', 'type', 'subject_user_id', 'user_id', 'group_id', 'message_id', 'observed_at', 'provenance_status', 'age_minutes', 'l1_bucket', 'confidence', 'score', 'scope_score', 'source'):
+    for key in ('subject_type', 'type', 'subject_user_id', 'user_id', 'group_id', 'message_id', 'observed_at', 'provenance_status', 'age_minutes', 'confidence'):
         value = item.get(key)
         if value in (None, ''):
             continue
