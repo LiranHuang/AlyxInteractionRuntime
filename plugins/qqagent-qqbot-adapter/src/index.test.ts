@@ -138,12 +138,12 @@ describe("qqagent qqbot adapter", () => {
       },
     } as never, config, { GROUP: {} }, (value) => {
       converted.push(value);
-      return "\\\\wsl.localhost\\Ubuntu-22.04\\home\\leon\\.openclaw\\media\\qqbot\\downloads\\a.png";
+      return "\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04\\home\\leon\\.openclaw\\media\\qqbot\\downloads\\a.png";
     });
 
     expect(converted).toEqual(["/home/leon/.openclaw/media/qqbot/downloads/a.png"]);
     expect(payload?.media_paths).toEqual([
-      "\\\\wsl.localhost\\Ubuntu-22.04\\home\\leon\\.openclaw\\media\\qqbot\\downloads\\a.png",
+      "\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04\\home\\leon\\.openclaw\\media\\qqbot\\downloads\\a.png",
     ]);
   });
 

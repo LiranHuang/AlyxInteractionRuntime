@@ -451,7 +451,7 @@ def _local_artifact_path(value: str) -> Path | None:
         while '//' in stripped:
             stripped = stripped.replace('//', '/')
         text = '//' + stripped
-    for prefix in ('//wsl.localhost/Ubuntu-22.04/', '//wsl$/Ubuntu-22.04/'):
+    for prefix in ('//wsl.localhost/ReflexSAM-Ubuntu-24.04/', '//wsl$/ReflexSAM-Ubuntu-24.04/'):
         if text.startswith(prefix):
             text = '/' + text[len(prefix):]
             break

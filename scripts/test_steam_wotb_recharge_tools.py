@@ -11662,8 +11662,8 @@ def test_store_page_runner_normalizes_wsl_unc_capture_paths() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     metadata = runner.normalize_metadata_paths({
         "page_type": "unknown",
-        "image_path": r"\\wsl.localhost\Ubuntu-22.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.png",
-        "metadata_path": r"\\wsl$\Ubuntu-22.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+        "image_path": r"\\wsl.localhost\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.png",
+        "metadata_path": r"\\wsl$\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.json",
     })
     assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.png"
     assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.json"
@@ -13261,8 +13261,8 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_path
         status = root / "status.json"
         unc_screenshot = str(screenshot).replace("/", "\\")
         unc_metadata = str(metadata).replace("/", "\\")
-        unc_screenshot = f"\\\\wsl.localhost\\Ubuntu-22.04{unc_screenshot}"
-        unc_metadata = f"\\\\wsl.localhost\\Ubuntu-22.04{unc_metadata}"
+        unc_screenshot = f"\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04{unc_screenshot}"
+        unc_metadata = f"\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04{unc_metadata}"
         status.write_text(json.dumps({
             "post_login_observation": {
                 "ready_for_first_qqma_decision": True,

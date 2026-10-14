@@ -67,6 +67,7 @@
 
 - QQAgent unified runtime: `127.0.0.1:18910` (`app/main.py`)
 - OpenClaw Gateway: `127.0.0.1:18789`
+- 唯一 QQA 运行环境：`ReflexSAM-Ubuntu-24.04`（用户 `leon`）
 
 ## 运维命令
 

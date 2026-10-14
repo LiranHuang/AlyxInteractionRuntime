@@ -1,7 +1,7 @@
 # QQAgent 项目最新进度与 GPT 项目端对齐提示词
 
 更新时间：2026-05-06 23:10 Europe/Berlin
-项目路径：`\\wsl.localhost\Ubuntu-22.04\home\leon\OpenClawWorkspaces\QQAgent`
+项目路径：`\\wsl.localhost\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent`
 当前分支：`cleanup/qqa-qqma-slimdown`
 
 ## 一、给人看的最新进度总结
@@ -324,7 +324,7 @@ README 写的是：
 
 # QQAgent 对齐提示词
 
-你现在接手的是 `\\wsl.localhost\Ubuntu-22.04\home\leon\OpenClawWorkspaces\QQAgent` 项目。你的任务不是按旧文档脑补架构，而是先恢复对当前真实运行状态的准确模型，再进行分析、开发或重构。
+你现在接手的是 `\\wsl.localhost\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent` 项目。你的任务不是按旧文档脑补架构，而是先恢复对当前真实运行状态的准确模型，再进行分析、开发或重构。
 
 ## 你的工作原则
 

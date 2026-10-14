@@ -3018,7 +3018,7 @@ def test_login_worker_autonomous_scan_does_not_use_command_path_loop():
 
 def test_login_worker_normalizes_windows_unc_wsl_artifact_paths():
     path = qqma_recharge_login_worker._local_artifact_path(
-        r'\\\\wsl.localhost\\Ubuntu-22.04\\home\\leon\\OpenClawWorkspaces\\QQAgent\\artifacts\\sample.png'
+        r'\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04\\home\\leon\\OpenClawWorkspaces\\QQAgent\\artifacts\\sample.png'
     )
     assert path == Path('/home/leon/OpenClawWorkspaces/QQAgent/artifacts/sample.png')
 
