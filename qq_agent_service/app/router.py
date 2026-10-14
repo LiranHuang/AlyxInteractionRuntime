@@ -300,6 +300,7 @@ def _append_conversation_turn(
     display_name: str | None = '',
     sender_card: str | None = '',
     nickname: str | None = '',
+    instruction_interaction: bool = False,
 ) -> None:
     append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(qqa_message_id) or prompt_message_id(message_id)
@@ -315,6 +316,7 @@ def _append_conversation_turn(
             display_name=display_name,
             sender_card=sender_card,
             nickname=nickname,
+            instruction_interaction=instruction_interaction,
         )
     except Exception:
         pass
@@ -345,6 +347,40 @@ def _append_conversation_turn(
             )
         except Exception:
             pass
+
+
+def _record_arsenal_instruction_interaction(
+    skill_reply: Any,
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    user_text: str,
+    message_id: str | None,
+    display_name: str = '',
+    sender_card: str = '',
+    nickname: str = '',
+) -> bool:
+    """Upgrade an already-recorded command turn inside the sole L1 owner."""
+    if not isinstance(skill_reply, dict):
+        return False
+    if skill_reply.get('qqma_unread_instruction_interaction') is not True:
+        return False
+    try:
+        record_user_recent_context(
+            user_id,
+            group_id=group_id,
+            scene='group' if str(group_id or '').strip() else 'private',
+            role='user',
+            text=user_text,
+            message_id=message_id,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            instruction_interaction=True,
+        )
+        return True
+    except Exception:
+        return False
 
 
 def is_textual_bot_mention(content: str) -> bool:
@@ -2680,9 +2716,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         skill_reply = _route_plugins(cleaned, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run})
         if isinstance(skill_reply, dict) and skill_reply.get('handled'):
             reply_text = str(skill_reply.get('reply') or '')
+            _record_arsenal_instruction_interaction(
+                skill_reply,
+                user_id=user_id,
+                group_id=group_id,
+                user_text=cleaned,
+                message_id=str(message_id or ''),
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+            )
+            instruction_reply = skill_reply.get('qqma_unread_instruction_reply') is True
             audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'skill', 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
             if reply_text:
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+                _append_conversation_turn(user_id, group_id, 'assistant', reply_text, instruction_interaction=instruction_reply)
             return reply_text, audit_events
         if skill_reply:
             audit_events.append({'event_type': 'observed_non_at_direct_local_command_handled', 'payload': {'route': 'skill', 'has_reply': True, 'message_id': str(message_id or '')}})
@@ -2901,11 +2948,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
+        _record_arsenal_instruction_interaction(
+            skill_reply,
+            user_id=user_id,
+            group_id=group_id,
+            user_text=user_context_text,
+            message_id=prompt_message_id(str(raw_message_id or '')) or prompt_message_id(str(message_id or '')),
+            display_name=recent_identity['display_name'],
+            sender_card=recent_identity['sender_card'],
+            nickname=recent_identity['nickname'],
+        )
+        instruction_reply = skill_reply.get('qqma_unread_instruction_reply') is True
         reply_delivery = skill_reply.get('reply_delivery') if isinstance(skill_reply.get('reply_delivery'), dict) else {}
         if reply_delivery:
             audit_events.append({'event_type': 'skill_reply_delivery', 'payload': reply_delivery})
         if reply_text:
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
+            _append_conversation_turn(user_id, group_id, 'assistant', reply_text, instruction_interaction=instruction_reply)
         if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
             proactive_ret = _defer_private_main_menu_proactive_qqma(
                 user_id=user_id,

@@ -252,6 +252,8 @@ def test_arsenal_plugin_claims_private_credentials_session_text() -> None:
                 assert result.type.value == 'REPLY'
                 assert result.plugin == 'arsenal'
                 assert result.reply == '凭据分支已接管'
+                assert result.payload.get('qqma_unread_instruction_interaction') is False
+                assert result.payload.get('qqma_unread_instruction_reply') is True
                 assert calls and calls[0][0] == credential_text
             finally:
                 ironblood_arsenal.try_handle = original_try_handle

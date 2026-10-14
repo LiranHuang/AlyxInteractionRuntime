@@ -528,6 +528,10 @@ def _score_user_recent_entry(
     item['l1_overlap_terms'] = sorted(overlap)[:8]
     if source != 'user_recent_context':
         return None
+    if bool(entry.get('instruction_interaction')) and same_user:
+        item['l1_score'] = 0.99
+        item['l1_bucket'] = 'instruction_interaction_unread'
+        return item
     if is_assistant and not (followup and age_seconds <= ASSISTANT_RECENT_TTL_SECONDS and overlap):
         return None
     if age_seconds <= USER_RECENT_TTL_SECONDS:
@@ -597,6 +601,7 @@ def _normalize_entries(
             'group_id': gid,
             'message_id': mid,
             'text': text,
+            **({'instruction_interaction': True} if raw.get('instruction_interaction') is True else {}),
             **({'candidate_source': 'group_memory_today_nomic', 'day': str(raw.get('day') or ''), 'score': raw.get('score'), 'nomic_score': raw.get('nomic_score'), 'recall_path': 'group_memory_today_nomic'} if source == 'group_memory_today_nomic' and str(raw.get('candidate_source') or '') == 'group_memory_today_nomic' else {}),
         }
         if source_facts:

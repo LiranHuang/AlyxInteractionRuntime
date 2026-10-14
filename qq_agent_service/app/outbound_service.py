@@ -833,7 +833,15 @@ def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, 
     except Exception as exc:
         audit('private_conversation_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
     try:
-        record_user_recent_context(uid, group_id='', scene='private', role='assistant', text=clean, message_id=message_id)
+        record_user_recent_context(
+            uid,
+            group_id='',
+            scene='private',
+            role='assistant',
+            text=clean,
+            message_id=message_id,
+            instruction_interaction=str(source or '').strip().startswith('ironblood_arsenal'),
+        )
         audit('private_recent_context_outbound_written', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120), message_id=message_id)
     except Exception as exc:
         audit('private_recent_context_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))

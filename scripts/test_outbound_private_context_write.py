@@ -67,6 +67,7 @@ def test_private_order_notice_writes_conversation_and_user_recent_context() -> N
                 'role': 'assistant',
                 'text': '你的铁血军火库订单已完成：ARM2026071807100793EC 邮箱凭据已清除。',
                 'message_id': '9001',
+                    'instruction_interaction': True,
             },
         )
     ]

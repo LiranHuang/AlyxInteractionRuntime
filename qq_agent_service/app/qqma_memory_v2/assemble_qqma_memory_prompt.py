@@ -198,6 +198,47 @@ def assemble_front_prompt(
     }
 
 
+def assemble_unread_instruction_temporary_memory_prompt(*, user_id: str | None) -> dict[str, Any]:
+    """Render unread instruction interactions through the canonical L1 owner."""
+    uid = _safe_id(user_id)
+    if not uid:
+        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
+    from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts
+    from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
+
+    user_context = get_user_recent_context(uid, limit=80)
+    instruction_entries = [
+        dict(item)
+        for item in list(user_context.get('entries') or [])
+        if isinstance(item, dict)
+        and item.get('instruction_interaction') is True
+        and not item.get('qqma_prompt_injected_at')
+    ]
+    if not instruction_entries:
+        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
+    filtered_context = {**user_context, 'entries': instruction_entries}
+    l1_packet = build_l1_packet_from_contexts(
+        user_id=uid,
+        group_id='',
+        current_text='军火库代充指令交互',
+        user_recent_context=filtered_context,
+        group_recent_context={'enabled': False, 'group_id': '', 'path': '', 'entries': []},
+        possible_scene=[],
+    )
+    candidates = _l1_prompt_candidates(l1_packet)
+    if not candidates:
+        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
+    return {
+        'prompt_text': _render_section('【临时记忆】', candidates, current_user_id=uid, current_group_id=''),
+        'front_prompt': {
+            'owner': 'assemble_front_prompt',
+            'sections': {'temporary_memory': {'title': '【临时记忆】', 'items': len(candidates)}},
+            'l1_injected_message_ids': _l1_prompt_message_ids(candidates),
+            'l1_injected_message_refs': _l1_prompt_message_refs(candidates),
+        },
+    }
+
+
 def _l3_subject_user_ids(recall_plan: dict[str, Any], *, current_user_id: str | None) -> list[str]:
     resolved = [_safe_id(value) for value in list(recall_plan.get('resolved_subject_user_ids') or [])]
     resolved = [value for value in resolved if value]

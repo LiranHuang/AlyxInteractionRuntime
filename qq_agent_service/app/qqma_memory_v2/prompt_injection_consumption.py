@@ -65,6 +65,18 @@ def mark_l1_prompt_injected_everywhere(
     return {'user': user_marked, 'group': group_marked}
 
 
+def mark_front_prompt_packet_injected(*, user_id: str, group_id: str, packet: dict[str, Any]) -> dict[str, int]:
+    """Consume the L1 rows carried by one canonical front-prompt packet."""
+    front_prompt = packet.get('front_prompt') if isinstance(packet, dict) else {}
+    front_prompt = front_prompt if isinstance(front_prompt, dict) else {}
+    return mark_l1_prompt_injected_everywhere(
+        user_id=user_id,
+        group_id=group_id,
+        injected_ids=front_prompt.get('l1_injected_message_ids'),
+        injected_refs=front_prompt.get('l1_injected_message_refs'),
+    )
+
+
 def reconcile_l1_prompt_injected_copies() -> dict[str, int]:
     """Propagate historical consumption markers across user/group copies."""
     root = get_qqmanager_memory_root()

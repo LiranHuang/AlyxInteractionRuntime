@@ -138,6 +138,7 @@ def record_user_recent_context(
     nickname: str | None = '',
     display_name: str | None = '',
     sender_card: str | None = '',
+    instruction_interaction: bool = False,
 ) -> None:
     uid = _safe_user_id(user_id)
     if not uid:
@@ -164,9 +165,17 @@ def record_user_recent_context(
         item['message_id'] = mid
     if role_value == 'user':
         item.update(_identity_fields(user_name=user_name, nickname=nickname, display_name=display_name, sender_card=sender_card))
+    if instruction_interaction:
+        item['instruction_interaction'] = True
     if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')):
+        changed = False
         if mid and not _normalize_message_id(entries[-1].get('message_id')):
             entries[-1]['message_id'] = mid
+            changed = True
+        if instruction_interaction and entries[-1].get('instruction_interaction') is not True:
+            entries[-1]['instruction_interaction'] = True
+            changed = True
+        if changed:
             _write_entries(path, uid, entries)
         return
     entries.append(item)

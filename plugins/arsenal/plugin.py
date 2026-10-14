@@ -28,6 +28,18 @@ ARSENAL_FREEFORM_PRIVATE_SESSION_STEPS = {
 }
 
 
+def _qqma_unread_instruction_interaction(action: Any, *, scene: str) -> bool:
+    """Tag non-secret private command interactions for canonical L1 memory."""
+    if str(scene or '').strip().lower() != 'private':
+        return False
+    action_name = str(action or '').strip().lower()
+    if not action_name:
+        return True
+    # Credential collection can contain raw account/password text that has no
+    # identifying label.  Never promote those turns into model-facing memory.
+    return 'credential' not in action_name
+
+
 def _strip(text: str) -> str:
     return ' '.join(str(text or '').strip().split())
 
@@ -106,11 +118,24 @@ class ArsenalPlugin:
         if isinstance(result, dict) and result.get('handled'):
             payload = dict(result)
             payload.setdefault('arsenal_handler', 'ironblood_arsenal')
+            payload['qqma_unread_instruction_interaction'] = _qqma_unread_instruction_interaction(
+                payload.get('action'), scene=context.scene,
+            )
+            # Replies are filtered again by the canonical sensitive-text gate.
+            # This lets a safe "order is processing" reply survive even when
+            # the triggering user turn contained credentials and stays untagged.
+            payload['qqma_unread_instruction_reply'] = str(context.scene or '').strip().lower() == 'private'
             self._audit_claim(context, text)
             return PluginResult.from_legacy(payload, plugin=self.name)
         if isinstance(result, str) and result.strip():
             self._audit_claim(context, text)
-            return PluginResult.reply_(result, plugin=self.name, payload={'handled': True, 'reply': result, 'arsenal_handler': 'ironblood_arsenal'})
+            return PluginResult.reply_(result, plugin=self.name, payload={
+                'handled': True,
+                'reply': result,
+                'arsenal_handler': 'ironblood_arsenal',
+                'qqma_unread_instruction_interaction': str(context.scene or '').strip().lower() == 'private',
+                'qqma_unread_instruction_reply': str(context.scene or '').strip().lower() == 'private',
+            })
         return PluginResult.pass_(plugin=self.name, reason='no_arsenal_handler_matched')
 
     def _audit_claim(self, context: PluginContext, text: str) -> None:
