@@ -504,7 +504,9 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
         if str(record.get('state') or '') == 'CLEANED':
             return {'ok': True, 'recorded': False, 'reason': 'recharge_session_already_cleaned'}
         record['operator_logout_evidence'] = evidence
-        if str(record.get('state') or '') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE'}:
+        if str(record.get('state') or '') in {
+            'RESERVED', 'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE',
+        }:
             record.update(
                 state='TERMINAL_PENDING_DELETE',
                 last_error='',
@@ -579,7 +581,9 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
     hand to another order.  Gateway identity and quiescence remain mandatory in
     ``sweep_once`` before the fixed session can be deleted or the lane reused.
     """
-    if str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
+    current_state = str(record.get('state') or '')
+    unsubmitted_reservation = current_state == 'RESERVED' and not str(record.get('submission_run_id') or '')
+    if current_state not in {'RESERVED', 'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
         return record
     try:
         from qq_agent_service.app import arsenal_orders
@@ -596,7 +600,11 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         return record
     operator_logout_evidence = _qq_master_logout_evidence(record)
-    if not operator_logout_evidence and not _verified_logout_and_payment(paths, terminal_status):
+    if (
+        not unsubmitted_reservation
+        and not operator_logout_evidence
+        and not _verified_logout_and_payment(paths, terminal_status)
+    ):
         error = f'terminal_order_without_verified_logout:{order_status}'
         if record.get('last_error') != error:
             record.update(state='HOLD_TERMINAL_EVIDENCE', last_error=error)
@@ -625,6 +633,16 @@ def _identity_matches(record: dict[str, Any], snapshot: dict[str, Any]) -> bool:
 
 
 def _quiescent_for_delete(snapshot: dict[str, Any], record: dict[str, Any]) -> bool:
+    if not str(record.get('submission_run_id') or ''):
+        return (
+            _identity_matches(record, snapshot)
+            and not snapshot.get('hasActiveRun')
+            and not snapshot.get('activeRunIds')
+            and not str(snapshot.get('lastRunId') or '')
+            and snapshot.get('endedAt') is None
+            and str(snapshot.get('status') or '') == 'idle'
+            and not str(snapshot.get('activeWriterRunId') or '')
+        )
     return (
         _identity_matches(record, snapshot)
         and not snapshot.get('hasActiveRun')
@@ -635,7 +653,7 @@ def _quiescent_for_delete(snapshot: dict[str, Any], record: dict[str, Any]) -> b
     )
 
 
-def _archive_receipt(result: dict[str, Any]) -> dict[str, Any]:
+def _archive_receipt(result: dict[str, Any], record: dict[str, Any] | None = None) -> dict[str, Any]:
     if result.get('deleted') is not True:
         return {}
     archived = result.get('archived')
@@ -643,6 +661,8 @@ def _archive_receipt(result: dict[str, Any]) -> dict[str, Any]:
         paths = [str(item).strip() for item in archived if str(item).strip()]
         if paths:
             return {'archived': paths}
+        if record is not None and not str(record.get('submission_run_id') or ''):
+            return {'archived': [], 'empty_unsubmitted_session': True}
     return {}
 
 
@@ -689,6 +709,31 @@ def sweep_once() -> dict[str, Any]:
                     record.update(last_error='submitted_run_metadata_pending', observed_identity=_identity(submitted_snapshot))
                     persist()
                 return {'state': 'SUBMITTED_UNVERIFIED', 'deleted': False}
+        if prior_state == 'HOLD_DELETE_OUTCOME_UNKNOWN':
+            delete_response = record.get('delete_response') if isinstance(record.get('delete_response'), dict) else {}
+            receipt = _archive_receipt(delete_response, record)
+            if receipt.get('empty_unsubmitted_session') is True:
+                try:
+                    deleted_snapshot = openclaw_cli.describe_session_identity(
+                        RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
+                    )
+                except Exception:
+                    return {'state': prior_state, 'deleted': False}
+                if not deleted_snapshot.get('exists'):
+                    record.update(
+                        state='CLEANED',
+                        last_error='',
+                        archive_receipt=receipt,
+                        cleanup={
+                            'confirmed_by': 'sessions.delete_absent_empty_unsubmitted_session',
+                            'at': _now(),
+                            'response': dict(delete_response),
+                            'archive_receipt': receipt,
+                        },
+                    )
+                    persist()
+                    audit('qqma_recharge_session_deleted', task_id=record['task_id'], order_id=record['order_id'])
+                    return {'state': 'CLEANED', 'deleted': True, 'reconciled': True}
         before_refresh = json.dumps(record, ensure_ascii=False, sort_keys=True)
         record = _refresh_terminal_from_artifact(record)
         record = _refresh_terminal_from_order(record)
@@ -757,7 +802,7 @@ def sweep_once() -> dict[str, Any]:
             record.update(state='DELETE_IN_FLIGHT' if 'outcome_unknown' in text else 'HOLD_DELETE_FAILED', last_error=text)
             persist()
             return {'state': record['state'], 'deleted': False}
-        receipt = _archive_receipt(dict(deleted))
+        receipt = _archive_receipt(dict(deleted), record)
         record.update(archive_receipt=receipt, delete_response=dict(deleted))
         persist()
         try:

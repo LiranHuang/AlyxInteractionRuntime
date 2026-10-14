@@ -206,6 +206,178 @@ def test_qq_master_complete_command_records_logout_evidence_and_releases_lane(
     assert history['operator_logout_evidence']['order_id'] == dispatch['source_order_id']
 
 
+def test_qq_master_complete_command_releases_unsubmitted_reserved_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    idle = _snapshot(run_id='', endedAt=None, status='idle')
+    reads = [_snapshot(exists=False), idle]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0) if reads else idle),
+    )
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    monkeypatch.setattr(
+        arsenal_orders,
+        'get_order',
+        lambda order_id: {'order_id': order_id, 'status': 'completed', 'order_type': 'wotb_recharge'},
+    )
+    delete_reads = [idle, _snapshot(exists=False)]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(delete_reads.pop(0)),
+    )
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'delete_session',
+        lambda *_args, **_kwargs: {
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': ['/archives/task-1.jsonl.zst'],
+        },
+    )
+
+    result = lifecycle.record_operator_logout_evidence(dispatch['source_order_id'], 'master-1')
+
+    assert result['ok'] is True and result['recorded'] is True
+    assert result['state'] == 'CLEANED'
+    assert lifecycle.state()['state'] == 'CLEANED'
+
+
+def test_cancelled_order_releases_unsubmitted_reserved_lane_without_logout_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    idle = _snapshot(run_id='', endedAt=None, status='idle')
+    reads = [_snapshot(exists=False), idle]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0) if reads else idle),
+    )
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'cancelled'})
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_args: False)
+    delete_reads = [idle, _snapshot(exists=False)]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(delete_reads.pop(0)),
+    )
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'delete_session',
+        lambda *_args, **_kwargs: {
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': ['/archives/task-1.jsonl.zst'],
+        },
+    )
+
+    result = lifecycle.sweep_once()
+
+    assert result['state'] == 'CLEANED'
+    assert lifecycle.state()['state'] == 'CLEANED'
+
+
+def test_empty_unsubmitted_session_accepts_verified_absence_without_archive_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    idle = _snapshot(run_id='', endedAt=None, status='idle')
+    reads = [_snapshot(exists=False), idle]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0) if reads else idle),
+    )
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'cancelled'})
+    delete_reads = [idle, _snapshot(exists=False)]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(delete_reads.pop(0)),
+    )
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'delete_session',
+        lambda *_args, **_kwargs: {
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': [],
+        },
+    )
+
+    result = lifecycle.sweep_once()
+
+    assert result['state'] == 'CLEANED'
+    assert lifecycle.state()['archive_receipt'] == {
+        'archived': [],
+        'empty_unsubmitted_session': True,
+    }
+
+
+def test_reconciles_prior_empty_unsubmitted_delete_after_verified_absence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    idle = _snapshot(run_id='', endedAt=None, status='idle')
+    reads = [_snapshot(exists=False), idle]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0) if reads else idle),
+    )
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    record = lifecycle.state()
+    record.update(
+        state='HOLD_DELETE_OUTCOME_UNKNOWN',
+        last_error='delete_ack_without_absent_archive_receipt',
+        delete_response={
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': [],
+        },
+    )
+    lifecycle._write(record)
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: _snapshot(exists=False),
+    )
+
+    result = lifecycle.sweep_once()
+
+    assert result == {'state': 'CLEANED', 'deleted': True, 'reconciled': True}
+    assert lifecycle.state()['cleanup']['confirmed_by'] == 'sessions.delete_absent_empty_unsubmitted_session'
+
+
+def test_unsubmitted_reserved_lane_rejects_gateway_run_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    idle = _snapshot(run_id='', endedAt=None, status='idle')
+    reads = [_snapshot(exists=False), idle]
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0) if reads else idle),
+    )
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _order_id: {'status': 'cancelled'})
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: _snapshot(run_id='foreign-run'))
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    result = lifecycle.sweep_once()
+
+    assert result['state'] == 'HOLD_IDENTITY_DRIFT'
+    assert calls == []
+
+
 def test_qq_master_complete_command_cannot_release_another_order_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
