@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
+from qqa_core import build_default_plugin_host
 from plugins.proactive import runtime as scheduler
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -82,6 +83,42 @@ def test_proactive_tick_uses_single_10_minute_window() -> None:
     assert scheduler.L3_BUILD_PENDING_MIN_L2_ITEMS == 5
     assert scheduler.L3_BUILD_PENDING_MAX_DELAY_SECONDS == 600
     assert scheduler.L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
+
+
+def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
+    calls: list[dict] = []
+    original_tick = scheduler.pocket_palou.legendary_announcement_tick
+    try:
+        scheduler.pocket_palou.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
+        scheduler.configure({'pocket_palou_legendary_announcements_enabled': False})
+        data: dict = {}
+        assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
+        assert calls == []
+        assert 'pocket_palou_legendary' not in data
+    finally:
+        scheduler.pocket_palou.legendary_announcement_tick = original_tick
+        scheduler.configure({})
+
+
+def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert source.index("_plugin_route_service('proactive')") < source.index('qqma_proactive_scheduler.start()')
+
+
+def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None:
+    calls: list[dict] = []
+    original_tick = scheduler.pocket_palou.legendary_announcement_tick
+    try:
+        scheduler.pocket_palou.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
+        host = build_default_plugin_host()
+        assert host.get_service('proactive') is not None
+        data: dict = {}
+        assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
+        assert calls == []
+        assert 'pocket_palou_legendary' not in data
+    finally:
+        scheduler.pocket_palou.legendary_announcement_tick = original_tick
+        scheduler.configure({})
 
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
@@ -1242,6 +1279,7 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 if __name__ == '__main__':
     test_proactive_tick_uses_single_10_minute_window()
+    test_pocket_palou_automatic_announcements_can_be_disabled()
     test_arsenal_catalog_update_runs_once_at_beijing_1510()
     test_arsenal_catalog_update_accepts_each_configured_weekday()
     test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.proactive import runtime as proactive_runtime
 
 
 class ProactivePlugin:
@@ -16,6 +17,7 @@ class ProactivePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        proactive_runtime.configure(self.config)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')

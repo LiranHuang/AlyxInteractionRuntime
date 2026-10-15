@@ -463,7 +463,8 @@ plugins:
   - proactive.schedule
   - proactive.memory_maintenance
   state_dir: qq_agent_service/state
-  config: {}
+  config:
+    pocket_palou_legendary_announcements_enabled: false
 - name: alyx_daily_welfare
   module: plugins.alyx_daily_welfare.plugin
   factory: create_plugin

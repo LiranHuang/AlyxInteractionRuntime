@@ -36,6 +36,7 @@ TICK_SECONDS = 15
 POCKET_PALOU_WORK_TICK_SECONDS = 60
 FARM_CROP_REMINDER_TICK_SECONDS = 60
 POCKET_PALOU_LEGENDARY_TICK_SECONDS = 900
+_POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = True
 MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD = 0.78
 MEMORY_BUILD_TICK_THRESHOLD = 0.84
 MEMORY_BUILD_DRAIN_STEP_SECONDS = 60
@@ -1240,7 +1241,18 @@ def _mark_checked(state: dict[str, Any], now: float) -> str:
     return checked_at
 
 
+def configure(config: dict[str, Any] | None = None) -> None:
+    """Apply the proactive scheduler's single runtime configuration."""
+    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED
+    values = config if isinstance(config, dict) else {}
+    _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
+        values.get('pocket_palou_legendary_announcements_enabled', True)
+    )
+
+
 def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    if not _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED:
+        return data
     current = _now() if now is None else float(now)
     state = data.setdefault('pocket_palou_legendary', {})
     if not isinstance(state, dict):
