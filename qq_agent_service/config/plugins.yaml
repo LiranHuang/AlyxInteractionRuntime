@@ -483,7 +483,6 @@ plugins:
       - '111840729'
       - '1072756612'
       - '766842021'
-      - '1051881741'
       disabled_groups: []
     timezone: Asia/Shanghai
     schedule:
