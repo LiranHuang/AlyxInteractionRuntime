@@ -629,7 +629,16 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
 
 def _identity_matches(record: dict[str, Any], snapshot: dict[str, Any]) -> bool:
     identity = record.get('session_identity') if isinstance(record.get('session_identity'), dict) else {}
-    return all(snapshot.get(key) == identity.get(key) for key in ('sessionId', 'lifecycleRevision')) and str(snapshot.get('lastRunId') or '') == str(record.get('submission_run_id') or '')
+    if any(snapshot.get(key) != identity.get(key) for key in ('sessionId', 'lifecycleRevision')):
+        return False
+    submission_run_id = str(record.get('submission_run_id') or '')
+    if not submission_run_id:
+        return not str(snapshot.get('lastRunId') or '')
+    # While a turn is running Gateway identifies its owner through
+    # activeWriterRunId; lastRunId is only published after the turn reaches a
+    # terminal state.  Reuse the submission classifier so the same run cannot
+    # be mistaken for identity drift during that handoff window.
+    return _submitted_run_classification(snapshot, record) == 'matched'
 
 
 def _quiescent_for_delete(snapshot: dict[str, Any], record: dict[str, Any]) -> bool:
@@ -709,6 +718,44 @@ def sweep_once() -> dict[str, Any]:
                     record.update(last_error='submitted_run_metadata_pending', observed_identity=_identity(submitted_snapshot))
                     persist()
                 return {'state': 'SUBMITTED_UNVERIFIED', 'deleted': False}
+        if prior_state == 'HOLD_IDENTITY_DRIFT':
+            try:
+                held_snapshot = openclaw_cli.describe_session_identity(
+                    RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
+                )
+            except Exception:
+                return {'state': prior_state, 'deleted': False}
+            if _submitted_run_classification(held_snapshot, record) != 'matched':
+                held_identity = _identity(held_snapshot)
+                if record.get('observed_identity') != held_identity:
+                    record.update(observed_identity=held_identity)
+                    persist()
+                return {'state': prior_state, 'deleted': False}
+            # Only the exact reserved incarnation and submitted run may leave
+            # the hold.  Terminal evidence, quiescence and the official
+            # conditional delete are still rechecked below.
+            held_from_state = str(record.get('identity_hold_from_state') or '')
+            delete_attempts = int(record.get('delete_attempts') or 0)
+            if held_from_state == 'DELETE_IN_FLIGHT' or delete_attempts:
+                record.update(
+                    state='HOLD_DELETE_OUTCOME_UNKNOWN',
+                    last_error='identity_recovered_after_delete_attempt_outcome_unknown',
+                    observed_identity=_identity(held_snapshot),
+                )
+                persist()
+                return {'state': record['state'], 'deleted': False}
+            recovered_state = (
+                'TERMINAL_PENDING_DELETE'
+                if isinstance(record.get('terminal_evidence'), dict) and record.get('terminal_evidence')
+                else 'RUNNING'
+            )
+            record.update(
+                state=recovered_state,
+                last_error='',
+                observed_identity=_identity(held_snapshot),
+            )
+            persist()
+            prior_state = recovered_state
         if prior_state == 'HOLD_DELETE_OUTCOME_UNKNOWN':
             delete_response = record.get('delete_response') if isinstance(record.get('delete_response'), dict) else {}
             receipt = _archive_receipt(delete_response, record)
@@ -763,7 +810,12 @@ def sweep_once() -> dict[str, Any]:
             persist()
             return {'state': record['state'], 'deleted': False}
         if not _identity_matches(record, snapshot):
-            record.update(state='HOLD_IDENTITY_DRIFT', last_error='session_or_run_identity_drift', observed_identity=_identity(snapshot))
+            record.update(
+                state='HOLD_IDENTITY_DRIFT',
+                identity_hold_from_state=current_state,
+                last_error='session_or_run_identity_drift',
+                observed_identity=_identity(snapshot),
+            )
             persist()
             return {'state': record['state'], 'deleted': False}
         if not _quiescent_for_delete(snapshot, record):

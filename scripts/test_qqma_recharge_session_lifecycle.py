@@ -119,6 +119,118 @@ def test_running_or_identity_drift_never_deletes(monkeypatch: pytest.MonkeyPatch
     assert not calls
 
 
+def test_active_writer_without_last_run_id_waits_instead_of_holding_identity_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
+    lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})
+    active = _snapshot(
+        active=True,
+        lastRunId='',
+        activeRunIds=[],
+        activeWriterRunId='run-1',
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: dict(active))
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    result = lifecycle.sweep_once()
+
+    assert result == {'state': 'RUNNING', 'deleted': False}
+    assert lifecycle.state()['state'] == 'RUNNING'
+    assert not calls
+
+
+def test_matching_completed_run_recovers_identity_hold_and_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
+    lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: _snapshot(run_id='foreign-run'),
+    )
+    assert lifecycle.sweep_once()['state'] == 'HOLD_IDENTITY_DRIFT'
+
+    reads = [_snapshot(), _snapshot(), _snapshot(exists=False)]
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: dict(reads.pop(0)),
+    )
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'delete_session',
+        lambda *_args, **kwargs: calls.append(kwargs) or {
+            'deleted': True,
+            'key': lifecycle.RECHARGE_SESSION_KEY,
+            'archived': ['/archives/task-1.jsonl.zst'],
+        },
+    )
+
+    result = lifecycle.sweep_once()
+
+    assert result == {'state': 'CLEANED', 'deleted': True}
+    assert len(calls) == 1
+    assert calls[0]['expected_session_id'] == 'session-1'
+    assert calls[0]['expected_lifecycle_revision'] == 'revision-1'
+
+
+def test_foreign_run_cannot_recover_identity_hold(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
+    lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})
+    foreign = _snapshot(run_id='foreign-run')
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: dict(foreign))
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    assert lifecycle.sweep_once()['state'] == 'HOLD_IDENTITY_DRIFT'
+    assert lifecycle.sweep_once()['state'] == 'HOLD_IDENTITY_DRIFT'
+    assert not calls
+
+
+def test_matching_identity_after_prior_delete_attempt_never_retries_delete(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dispatch = _bound(monkeypatch)
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
+    lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})
+    record = lifecycle.state()
+    record.update(
+        state='HOLD_IDENTITY_DRIFT',
+        identity_hold_from_state='DELETE_IN_FLIGHT',
+        delete_attempts=1,
+    )
+    lifecycle._write(record)
+    monkeypatch.setattr(
+        lifecycle.openclaw_cli,
+        'describe_session_identity',
+        lambda *_args, **_kwargs: _snapshot(),
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: calls.append(True))
+
+    result = lifecycle.sweep_once()
+
+    assert result == {'state': 'HOLD_DELETE_OUTCOME_UNKNOWN', 'deleted': False}
+    assert not calls
+
+
 def test_operator_completed_order_with_verified_logout_releases_bound_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
