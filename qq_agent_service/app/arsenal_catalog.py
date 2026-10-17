@@ -150,14 +150,19 @@ ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 FIXED_USD_PRICE_FORMULA_CEILING = 20.0
 FIXED_USD_PRICE_K = 6.0
 FIXED_USD_PRICE_D = 0.0
-FIXED_USD_RATE_ABOVE_CEILING = 5.5
+# The high-price segment continues the effective rate reached by the anchor
+# curve at the ceiling; it is derived here so future anchor changes cannot
+# leave a stale second pricing policy behind.
+FIXED_USD_RATE_ABOVE_CEILING = (
+    FIXED_USD_PRICE_K * FIXED_USD_PRICE_FORMULA_CEILING + FIXED_USD_PRICE_D
+) / FIXED_USD_PRICE_FORMULA_CEILING
 # Legacy constant names remain aliases for integrations that import them.
 FIXED_USD_RATE_FORMULA_CEILING = FIXED_USD_PRICE_FORMULA_CEILING
 FIXED_USD_RATE_K = FIXED_USD_PRICE_K
 FIXED_USD_RATE_D = FIXED_USD_PRICE_D
 EUR_TO_USD_PRICE_DIVISOR = 1.20
 EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
-FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v8'
+FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v9'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0

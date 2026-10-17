@@ -3645,10 +3645,10 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_PRICE_FORMULA_CEILING == 20.0
     assert arsenal_catalog.FIXED_USD_PRICE_K == 6.0
     assert arsenal_catalog.FIXED_USD_PRICE_D == 0.0
-    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.5
+    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 6.0
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
     assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v8'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v9'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3662,17 +3662,18 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_standard_cny(238) == 35.99
     assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
-    # The linear portion ends before USD 20; USD 20 and above use the 5.5 rate.
+    # USD 20 and above continue the effective rate reached by the linear
+    # portion at the ceiling; for the current anchors that rate is 6.0.
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1) == 6
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 42
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 48
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 120
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 110
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 110
-    assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 5.5
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 120
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 120
+    assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 6.0
     # Preserve Python's final int(round(...)) semantics.
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == int(round(6.0 * 7.1))
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 5.5))
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 6.0))
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 36
