@@ -226,6 +226,56 @@ def test_missing_execution_evidence_cannot_advance_payment_or_logout(tmp_path, a
         hook.assert_not_called()
 
 
+def test_authorization_click_requires_fresh_postcondition_before_marker(tmp_path):
+    dispatch = {'task_id': 'test-shared', 'source_order_id': 'test-shared', 'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    fields = {'page_type': 'payment_page', 'grid_cell': 'R11C19', 'reason': 'verified target, USD price and authorize button'}
+    capture = {
+        'page_type': 'payment_page',
+        'screenshot_path': str(tmp_path / 'payment.png'),
+        'visual_grid': {'ok': True, 'overlay_image': '/same/frame.png'},
+    }
+    step = {
+        'process': subprocess.CompletedProcess([], 0),
+        'action_result': {
+            'ok': True,
+            'executed': True,
+            'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'},
+        },
+        'capture': capture,
+    }
+    with patch.object(tool, '_skip_click_logout_pending', return_value=False), patch.object(tool, '_existing_terminal_result', return_value=None), patch.object(tool, '_cancelled_result', return_value=None), patch.object(tool.desktop_runtime, 'prepare_command', return_value={'action': 'coordinate_click', 'agent_decision': fields}), patch.object(tool.desktop_runtime, 'execute_step', return_value=step), patch.object(worker, '_load_observation_metadata_raw', return_value={'page_type': 'payment_page'}), patch.object(worker, '_steam_authorize_button_visible', return_value=True), patch.object(tool, '_advance_runner_for_main_control_steam_authorization', return_value={'decision_prompt': 'ordinary payment guidance'}):
+        response = tool._run_shared_main_control_action('coordinate_click', fields, dispatch, {'command_history': tmp_path / 'history', 'event': tmp_path / 'task_runner_event.json'})
+
+    marker = tmp_path / 'task_payment_authorization_marker.json'
+    assert response['ok'] is True
+    assert response['terminal'] is False
+    assert response['execution']['status'] == 'store_page_action_executed'
+    assert response['execution']['reason'].startswith('Coordinate click was emitted')
+    assert response['decision']['tool_guidance'].startswith('steam_authorization_chain=authorization_click_unconfirmed')
+    assert not marker.exists()
+
+
+def test_authorization_click_records_marker_only_after_fresh_page_transition(tmp_path):
+    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
+    recorded = worker._write_payment_authorization_marker(
+        {},
+        worker_paths,
+        {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
+        {
+            'executed': True,
+            'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'},
+        },
+        post_action_capture={'page_type': 'shop_page', 'screenshot_path': '/same/shop.png'},
+    )
+
+    marker = tmp_path / 'task_payment_authorization_marker.json'
+    payload = json.loads(marker.read_text(encoding='utf-8'))
+    assert recorded is True
+    assert worker._payment_authorization_completed(worker_paths) is True
+    assert payload['postcondition_verified'] is True
+    assert payload['postcondition']['page_type'] == 'shop_page'
+
+
 @pytest.mark.parametrize('page,reason', [('payment_page', '关闭授权窗口'), ('product_detail_page', '购买此商品')])
 def test_navigation_cannot_overwrite_authorization_evidence(tmp_path, page, reason):
     fields = {'page_type': page, 'grid_cell': 'R01C01', 'reason': reason}

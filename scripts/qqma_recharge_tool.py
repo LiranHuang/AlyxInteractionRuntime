@@ -750,18 +750,7 @@ def _payment_authorization_marker_payload(paths: dict[str, Path]) -> dict[str, A
 
 
 def _payment_authorization_logout_ready(paths: dict[str, Path]) -> bool:
-    payload = _payment_authorization_marker_payload(paths)
-    return (
-        str(payload.get('status') or '') == 'store_page_action_executed'
-        and str(payload.get('action') or '') == 'coordinate_click'
-        and (
-            bool(payload.get('executed'))
-            or (
-                str(payload.get('authorization_channel') or '') == 'qqma_visual_authorization_click'
-                and bool(payload.get('skip_click_execution'))
-            )
-        )
-    )
+    return _payment_authorization_completed(paths) or _payment_authorization_click_skipped(paths)
 
 
 def _pending_feedback_action_block(tool: str, paths: dict[str, Path]) -> dict[str, Any] | None:
@@ -2649,8 +2638,15 @@ def _run_shared_main_control_action(
         ok = False
     decision = command['agent_decision']
     authorization_flow = raw.get('flow_state') if isinstance(raw.get('flow_state'), dict) else {}
+    authorization_marker_recorded: bool | None = None
     if ok and tool == 'coordinate_click' and authorization_flow.get('authorization_channel') == 'qqma_visual_authorization_click':
-        worker._write_payment_authorization_marker(dispatch, paths, result, raw)
+        authorization_marker_recorded = worker._write_payment_authorization_marker(
+            dispatch,
+            paths,
+            result,
+            raw,
+            post_action_capture=capture,
+        )
     # Payment evidence and finalization remain business hooks, never generic
     # navigation gates. Do not replace a failed execution with observation success.
     if ok:
@@ -2659,6 +2655,14 @@ def _run_shared_main_control_action(
         payment = None if _dispatch_skip_final_authorization_click(dispatch) else _advance_runner_for_main_control_steam_authorization(dispatch, paths, metadata, flow_state)
         if payment:
             result['decision_prompt'] = str(payment.get('decision_prompt') or payment.get('reason') or '')
+        if authorization_marker_recorded is False:
+            result['authorization_result'] = 'authorization_click_unconfirmed'
+            result['reason'] = 'Coordinate click was emitted, but the fresh screenshot does not prove that Steam accepted authorization; the authorization stage remains active'
+            result['decision_prompt'] = (
+                'steam_authorization_chain=authorization_click_unconfirmed | the previous coordinate_click was emitted but did not complete the authorization boundary | '
+                'inspect the returned fresh grid, confirm the same product and USD price, then re-locate the still-visible authorize button and retry coordinate_click using a different current-frame grid quadrant when needed | '
+                'backend rejection or an unconfirmed click is nonterminal; do not close the payment page, logout, or report completion'
+            )
         if skip_boundary_metadata is not None:
             _write_skip_click_authorization_boundary_marker(
                 dispatch, paths, skip_boundary_metadata,

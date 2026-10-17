@@ -2406,6 +2406,7 @@ def _payment_authorization_completed(paths: dict[str, Path]) -> bool:
         and str(payload.get('action') or '') == 'coordinate_click'
         and channel == 'qqma_visual_authorization_click'
         and bool(payload.get('executed'))
+        and bool(payload.get('postcondition_verified'))
     )
 
 
@@ -2488,28 +2489,68 @@ def _write_payment_authorization_marker(
     paths: dict[str, Path],
     result: dict[str, Any],
     payload: dict[str, Any],
-) -> None:
+    *,
+    post_action_capture: dict[str, Any] | None = None,
+) -> bool:
     marker = _payment_authorization_marker_path(paths)
     flow_state = payload.get('flow_state') if isinstance(payload.get('flow_state'), dict) else {}
     skip_click_execution = bool(flow_state.get('skip_click_execution')) or _dispatch_skip_final_authorization_click(dispatch)
     authorization_button_visible = bool(flow_state.get('authorization_button_visible'))
     authorization_result = str(flow_state.get('authorization_result') or '').strip()
     if skip_click_execution and not authorization_button_visible and authorization_result not in {'skip_click_completed', 'confirm_payment_executed'}:
-        return
+        return False
+    authorization_channel = str(
+        flow_state.get('authorization_channel')
+        or ('live_final_purchase_execution' if bool(payload.get('executed')) or skip_click_execution else '')
+    )
+    postcondition: dict[str, Any] = {}
+    if authorization_channel == 'qqma_visual_authorization_click' and not skip_click_execution:
+        capture = post_action_capture if isinstance(post_action_capture, dict) else {}
+        metadata = _load_observation_metadata_raw(capture)
+        page_type = _page_type_value(metadata, default=_page_type_value(capture, default='unknown')).strip()
+        image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or capture.get('screenshot_path') or '')
+        local_image_path = _local_artifact_path(image_path)
+        current_image_available = bool(local_image_path and local_image_path.exists())
+        authorization_button_still_visible = (
+            _steam_authorize_button_visible(metadata)
+            if page_type == 'payment_page' and current_image_available
+            else False
+        )
+        transitioned_from_payment_page = bool(page_type and page_type not in {'unknown', 'payment_page'})
+        button_disappeared_on_payment_page = bool(
+            page_type == 'payment_page'
+            and current_image_available
+            and not authorization_button_still_visible
+        )
+        postcondition = {
+            'verified': transitioned_from_payment_page or button_disappeared_on_payment_page,
+            'page_type': page_type or 'unknown',
+            'authorization_button_visible': authorization_button_still_visible,
+            'current_image_available': current_image_available,
+            'screenshot_path': str(
+                metadata.get('image_path')
+                or metadata.get('screenshot_path')
+                or capture.get('screenshot_path')
+                or ''
+            ),
+        }
+        if not postcondition['verified']:
+            return False
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({
         'status': str(result.get('status') or ''),
         'action': str(result.get('action') or ''),
         'executed': bool(payload.get('executed')),
-        'authorization_channel': str(
-            flow_state.get('authorization_channel')
-            or ('live_final_purchase_execution' if bool(payload.get('executed')) or skip_click_execution else '')
-        ),
+        'authorization_channel': authorization_channel,
+        'authorization_result': 'confirm_payment_executed' if postcondition.get('verified') else authorization_result,
+        'postcondition_verified': bool(postcondition.get('verified')),
+        'postcondition': postcondition,
         'skip_click_execution': skip_click_execution,
         'recorded_at': datetime.now(timezone.utc).isoformat(),
         'flow_state': flow_state,
         'screenshot_path': str(payload.get('screenshot_path') or ''),
     }, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return True
 
 
 def _logout_capture_verified(result: dict[str, Any]) -> bool:
@@ -2755,6 +2796,7 @@ def _execute_command(
             'stdout_tail': result.stdout[-1000:],
             'stderr_tail': result.stderr[-1000:],
         }
+        write_payment_marker = False
         if payload:
             payload = _normalize_page_type_owner(payload)
             # Preserve the executor outcome across the observation bridge. A
@@ -2780,7 +2822,7 @@ def _execute_command(
             post_switch_reveal = flow_state.get('post_switch_payment_reveal') if isinstance(flow_state.get('post_switch_payment_reveal'), dict) else {}
             if post_switch_reveal:
                 report['store_action']['post_switch_payment_reveal'] = post_switch_reveal
-            if (
+            write_payment_marker = (
                 action == 'coordinate_click'
                 and result.returncode == 0
                 and (
@@ -2795,8 +2837,7 @@ def _execute_command(
                     or bool(flow_state.get('skip_click_execution'))
                     or _dispatch_skip_final_authorization_click(dispatch)
                 )
-            ):
-                _write_payment_authorization_marker(dispatch, paths, report, payload)
+            )
         if result.returncode == 0:
             reusable_followup = _reusable_runner_followup_capture(payload if isinstance(payload, dict) else {})
             if reusable_followup:
@@ -2812,6 +2853,14 @@ def _execute_command(
                     paths,
                     target_product_name=dispatch.get('target_product_name'),
                     enrich_with_ocr=enrich_with_ocr,
+                )
+            if write_payment_marker:
+                _write_payment_authorization_marker(
+                    dispatch,
+                    paths,
+                    report,
+                    payload,
+                    post_action_capture=report.get('post_action_capture'),
                 )
             if action == 'logout_account':
                 _write_logout_marker(paths, report)

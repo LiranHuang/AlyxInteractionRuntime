@@ -6215,6 +6215,7 @@ def test_login_worker_payment_authorization_marker_accepts_visual_authorize_coor
                 },
                 "screenshot_path": "steam_checkout.png",
             },
+            post_action_capture={"page_type": "shop_page", "screenshot_path": "shop_after_authorization.png"},
         )
         assert worker._payment_authorization_completed(paths) is True
         assert worker._payment_authorization_click_skipped(paths) is False
@@ -13486,6 +13487,8 @@ def test_qqma_recharge_tool_allows_logout_after_authorization_marker_even_when_c
                     "status": "store_page_action_executed",
                     "action": "coordinate_click",
                     "executed": True,
+                    "authorization_channel": "qqma_visual_authorization_click",
+                    "postcondition_verified": True,
                 }
             ),
             encoding="utf-8",

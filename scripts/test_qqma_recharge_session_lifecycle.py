@@ -572,6 +572,7 @@ def test_real_logout_and_payment_markers_are_required(tmp_path: Path) -> None:
     (tmp_path / 'task_payment_authorization_marker.json').write_text(json.dumps({
         'status': 'store_page_action_executed', 'action': 'coordinate_click',
         'authorization_channel': 'qqma_visual_authorization_click', 'executed': True,
+        'postcondition_verified': True,
     }), encoding='utf-8')
     assert lifecycle._verified_logout_and_payment(paths, 'purchase_completed') is True
     (tmp_path / 'task_logout_marker.json').write_text(json.dumps({
