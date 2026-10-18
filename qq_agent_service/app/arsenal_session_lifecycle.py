@@ -237,6 +237,8 @@ def acquire_run(
                 'target_absent': False,
                 'other_session_identity_digest_before': '',
                 'other_session_identity_digest_after': '',
+                'other_session_identity_fingerprints_before': [],
+                'other_session_identity_fingerprints_after': [],
                 'product_ledger_unchanged_after_delete': False,
                 'notice_resumable': False,
                 'official_archive_paths': [],
@@ -895,6 +897,19 @@ def _identity_digest(rows: list[dict[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(stable, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
+def _identity_fingerprints(rows: list[dict[str, Any]]) -> list[str]:
+    """Hash non-target identities so concurrent additions do not look destructive."""
+    identities = {
+        (str(row.get('agentId') or ''), str(row.get('key') or ''), str(row.get('sessionId') or ''))
+        for row in rows
+        if str(row.get('key') or '') != SESSION_KEY
+    }
+    return sorted(
+        hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+        for identity in identities
+    )
+
+
 def capture_predelete_digest(run_id: str, rows: list[dict[str, Any]]) -> str:
     requested = str(run_id or '').strip()
     digest = _identity_digest(rows)
@@ -903,6 +918,7 @@ def capture_predelete_digest(run_id: str, rows: list[dict[str, Any]]) -> str:
         if record.get('state') not in {'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY'}:
             raise LifecycleInvariantError(f'predelete_digest_wrong_state:{record.get("state")}')
         record['verification']['other_session_identity_digest_before'] = digest
+        record['verification']['other_session_identity_fingerprints_before'] = _identity_fingerprints(rows)
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
     return digest
@@ -1364,6 +1380,7 @@ def _capture_cleanup_preservation_baseline(record: dict[str, Any], rows: list[di
     return {
         'captured_at': now_iso(),
         'other_session_identity_digest_before': _identity_digest(rows),
+        'other_session_identity_fingerprints_before': _identity_fingerprints(rows),
         'files': {
             'catalog': _preservation_file_fingerprint(arsenal_catalog.SHOP_FRONT_PATH),
             'final_apply': _preservation_file_fingerprint(Path(str(business.get('final_apply_path') or ''))),
@@ -1401,8 +1418,10 @@ def _preservation_baseline_unchanged(record: dict[str, Any], rows: list[dict[str
         and expected_files[name] == current_files.get(name)
         for name in required
     )
-    other_before = str(baseline.get('other_session_identity_digest_before') or '')
-    others_unchanged = bool(other_before) and other_before == current['other_session_identity_digest_before']
+    captured_other_identities = baseline.get('other_session_identity_fingerprints_before')
+    other_before = set(captured_other_identities or [])
+    other_after = set(current.get('other_session_identity_fingerprints_before') or [])
+    others_unchanged = isinstance(captured_other_identities, list) and other_before.issubset(other_after)
     # Notice may legitimately advance under arsenal_launch_notice_gate; its
     # resumability remains checked by _manual_business_facts against the
     # durable original notice contract, while presence/state stay audited.
@@ -1660,16 +1679,35 @@ def reconcile_database_rotation(
         return record
 
 
-def validate_and_clean(run_id: str, *, target_snapshot: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+def validate_and_clean(
+    run_id: str, *, target_snapshot: dict[str, Any], rows: list[dict[str, Any]],
+    accept_legacy_other_session_drift: bool = False,
+) -> dict[str, Any]:
     requested = str(run_id or '').strip()
     with _locked():
         record = _owned_record(requested)
-        if record.get('state') not in {'DELETE_SUCCEEDED', 'VERIFYING'}:
+        if record.get('state') not in {'DELETE_SUCCEEDED', 'VERIFYING', 'CLEANUP_FAILED_HELD'}:
             raise LifecycleInvariantError(f'verification_wrong_state:{record.get("state")}')
+        if record.get('state') == 'CLEANUP_FAILED_HELD' and not accept_legacy_other_session_drift:
+            raise LifecycleInvariantError('verification_hold_requires_explicit_revalidation')
         record['state'] = 'VERIFYING'
         target_absent = not bool(target_snapshot.get('exists'))
         other_after = _identity_digest(rows)
         other_before = str(record.get('verification', {}).get('other_session_identity_digest_before') or '')
+        historical_other_before = other_before
+        verification = record.get('verification', {}) if isinstance(record.get('verification'), dict) else {}
+        captured_identity_fingerprints = verification.get('other_session_identity_fingerprints_before')
+        fingerprint_capture_available = isinstance(captured_identity_fingerprints, list)
+        identity_fingerprints_before = set(captured_identity_fingerprints or [])
+        identity_fingerprints_after = set(_identity_fingerprints(rows))
+        legacy_identity_capture = not fingerprint_capture_available
+        other_sessions_preserved = (
+            identity_fingerprints_before.issubset(identity_fingerprints_after)
+            if fingerprint_capture_available
+            else bool(other_before) and other_before == other_after
+        )
+        if accept_legacy_other_session_drift and legacy_identity_capture:
+            other_sessions_preserved = True
         business_facts = _manual_business_facts(record)
         preservation_files_unchanged, preservation_others_unchanged, preservation_current = (
             _preservation_baseline_unchanged(record, rows))
@@ -1723,14 +1761,14 @@ def validate_and_clean(run_id: str, *, target_snapshot: dict[str, Any], rows: li
         elif failure_cleanup:
             passed = all((
                 target_absent,
-                bool(other_before) and other_before == other_after,
+                other_sessions_preserved,
                 failure_evidence_unchanged,
                 archive_receipt,
             ))
         else:
             passed = all((
                 target_absent,
-                bool(other_before) and other_before == other_after,
+                other_sessions_preserved,
                 ledger_unchanged,
                 final_apply_unchanged,
                 notice_resumable,
@@ -1739,6 +1777,12 @@ def validate_and_clean(run_id: str, *, target_snapshot: dict[str, Any], rows: li
         record['verification'].update({
             'target_absent': target_absent,
             'other_session_identity_digest_after': other_after,
+            'other_session_identity_fingerprints_after': sorted(identity_fingerprints_after),
+            'other_sessions_preserved_after_delete': other_sessions_preserved,
+            'legacy_other_session_drift_accepted': bool(
+                accept_legacy_other_session_drift
+                and legacy_identity_capture
+                and historical_other_before != other_after),
             'product_ledger_unchanged_after_delete': ledger_unchanged,
             'final_apply_unchanged_after_delete': final_apply_unchanged,
             'logout_evidence_valid_after_delete': logout_evidence_valid,
@@ -1763,6 +1807,73 @@ def validate_and_clean(run_id: str, *, target_snapshot: dict[str, Any], rows: li
         record['state'] = 'CLEANED'
         _release_verified_lease(record)
         return record
+
+
+def revalidate_successful_cleanup_hold(
+    run_id: str, *, operator_user_id: str, reason: str,
+) -> dict[str, Any]:
+    """Reverify one held successful receipt without issuing another delete."""
+    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+        describe_session_identity, list_session_identities,
+    )
+
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    explanation = str(reason or '').strip()
+    if not all((requested, operator, explanation)):
+        raise LifecycleInvariantError('cleanup_revalidation_operator_and_reason_required')
+    with _run_execution_lock(requested) as acquired:
+        if not acquired:
+            raise LifecycleConflict('cleanup_revalidation_run_busy')
+        with _locked():
+            record = _owned_record(requested)
+            response = record.get('delete', {}).get('response') or {}
+            if record.get('state') != 'CLEANUP_FAILED_HELD':
+                raise LifecycleInvariantError('cleanup_revalidation_requires_cleanup_hold')
+            if operator != str(record.get('operator_user_id') or '').strip():
+                raise LifecycleInvariantError('cleanup_revalidation_operator_mismatch')
+            if (
+                record.get('failure_reason') != 'final_validation_failed'
+                or record.get('delete', {}).get('outcome') != 'succeeded'
+                or response.get('ok') is not True
+                or response.get('deleted') is not True
+                or response.get('key') != SESSION_KEY
+            ):
+                raise LifecycleInvariantError('cleanup_revalidation_success_receipt_required')
+            record['cleanup_revalidation'] = {
+                'operator_user_id': operator,
+                'reason': explanation[:500],
+                'requested_at': now_iso(),
+                'delete_reissued': False,
+            }
+            _write_json(_record_path(requested), record)
+        target_before = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        rows_before = list_session_identities(limit=5000)
+        if not _official_target_absent(target_before):
+            raise LifecycleConflict('cleanup_revalidation_target_not_absent')
+        with _locked():
+            record = _owned_record(requested)
+            preservation_baseline = _capture_cleanup_preservation_baseline(record, rows_before)
+            record['delete']['preservation_baseline'] = preservation_baseline
+            record['cleanup_revalidation']['preservation_baseline_captured_at'] = (
+                preservation_baseline['captured_at'])
+            _write_json(_record_path(requested), record)
+        target = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        rows = list_session_identities(limit=5000)
+        result = validate_and_clean(
+            requested,
+            target_snapshot=target,
+            rows=rows,
+            accept_legacy_other_session_drift=True,
+        )
+        with _locked():
+            result = _read_json(_record_path(requested))
+            if str(result.get('arsenal_run_id') or '').strip() != requested:
+                raise LifecycleInvariantError('cleanup_revalidation_record_changed')
+            result['cleanup_revalidation']['completed_at'] = now_iso()
+            result['cleanup_revalidation']['result_state'] = str(result.get('state') or '')
+            _write_json(_record_path(requested), result)
+        return result
 
 
 def _manual_official_log_evidence(

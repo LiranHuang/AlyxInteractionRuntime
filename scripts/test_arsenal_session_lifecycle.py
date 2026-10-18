@@ -1136,7 +1136,7 @@ def test_authorized_cas_window_holds_when_any_preserved_fact_changes(tmp_path, m
     elif during_delete == 'logout':
         _write(Path(record['business']['logout_evidence_path']), {'terminal': False, 'run_id': 'run-1'})
     rows = fixture['rows'] if during_delete != 'other_session' else [
-        *fixture['rows'], {'key': 'agent:other:during', 'agentId': 'other', 'sessionId': 'during'},
+        {'key': 'agent:other:new', 'agentId': 'other', 'sessionId': 'replacement'},
     ]
     lifecycle.begin_delete('run-1')
     lifecycle.record_delete_success('run-1', {
@@ -1222,6 +1222,130 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
                 expected_session_updated_at=456,
                 delete_transcript=True,
             )
+
+
+@pytest.mark.parametrize('stable_other', [True, False])
+def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state = root / 'lifecycle'
+        artifacts = root / 'artifacts'
+        final_apply = artifacts / 'final_apply.json'
+        ledger = artifacts / 'shop_front.json'
+        notice = artifacts / 'launch_notice_delivery.json'
+        status = artifacts / 'runner_status.json'
+        archive = artifacts / 'session.deleted.zst'
+        active = root / 'active_run.json'
+        _write(final_apply, {'ok': True})
+        _write(ledger, {'products': []})
+        _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
+        _write(status, {'terminal': True, 'verified_logout': True})
+        _write(active, {'run_id': 'run-1'})
+        archive.write_bytes(b'official archive')
+        target_row = {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'}
+        stable_row = {'key': 'agent:other:stable', 'agentId': 'other', 'sessionId': 'other-1'}
+        new_row = {'key': 'agent:other:new', 'agentId': 'other', 'sessionId': 'other-2'}
+        before = [target_row, stable_row] if stable_other else [target_row]
+        after = [stable_row, new_row] if stable_other else [new_row]
+        with (
+            patch.object(lifecycle, 'LIFECYCLE_ROOT', state),
+            patch.object(lifecycle, 'LEASE_PATH', state / 'lease.json'),
+            patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
+            patch.object(lifecycle, 'ACTIVE_RUN_PATH', active),
+        ):
+            lifecycle.acquire_run('run-1', artifact_root=artifacts)
+            lifecycle.bind_session_identity('run-1', _snapshot())
+            lifecycle.mark_turn_submitted('run-1', 'turn-1')
+            lifecycle.mark_business_durable(
+                'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+                notice_path=notice, notice_state='sent', logout_evidence_path=status,
+            )
+            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            with (
+                patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
+                    _snapshot(updated_at=456),
+                    {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                ]),
+                patch.object(openclaw_cli, 'list_session_identities', side_effect=[before, after]),
+                patch.object(openclaw_cli, 'delete_session', return_value={
+                    'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                    'archived': [str(archive)],
+                }),
+            ):
+                cleaned = lifecycle.process_run_once('run-1')
+        assert cleaned['state'] == 'CLEANED'
+        assert cleaned['verification']['other_sessions_preserved_after_delete'] is True
+        assert cleaned['verification']['other_session_identity_digest_before'] != cleaned['verification']['other_session_identity_digest_after']
+        assert not active.exists()
+
+
+def test_operator_revalidates_legacy_success_hold_without_second_delete() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state = root / 'lifecycle'
+        artifacts = root / 'artifacts'
+        final_apply = artifacts / 'final_apply.json'
+        ledger = artifacts / 'shop_front.json'
+        notice = artifacts / 'launch_notice_delivery.json'
+        status = artifacts / 'runner_status.json'
+        archive = artifacts / 'session.deleted.zst'
+        active = root / 'active_run.json'
+        _write(final_apply, {'ok': True})
+        _write(ledger, {'products': []})
+        _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
+        _write(status, {'terminal': True, 'verified_logout': True})
+        _write(active, {'run_id': 'run-1'})
+        archive.write_bytes(b'official archive')
+        before = [{'key': 'agent:other:old', 'agentId': 'other', 'sessionId': 'other-1'}]
+        after = [{'key': 'agent:other:new', 'agentId': 'other', 'sessionId': 'other-2'}]
+        with (
+            patch.object(lifecycle, 'LIFECYCLE_ROOT', state),
+            patch.object(lifecycle, 'LEASE_PATH', state / 'lease.json'),
+            patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
+            patch.object(lifecycle, 'ACTIVE_RUN_PATH', active),
+        ):
+            lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='master')
+            lifecycle.bind_session_identity('run-1', _snapshot())
+            lifecycle.mark_turn_submitted('run-1', 'turn-1')
+            lifecycle.mark_business_durable(
+                'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+                notice_path=notice, notice_state='sent', logout_evidence_path=status,
+            )
+            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.capture_predelete_digest('run-1', before)
+            record = lifecycle.load_record('run-1')
+            record['verification'].pop('other_session_identity_fingerprints_before', None)
+            lifecycle._write_json(lifecycle._record_path('run-1'), record)
+            lifecycle.build_delete_request('run-1', _snapshot(updated_at=456))
+            lifecycle.begin_delete('run-1')
+            lifecycle.record_delete_success('run-1', {
+                'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                'archived': [str(archive)],
+            })
+            held = lifecycle.validate_and_clean(
+                'run-1',
+                target_snapshot={'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                rows=after,
+            )
+            assert held['state'] == 'CLEANUP_FAILED_HELD'
+            with (
+                patch.object(openclaw_cli, 'describe_session_identity', return_value={
+                    'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID,
+                }),
+                patch.object(openclaw_cli, 'list_session_identities', return_value=after),
+                patch.object(openclaw_cli, 'delete_session') as delete,
+            ):
+                cleaned = lifecycle.revalidate_successful_cleanup_hold(
+                    'run-1', operator_user_id='master', reason='legacy digest false positive')
+        assert cleaned['state'] == 'CLEANED'
+        assert cleaned['verification']['legacy_other_session_drift_accepted'] is True
+        assert cleaned['cleanup_revalidation']['delete_reissued'] is False
+        assert not active.exists()
+        delete.assert_not_called()
 
 
 def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch) -> None:
