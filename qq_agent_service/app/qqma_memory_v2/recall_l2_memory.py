@@ -492,7 +492,13 @@ def _row_to_item(row: Any) -> dict[str, Any]:
         'metadata': metadata,
         'embedding': [] if '_vector_score' in keys else _json_list(value('embedding_json')),
         'vector_score': float(value('_vector_score')) if '_vector_score' in keys else None,
-        'type': 'group_lexicon' if memory_kind == 'group_lexicon' else 'l2_stable_memory',
+        'type': (
+            'group_lexicon'
+            if memory_kind == 'group_lexicon'
+            else 'l2_salient_event'
+            if memory_kind == 'salient_event'
+            else 'l2_stable_memory'
+        ),
     }
 
 

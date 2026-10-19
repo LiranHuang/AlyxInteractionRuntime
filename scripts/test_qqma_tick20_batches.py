@@ -446,7 +446,7 @@ def test_l2_exact_batch_exposes_validated_image_paths_to_summarizer(tmp_path: Pa
     assert result['source_turns_scanned'] == 1
     assert result['source_image_turns'] == 1
     assert result['source_images_available'] == 1
-    assert str(image_path) in captured['prompt']
+    assert json.loads(captured['prompt'].split('IN:', 1)[1])['target'][0]['images'][0]['path'] == str(image_path)
 
 
 def test_l2_text_only_prompt_has_no_image_tool_requirement() -> None:
@@ -458,6 +458,102 @@ def test_l2_text_only_prompt_has_no_image_tool_requirement() -> None:
     assert '请调用 image 工具读取这些本地图片路径' not in prompt
     payload = json.loads(prompt.split('IN:', 1)[1])
     assert 'images' not in payload['target'][0]
+
+
+def test_l2_summarizer_closes_loop_and_keeps_single_impactful_event(tmp_path: Path) -> None:
+    db_path = tmp_path / 'l2.sqlite'
+    con = l2.connect_l2(db_path)
+    try:
+        rows = [
+            ('l2_old_phone', '用户1736651719使用OPPO A5手机。', '1736651719', '111840729', '{}', '533900100'),
+            ('l2_old_preference', '用户1736651719偏好简短回答。', '1736651719', '111840729', '{}', '533900101'),
+            ('l2_other_user', '用户999喜欢长回答。', '999', '111840729', '{}', '533900102'),
+            ('l2_group_lexicon', '本群用法：“键帽”可指“贱猫”。', '', '111840729', '{"memory_kind":"group_lexicon"}', '533900103'),
+        ]
+        for item_id, content, uid, gid, metadata, source_id in rows:
+            con.execute(
+                '''
+                INSERT INTO l2_items (
+                    id, content, subject_user_id, group_id, scope, confidence,
+                    source_type, source_ids_json, metadata_json, created_at, last_seen_at,
+                    quality_flags_json, embedding_json, source_hash, status,
+                    revision, semantic_fingerprint, first_seen_at, seen_count
+                ) VALUES (?, ?, ?, ?, 'group', 0.9, 'test', ?, ?,
+                          '2026-10-01T00:00:00+00:00', '2026-10-01T00:00:00+00:00',
+                          '[]', '[]', ?, 'active', 1, ?, '2026-10-01T00:00:00+00:00', 1)
+                ''',
+                (item_id, content, uid, gid, json.dumps([source_id]), metadata, item_id, content),
+            )
+        con.commit()
+    finally:
+        con.close()
+
+    captured = {}
+    def fake_call(prompt_text, **kwargs):
+        captured['payload'] = json.loads(prompt_text.split('IN:', 1)[1])
+        return json.dumps({
+            'memories': [{
+                'memory_kind': 'user_fact', 'decision': 'accepted',
+                'subject_user_id': '1736651719',
+                'fact': '用户1736651719当前使用苹果手机，并对苹果公司持强烈负面态度。',
+                'evidence_message_ids': ['533900190'], 'source_indices': [0],
+                'stability': 'stable', 'confidence': 0.94,
+                'group_id': '111840729', 'scope': 'group',
+            }, {
+                'memory_kind': 'salient_event', 'decision': 'accepted',
+                'subject_user_id': '1736651719',
+                'fact': '用户1736651719曾在连续游戏受挫后以强烈措辞表达极度疲惫。',
+                'evidence_message_ids': ['340962209'], 'source_indices': [1],
+                'stability': 'stable', 'confidence': 0.93,
+                'group_id': '111840729', 'scope': 'group',
+            }],
+            'maintenance': [{
+                'memory_id': 'l2_old_phone', 'action': 'update',
+                'replacement_fact': '用户1736651719当前使用苹果手机，并对苹果公司持强烈负面态度。',
+                'reason': 'new direct statement corrects device and stance',
+                'confidence': 0.96, 'evidence_message_ids': ['533900190'], 'source_indices': [0],
+            }, {
+                'memory_id': 'l2_old_preference', 'action': 'retire',
+                'replacement_fact': '', 'reason': 'user explicitly revoked the old preference',
+                'confidence': 0.97, 'evidence_message_ids': ['533900191'], 'source_indices': [2],
+            }],
+        }, ensure_ascii=False)
+
+    source_records = [
+        {'message_id': '533900190', 'user_id': '1736651719', 'group_id': '111840729', 'timestamp': '2026-10-17T12:57:00+08:00', 'text': '我虽然用的苹果但是我要骂死这傻逼企业'},
+        {'message_id': '340962209', 'user_id': '1736651719', 'group_id': '111840729', 'timestamp': '2026-10-17T22:04:00+08:00', 'text': '我要死了，输到后面直接没脾气了'},
+        {'message_id': '533900191', 'user_id': '1736651719', 'group_id': '111840729', 'timestamp': '2026-10-17T22:05:00+08:00', 'text': '以后不要再只给我简短回答'},
+    ]
+    with patch.object(l2, '_call_summarizer', fake_call), \
+         patch.object(l2, '_pin_summarizer_session_model', lambda: None), \
+         patch.object(l2, 'embed_text', lambda text: [0.0] * l2.VECTOR_DIMENSIONS), \
+         patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {'index_test': True}):
+        result = l2.build_l2_memory(
+            group_id='111840729', db_path=db_path, staging=False, replace_scope=False,
+            source_message_ids=[row['message_id'] for row in source_records],
+            source_records=source_records, max_items=5, max_llm_calls=1,
+        )
+
+    injected = {row['id'] for row in captured['payload']['existing']}
+    assert injected == {'l2_old_phone', 'l2_old_preference', 'l2_group_lexicon'}
+    assert result['existing_l2_injected'] == 3
+    assert result['maintenance_updated'] == 1
+    assert result['maintenance_retired'] == 1
+    con = l2.connect_l2(db_path)
+    try:
+        phone = con.execute("SELECT content, revision, source_ids_json FROM l2_items WHERE id = 'l2_old_phone'").fetchone()
+        assert phone['content'] == '用户1736651719当前使用苹果手机，并对苹果公司持强烈负面态度。'
+        assert phone['revision'] == 2
+        assert '533900190' in json.loads(phone['source_ids_json'])
+        retired = con.execute("SELECT status, retirement_reason FROM l2_items WHERE id = 'l2_old_preference'").fetchone()
+        assert retired['status'] == 'retired_obsolete'
+        assert 'revoked' in retired['retirement_reason']
+        event = con.execute("SELECT metadata_json FROM l2_items WHERE status = 'active' AND content LIKE '%极度疲惫%'").fetchone()
+        assert event is not None
+        assert json.loads(event['metadata_json'])['memory_kind'] == 'salient_event'
+        assert con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active' AND content LIKE '%苹果手机%'").fetchone()[0] == 1
+    finally:
+        con.close()
 
 
 def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path) -> None:

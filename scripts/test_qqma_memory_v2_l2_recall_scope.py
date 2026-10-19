@@ -115,8 +115,8 @@ def main() -> None:
             stream_key='group:g1',
         )
         static_contract = prompt.partition('IN:')[0]
-        assert len(static_contract) < 1150, 'L2 summarizer static contract should stay compact'
-        assert len(prompt) < 1900, 'L2 summarizer prompt should stay bounded with sample context included'
+        assert len(static_contract) < 1800, 'L2 summarizer static contract should stay compact after closed-loop maintenance was added'
+        assert len(prompt) < 2500, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
         for required in ('facts', 'preferences', 'plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt

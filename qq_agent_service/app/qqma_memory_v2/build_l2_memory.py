@@ -75,18 +75,20 @@ L3_GRAPH_CONSUMER = 'knowledge_graph_extractor'
 L3_CONSUMERS = (L3_PROFILE_CONSUMER, L3_GRAPH_CONSUMER)
 MEMORY_KIND_USER_FACT = 'user_fact'
 MEMORY_KIND_GROUP_LEXICON = 'group_lexicon'
+MEMORY_KIND_SALIENT_EVENT = 'salient_event'
+LIVE_MAINTENANCE_VERSION = 'l2_live_closed_loop_v1'
 L3_CONSUMER_PROCESSOR_VERSIONS = {
     L3_PROFILE_CONSUMER: 'qqma_l3_profile_incremental_v2_audited_outcome',
     L3_GRAPH_CONSUMER: 'qqma_l3_graph_incremental_v1',
 }
 
 L2_SEMANTIC_QUALITY_POLICY = (
-    'Keep stable standalone facts with target evidence; user_fact needs a subject. '
-    'Explicit reusable adult preferences, boundaries, or repeated relationship preferences qualify when directly stated; sexual/intense wording is allowed. '
-    'Reject transient states, one-off plans/questions, feeds, bot/system/task/prompt text, copies, media placeholders, and protocol/log payloads. '
-    'Separate durable preference from one-time desire/mood. '
-    'group_lexicon=explicit same-group local meaning, insults included; interpretation only, never bot style or all literal uses. '
-    'Accept with definition+independent same-group use, else review_pending. Never misattribute/copy long text; review uncertainty.'
+    'Keep faithful facts/preferences/plans/projects/strong opinions/skills/rules/boundaries and reusable Alyx interaction/companionship/relationship/roleplay. '
+    'Strong short evidence qualifies. Preserve intent/intensity/direct or vulgar wording; never sanitize/moralize/euphemize. '
+    'salient_event=accepted for exceptional impact (extreme mortality imagery, acute distress, severe insult/boundary, rupture, memorable scene); one occurrence is enough and must never be rejected merely as a one-off emotion. Combine adjacent same-user evidence. '
+    'Reject greetings, weak replies/questions, one-off commands/emotions/confirmations, wants/plans/incidents, feeds, bot/prompt/log text, copies, unanchored guesses/trivia, missing subjects. '
+    'Content must name uid/display in third-person standalone form. Track reported/inferred/disputed provenance; never promote third-party guesses. '
+    'group_lexicon=explicit same-group local meaning (insults allowed), never bot style/all literal uses; definition+independent use=accepted, else review_pending.'
 )
 
 SENSITIVE_MARKERS = (
@@ -205,7 +207,7 @@ def extract_group_lexicon_definition(text: str) -> tuple[str, str] | None:
 
 def _memory_kind(metadata: dict[str, Any] | None) -> str:
     value = str((metadata or {}).get('memory_kind') or MEMORY_KIND_USER_FACT).strip().lower()
-    return value if value in {MEMORY_KIND_USER_FACT, MEMORY_KIND_GROUP_LEXICON} else MEMORY_KIND_USER_FACT
+    return value if value in {MEMORY_KIND_USER_FACT, MEMORY_KIND_GROUP_LEXICON, MEMORY_KIND_SALIENT_EVENT} else MEMORY_KIND_USER_FACT
 
 
 @dataclass(frozen=True)
@@ -255,6 +257,12 @@ class SummarizerStats:
     memories_returned: int = 0
     memories_accepted: int = 0
     memories_rejected: int = 0
+    existing_l2_injected: int = 0
+    maintenance_requested: int = 0
+    maintenance_actions: list[dict[str, Any]] = field(default_factory=list)
+    maintenance_updated: int = 0
+    maintenance_retired: int = 0
+    maintenance_rejected: int = 0
     last_error_type: str = ''
     last_error_message: str = ''
 
@@ -404,6 +412,84 @@ def _set_l2_meta_if_changed(con: sqlite3.Connection, key: str, value: str) -> No
     con.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', (key, value))
 
 
+def _load_existing_l2_context(
+    *,
+    db_path: Path,
+    turns: Iterable[SourceTurn],
+    requested_user_id: str = '',
+    requested_group_id: str = '',
+) -> list[dict[str, Any]]:
+    """Load every non-retired L2 row visible to this extraction scope."""
+    turn_list = list(turns)
+    user_ids = {_safe_id(turn.user_id) for turn in turn_list if _safe_id(turn.user_id)}
+    if requested_user_id:
+        user_ids.add(requested_user_id)
+    group_ids = {
+        _safe_id(turn.group_id)
+        for turn in turn_list
+        if _safe_id(turn.group_id) and _safe_id(turn.group_id) != 'private'
+    }
+    if requested_group_id and requested_group_id != 'private':
+        group_ids.add(requested_group_id)
+    private_scope = requested_group_id == 'private' or (
+        bool(turn_list) and all(_safe_id(turn.group_id) in {'', 'private'} for turn in turn_list)
+    )
+    if not user_ids and not group_ids:
+        return []
+    con = connect_l2(db_path)
+    try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if private_scope and user_ids:
+            placeholders = ','.join('?' for _ in user_ids)
+            clauses.append(f"(scope = 'private' AND subject_user_id IN ({placeholders}))")
+            params.extend(sorted(user_ids))
+        elif group_ids:
+            group_placeholders = ','.join('?' for _ in group_ids)
+            if user_ids:
+                user_placeholders = ','.join('?' for _ in user_ids)
+                clauses.append(
+                    f"(scope = 'group' AND group_id IN ({group_placeholders}) "
+                    f"AND (subject_user_id IN ({user_placeholders}) OR subject_user_id = ''))"
+                )
+                params.extend(sorted(group_ids))
+                params.extend(sorted(user_ids))
+            else:
+                clauses.append(f"(scope = 'group' AND group_id IN ({group_placeholders}) AND subject_user_id = '')")
+                params.extend(sorted(group_ids))
+        if not clauses:
+            return []
+        rows = con.execute(
+            f'''
+            SELECT id, content, subject_user_id, group_id, scope, confidence,
+                   source_ids_json, metadata_json, status, revision, last_seen_at
+            FROM l2_items
+            WHERE status IN ('active', 'quality_review_pending', 'conflict_pending')
+              AND ({' OR '.join(clauses)})
+            ORDER BY subject_user_id, group_id, last_seen_at, id
+            ''',
+            params,
+        ).fetchall()
+    finally:
+        con.close()
+    return [
+        {
+            'id': str(row['id']),
+            'fact': str(row['content']),
+            'subject_user_id': str(row['subject_user_id'] or ''),
+            'group_id': str(row['group_id'] or ''),
+            'scope': str(row['scope'] or ''),
+            'memory_kind': _memory_kind(_json_dict(row['metadata_json'])),
+            'confidence': round(float(row['confidence'] or 0.0), 3),
+            'status': str(row['status']),
+            'revision': int(row['revision'] or 1),
+            'evidence_message_ids': _json_list(row['source_ids_json']),
+            'last_seen_at': str(row['last_seen_at'] or ''),
+        }
+        for row in rows
+    ]
+
+
 def build_l2_memory(
     *,
     user_id: str | None = None,
@@ -450,6 +536,17 @@ def build_l2_memory(
     source_image_turns = sum(1 for turn in turns if turn.image_sources)
     source_images_available = sum(len(turn.image_sources) for turn in turns)
     stats = SummarizerStats()
+    existing_l2_context = (
+        []
+        if replace_scope
+        else _load_existing_l2_context(
+            db_path=target_db_path,
+            turns=turns,
+            requested_user_id=_safe_id(user_id),
+            requested_group_id=_safe_id(group_id),
+        )
+    )
+    stats.existing_l2_injected = len(existing_l2_context)
     if mode == EXTRACTION_MODE_SUMMARIZER:
         _pin_summarizer_session_model()
         items = _extract_l2_items_with_summarizer(
@@ -461,6 +558,7 @@ def build_l2_memory(
             summarizer_timeout_seconds=summarizer_timeout_seconds,
             worker_url=worker_url,
             stats=stats,
+            existing_l2_context=existing_l2_context,
         )
     else:
         items = _extract_l2_items_deterministic(turns, max_items=max_items)
@@ -477,7 +575,21 @@ def build_l2_memory(
     try:
         if not summarizer_failure_reason and replace_scope:
             _clear_scope(con, user_id=_safe_id(user_id), group_id=_safe_id(group_id))
-        written = 0 if summarizer_failure_reason else _upsert_items(con, items)
+        written = 0 if summarizer_failure_reason else _upsert_items(con, items, commit=False)
+        maintenance = (
+            {'updated': 0, 'retired': 0, 'rejected': 0}
+            if summarizer_failure_reason
+            else _apply_l2_maintenance_actions(
+                con,
+                actions=stats.maintenance_actions,
+                allowed_existing=existing_l2_context,
+                target_turns=turns,
+            )
+        )
+        stats.maintenance_updated = maintenance['updated']
+        stats.maintenance_retired = maintenance['retired']
+        stats.maintenance_rejected += maintenance['rejected']
+        con.commit()
         _write_build_meta(con, mode=mode, staging=staging, path=target_db_path, stats=stats, quality_gate=quality_gate)
         total = int(con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active'").fetchone()[0])
     finally:
@@ -524,6 +636,11 @@ def build_l2_memory(
         'llm_memories_seen': stats.memories_returned,
         'llm_memories_accepted': stats.memories_accepted,
         'llm_memories_rejected': stats.memories_rejected,
+        'existing_l2_injected': stats.existing_l2_injected,
+        'maintenance_requested': stats.maintenance_requested,
+        'maintenance_updated': stats.maintenance_updated,
+        'maintenance_retired': stats.maintenance_retired,
+        'maintenance_rejected': stats.maintenance_rejected,
         'llm_last_error_type': stats.last_error_type,
         'llm_last_error_message': stats.last_error_message,
     }
@@ -794,6 +911,7 @@ def _extract_l2_items_with_summarizer(
     summarizer_timeout_seconds: int,
     worker_url: str,
     stats: SummarizerStats,
+    existing_l2_context: list[dict[str, Any]] | None = None,
 ) -> list[L2Item]:
     clean_turns = [_clean_turn_for_llm(turn) for turn in _sort_source_turns(turns)]
     clean_turns = [dict(turn, index=i) for i, turn in enumerate(clean_turns) if turn is not None]
@@ -815,16 +933,18 @@ def _extract_l2_items_with_summarizer(
         for source_id in item.source_ids
     }
     for segment in _iter_l1_segments(clean_turns, target_size=chunk_size, context_size=context_size):
-        if stats.calls_attempted >= max_calls or len(items) >= max_count:
+        if stats.calls_attempted >= max_calls:
             break
         target = segment['l1_2_target_turns']
         if not target:
             continue
+        segment_existing = _existing_l2_for_target(existing_l2_context or [], target)
         prompt = _summarizer_prompt(
             l1_1_latest_context=segment['l1_1_latest_context'],
             l1_2_target_turns=target,
             l1_3_older_context=segment['l1_3_older_context'],
             stream_key=str(segment.get('stream_key') or ''),
+            existing_l2_context=segment_existing,
         )
         stats.calls_attempted += 1
         try:
@@ -835,18 +955,62 @@ def _extract_l2_items_with_summarizer(
             stats.last_error_message = ' '.join(str(exc).split())[:180]
             continue
         try:
-            memories = _parse_summarizer_memories(raw)
+            memories, maintenance = _parse_summarizer_output(raw)
         except Exception as exc:
             stats.parse_failures += 1
             stats.last_error_type = exc.__class__.__name__
             stats.last_error_message = ' '.join(str(exc).split())[:180]
             continue
         stats.memories_returned += len(memories)
+        stats.maintenance_requested += len(maintenance)
+        allowed_ids = {str(item.get('id') or '') for item in segment_existing}
+        existing_by_id = {str(item.get('id') or ''): item for item in segment_existing}
         target_by_index = {int(turn['index']): turn for turn in target}
+        accepted_segment_actions: list[dict[str, Any]] = []
+        for action in maintenance:
+            if str(action.get('memory_id') or '') in allowed_ids:
+                normalized_action = dict(action)
+                evidence_ids = [
+                    str(value).strip()
+                    for value in _as_list(action.get('evidence_message_ids'))
+                    if str(value).strip()
+                ]
+                if not evidence_ids:
+                    evidence_ids = [
+                        str(target_by_index[index].get('message_id') or '')
+                        for index in _int_list(action.get('source_indices'))
+                        if index in target_by_index
+                    ]
+                normalized_action['evidence_message_ids'] = list(dict.fromkeys(evidence_ids))
+                stats.maintenance_actions.append(normalized_action)
+                accepted_segment_actions.append(normalized_action)
+            else:
+                stats.maintenance_rejected += 1
         for memory in memories:
+            if len(items) >= max_count:
+                break
             item = _item_from_summarizer_memory(memory, target_by_index=target_by_index)
             if item is None:
                 stats.memories_rejected += 1
+                continue
+            folded_into_update = False
+            for action in accepted_segment_actions:
+                if str(action.get('action') or '').strip().lower() != 'update':
+                    continue
+                existing_item = existing_by_id.get(str(action.get('memory_id') or '')) or {}
+                if (
+                    _safe_id(existing_item.get('subject_user_id')) != item.subject_user_id
+                    or _safe_id(existing_item.get('group_id')) != item.group_id
+                    or str(existing_item.get('scope') or '') != item.scope
+                    or not set(item.source_ids).intersection(_as_list(action.get('evidence_message_ids')))
+                ):
+                    continue
+                replacement = ' '.join(str(action.get('replacement_fact') or '').split())
+                if replacement and _semantic_fingerprint(replacement) in _semantic_fingerprint(item.content):
+                    action['replacement_fact'] = item.content
+                    folded_into_update = True
+                    break
+            if folded_into_update:
                 continue
             if any((item.subject_user_id, source_id) in deterministic_evidence for source_id in item.source_ids):
                 # The narrow deterministic contract owns explicit self facts and
@@ -861,6 +1025,33 @@ def _extract_l2_items_with_summarizer(
             if len(items) >= max_count:
                 break
     return items
+
+
+def _existing_l2_for_target(existing: list[dict[str, Any]], target: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    user_ids = {_safe_id(turn.get('user_id')) for turn in target if _safe_id(turn.get('user_id'))}
+    group_ids = {
+        _safe_id(turn.get('group_id'))
+        for turn in target
+        if _safe_id(turn.get('group_id')) and _safe_id(turn.get('group_id')) != 'private'
+    }
+    private_scope = bool(target) and all(_safe_id(turn.get('group_id')) in {'', 'private'} for turn in target)
+    return [
+        item
+        for item in existing
+        if (
+            private_scope
+            and str(item.get('scope') or '') == 'private'
+            and _safe_id(item.get('subject_user_id')) in user_ids
+        ) or (
+            not private_scope
+            and str(item.get('scope') or '') == 'group'
+            and _safe_id(item.get('group_id')) in group_ids
+            and (
+                _safe_id(item.get('subject_user_id')) in user_ids
+                or not _safe_id(item.get('subject_user_id'))
+            )
+        )
+    ]
 
 
 def _extract_explicit_fact_items(turns: list[dict[str, Any]], *, max_items: int) -> list[L2Item]:
@@ -1062,7 +1253,14 @@ def _clean_turn_for_llm(turn: SourceTurn) -> dict[str, Any] | None:
         'image_sources': list(turn.image_sources or [])[:4],
     }
 
-def _summarizer_prompt(*, l1_1_latest_context: list[dict[str, Any]], l1_2_target_turns: list[dict[str, Any]], l1_3_older_context: list[dict[str, Any]], stream_key: str) -> str:
+def _summarizer_prompt(
+    *,
+    l1_1_latest_context: list[dict[str, Any]],
+    l1_2_target_turns: list[dict[str, Any]],
+    l1_3_older_context: list[dict[str, Any]],
+    stream_key: str,
+    existing_l2_context: list[dict[str, Any]] | None = None,
+) -> str:
     target = [_summarizer_prompt_turn(turn) for turn in l1_2_target_turns]
     image_count = 0
     for turn in target:
@@ -1079,6 +1277,7 @@ def _summarizer_prompt(*, l1_1_latest_context: list[dict[str, Any]], l1_2_target
         'before': [_summarizer_prompt_turn(turn, include_images=False) for turn in l1_3_older_context[-2:]],
         'target': target,
         'after': [_summarizer_prompt_turn(turn, include_images=False) for turn in l1_1_latest_context[:2]],
+        'existing': list(existing_l2_context or []),
     }
     image_policy = ''
     if image_count:
@@ -1091,8 +1290,10 @@ def _summarizer_prompt(*, l1_1_latest_context: list[dict[str, Any]], l1_2_target
         'QQMA L2 extractor; JSON only. target=evidence; before/after=context.\n'
         f'Policy: {L2_SEMANTIC_QUALITY_POLICY}\n'
         f'{image_policy}'
-        'user_fact subject=uid; group_lexicon subject="",scope=group. evidence_ids=message ids; source_indices=target.i.\n'
-        '0-5 {"memories":[{"memory_kind":"user_fact|group_lexicon","decision":"accepted|review_pending|rejected","subject_user_id":"","fact":"","evidence_message_ids":[],"source_indices":[],"stability":"stable|uncertain","confidence":0-1,"group_id":"","scope":"group|private"}]}.\n'
+        'Review all existing; omission=keep. target evidence may update changed facts or retire obsolete/wrong/duplicates; injected ids only. '
+        'user_fact/salient_event subject=uid; group_lexicon subject="",scope=group. evidence_ids=message ids; source_indices=target.i.\n'
+        'JSON={"memories":[{memory_kind:user_fact|salient_event|group_lexicon,decision:accepted|review_pending|rejected,subject_user_id,fact,evidence_message_ids,source_indices,stability:stable|uncertain,confidence,group_id,scope:group|private}],'
+        '"maintenance":[{memory_id,action:update|retire,replacement_fact,reason,confidence,evidence_message_ids,source_indices}]}.\n'
         'IN:'
         f'{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}'
     )
@@ -1197,7 +1398,7 @@ def _extract_openclaw_agent_text(data: dict[str, Any]) -> str:
     return ''
 
 
-def _parse_summarizer_memories(raw: str) -> list[dict[str, Any]]:
+def _parse_summarizer_output(raw: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     data = _parse_json_object(raw)
     if isinstance(data.get('reply'), str):
         nested = _parse_json_object(data.get('reply') or '')
@@ -1206,7 +1407,18 @@ def _parse_summarizer_memories(raw: str) -> list[dict[str, Any]]:
     memories = data.get('memories')
     if not isinstance(memories, list):
         raise ValueError('summarizer_output_missing_memories')
-    return [item for item in memories if isinstance(item, dict)]
+    maintenance = data.get('maintenance', [])
+    if not isinstance(maintenance, list):
+        raise ValueError('summarizer_output_invalid_maintenance')
+    return (
+        [item for item in memories if isinstance(item, dict)],
+        [item for item in maintenance if isinstance(item, dict)],
+    )
+
+
+def _parse_summarizer_memories(raw: str) -> list[dict[str, Any]]:
+    memories, _maintenance = _parse_summarizer_output(raw)
+    return memories
 
 
 def _parse_json_object(raw: str) -> dict[str, Any]:
@@ -1228,7 +1440,7 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
 
 def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dict[int, dict[str, Any]]) -> L2Item | None:
     memory_kind = str(memory.get('memory_kind') or MEMORY_KIND_USER_FACT).strip().lower()
-    if memory_kind not in {MEMORY_KIND_USER_FACT, MEMORY_KIND_GROUP_LEXICON}:
+    if memory_kind not in {MEMORY_KIND_USER_FACT, MEMORY_KIND_GROUP_LEXICON, MEMORY_KIND_SALIENT_EVENT}:
         return None
     decision = str(memory.get('decision') or '').strip().lower()
     if decision == 'rejected':
@@ -1303,7 +1515,12 @@ def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dic
         if not subject_user_id or subject_user_id in BOT_USER_IDS:
             return None
         metadata = _identity_metadata_from_turns(evidence_turns, subject_user_id=subject_user_id)
-        metadata['memory_kind'] = MEMORY_KIND_USER_FACT
+        metadata['memory_kind'] = memory_kind
+        if memory_kind == MEMORY_KIND_SALIENT_EVENT:
+            metadata['event_at'] = max(
+                (_safe_timestamp(str(turn.get('timestamp') or '')) for turn in evidence_turns),
+                default=_safe_timestamp(''),
+            )
     timestamps = [_safe_timestamp(str(turn.get('timestamp') or '')) for turn in evidence_turns]
     created_at = min(timestamps) if timestamps else _safe_timestamp('')
     last_seen_at = max(timestamps) if timestamps else created_at
@@ -1726,9 +1943,130 @@ def _upsert_items(con: sqlite3.Connection, items: Iterable[L2Item], *, commit: b
     return written
 
 
+def _apply_l2_maintenance_actions(
+    con: sqlite3.Connection,
+    *,
+    actions: Iterable[dict[str, Any]],
+    allowed_existing: Iterable[dict[str, Any]],
+    target_turns: Iterable[SourceTurn],
+) -> dict[str, int]:
+    """Apply model maintenance only to injected ids and current target evidence."""
+    allowed = {str(item.get('id') or ''): item for item in allowed_existing if str(item.get('id') or '')}
+    turns_by_message_id = {
+        str(turn.message_id): turn
+        for turn in target_turns
+        if str(turn.message_id or '').strip()
+    }
+    selected: dict[str, dict[str, Any]] = {}
+    rejected = 0
+    for raw in actions:
+        if not isinstance(raw, dict):
+            rejected += 1
+            continue
+        memory_id = str(raw.get('memory_id') or '').strip()
+        confidence = _safe_float(raw.get('confidence'))
+        previous = selected.get(memory_id)
+        if memory_id not in allowed:
+            rejected += 1
+            continue
+        if previous is None or confidence > _safe_float(previous.get('confidence')):
+            selected[memory_id] = raw
+    updated = 0
+    retired = 0
+    for memory_id, action in selected.items():
+        expected = allowed[memory_id]
+        verb = str(action.get('action') or '').strip().lower()
+        confidence = max(0.0, min(1.0, _safe_float(action.get('confidence'))))
+        evidence_ids = list(dict.fromkeys(
+            str(value).strip()
+            for value in _as_list(action.get('evidence_message_ids'))
+            if str(value).strip() in turns_by_message_id
+        ))
+        if verb not in {'update', 'retire'} or confidence < (0.9 if verb == 'retire' else 0.85) or not evidence_ids:
+            rejected += 1
+            continue
+        row = con.execute(
+            "SELECT * FROM l2_items WHERE id = ? AND revision = ? AND status IN ('active','quality_review_pending','conflict_pending')",
+            (memory_id, int(expected.get('revision') or 1)),
+        ).fetchone()
+        if row is None:
+            rejected += 1
+            continue
+        subject_user_id = _safe_id(row['subject_user_id'])
+        group_id = _safe_id(row['group_id'])
+        evidence_turns = [turns_by_message_id[value] for value in evidence_ids]
+        if subject_user_id and not any(_safe_id(turn.user_id) == subject_user_id for turn in evidence_turns):
+            rejected += 1
+            continue
+        if group_id and not all(_safe_id(turn.group_id) == group_id for turn in evidence_turns):
+            rejected += 1
+            continue
+        now = max((_safe_timestamp(turn.timestamp) for turn in evidence_turns), default=_safe_timestamp(''))
+        reason = ' '.join(str(action.get('reason') or '').split())[:180] or f'live_{verb}'
+        if verb == 'retire':
+            con.execute(
+                "UPDATE l2_items SET status = 'retired_obsolete', retired_at = ?, retirement_reason = ?, reviewed_at = ?, reviewed_by = ?, quality_reason = ?, quality_version = ? WHERE id = ?",
+                (now, reason, now, SUMMARIZER_MODEL, reason, LIVE_MAINTENANCE_VERSION, memory_id),
+            )
+            con.execute(
+                "UPDATE l3_consumer_jobs SET status = 'retired', processed_at = ?, last_error = ? WHERE l2_fact_id = ? AND status != 'retired'",
+                (now, reason, memory_id),
+            )
+            retired += 1
+            continue
+        replacement = _clean_source_text(' '.join(str(action.get('replacement_fact') or '').split()))
+        if not replacement or len(replacement) > MAX_CONTENT_CHARS or _has_prompt_marker(replacement):
+            rejected += 1
+            continue
+        revision = int(row['revision'] or 1) + 1
+        merged_sources = _merged_source_ids(row['source_ids_json'], evidence_ids)
+        metadata = _json_dict(row['metadata_json'])
+        con.execute(
+            '''
+            UPDATE l2_items
+            SET content = ?, confidence = MAX(confidence, ?), source_ids_json = ?,
+                embedding_json = ?, semantic_fingerprint = ?, last_seen_at = MAX(last_seen_at, ?),
+                seen_count = seen_count + ?, revision = ?, status = 'active',
+                quality_status = 'accepted', quality_reason = ?, quality_version = ?,
+                stability = 'stable', retired_at = '', retirement_reason = '', superseded_by = '',
+                reviewed_at = ?, reviewed_by = ?, metadata_json = ?
+            WHERE id = ?
+            ''',
+            (
+                replacement,
+                confidence,
+                json.dumps(merged_sources, ensure_ascii=False),
+                json.dumps(embed_text(replacement), ensure_ascii=False, separators=(',', ':')),
+                _semantic_fingerprint(replacement),
+                now,
+                len(evidence_ids),
+                revision,
+                reason,
+                LIVE_MAINTENANCE_VERSION,
+                now,
+                SUMMARIZER_MODEL,
+                json.dumps(metadata, ensure_ascii=False, sort_keys=True),
+                memory_id,
+            ),
+        )
+        for evidence_id in evidence_ids:
+            turn = turns_by_message_id[evidence_id]
+            con.execute(
+                '''
+                INSERT OR IGNORE INTO l2_evidence (
+                    l2_fact_id, message_id, source_type, source_id, observed_at, confidence
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ''',
+                (memory_id, evidence_id, turn.source_type, evidence_id, _safe_timestamp(turn.timestamp), confidence),
+            )
+        _enqueue_l3_consumer_jobs(con, fact_id=memory_id, revision=revision, created_at=now)
+        updated += 1
+    return {'updated': updated, 'retired': retired, 'rejected': rejected}
+
+
 def _semantic_fingerprint(content: str) -> str:
     normalized = ''.join(_norm(content).split())
-    return re.sub(r'[，。！？、；：,.!?;:\\"\'“”‘’（）()\\[\\]{}]', '', normalized)
+    return re.sub(r'[^\w]+', '', normalized, flags=re.UNICODE).replace('_', '')
 
 
 def _find_canonical_l2_item(
@@ -2074,6 +2412,11 @@ def _write_build_meta(con: sqlite3.Connection, *, mode: str, staging: bool, path
         'llm_calls_attempted': str(stats.calls_attempted),
         'llm_calls_succeeded': str(stats.calls_succeeded),
         'llm_parse_failures': str(stats.parse_failures),
+        'existing_l2_injected': str(stats.existing_l2_injected),
+        'maintenance_requested': str(stats.maintenance_requested),
+        'maintenance_updated': str(stats.maintenance_updated),
+        'maintenance_retired': str(stats.maintenance_retired),
+        'maintenance_rejected': str(stats.maintenance_rejected),
         'llm_last_error_type': stats.last_error_type,
         'llm_last_error_message': stats.last_error_message,
         'updated_at': datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
