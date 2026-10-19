@@ -90,13 +90,16 @@ def main() -> None:
             assert wai.probe()['ready'] is True
             callers = [('multimodal_companion', 'general'), ('qqma_cutscene', 'alyx_sfw'), ('weekly_legion_report', 'alyx_sfw'), ('alyx_daily_welfare', 'alyx_sfw'), ('qqma_nsfw', 'alyx_nsfw')]
             for contract, profile in callers:
-                result = wai.generate({'contract': contract, 'profile': profile, 'prompt': f'{contract} scene', 'output_dir': str(root / 'out'), 'seed': 42})
+                request = {'contract': contract, 'profile': profile, 'prompt': f'{contract} scene', 'output_dir': str(root / 'out'), 'seed': 42}
+                if contract == 'qqma_nsfw':
+                    request['negative_prompt'] = 'adult-negative, scene-negative'
+                result = wai.generate(request)
                 assert result['contract'] == contract
                 assert Path(result['media_path']).read_bytes() == IMAGE_BYTES
             assert len(ComfyHandler.workflows) == len(callers)
             assert ComfyHandler.workflows[0]['2']['inputs']['text'] == 'multimodal_companion scene'
             assert ComfyHandler.workflows[1]['2']['inputs']['text'] == 'Alyx identity, qqma_cutscene scene, quality'
-            assert ComfyHandler.workflows[-1]['3']['inputs']['text'] == 'adult-negative'
+            assert ComfyHandler.workflows[-1]['3']['inputs']['text'] == 'adult-negative, scene-negative'
 
             plugin = MultimodalCompanionPlugin(
                 config={'scope': {'private_enabled': True}, 'commands': {'prefix': '多模态'}},

@@ -60,6 +60,20 @@ def _replace_token(value: Any, token: str, replacement: Any) -> Any:
     return value
 
 
+def _merge_prompt_terms(*values: Any) -> str:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        for item in str(value or '').split(','):
+            term = ' '.join(item.split())
+            key = term.casefold()
+            if not term or key in seen:
+                continue
+            seen.add(key)
+            terms.append(term)
+    return ', '.join(terms)
+
+
 class ComfyUIWAIService:
     """Plugin-owned WAI submission API for all QQA and QQMA callers."""
 
@@ -155,7 +169,7 @@ class ComfyUIWAIService:
         identity = str(profile.get('identity_prompt') or '').strip()
         suffix = str(profile.get('positive_suffix') or '').strip()
         final_prompt = ', '.join(part for part in (identity, prompt, suffix) if part)
-        negative_prompt = str(request.get('negative_prompt') or profile.get('negative_prompt') or '').strip()
+        negative_prompt = _merge_prompt_terms(profile.get('negative_prompt'), request.get('negative_prompt'))
         width = max(64, min(2048, int(request.get('width') or profile.get('width') or 832)))
         height = max(64, min(2048, int(request.get('height') or profile.get('height') or 1216)))
         output_dir = self._allowed_output_root(_path(request.get('output_dir'), _path(profile.get('output_dir'), DEFAULT_OUTPUT_ROOT)))

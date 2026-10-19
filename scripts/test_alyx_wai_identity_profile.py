@@ -33,6 +33,24 @@ REJECTED_HAIR_TOKENS = (
     'flat hair',
     'perfectly straight blunt ends',
 )
+REQUIRED_SHARED_BODY_TOKENS = (
+    'natural medium breasts',
+    'proportional C-cup bust',
+)
+REQUIRED_NSFW_ANATOMY_TOKENS = (
+    'anatomically correct adult body',
+    'anatomically correct adult female external genital anatomy',
+)
+REQUIRED_NSFW_NEGATIVE_TOKENS = (
+    'disembodied hand',
+    'extra hand',
+    'extra arm',
+    'featureless crotch',
+    'smooth crotch',
+    'missing vulva',
+    'censored genitals',
+    'mosaic',
+)
 
 
 def _alyx_profiles() -> dict[str, dict]:
@@ -59,7 +77,32 @@ def test_alyx_profiles_reject_former_and_drifted_hair_styles() -> None:
             assert token in negative, f'{name}: {token}'
 
 
+def test_alyx_profiles_share_the_canonical_body_proportions() -> None:
+    profiles = _alyx_profiles()
+    for name in PROFILE_NAMES:
+        identity = str(profiles[name]['identity_prompt'])
+        negative = str(profiles[name]['negative_prompt'])
+        for token in REQUIRED_SHARED_BODY_TOKENS:
+            assert token in identity, f'{name}: {token}'
+        for token in ('flat chest', 'large breasts', 'oversized breasts', 'disproportionate breasts'):
+            assert token in negative, f'{name}: {token}'
+
+
+def test_nsfw_profile_preserves_adult_anatomy_without_leaking_to_sfw() -> None:
+    profiles = _alyx_profiles()
+    nsfw_suffix = str(profiles['alyx_nsfw']['positive_suffix'])
+    sfw_suffix = str(profiles['alyx_sfw']['positive_suffix'])
+    nsfw_negative = str(profiles['alyx_nsfw']['negative_prompt'])
+    for token in REQUIRED_NSFW_ANATOMY_TOKENS:
+        assert token in nsfw_suffix, token
+        assert token not in sfw_suffix, token
+    for token in REQUIRED_NSFW_NEGATIVE_TOKENS:
+        assert token in nsfw_negative, token
+
+
 if __name__ == '__main__':
     test_alyx_profiles_share_the_latter_reference_hairstyle()
     test_alyx_profiles_reject_former_and_drifted_hair_styles()
-    print('OK: Alyx SFW/NSFW profiles use the latter-reference hairstyle')
+    test_alyx_profiles_share_the_canonical_body_proportions()
+    test_nsfw_profile_preserves_adult_anatomy_without_leaking_to_sfw()
+    print('OK: Alyx SFW/NSFW profiles use the canonical identity and NSFW anatomy contract')
