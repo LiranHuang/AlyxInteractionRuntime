@@ -22,6 +22,11 @@ SESSION_RESET_RPC_TIMEOUT_MS = SESSION_DELETE_RPC_TIMEOUT_MS
 SESSION_RESET_SUBPROCESS_TIMEOUT_SECONDS = SESSION_DELETE_SUBPROCESS_TIMEOUT_SECONDS
 SESSION_DESCRIBE_RPC_TIMEOUT_MS = 120_000
 SESSION_DESCRIBE_SUBPROCESS_TIMEOUT_SECONDS = 135
+# Model pinning is a Gateway database mutation and can queue behind session
+# compaction. The CLI's implicit 10-second RPC limit made healthy memory runs
+# fail under ordinary load, so keep the RPC and local watchdog explicit.
+SESSION_PATCH_RPC_TIMEOUT_MS = 120_000
+SESSION_PATCH_SUBPROCESS_TIMEOUT_SECONDS = 135
 
 
 def _gateway_ok(response: dict) -> bool:
@@ -244,7 +249,7 @@ def pin_memory_session_model(
     model_id: str,
     *,
     thinking_level: str | None = None,
-    timeout_seconds: int = 15,
+    timeout_seconds: int = SESSION_PATCH_SUBPROCESS_TIMEOUT_SECONDS,
 ) -> None:
     """Lock a QQMA L2/L3 session in Gateway before it can execute a turn.
 
@@ -271,6 +276,8 @@ def pin_memory_session_model(
             'sessions.patch',
             '--params',
             json.dumps(params, separators=(',', ':')),
+            '--timeout',
+            str(SESSION_PATCH_RPC_TIMEOUT_MS),
             '--json',
         ],
         env=openclaw_cli_env(),

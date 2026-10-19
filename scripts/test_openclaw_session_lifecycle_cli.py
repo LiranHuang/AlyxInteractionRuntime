@@ -136,6 +136,18 @@ def test_list_session_identities_projects_only_stable_identity_fields() -> None:
         ]
 
 
+def test_model_pin_uses_explicit_gateway_mutation_timeout() -> None:
+    response = {'ok': True, 'result': {'ok': True}}
+    with patch.object(openclaw_cli.subprocess, 'run', return_value=_proc(response)) as run, \
+         patch('qq_agent_service.app.config_service.set_session_model_override', return_value=True), \
+         patch.object(openclaw_cli, 'assert_memory_session_model'):
+        openclaw_cli.pin_memory_session_model(KEY, 'openai/gpt-5.6-luna')
+    argv = run.call_args.args[0]
+    timeout_index = argv.index('--timeout')
+    assert argv[timeout_index + 1] == str(openclaw_cli.SESSION_PATCH_RPC_TIMEOUT_MS)
+    assert run.call_args.kwargs['timeout'] == openclaw_cli.SESSION_PATCH_SUBPROCESS_TIMEOUT_SECONDS
+
+
 def test_delete_timeout_is_unknown_and_missing_is_not_success() -> None:
     with patch.object(openclaw_cli.subprocess, 'run', side_effect=subprocess.TimeoutExpired('openclaw', 1)):
         try:
