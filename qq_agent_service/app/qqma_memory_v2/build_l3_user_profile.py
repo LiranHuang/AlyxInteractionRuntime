@@ -3100,6 +3100,7 @@ def _build_profile_document(
         existing_profile=existing_profile or {},
         source_db=source_db,
         max_items=max_profile_items_per_section,
+        refreshed_l2_ids=set(evidence_by_id),
     )
     evidence_l2_ids = sorted({l2_id for values in sections.values() for item in values for l2_id in item['evidence_l2_ids']})
     source_ids = sorted({source_id for l2_id in evidence_l2_ids for source_id in (evidence_by_id[l2_id].source_ids if l2_id in evidence_by_id else [])})
@@ -3143,6 +3144,7 @@ def _merge_existing_profile_sections(
     existing_profile: dict[str, Any],
     source_db: Path,
     max_items: int,
+    refreshed_l2_ids: set[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     evidence_ids = {
         l2_id
@@ -3152,6 +3154,7 @@ def _merge_existing_profile_sections(
         for l2_id in _string_list(item.get('evidence_l2_ids'))
     }
     active_evidence = _active_l2_ids(db_path=source_db) & evidence_ids
+    refreshed = {str(value) for value in (refreshed_l2_ids or set()) if str(value)}
     merged: dict[str, list[dict[str, Any]]] = {}
     for section in SECTIONS:
         new_items = list(sections.get(section) or [])
@@ -3161,6 +3164,12 @@ def _merge_existing_profile_sections(
                 continue
             evidence = set(_string_list(item.get('evidence_l2_ids')))
             if not evidence or not (evidence & active_evidence):
+                continue
+            # An incremental L2 revision re-abstracts every profile claim
+            # backed by that fact id. Keeping the previous text merely because
+            # the L2 row is still active leaves stale claims (for example an
+            # old device) beside the new abstraction.
+            if evidence & refreshed:
                 continue
             key = _norm(str(item.get('text') or ''))
             if not key or key in seen:

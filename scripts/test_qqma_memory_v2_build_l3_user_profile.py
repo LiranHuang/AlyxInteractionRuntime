@@ -53,6 +53,37 @@ def _insert_l2(path: Path, *, item_id: str, user_id: str, content: str, group_id
         con.close()
 
 
+def test_incremental_profile_replaces_all_claims_from_refreshed_l2_id(tmp_path: Path) -> None:
+    db_path = tmp_path / 'l2.sqlite3'
+    _insert_l2(db_path, item_id='l2_phone', user_id='1736651719', content='1736651719使用苹果设备，并强烈厌恶苹果公司。')
+    _insert_l2(db_path, item_id='l2_other', user_id='1736651719', content='1736651719偏好直接交流。')
+    existing = {
+        'stable_facts': [{
+            'id': 'l3_old_phone', 'type': 'stable_facts', 'text': '1736651719使用OPPO A5手机。',
+            'status': 'active', 'evidence_l2_ids': ['l2_phone'],
+        }],
+        'preferences': [{
+            'id': 'l3_other', 'type': 'preferences', 'text': '偏好直接交流。',
+            'status': 'active', 'evidence_l2_ids': ['l2_other'],
+        }],
+    }
+    new_phone = {
+        'id': 'l3_new_phone', 'type': 'preferences', 'text': '强烈厌恶苹果公司。',
+        'status': 'active', 'evidence_l2_ids': ['l2_phone'],
+    }
+    merged = l3._merge_existing_profile_sections(
+        sections={section: ([new_phone] if section == 'preferences' else []) for section in l3.SECTIONS},
+        existing_profile=existing,
+        source_db=db_path,
+        max_items=16,
+        refreshed_l2_ids={'l2_phone'},
+    )
+    texts = [item['text'] for values in merged.values() for item in values]
+    assert '1736651719使用OPPO A5手机。' not in texts
+    assert '强烈厌恶苹果公司。' in texts
+    assert '偏好直接交流。' in texts
+
+
 def main() -> None:
     recall_l3.embed_text = lambda _text: [1.0] + [0.0] * (VECTOR_DIMENSIONS - 1)  # type: ignore[assignment]
     with tempfile.TemporaryDirectory() as tmp:
