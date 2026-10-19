@@ -86,6 +86,7 @@ L2_SEMANTIC_QUALITY_POLICY = (
     'Keep faithful facts/preferences/plans/projects/strong opinions/skills/rules/boundaries and reusable Alyx interaction/companionship/relationship/roleplay. '
     'Strong short evidence qualifies. Preserve intent/intensity/direct or vulgar wording; never sanitize/moralize/euphemize. '
     'salient_event=accepted for exceptional impact (extreme mortality imagery, acute distress, severe insult/boundary, rupture, memorable scene); one occurrence is enough and must never be rejected merely as a one-off emotion. Combine adjacent same-user evidence. '
+    'A rhetorical question that clearly states an ownership, consent, or safety boundary is a user_fact, not a weak question. '
     'Reject greetings, weak replies/questions, one-off commands/emotions/confirmations, wants/plans/incidents, feeds, bot/prompt/log text, copies, unanchored guesses/trivia, missing subjects. '
     'Content must name uid/display in third-person standalone form. Track reported/inferred/disputed provenance; never promote third-party guesses. '
     'group_lexicon=explicit same-group local meaning (insults allowed), never bot style/all literal uses; definition+independent use=accepted, else review_pending.'
