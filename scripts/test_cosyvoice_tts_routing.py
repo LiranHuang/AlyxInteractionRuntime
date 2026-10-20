@@ -88,7 +88,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': '请用轻柔、温柔、略带娇气的声音表达。',
+                        'instruction': '日常聊天请用阳光、开朗、有活力的声音表达。',
                     },
                 },
             })
@@ -110,7 +110,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="speed"' in request_body
             assert b'\r\n\r\n1.0\r\n' in request_body
             assert b'name="instruct_text"' in request_body
-            assert '请用轻柔、温柔、略带娇气的声音表达。'.encode() in request_body
+            assert '日常聊天请用阳光、开朗、有活力的声音表达。'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
     finally:
         server.shutdown()
@@ -174,8 +174,15 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
     assert selected['speed'] == 1.0
-    assert '轻柔、温柔、略带娇气' in selected['instruction']
+    assert '日常聊天使用阳光、开朗、有活力' in selected['instruction']
+    assert '仅当文本明确进入暧昧或亲密场景时' in selected['instruction']
+    assert '随情绪推进逐渐变得娇软' in selected['instruction']
+    assert '不要从日常语句开始就娇柔' in selected['instruction']
     assert '每秒约四个汉字' in selected['instruction']
+    manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
+    manifest_profile = manifest['config']['profiles']['alyx']
+    assert manifest_profile['speed'] == selected['speed']
+    assert manifest_profile['instruction'] == selected['instruction']
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
 
