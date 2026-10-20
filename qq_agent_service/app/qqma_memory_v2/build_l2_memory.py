@@ -925,12 +925,13 @@ def _extract_l2_items_with_summarizer(
     # low max_items budget cannot crowd out the fact classes repaired here.
     items = _extract_explicit_fact_items(clean_turns, max_items=max_count)
     if len(items) < max_count:
+        items.extend(_extract_salient_event_items(clean_turns, max_items=max_count - len(items)))
+    if len(items) < max_count:
         items.extend(_extract_group_lexicon_items(clean_turns, max_items=max_count - len(items)))
     seen_ids: set[str] = {item.id for item in items}
     deterministic_evidence = {
         (item.subject_user_id, source_id)
         for item in items
-        if _memory_kind(item.metadata) == MEMORY_KIND_USER_FACT
         for source_id in item.source_ids
     }
     for segment in _iter_l1_segments(clean_turns, target_size=chunk_size, context_size=context_size):
@@ -1025,6 +1026,91 @@ def _extract_l2_items_with_summarizer(
             stats.memories_accepted += 1
             if len(items) >= max_count:
                 break
+    return items
+
+
+_DETERMINISTIC_SALIENT_EVENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        'first_person_mortality_or_collapse',
+        re.compile(r'(?:我(?:快|真)?不行了|我要死了|我和死人唯一的区别|我(?:已经)?崩溃了)'),
+    ),
+    (
+        'enduring_personal_sleep_distress',
+        re.compile(
+            r'(?:我的?)?睡眠质量.{0,18}(?:已经|一直|很久|长期).{0,18}'
+            r'(?:操蛋|糟糕|很差|差到|崩溃|受不了|不行)'
+        ),
+    ),
+)
+
+
+def _extract_salient_event_items(turns: list[dict[str, Any]], *, max_items: int) -> list[L2Item]:
+    """Retain a narrow set of unmistakable, high-impact first-person events.
+
+    This is deliberately not a general sentiment or profanity detector. It
+    closes the reliability gap where the summarizer discards a memorable event
+    solely because it appeared once, while leaving ordinary battle insults and
+    transient complaints under semantic review.
+    """
+    if max_items <= 0:
+        return []
+    items: list[L2Item] = []
+    for turn in turns:
+        speaker = _safe_id(turn.get('user_id'))
+        if not speaker or speaker in BOT_USER_IDS:
+            continue
+        text = ' '.join(str(turn.get('text') or '').split()).strip()
+        matched_rule = next(
+            (rule for rule, pattern in _DETERMINISTIC_SALIENT_EVENT_RULES if pattern.search(text)),
+            '',
+        )
+        if not matched_rule:
+            continue
+        group_id = _safe_id(turn.get('group_id'))
+        scope = 'group' if group_id and group_id != 'private' else 'private'
+        content = f'{speaker}曾强烈表示：“{text[:180]}”'
+        source_ids = list(dict.fromkeys(
+            value
+            for value in (
+                str(turn.get('message_id') or '').strip(),
+                str(turn.get('source_id') or '').strip(),
+            )
+            if value
+        ))
+        timestamp = _safe_timestamp(str(turn.get('timestamp') or ''))
+        source_hash = _summarized_source_hash(
+            content=content,
+            subject_user_id=speaker,
+            group_id=group_id if scope == 'group' else '',
+            source_ids=source_ids,
+        )
+        metadata = _identity_metadata_from_turns([turn], subject_user_id=speaker)
+        metadata.update({
+            'memory_kind': MEMORY_KIND_SALIENT_EVENT,
+            'event_at': timestamp,
+            'salience_rule': matched_rule,
+        })
+        items.append(L2Item(
+            id='l2_' + source_hash[:24],
+            content=content,
+            subject_user_id=speaker,
+            group_id=group_id if scope == 'group' else '',
+            scope=scope,
+            confidence=0.91,
+            source_type='l2_salient_event',
+            source_ids=source_ids[:8],
+            created_at=timestamp,
+            last_seen_at=timestamp,
+            quality_flags=['deterministic_salient_event', f'rule:{matched_rule}'],
+            embedding=embed_text(content),
+            metadata=metadata,
+            quality_status='accepted',
+            quality_reason=f'high_impact_single_event:{matched_rule}',
+            quality_version=L2_SEMANTIC_QUALITY_VERSION,
+            stability='stable',
+        ))
+        if len(items) >= max_items:
+            break
     return items
 
 

@@ -548,12 +548,39 @@ def test_l2_summarizer_closes_loop_and_keeps_single_impactful_event(tmp_path: Pa
         retired = con.execute("SELECT status, retirement_reason FROM l2_items WHERE id = 'l2_old_preference'").fetchone()
         assert retired['status'] == 'retired_obsolete'
         assert 'revoked' in retired['retirement_reason']
-        event = con.execute("SELECT metadata_json FROM l2_items WHERE status = 'active' AND content LIKE '%极度疲惫%'").fetchone()
+        event = con.execute(
+            "SELECT metadata_json FROM l2_items WHERE status = 'active' AND source_ids_json LIKE '%340962209%'"
+        ).fetchone()
         assert event is not None
         assert json.loads(event['metadata_json'])['memory_kind'] == 'salient_event'
         assert con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active' AND content LIKE '%苹果手机%'").fetchone()[0] == 1
     finally:
         con.close()
+
+
+def test_l2_deterministic_salience_keeps_one_off_enduring_sleep_distress_without_generalizing_profanity() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+
+    turns = [
+        {
+            'message_id': '-1458277376', 'source_id': '-1458277376',
+            'user_id': '3268854023', 'group_id': '111840729',
+            'timestamp': '2026-10-15 08:08', 'text': '睡眠质量已经很久没有这么操蛋过了。',
+        },
+        {
+            'message_id': 'battle-insult', 'source_id': 'battle-insult',
+            'user_id': '3268854023', 'group_id': '111840729',
+            'timestamp': '2026-10-15 08:09', 'text': '这傻逼队友',
+        },
+    ]
+    with patch.object(l2, 'embed_text', lambda text: [0.0] * l2.VECTOR_DIMENSIONS):
+        items = l2._extract_salient_event_items(turns, max_items=10)
+
+    assert len(items) == 1
+    assert items[0].source_ids == ['-1458277376']
+    assert items[0].metadata['memory_kind'] == l2.MEMORY_KIND_SALIENT_EVENT
+    assert items[0].metadata['salience_rule'] == 'enduring_personal_sleep_distress'
+    assert '操蛋' in items[0].content
 
 
 def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path) -> None:
