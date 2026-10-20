@@ -22,6 +22,6 @@ config:
   profiles:
     alyx:
       prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
-      prompt_text: You are a helpful assistant.<|endofprompt|>兔娘少约，没约过，我缝起来了。我直接就是，都不是拿针缝的，我拿水泥缝的，就是想溜边的也不用想了，好吧，大家不用考虑这方面的事情了。
+      prompt_text: You are a helpful assistant.<|endofprompt|>我一想到一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。我下播之后，就忍不住轻哼起来。
       speed: 1.0
       instruction: You are a helpful assistant. 保留参考音色，使用轻柔、自然、略带娇气的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>
