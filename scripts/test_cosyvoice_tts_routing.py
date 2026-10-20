@@ -93,7 +93,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             })
             assert service.probe()['ready'] is True
             spoken_source = '主人，测试完成，语音要连贯。Keep, it smooth. 数字1,000不拆开。'
-            spoken_expected = '主人测试完成语音要连贯。Keep it smooth. 数字1000不拆开。'
+            spoken_expected = '主人 测试完成 语音要连贯。Keep it smooth. 数字1000不拆开。'
             result = service.generate({'contract': 'multimodal_companion', 'text': spoken_source})
             target = Path(result['audio_path'])
             assert target.is_file()
