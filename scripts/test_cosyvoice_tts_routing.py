@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from plugins.cosyvoice_tts.plugin import CosyVoiceTTSService
+from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError, CosyVoiceTTSService
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +88,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': '请始终用轻柔、温柔、娇柔、略带娇气的声音表达。',
+                        'instruction': 'You are a helpful assistant. 请始终用轻柔、温柔、娇柔、略带娇气的声音表达。<|endofprompt|>',
                     },
                 },
             })
@@ -112,6 +112,38 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="instruct_text"' in request_body
             assert '请始终用轻柔、温柔、娇柔、略带娇气的声音表达。'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
+
+            requests_before_rejection = len(CosyHandler.requests)
+            try:
+                service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'profile': 'alyx',
+                    'text': '主人，慢一点。',
+                    'scene': '私密亲密场景',
+                    'emotion': '紧张、期待并沉浸',
+                    'tone': '亲密、娇弱、贴近耳语',
+                })
+                raise AssertionError('missing prosody must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_prosody_required'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
+            service.generate({
+                'contract': 'qqma_alyx_voice',
+                'profile': 'alyx',
+                'text': '主人，慢一点。',
+                'scene': '私密亲密场景',
+                'emotion': '紧张、期待并沉浸',
+                'tone': '亲密、娇弱、贴近耳语',
+                'prosody': '轻微气息、短促颤音、破碎停顿和克制呻吟',
+            })
+            dynamic_body = CosyHandler.requests[-1]
+            assert '当前场景：私密亲密场景'.encode() in dynamic_body
+            assert '当前情绪：紧张、期待并沉浸'.encode() in dynamic_body
+            assert '语气：亲密、娇弱、贴近耳语'.encode() in dynamic_body
+            assert '语调与韵律：轻微气息、短促颤音、破碎停顿和克制呻吟'.encode() in dynamic_body
+            assert dynamic_body.count(b'<|endofprompt|>') == 1
+            assert b'name="prompt_text"' not in dynamic_body
     finally:
         server.shutdown()
         server.server_close()
@@ -193,6 +225,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert "request_timeout_seconds') or 180" in plugin_source
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
+    manager_voice_client = (
+        ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
+    )
+    manager_client_source = manager_voice_client.read_text(encoding='utf-8')
+    for field in ('scene', 'emotion', 'tone', 'prosody'):
+        assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
+        assert f'"{field}": style["{field}"]' in manager_client_source
+    assert '"instruction"' not in manager_client_source
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
 

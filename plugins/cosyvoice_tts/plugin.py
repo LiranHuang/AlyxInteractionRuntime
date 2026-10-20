@@ -135,6 +135,19 @@ class CosyVoiceTTSService:
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
+        style_fields = ('scene', 'emotion', 'tone', 'prosody')
+        style_present = {name: bool(str(request.get(name) or '').strip()) for name in style_fields}
+        dynamic_style: dict[str, str] = {}
+        if contract == 'qqma_alyx_voice' or any(style_present.values()):
+            for name in style_fields:
+                value = ' '.join(str(request.get(name) or '').split())
+                if not value:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
+                if len(value) > 160:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_too_long')
+                if '<|' in value or '|>' in value or '\x00' in value:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_invalid')
+                dynamic_style[name] = value
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:
@@ -153,7 +166,21 @@ class CosyVoiceTTSService:
         filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
-        instruction = str(request.get('instruction') or profile.get('instruction') or '').strip()
+        request_instruction = str(request.get('instruction') or '').strip()
+        if dynamic_style and request_instruction:
+            raise CosyVoiceTTSError('cosyvoice_request_instruction_conflicts_with_dynamic_style')
+        instruction = request_instruction or str(profile.get('instruction') or '').strip()
+        if dynamic_style:
+            if not instruction:
+                raise CosyVoiceTTSError(f'cosyvoice_profile_instruction_required:{profile_name}')
+            instruction = re.sub(r'(?:<\|endofprompt\|>\s*)+$', '', instruction).strip()
+            instruction = (
+                f'{instruction} 当前场景：{dynamic_style["scene"]}；'
+                f'当前情绪：{dynamic_style["emotion"]}；'
+                f'语气：{dynamic_style["tone"]}；'
+                f'语调与韵律：{dynamic_style["prosody"]}。'
+                '请让表演符合当前场景，同时保持上述固定参考音色。<|endofprompt|>'
+            )
         if instruction:
             endpoint = '/inference_instruct2'
             fields = {'tts_text': spoken_text, 'instruct_text': instruction, 'speed': str(speed)}
