@@ -131,8 +131,7 @@ class CosyVoiceTTSService:
         max_chars = max(1, int(self.config.get('max_chars') or 300))
         if len(text) > max_chars:
             raise CosyVoiceTTSError('cosyvoice_request_text_too_long')
-        spoken_text = re.sub(r'(?<=\d)[,，](?=\d)', '', text)
-        spoken_text = re.sub(r'\s*[,，]\s*', ' ', spoken_text).strip()
+        spoken_text = text
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
