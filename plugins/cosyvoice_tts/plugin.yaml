@@ -24,4 +24,4 @@ config:
       prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
       prompt_text: You are a helpful assistant.<|endofprompt|>我一想到一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。我下播之后，就忍不住轻哼起来。
       speed: 1.0
-      instruction: You are a helpful assistant. 保留参考音色，使用轻柔、自然、略带娇气的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>
+      instruction: You are a helpful assistant. 保留参考音色，默认使用妩媚、柔和、撩拨的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>

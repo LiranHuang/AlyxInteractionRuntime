@@ -88,7 +88,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 保留参考音色，使用轻柔、自然、略带娇气的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>',
+                        'instruction': 'You are a helpful assistant. 保留参考音色，默认使用妩媚、柔和、撩拨的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>',
                     },
                 },
             })
@@ -111,7 +111,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="speed"' in request_body
             assert b'\r\n\r\n1.0\r\n' in request_body
             assert b'name="instruct_text"' in request_body
-            assert '保留参考音色，使用轻柔、自然、略带娇气的年轻女声'.encode() in request_body
+            assert '保留参考音色，默认使用妩媚、柔和、撩拨的年轻女声'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
 
             requests_before_rejection = len(CosyHandler.requests)
@@ -253,7 +253,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['speed'] == 1.0
     assert len(selected['instruction']) <= 100
     assert '保留参考音色' in selected['instruction']
-    assert '使用轻柔、自然、略带娇气的年轻女声' in selected['instruction']
+    assert '默认使用妩媚、柔和、撩拨的年轻女声' in selected['instruction']
+    assert '使用轻柔、自然、略带娇气的年轻女声' not in selected['instruction']
     assert '“哼”默认短促轻盈、略上扬' in selected['instruction']
     assert '仅在文本明确生气时带怒意' in selected['instruction']
     assert '始终使用轻柔、温柔、娇柔、略带娇气' not in selected['instruction']
