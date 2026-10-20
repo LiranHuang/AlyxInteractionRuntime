@@ -5,6 +5,7 @@ import inspect
 import sys
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from fastapi import UploadFile
@@ -13,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.cosyvoice_server import _pcm_chunks, _stage_prompt, create_app
+from scripts.cosyvoice_server import (
+    _pcm_chunks,
+    _require_cuda,
+    _stage_prompt,
+    create_app,
+    main as server_main,
+)
 
 
 class _Speech:
@@ -54,6 +61,40 @@ async def _consume(response: object) -> bytes:
 
 
 def main() -> int:
+    unavailable = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    try:
+        _require_cuda(unavailable)
+    except RuntimeError as exc:
+        assert str(exc) == 'cosyvoice_cuda_required'
+    else:
+        raise AssertionError('CPU-only startup must fail closed')
+
+    selected_devices: list[int] = []
+    available = SimpleNamespace(cuda=SimpleNamespace(
+        is_available=lambda: True,
+        set_device=selected_devices.append,
+    ))
+    _require_cuda(available)
+    assert selected_devices == [0]
+    _require_cuda(
+        available,
+        SimpleNamespace(model=SimpleNamespace(device=SimpleNamespace(type='cuda'))),
+    )
+    try:
+        _require_cuda(
+            available,
+            SimpleNamespace(model=SimpleNamespace(device=SimpleNamespace(type='cpu'))),
+        )
+    except RuntimeError as exc:
+        assert str(exc).startswith('cosyvoice_cuda_model_required:')
+    else:
+        raise AssertionError('a CPU-loaded model must fail closed')
+
+    startup_source = inspect.getsource(server_main)
+    assert startup_source.count('_require_cuda(') == 2
+    assert startup_source.index('_require_cuda(torch)') < startup_source.index('AutoModel')
+    assert startup_source.index('_require_cuda(torch, model)') > startup_source.index('AutoModel')
+
     upload = UploadFile(filename='reference.wav', file=BytesIO(b'RIFF-test'))
     prompt_path = asyncio.run(_stage_prompt(upload))
     assert prompt_path.is_file()
@@ -99,7 +140,7 @@ def main() -> int:
         ('instruct2', '指令', '轻柔', 1.0, b'instruct'),
     ]
 
-    print('PASS: CosyVoice server stages prompts, forwards speed, and removes staged files')
+    print('PASS: CosyVoice server requires CUDA, stages prompts, forwards speed, and removes staged files')
     return 0
 
 

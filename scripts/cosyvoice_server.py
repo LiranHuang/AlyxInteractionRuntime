@@ -12,6 +12,19 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 
 MAX_PROMPT_BYTES = 32 * 1024 * 1024
+CUDA_DEVICE_INDEX = 0
+
+
+def _require_cuda(torch_module: Any, model: Any | None = None) -> None:
+    if not bool(torch_module.cuda.is_available()):
+        raise RuntimeError('cosyvoice_cuda_required')
+    if model is None:
+        torch_module.cuda.set_device(CUDA_DEVICE_INDEX)
+        return
+    device = getattr(getattr(model, 'model', None), 'device', None)
+    device_type = getattr(device, 'type', str(device).split(':', 1)[0])
+    if device_type != 'cuda':
+        raise RuntimeError(f'cosyvoice_cuda_model_required:{device}')
 
 
 def _pcm_chunks(model_output: Iterable[dict[str, Any]], prompt_path: Path) -> Iterator[bytes]:
@@ -87,10 +100,15 @@ def main() -> int:
     parser.add_argument('--model-dir', required=True)
     args = parser.parse_args()
 
+    import torch
+
+    _require_cuda(torch)
+
     from cosyvoice.cli.cosyvoice import AutoModel
     import uvicorn
 
     model = AutoModel(model_dir=args.model_dir)
+    _require_cuda(torch, model)
     uvicorn.run(create_app(model), host=args.host, port=args.port)
     return 0
 
