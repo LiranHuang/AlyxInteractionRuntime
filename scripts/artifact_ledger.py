@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = ROOT / 'state' / 'artifact_lifecycle.sqlite3'
+SCHEMA_VERSION = '1'
+GOVERNED_ROOTS = (
+    str(ROOT.resolve()),
+    r'D:\OpenClawWorkspaces\QQManagerAgent\memory',
+    r'D:\OpenClawWorkspaces\QQManagerAgent\AGENTS.md',
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute('PRAGMA foreign_keys=ON')
+    con.execute('PRAGMA journal_mode=WAL')
+    con.execute('PRAGMA synchronous=FULL')
+    con.execute('PRAGMA busy_timeout=10000')
+    return con
+
+
+def init() -> dict[str, Any]:
+    con = _connect()
+    try:
+        con.executescript('''
+            CREATE TABLE IF NOT EXISTS ledger_meta (
+                singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                schema_version TEXT NOT NULL,
+                global_revision INTEGER NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS governed_roots (
+                location TEXT PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS artifacts (
+                artifact_id TEXT PRIMARY KEY,
+                location TEXT NOT NULL UNIQUE,
+                owner TEXT NOT NULL,
+                producer TEXT NOT NULL,
+                purpose TEXT NOT NULL,
+                classification TEXT NOT NULL CHECK(classification IN ('temporary','long_term')),
+                state TEXT NOT NULL,
+                entry_revision INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                references_json TEXT NOT NULL,
+                cleanup_trigger_json TEXT,
+                retention_basis TEXT,
+                live_consumer TEXT,
+                review_condition TEXT,
+                retirement_condition TEXT,
+                terminal_evidence TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS artifact_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id),
+                actor TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                expected_global_revision INTEGER NOT NULL,
+                expected_entry_revision INTEGER,
+                committed_global_revision INTEGER NOT NULL,
+                committed_entry_revision INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                evidence TEXT NOT NULL
+            );
+        ''')
+        now = _now()
+        con.execute(
+            'INSERT OR IGNORE INTO ledger_meta(singleton,schema_version,global_revision,updated_at) VALUES (1,?,?,?)',
+            (SCHEMA_VERSION, 0, now),
+        )
+        for root in GOVERNED_ROOTS:
+            con.execute('INSERT OR IGNORE INTO governed_roots(location) VALUES (?)', (root,))
+        con.commit()
+        return status(con)
+    finally:
+        con.close()
+
+
+def status(con: sqlite3.Connection | None = None) -> dict[str, Any]:
+    owned = con is None
+    con = con or _connect()
+    try:
+        meta = con.execute('SELECT * FROM ledger_meta WHERE singleton=1').fetchone()
+        return {
+            'database': str(DB_PATH),
+            'schema_version': str(meta['schema_version']) if meta else '',
+            'global_revision': int(meta['global_revision']) if meta else -1,
+            'governed_roots': [str(row['location']) for row in con.execute('SELECT location FROM governed_roots ORDER BY location')],
+            'artifacts': [dict(row) for row in con.execute('SELECT * FROM artifacts ORDER BY location')],
+        }
+    finally:
+        if owned:
+            con.close()
+
+
+def register(args: argparse.Namespace) -> dict[str, Any]:
+    location = str(Path(args.location).resolve())
+    if args.classification == 'temporary':
+        trigger = json.loads(args.cleanup_trigger)
+        if set(trigger) != {'type', 'value'} or trigger['type'] not in {'deadline', 'event', 'gate'}:
+            raise ValueError('temporary_requires_exact_cleanup_trigger')
+    else:
+        trigger = None
+        if not all((args.retention_basis, args.live_consumer, args.review_condition, args.retirement_condition)):
+            raise ValueError('long_term_requires_retention_fields')
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        meta = con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()
+        current = int(meta['global_revision'])
+        if current != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current}')
+        if con.execute('SELECT 1 FROM artifacts WHERE artifact_id=? OR location=?', (args.artifact_id, location)).fetchone():
+            raise RuntimeError('artifact_or_location_already_registered')
+        now = _now(); committed = current + 1
+        con.execute('''INSERT INTO artifacts(
+            artifact_id,location,owner,producer,purpose,classification,state,entry_revision,created_at,updated_at,
+            references_json,cleanup_trigger_json,retention_basis,live_consumer,review_condition,retirement_condition
+        ) VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)''', (
+            args.artifact_id, location, args.owner, args.producer, args.purpose, args.classification, args.state,
+            now, now, json.dumps(args.reference, ensure_ascii=False),
+            json.dumps(trigger, ensure_ascii=False) if trigger else None,
+            args.retention_basis or None, args.live_consumer or None, args.review_condition or None, args.retirement_condition or None,
+        ))
+        con.execute('UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1', (committed, now))
+        con.execute('''INSERT INTO artifact_events(
+            artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+            committed_global_revision,committed_entry_revision,created_at,evidence
+        ) VALUES (?,?,?,?,?,?,?,?,?)''', (args.artifact_id,args.actor,'register',current,None,committed,1,now,args.evidence))
+        con.commit()
+        return {'artifact_id': args.artifact_id, 'location': location, 'global_revision': committed, 'entry_revision': 1}
+    except Exception:
+        con.rollback(); raise
+    finally:
+        con.close()
+
+
+def transition(args: argparse.Namespace) -> dict[str, Any]:
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        meta = con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()
+        row = con.execute('SELECT entry_revision FROM artifacts WHERE artifact_id=?', (args.artifact_id,)).fetchone()
+        if row is None:
+            raise RuntimeError('artifact_not_found')
+        current_global = int(meta['global_revision']); current_entry = int(row['entry_revision'])
+        if current_global != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current_global}')
+        if current_entry != args.expected_entry_revision:
+            raise RuntimeError(f'entry_revision_conflict:{current_entry}')
+        now = _now(); committed_global = current_global + 1; committed_entry = current_entry + 1
+        terminal = args.evidence if args.state in {'retired','deleted','accepted'} else ''
+        con.execute('UPDATE artifacts SET state=?,entry_revision=?,updated_at=?,terminal_evidence=CASE WHEN ? != "" THEN ? ELSE terminal_evidence END WHERE artifact_id=?',
+                    (args.state,committed_entry,now,terminal,terminal,args.artifact_id))
+        con.execute('UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1',(committed_global,now))
+        con.execute('''INSERT INTO artifact_events(
+            artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+            committed_global_revision,committed_entry_revision,created_at,evidence
+        ) VALUES (?,?,?,?,?,?,?,?,?)''',
+                    (args.artifact_id,args.actor,'transition',current_global,current_entry,committed_global,committed_entry,now,args.evidence))
+        con.commit()
+        return {'artifact_id':args.artifact_id,'state':args.state,'global_revision':committed_global,'entry_revision':committed_entry}
+    except Exception:
+        con.rollback(); raise
+    finally:
+        con.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser('init'); sub.add_parser('status')
+    reg = sub.add_parser('register')
+    for name in ('artifact-id','location','owner','producer','purpose','classification','state','actor','evidence'):
+        reg.add_argument(f'--{name}', required=name not in {'state'})
+    reg.set_defaults(state='active')
+    reg.add_argument('--expected-global-revision', type=int, required=True)
+    reg.add_argument('--reference', action='append', default=[])
+    reg.add_argument('--cleanup-trigger', default='')
+    for name in ('retention-basis','live-consumer','review-condition','retirement-condition'):
+        reg.add_argument(f'--{name}', default='')
+    trans = sub.add_parser('transition')
+    trans.add_argument('--artifact-id', required=True); trans.add_argument('--state', required=True)
+    trans.add_argument('--actor', required=True); trans.add_argument('--evidence', required=True)
+    trans.add_argument('--expected-global-revision', type=int, required=True)
+    trans.add_argument('--expected-entry-revision', type=int, required=True)
+    args = parser.parse_args()
+    result = init() if args.command == 'init' else status() if args.command == 'status' else register(args) if args.command == 'register' else transition(args)
+    print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(json.dumps({'ok': False, 'error': f'{exc.__class__.__name__}:{exc}'}, ensure_ascii=False), file=sys.stderr)
+        raise SystemExit(1)

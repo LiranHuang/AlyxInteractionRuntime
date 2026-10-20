@@ -234,15 +234,32 @@ def _normalize_scene_meta(value: Any) -> dict[str, Any] | None:
     value = _jsonish_to_value(value)
     if not isinstance(value, dict):
         return None
+    current = value.get('current') if isinstance(value.get('current'), dict) else value
     try:
-        number = int(value.get('number'))
-        confidence = float(value.get('confidence'))
+        number = int(current.get('number', 1))
+        confidence = float(current.get('confidence'))
     except (TypeError, ValueError):
         return None
     if number < 1 or number > 3:
         return None
-    text = str(value.get('text') if 'text' in value else value.get('scene') or '').strip()[:160]
-    return {'number': number, 'text': text, 'confidence': max(0.0, min(1.0, confidence))}
+    text = str(current.get('text') if 'text' in current else current.get('scene') or '').strip()[:160]
+    out: dict[str, Any] = {'number': number, 'text': text, 'confidence': max(0.0, min(1.0, confidence))}
+    raw_outfit = value.get('outfit')
+    if isinstance(raw_outfit, dict):
+        action = str(raw_outfit.get('action') or '').strip().lower()[:40]
+        if action in {'add', 'add_and_set_current', 'set_current'}:
+            outfit: dict[str, Any] = {'action': action}
+            outfit_id = str(raw_outfit.get('id') or raw_outfit.get('outfit_id') or '').strip()[:80]
+            name = ' '.join(str(raw_outfit.get('name') or '').split())[:120]
+            prompt = ' '.join(str(raw_outfit.get('prompt') or raw_outfit.get('description') or '').split())[:500]
+            if outfit_id:
+                outfit['id'] = outfit_id
+            if name:
+                outfit['name'] = name
+            if prompt:
+                outfit['prompt'] = prompt
+            out['outfit'] = outfit
+    return out
 
 
 def _normalize_memory_build_evidence_item(value: Any) -> dict[str, Any] | None:

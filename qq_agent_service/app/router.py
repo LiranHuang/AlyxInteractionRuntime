@@ -46,6 +46,7 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
 from plugins.meme_learning import runtime as meme_learning
 from plugins.proactive.runtime import record_inbound_activity as record_qqma_inbound_activity
 from plugins.pdf_reader.runtime import extract_pdf_context
@@ -3285,6 +3286,21 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             source_message_id=message_id,
         )
         audit_events.append({'event_type': 'qqma_possible_scene_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(scene_ret.get('updated', False)), 'reason': str(scene_ret.get('reason') or ''), 'number': scene_ret.get('number')}})
+        scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
+        outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
+        if outfit_update:
+            try:
+                wardrobe_ret = apply_wardrobe_update(
+                    update=outfit_update,
+                    approved_by_user_id=qqma_target_user_id,
+                    approval_source_message_id=message_id,
+                )
+            except Exception as exc:
+                wardrobe_ret = {'updated': False, 'reason': 'wardrobe_metadata_failed'}
+                audit_events.append({'event_type': 'qqma_wardrobe_apply_failed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]}})
+        else:
+            wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
+        audit_events.append({'event_type': 'qqma_wardrobe_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(wardrobe_ret.get('updated', False)), 'reason': str(wardrobe_ret.get('reason') or ''), 'action': str(wardrobe_ret.get('action') or ''), 'outfit_id': str(wardrobe_ret.get('outfit_id') or '')}})
         item_change_ret = cat_feeding.apply_item_changes_from_qqma(qqma_target_user_id, metadata.get('item_changes'), source='qqma_direct_reply')
         if item_change_ret.get('changes'):
             audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})

@@ -19,6 +19,7 @@ from qq_agent_service.app.outbound_service import send_group_reply, send_private
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
 from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
@@ -390,7 +391,13 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
 
 
 
-def _apply_output_profile_metadata(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, dict[str, Any]]:
+def _apply_output_profile_metadata(
+    metadata: dict[str, Any],
+    route: dict[str, Any],
+    output: dict[str, Any],
+    speaker_user_id: str,
+    approval_source_message_id: str = '',
+) -> dict[str, dict[str, Any]]:
     route_key = str(route.get('route_key') or '')
     session_id = str(route.get('session_id') or '')
     output_id = str(output.get('id') or '')
@@ -409,13 +416,28 @@ def _apply_output_profile_metadata(metadata: dict[str, Any], route: dict[str, An
         scene_ret = {'updated': False, 'reason': 'scene_metadata_failed'}
         audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
     audit('qqma_mirror_possible_scene_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(scene_ret.get('updated', False)), result_reason=str(scene_ret.get('reason') or ''), number=scene_ret.get('number'))
+    scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
+    outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
+    if outfit_update:
+        try:
+            wardrobe_ret = apply_wardrobe_update(
+                update=outfit_update,
+                approved_by_user_id=speaker_user_id or route.get('user_id'),
+                approval_source_message_id=approval_source_message_id or route.get('message_id') or output_id,
+            )
+        except Exception as exc:
+            wardrobe_ret = {'updated': False, 'reason': 'wardrobe_metadata_failed'}
+            audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='wardrobe', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
+    else:
+        wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
+    audit('qqma_mirror_wardrobe_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(wardrobe_ret.get('updated', False)), result_reason=str(wardrobe_ret.get('reason') or ''), action=str(wardrobe_ret.get('action') or ''), outfit_id=str(wardrobe_ret.get('outfit_id') or ''))
     try:
         affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
     except Exception as exc:
         affinity_ret = {'updated': False, 'reason': 'affinity_metadata_failed'}
         audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='affinity', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
     audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'), received_chapter_progress_delta=affinity_ret.get('received_chapter_progress_delta'), final_chapter_progress_delta=affinity_ret.get('chapter_progress_delta'), suppressed_reason=str(affinity_ret.get('suppressed_reason') or ''))
-    return {'scene': scene_ret, 'affinity': affinity_ret}
+    return {'scene': scene_ret, 'wardrobe': wardrobe_ret, 'affinity': affinity_ret}
 
 
 def _send_chapter_unlock_notice(
@@ -1035,7 +1057,10 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if not text:
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context) or str(route.get('user_id') or '').strip()
-            metadata_ret = _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+            metadata_ret = _apply_output_profile_metadata(
+                metadata, route, output, speaker_user_id,
+                str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
+            )
             moderation_results = []
             if scene == 'group' and not output_is_interim:
                 group_id = str(route.get('group_id') or '').strip()
@@ -1180,7 +1205,10 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['reason'] = '投喂道具库存不足，未接受投喂'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
             if not output_is_interim:
-                profile_meta_ret = _apply_output_profile_metadata(metadata, route, output, speaker_user_id)
+                profile_meta_ret = _apply_output_profile_metadata(
+                    metadata, route, output, speaker_user_id,
+                    str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
+                )
                 moderation_results = apply_qqma_moderation_actions(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
@@ -1289,7 +1317,10 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata['reason'] = '投喂道具库存不足，未接受投喂'
                     metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
             if not output_is_interim:
-                profile_meta_ret = _apply_output_profile_metadata(metadata, route, output, user_id)
+                profile_meta_ret = _apply_output_profile_metadata(
+                    metadata, route, output, user_id,
+                    str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
+                )
             sent = send_private_reply(
                 user_id,
                 text,
