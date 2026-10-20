@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -622,8 +624,9 @@ def main() -> None:
     assert 'Available stickers and meanings' not in group_message, 'sticker catalog leaked into user message'
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert agent_prompt.count('## Stickers') == 1, 'sticker system owner should appear once in AGENTS.md'
-    assert agent_prompt.count('inside `reply` only') == 1, 'sticker reply placement rule should have one owner'
-    assert 'never numeric or invented tags' in agent_prompt, 'sticker id/tag guard missing from AGENTS.md'
+    assert 'apply the skill\'s output, catalog, frequency, and safety gates' in agent_prompt, 'sticker activation must delegate detailed rules to its skill'
+    assert 'inside `reply` only' not in agent_prompt, 'sticker output detail should not remain duplicated in AGENTS.md'
+    assert 'never numeric or invented tags' not in agent_prompt, 'sticker catalog detail should live only in the sticker skill'
     assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'AGENTS.md group moderation canonical skill missing'
     assert agent_prompt.count('skills/qqma-ironblood-group-moderation/SKILL.md') == 1, 'AGENTS.md group moderation skill owner duplicated'
     assert 'Clear group insults/abuse count as an order issue' not in agent_prompt, 'old broad group insult moderation owner should be removed'
@@ -644,6 +647,28 @@ def main() -> None:
     assert 'skills/qqma-affinity-story-contract/SKILL.md' in agent_prompt, 'affinity/story skill reference missing from AGENTS.md'
     assert 'Chapter animation:' not in agent_prompt, 'chapter animation details should live in the affinity/story skill'
     assert 'group_memory_context' not in worker_req, 'group memory context must remain owned by the memory assembler'
+
+    protected_parts = []
+    for start, end in (
+        ('## Persona And Immersion', '## Identity'),
+        ('## Voice Generation Rules', '## Stickers'),
+        ('## Image Generation Rules', '## Runtime Task Hints'),
+    ):
+        protected_parts.append(agent_prompt[agent_prompt.index(start):agent_prompt.index(end)])
+    protected_parts.append('\n'.join(
+        line for line in agent_prompt.splitlines()
+        if re.search(r'private erotic|adult|erotic|色色|full nudity|explicit erotic|explicit group adult', line, re.I)
+    ))
+    protected_prompt = '\n---PROTECTED---\n'.join(protected_parts)
+    protected_hash = hashlib.sha256(protected_prompt.encode()).hexdigest().upper()
+    assert protected_hash == 'D2821BDC5018F22FF5090080581A4AA0D5188B0CB562D6C2E92F8B2E54A3C9D4', (
+        'adult/private erotic AGENTS rules changed unexpectedly'
+    )
+    assert len(agent_prompt) <= 29_000, 'stable QQMA AGENTS prompt exceeded the post-slimming character budget'
+    assert '`agent-engineering-mindset` is the mandatory owner' in agent_prompt, 'engineering skill entrypoint missing'
+    assert 'Before the first edit, run `git status --porcelain=v1 --untracked-files=all`' not in agent_prompt, (
+        'engineering workflow detail should live in agent-engineering-mindset'
+    )
 
     print('OK: QQMA payload injection verified')
 
