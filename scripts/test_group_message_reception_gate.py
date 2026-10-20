@@ -50,17 +50,18 @@ def test_group_message_access_uses_allowed_groups_as_single_ingress_egress_list(
         config_service.load_runtime_config = old_load
 
 
-def test_canonical_acl_excludes_removed_group() -> None:
+def test_canonical_acl_includes_arc_group() -> None:
     config = load_runtime_config()
     allowed_groups = config['acl']['allowed_groups']
-    assert '1138387946' not in {str(group_id) for group_id in allowed_groups}
+    assert '1138387946' in {str(group_id) for group_id in allowed_groups}
+    assert group_message_access_decision('1138387946') == (True, '')
 
 
-def test_removed_group_is_rejected_before_capture_and_allowed_group_passes() -> None:
+def test_unlisted_group_is_rejected_before_capture_and_allowed_group_passes() -> None:
     old_load = config_service.load_runtime_config
     try:
         config_service.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        assert group_message_access_decision('1138387946') == (False, 'group_not_allowed')
+        assert group_message_access_decision('1138387947') == (False, 'group_not_allowed')
         assert group_message_access_decision('1072756612') == (True, '')
     finally:
         config_service.load_runtime_config = old_load
