@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -27,14 +28,29 @@ class _Speech:
 
 
 class _Model:
-    def inference_zero_shot(self, text: str, prompt_text: str, prompt_path: str):
-        raise AssertionError('route construction must not invoke inference')
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
 
-    def inference_cross_lingual(self, text: str, prompt_path: str):
-        raise AssertionError('route construction must not invoke inference')
+    def inference_zero_shot(
+        self, text: str, prompt_text: str, prompt_path: str, *, speed: float
+    ):
+        self.calls.append(('zero_shot', text, prompt_text, speed, Path(prompt_path).read_bytes()))
+        return iter([{'tts_speech': _Speech()}])
 
-    def inference_instruct2(self, text: str, instruction: str, prompt_path: str):
-        raise AssertionError('route construction must not invoke inference')
+    def inference_cross_lingual(self, text: str, prompt_path: str, *, speed: float):
+        self.calls.append(('cross_lingual', text, speed, Path(prompt_path).read_bytes()))
+        return iter([{'tts_speech': _Speech()}])
+
+    def inference_instruct2(
+        self, text: str, instruction: str, prompt_path: str, *, speed: float
+    ):
+        self.calls.append(('instruct2', text, instruction, speed, Path(prompt_path).read_bytes()))
+        return iter([{'tts_speech': _Speech()}])
+
+
+async def _consume(response: object) -> bytes:
+    chunks = [chunk async for chunk in response.body_iterator]
+    return b''.join(chunks)
 
 
 def main() -> int:
@@ -48,11 +64,42 @@ def main() -> int:
     assert pcm == np.array([0, 16384, -16384], dtype=np.int16).tobytes()
     assert not prompt_path.exists()
 
-    app = create_app(_Model())
-    routes = sorted(route.path for route in app.routes if route.path.startswith('/inference_'))
-    assert routes == ['/inference_cross_lingual', '/inference_instruct2', '/inference_zero_shot']
+    model = _Model()
+    app = create_app(model)
+    inference_routes = [route for route in app.routes if route.path.startswith('/inference_')]
+    routes = {route.path: route for route in inference_routes}
+    assert sorted(routes) == ['/inference_cross_lingual', '/inference_instruct2', '/inference_zero_shot']
+    assert all('speed' in inspect.signature(route.endpoint).parameters for route in inference_routes)
 
-    print('PASS: CosyVoice server stages file-backed prompts and removes them after streaming')
+    expected_pcm = np.array([0, 16384, -16384], dtype=np.int16).tobytes()
+    response = asyncio.run(
+        routes['/inference_zero_shot'].endpoint(
+            tts_text='零样本', prompt_text='参考', speed=0.91,
+            prompt_wav=UploadFile(filename='reference.wav', file=BytesIO(b'zero')),
+        )
+    )
+    assert asyncio.run(_consume(response)) == expected_pcm
+    response = asyncio.run(
+        routes['/inference_cross_lingual'].endpoint(
+            tts_text='跨语种', speed=1.07,
+            prompt_wav=UploadFile(filename='reference.wav', file=BytesIO(b'cross')),
+        )
+    )
+    assert asyncio.run(_consume(response)) == expected_pcm
+    response = asyncio.run(
+        routes['/inference_instruct2'].endpoint(
+            tts_text='指令', instruct_text='轻柔', speed=1.0,
+            prompt_wav=UploadFile(filename='reference.wav', file=BytesIO(b'instruct')),
+        )
+    )
+    assert asyncio.run(_consume(response)) == expected_pcm
+    assert model.calls == [
+        ('zero_shot', '零样本', '参考', 0.91, b'zero'),
+        ('cross_lingual', '跨语种', 1.07, b'cross'),
+        ('instruct2', '指令', '轻柔', 1.0, b'instruct'),
+    ]
+
+    print('PASS: CosyVoice server stages prompts, forwards speed, and removes staged files')
     return 0
 
 

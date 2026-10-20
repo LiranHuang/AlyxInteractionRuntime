@@ -271,7 +271,8 @@ plugins:
       alyx:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
         prompt_text: You are a helpful assistant.<|endofprompt|>但是我点开你的这个资料的话，也算我调查过你了，知道吗？
-        instruction: You are a helpful assistant. 请保留参考音色，用轻柔、温柔、略带娇气的年轻女声，以比平常稍慢的语速自然表达，不要夸张。<|endofprompt|>
+        speed: 1.0
+        instruction: You are a helpful assistant. 请保留参考音色，用轻柔、温柔、略带娇气的年轻女声，以稳定自然、每秒约四个汉字的语速表达，不要夸张。<|endofprompt|>
 - name: weekly_legion_report
   module: plugins.weekly_legion_report.plugin
   factory: create_plugin

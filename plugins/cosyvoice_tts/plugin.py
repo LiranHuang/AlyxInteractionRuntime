@@ -135,6 +135,12 @@ class CosyVoiceTTSService:
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
+        try:
+            speed = float(profile.get('speed', 1.0))
+        except (TypeError, ValueError) as exc:
+            raise CosyVoiceTTSError(f'cosyvoice_profile_speed_invalid:{profile_name}') from exc
+        if not 0.5 <= speed <= 2.0:
+            raise CosyVoiceTTSError(f'cosyvoice_profile_speed_invalid:{profile_name}')
         prompt_wav = _path(
             profile.get('prompt_wav'), SERVICE_ROOT / 'state/plugins/cosyvoice_tts/missing.wav'
         )
@@ -150,10 +156,10 @@ class CosyVoiceTTSService:
         instruction = str(request.get('instruction') or profile.get('instruction') or '').strip()
         if instruction:
             endpoint = '/inference_instruct2'
-            fields = {'tts_text': spoken_text, 'instruct_text': instruction}
+            fields = {'tts_text': spoken_text, 'instruct_text': instruction, 'speed': str(speed)}
         else:
             endpoint = '/inference_zero_shot'
-            fields = {'tts_text': spoken_text, 'prompt_text': prompt_text}
+            fields = {'tts_text': spoken_text, 'prompt_text': prompt_text, 'speed': str(speed)}
         payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
         http_request = urllib.request.Request(
             self._url(endpoint),

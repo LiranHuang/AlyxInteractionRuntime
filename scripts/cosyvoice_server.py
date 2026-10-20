@@ -49,29 +49,32 @@ def create_app(model: Any) -> FastAPI:
     async def inference_zero_shot(
         tts_text: str = Form(),
         prompt_text: str = Form(),
+        speed: float = Form(1.0),
         prompt_wav: UploadFile = File(),
     ) -> StreamingResponse:
         prompt_path = await _stage_prompt(prompt_wav)
-        output = model.inference_zero_shot(tts_text, prompt_text, str(prompt_path))
+        output = model.inference_zero_shot(tts_text, prompt_text, str(prompt_path), speed=speed)
         return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
 
     @app.post('/inference_cross_lingual')
     async def inference_cross_lingual(
         tts_text: str = Form(),
+        speed: float = Form(1.0),
         prompt_wav: UploadFile = File(),
     ) -> StreamingResponse:
         prompt_path = await _stage_prompt(prompt_wav)
-        output = model.inference_cross_lingual(tts_text, str(prompt_path))
+        output = model.inference_cross_lingual(tts_text, str(prompt_path), speed=speed)
         return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
 
     @app.post('/inference_instruct2')
     async def inference_instruct2(
         tts_text: str = Form(),
         instruct_text: str = Form(),
+        speed: float = Form(1.0),
         prompt_wav: UploadFile = File(),
     ) -> StreamingResponse:
         prompt_path = await _stage_prompt(prompt_wav)
-        output = model.inference_instruct2(tts_text, instruct_text, str(prompt_path))
+        output = model.inference_instruct2(tts_text, instruct_text, str(prompt_path), speed=speed)
         return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
 
     return app
