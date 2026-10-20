@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import argparse
+import os
+import tempfile
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+
+MAX_PROMPT_BYTES = 32 * 1024 * 1024
+
+
+def _pcm_chunks(model_output: Iterable[dict[str, Any]], prompt_path: Path) -> Iterator[bytes]:
+    try:
+        for item in model_output:
+            speech = item['tts_speech'].detach().cpu().numpy()
+            yield (speech * (2**15)).clip(-32768, 32767).astype(np.int16).tobytes()
+    finally:
+        prompt_path.unlink(missing_ok=True)
+
+
+async def _stage_prompt(upload: UploadFile) -> Path:
+    descriptor, raw_path = tempfile.mkstemp(prefix='qqagent-cosyvoice-', suffix='.wav')
+    path = Path(raw_path)
+    size = 0
+    try:
+        with os.fdopen(descriptor, 'wb') as output:
+            while chunk := await upload.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PROMPT_BYTES:
+                    raise HTTPException(status_code=413, detail='prompt_audio_too_large')
+                output.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail='prompt_audio_empty')
+        return path
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def create_app(model: Any) -> FastAPI:
+    app = FastAPI(title='QQAgent CosyVoice', version='1.0.0')
+
+    @app.post('/inference_zero_shot')
+    async def inference_zero_shot(
+        tts_text: str = Form(),
+        prompt_text: str = Form(),
+        prompt_wav: UploadFile = File(),
+    ) -> StreamingResponse:
+        prompt_path = await _stage_prompt(prompt_wav)
+        output = model.inference_zero_shot(tts_text, prompt_text, str(prompt_path))
+        return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
+
+    @app.post('/inference_cross_lingual')
+    async def inference_cross_lingual(
+        tts_text: str = Form(),
+        prompt_wav: UploadFile = File(),
+    ) -> StreamingResponse:
+        prompt_path = await _stage_prompt(prompt_wav)
+        output = model.inference_cross_lingual(tts_text, str(prompt_path))
+        return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
+
+    @app.post('/inference_instruct2')
+    async def inference_instruct2(
+        tts_text: str = Form(),
+        instruct_text: str = Form(),
+        prompt_wav: UploadFile = File(),
+    ) -> StreamingResponse:
+        prompt_path = await _stage_prompt(prompt_wav)
+        output = model.inference_instruct2(tts_text, instruct_text, str(prompt_path))
+        return StreamingResponse(_pcm_chunks(output, prompt_path), media_type='application/octet-stream')
+
+    return app
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='QQAgent-owned local CosyVoice model server')
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=50000)
+    parser.add_argument('--model-dir', required=True)
+    args = parser.parse_args()
+
+    from cosyvoice.cli.cosyvoice import AutoModel
+    import uvicorn
+
+    model = AutoModel(model_dir=args.model_dir)
+    uvicorn.run(create_app(model), host=args.host, port=args.port)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
