@@ -2234,7 +2234,7 @@ def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str 
         # QQBot replies use the provider message id as the native reply target;
         # a legacy numeric @ prefix would be rendered as plain text.
         return text
-    if re.match(r'^\s*MEDIA\s*:', text, flags=re.IGNORECASE):
+    if re.match(r'^\s*(?:MEDIA|AUDIO)\s*:', text, flags=re.IGNORECASE):
         return text
     if has_qq_at(text):
         return text

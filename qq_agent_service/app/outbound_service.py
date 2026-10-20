@@ -97,6 +97,11 @@ def _split_media_directives(text: str) -> tuple[str, list[str], list[str]]:
                 (media_paths if media_match else audio_paths).append(value)
             continue
         kept_lines.append(line)
+    if audio_paths:
+        # Voice replies are transport directives, not mixed text/media replies.
+        # Once AUDIO is present, retain only its path(s) so no caption, fallback
+        # prose, image, affinity display, or mention is spoken/sent alongside it.
+        return '', [], audio_paths
     cleaned = '\n'.join(kept_lines).strip()
     return cleaned, media_paths, audio_paths
 
@@ -947,7 +952,8 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
-    text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
+    if not audio_paths:
+        text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
         ctx = context or {}
@@ -989,7 +995,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_media_directive_reply_send', source=str(source or ''), group_id=safe_group_id(group_id), media_count=len(media_paths), audio_count=len(audio_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        if (mention_user_ids or mention_sender) and not text_body:
+        if (mention_user_ids or mention_sender) and not text_body and not audio_paths:
             prefix_segments = build_reply_segments(
                 '',
                 source=source or 'group_media_reply_mixed',
@@ -1172,7 +1178,8 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
-    text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
+    if not audio_paths:
+        text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
         dedupe_value = _dedupe_text_for_context(_text_with_media_dedupe_value(text_body, media_paths, audio_paths), source, context)

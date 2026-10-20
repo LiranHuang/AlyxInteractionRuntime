@@ -11,6 +11,7 @@ from plugins.moderation.actions import normalize_moderation_actions
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
+AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
 CORRUPTED_SILENCE_PREFIX_RE = re.compile(r'^(?:NO_REPLY|__NO_REPLY__)\s*(?P<suffix>.+)$', re.IGNORECASE | re.DOTALL)
 CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
     r'''^[\s"'`,;:{}\[\]\\]*["']?(?:'''
@@ -118,6 +119,25 @@ def _append_media_directives_to_reply(reply: str, media_paths: list[str]) -> str
         return body
     media_text = '\n'.join(f'MEDIA:{path}' for path in unique)
     return f'{body}\n{media_text}'.strip() if body else media_text
+
+
+def _audio_only_reply(text: str) -> str:
+    """Keep only standalone AUDIO directives when a reply contains audio."""
+    body = str(text or '').strip()
+    audio_paths: list[str] = []
+    seen: set[str] = set()
+    for line in body.splitlines():
+        match = AUDIO_DIRECTIVE_RE.match(line)
+        if not match:
+            continue
+        value = str(match.group(1) or '').strip().strip('"\'')
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        audio_paths.append(value)
+    if not audio_paths:
+        return body
+    return '\n'.join(f'AUDIO:{path}' for path in audio_paths)
 
 
 def _normalize_reply_user_id(value: Any) -> str:
@@ -614,7 +634,7 @@ def normalize_model_reply(value: Any) -> str:
         return 'NO_REPLY'
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return canonicalize_cat_store_terms(str(text).strip())
+    return canonicalize_cat_store_terms(_audio_only_reply(str(text)))
 
 
 def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -703,7 +723,7 @@ def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
         return {'reply': 'NO_REPLY', 'metadata': metadata}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return {'reply': canonicalize_cat_store_terms(str(text).strip()), 'metadata': metadata}
+    return {'reply': canonicalize_cat_store_terms(_audio_only_reply(str(text))), 'metadata': metadata}
 
 
 def final_outbound_text_guard(text: str) -> str:
@@ -713,8 +733,8 @@ def final_outbound_text_guard(text: str) -> str:
     if detect_json_shell(value):
         loose = _extract_loose_reply_text(value)
         audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
-        return canonicalize_cat_store_terms(loose or value)
-    return canonicalize_cat_store_terms(value)
+        return canonicalize_cat_store_terms(_audio_only_reply(loose or value))
+    return canonicalize_cat_store_terms(_audio_only_reply(value))
 
 
 def normalize_outbound_reply(value: Any) -> dict[str, Any]:
@@ -727,7 +747,7 @@ def normalize_outbound_reply(value: Any) -> dict[str, Any]:
     text, detected, blocked, depth = extract_clean_reply(value)
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
-    reply = canonicalize_cat_store_terms(str(text or '').strip())
+    reply = canonicalize_cat_store_terms(_audio_only_reply(str(text or '')))
     if blocked or not reply or reply in SILENCE_TOKENS:
         return {'reply': '', 'segments': [], 'no_reply': True, 'json_shell_detected': bool(detected)}
     if detected:

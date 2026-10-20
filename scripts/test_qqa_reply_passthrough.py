@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
+from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata, normalize_outbound_reply
 from qq_agent_service.app import outbound_service as outbound
 
 
@@ -24,6 +24,24 @@ def test_runtime_reply_passthrough_keeps_qqma_output_intact():
 def test_runtime_reply_passthrough_only_unwraps_shell_and_silence():
     assert normalize_outbound_reply('{"reply":"hello", "safety":"ok"}')['reply'] == 'hello'
     assert normalize_outbound_reply('NO_REPLY')['no_reply'] is True
+
+
+def test_audio_reply_keeps_only_audio_directives_and_preserves_metadata():
+    raw = (
+        '{"user_id":"534612161","message_id":"1105",'
+        '"reply":"这段文字不得继续发送\\nMEDIA:/tmp/preview.png\\nAUDIO:/tmp/voice.wav",'
+        '"reason":"voice generated"}'
+    )
+    normalized = normalize_model_reply_with_metadata(raw)
+    assert normalized['reply'] == 'AUDIO:/tmp/voice.wav'
+    assert normalized['metadata']['user_id'] == '534612161'
+    assert normalized['metadata']['message_id'] == '1105'
+    assert normalized['metadata']['reason'] == 'voice generated'
+
+    outbound = normalize_outbound_reply(raw)
+    assert outbound['reply'] == 'AUDIO:/tmp/voice.wav'
+    assert outbound['segments'] == ['AUDIO:/tmp/voice.wav']
+    assert outbound['no_reply'] is False
 
 
 def test_all_text_outbound_entrypoints_suppress_silence_tokens():
@@ -68,5 +86,6 @@ def test_all_text_outbound_entrypoints_suppress_silence_tokens():
 if __name__ == '__main__':
     test_runtime_reply_passthrough_keeps_qqma_output_intact()
     test_runtime_reply_passthrough_only_unwraps_shell_and_silence()
+    test_audio_reply_keeps_only_audio_directives_and_preserves_metadata()
     test_all_text_outbound_entrypoints_suppress_silence_tokens()
     print('OK: QQA reply passthrough verified')

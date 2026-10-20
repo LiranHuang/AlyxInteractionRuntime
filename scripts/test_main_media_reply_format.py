@@ -11,6 +11,13 @@ def test_group_media_reply_is_not_prefixed_before_outbound_parser() -> None:
     assert not formatted.startswith('@LeonYellow MEDIA:')
 
 
+def test_group_audio_reply_is_not_prefixed_before_outbound_parser() -> None:
+    reply = 'AUDIO:/tmp/voice.wav'
+    formatted = main._format_group_reply(reply, '534612161', 'group', 'LeonYellow')
+    assert formatted == reply
+    assert not formatted.startswith('@LeonYellow AUDIO:')
+
+
 def test_group_text_reply_still_gets_plain_mention_prefix() -> None:
     formatted = main._format_group_reply('收到喵', '534612161', 'group', 'LeonYellow')
     assert formatted == '@534612161 收到喵'
@@ -47,6 +54,7 @@ def test_skill_reply_delivery_payload_reads_suppress_quote() -> None:
 
 if __name__ == '__main__':
     test_group_media_reply_is_not_prefixed_before_outbound_parser()
+    test_group_audio_reply_is_not_prefixed_before_outbound_parser()
     test_group_text_reply_still_gets_plain_mention_prefix()
     test_group_captioned_media_keeps_standalone_media_line()
     test_observed_quote_context_uses_napcat_raw_message_id()
