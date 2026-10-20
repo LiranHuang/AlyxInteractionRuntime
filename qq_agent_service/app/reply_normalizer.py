@@ -11,6 +11,7 @@ from plugins.moderation.actions import normalize_moderation_actions
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
+MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
 CORRUPTED_SILENCE_PREFIX_RE = re.compile(r'^(?:NO_REPLY|__NO_REPLY__)\s*(?P<suffix>.+)$', re.IGNORECASE | re.DOTALL)
 CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
@@ -122,22 +123,28 @@ def _append_media_directives_to_reply(reply: str, media_paths: list[str]) -> str
 
 
 def _audio_only_reply(text: str) -> str:
-    """Keep only standalone AUDIO directives when a reply contains audio."""
+    """Keep ordered standalone media directives when a reply contains audio."""
     body = str(text or '').strip()
-    audio_paths: list[str] = []
-    seen: set[str] = set()
+    directives: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    has_audio = False
     for line in body.splitlines():
-        match = AUDIO_DIRECTIVE_RE.match(line)
-        if not match:
+        media_match = MEDIA_DIRECTIVE_RE.match(line)
+        audio_match = AUDIO_DIRECTIVE_RE.match(line)
+        if not media_match and not audio_match:
             continue
+        prefix = 'MEDIA' if media_match else 'AUDIO'
+        match = media_match or audio_match
         value = str(match.group(1) or '').strip().strip('"\'')
-        if not value or value in seen:
+        key = (prefix, value)
+        if not value or key in seen:
             continue
-        seen.add(value)
-        audio_paths.append(value)
-    if not audio_paths:
+        seen.add(key)
+        directives.append(key)
+        has_audio = has_audio or prefix == 'AUDIO'
+    if not has_audio:
         return body
-    return '\n'.join(f'AUDIO:{path}' for path in audio_paths)
+    return '\n'.join(f'{prefix}:{path}' for prefix, path in directives)
 
 
 def _normalize_reply_user_id(value: Any) -> str:

@@ -18,12 +18,11 @@ def main() -> None:
         mixed_reply = f"完成\nMEDIA: {image}\nAUDIO: {audio}"
         text, images, audio_paths = outbound_service._split_media_directives(mixed_reply)
         assert text == ""
-        assert images == []
+        assert images == [str(image)]
         assert audio_paths == [str(audio)]
 
         dedupe = outbound_service._text_with_media_dedupe_value(text, images, audio_paths)
-        assert f"MEDIA:{image}" not in dedupe
-        assert dedupe.strip() == f"AUDIO:{audio}"
+        assert dedupe.strip().splitlines() == [f"MEDIA:{image}", f"AUDIO:{audio}"]
 
         normalized = outbound_service._normalize_outbound_segments(
             [
@@ -35,49 +34,63 @@ def main() -> None:
         assert [segment["type"] for segment in normalized] == ["image", "record"]
         assert all(segment["data"]["file"].startswith("file://") for segment in normalized)
 
-        sent: list[dict] = []
+        private_calls: list[list[dict]] = []
         old_filter = outbound_service._filter_deliverable_media_paths
         old_send = outbound_service.send_private_segments
+        old_dedupe = outbound_service.OUTBOUND_DEDUPE_PATH
         try:
             outbound_service._filter_deliverable_media_paths = lambda paths, **_kwargs: list(paths)
+            outbound_service.OUTBOUND_DEDUPE_PATH = root / "private-dedupe.json"
             outbound_service.send_private_segments = lambda _user_id, segments, **_kwargs: (
-                sent.extend(segments) or {"success": True, "status_code": 200}
+                private_calls.append(list(segments)) or {"success": True, "status_code": 200}
             )
             result = outbound_service.send_private_reply(
                 "534612161",
                 mixed_reply,
-                source="audio_only_outbound_test",
+                source="mixed_media_outbound_test",
             )
         finally:
             outbound_service._filter_deliverable_media_paths = old_filter
             outbound_service.send_private_segments = old_send
+            outbound_service.OUTBOUND_DEDUPE_PATH = old_dedupe
 
         assert result["success"] is True
-        assert sent == [{"type": "record", "data": {"file": str(audio)}}]
+        assert result["sequential_media_delivery"] is True
+        assert private_calls == [
+            [{"type": "image", "data": {"file": str(image)}}],
+            [{"type": "record", "data": {"file": str(audio)}}],
+        ]
 
-        group_sent: list[dict] = []
+        group_calls: list[list[dict]] = []
         old_filter = outbound_service._filter_deliverable_media_paths
         old_send_group = outbound_service.send_group_segments
+        old_dedupe = outbound_service.OUTBOUND_DEDUPE_PATH
         try:
             outbound_service._filter_deliverable_media_paths = lambda paths, **_kwargs: list(paths)
+            outbound_service.OUTBOUND_DEDUPE_PATH = root / "group-dedupe.json"
             outbound_service.send_group_segments = lambda _group_id, segments, **_kwargs: (
-                group_sent.extend(segments) or {"success": True, "status_code": 200}
+                group_calls.append(list(segments)) or {"success": True, "status_code": 200}
             )
             group_result = outbound_service.send_group_reply(
                 "111840729",
                 mixed_reply,
-                source="audio_only_group_outbound_test",
+                source="mixed_media_group_outbound_test",
                 mention_sender=True,
                 context={"sender_user_id": "534612161"},
             )
         finally:
             outbound_service._filter_deliverable_media_paths = old_filter
             outbound_service.send_group_segments = old_send_group
+            outbound_service.OUTBOUND_DEDUPE_PATH = old_dedupe
 
         assert group_result["success"] is True
-        assert group_sent == [{"type": "record", "data": {"file": str(audio)}}]
+        assert group_result["sequential_media_delivery"] is True
+        assert group_calls == [
+            [{"type": "image", "data": {"file": str(image)}}],
+            [{"type": "record", "data": {"file": str(audio)}}],
+        ]
 
-    print("PASS: AUDIO wins over mixed text/media and forwards as one native record")
+    print("PASS: mixed MEDIA and AUDIO directives are forwarded separately in source order")
 
 
 if __name__ == "__main__":

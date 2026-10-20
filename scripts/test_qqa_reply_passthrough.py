@@ -26,21 +26,21 @@ def test_runtime_reply_passthrough_only_unwraps_shell_and_silence():
     assert normalize_outbound_reply('NO_REPLY')['no_reply'] is True
 
 
-def test_audio_reply_keeps_only_audio_directives_and_preserves_metadata():
+def test_audio_reply_keeps_ordered_media_directives_and_preserves_metadata():
     raw = (
         '{"user_id":"534612161","message_id":"1105",'
         '"reply":"这段文字不得继续发送\\nMEDIA:/tmp/preview.png\\nAUDIO:/tmp/voice.wav",'
         '"reason":"voice generated"}'
     )
     normalized = normalize_model_reply_with_metadata(raw)
-    assert normalized['reply'] == 'AUDIO:/tmp/voice.wav'
+    assert normalized['reply'] == 'MEDIA:/tmp/preview.png\nAUDIO:/tmp/voice.wav'
     assert normalized['metadata']['user_id'] == '534612161'
     assert normalized['metadata']['message_id'] == '1105'
     assert normalized['metadata']['reason'] == 'voice generated'
 
     outbound = normalize_outbound_reply(raw)
-    assert outbound['reply'] == 'AUDIO:/tmp/voice.wav'
-    assert outbound['segments'] == ['AUDIO:/tmp/voice.wav']
+    assert outbound['reply'] == 'MEDIA:/tmp/preview.png\nAUDIO:/tmp/voice.wav'
+    assert outbound['segments'] == ['MEDIA:/tmp/preview.png\nAUDIO:/tmp/voice.wav']
     assert outbound['no_reply'] is False
 
 

@@ -98,12 +98,71 @@ def _split_media_directives(text: str) -> tuple[str, list[str], list[str]]:
             continue
         kept_lines.append(line)
     if audio_paths:
-        # Voice replies are transport directives, not mixed text/media replies.
-        # Once AUDIO is present, retain only its path(s) so no caption, fallback
-        # prose, image, affinity display, or mention is spoken/sent alongside it.
-        return '', [], audio_paths
+        # Voice replies remain transport-only, so prose/affinity/mentions stay
+        # suppressed. Images are independent transport directives, however,
+        # and must not be discarded merely because AUDIO is also present.
+        return '', media_paths, audio_paths
     cleaned = '\n'.join(kept_lines).strip()
     return cleaned, media_paths, audio_paths
+
+
+def _same_media_reference(raw: str, deliverable: str) -> bool:
+    left = str(raw or '').strip().strip('\"\'')
+    right = str(deliverable or '').strip().strip('\"\'')
+    if left == right:
+        return True
+    if left.startswith(('http://', 'https://')) or right.startswith(('http://', 'https://')):
+        return False
+    try:
+        return _local_media_candidate_path(left) == _local_media_candidate_path(right)
+    except Exception:
+        return False
+
+
+def _ordered_media_directive_segments(text: str, media_paths: list[str], audio_paths: list[str]) -> list[dict[str, Any]]:
+    remaining = {
+        'image': list(media_paths or []),
+        'record': list(audio_paths or []),
+    }
+    ordered: list[dict[str, Any]] = []
+    for line in str(text or '').splitlines():
+        media_match = MEDIA_DIRECTIVE_RE.match(line)
+        audio_match = AUDIO_DIRECTIVE_RE.match(line)
+        if not media_match and not audio_match:
+            continue
+        kind = 'image' if media_match else 'record'
+        match = media_match or audio_match
+        raw = str(match.group(1) or '').strip().strip('\"\'')
+        candidates = remaining[kind]
+        matched_index = next(
+            (index for index, candidate in enumerate(candidates) if _same_media_reference(raw, candidate)),
+            -1,
+        )
+        if matched_index < 0:
+            continue
+        path = candidates.pop(matched_index)
+        ordered.append({'type': kind, 'data': {'file': path}})
+    return ordered
+
+
+def _aggregate_sequential_media_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    if not results:
+        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+    delivered = sum(1 for result in results if bool(result.get('success')))
+    if delivered == len(results):
+        combined = dict(results[-1])
+        combined['success'] = True
+    else:
+        failed = next((result for result in results if not bool(result.get('success'))), results[-1])
+        combined = dict(failed)
+        combined['success'] = False
+        if delivered:
+            combined['partial_delivery'] = True
+            combined['delivery_status'] = 'partial'
+    combined['sequential_media_delivery'] = True
+    combined['media_part_count'] = len(results)
+    combined['delivered_part_count'] = delivered
+    return combined
 
 
 def _text_with_media_dedupe_value(text: str, media_paths: list[str], audio_paths: list[str] | None = None) -> str:
@@ -989,8 +1048,11 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
                     is_group=True,
                 )
             )
-        segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
-        segments.extend({'type': 'record', 'data': {'file': path}} for path in audio_paths)
+        if media_paths and audio_paths:
+            segments.extend(_ordered_media_directive_segments(prepared, media_paths, audio_paths))
+        else:
+            segments.extend({'type': 'image', 'data': {'file': path}} for path in media_paths)
+            segments.extend({'type': 'record', 'data': {'file': path}} for path in audio_paths)
         if not segments:
             _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
@@ -1006,9 +1068,34 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
                 is_group=True,
             )
             segments = prefix_segments + segments
-        result = send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
+        if media_paths and audio_paths:
+            part_context = {**(context or {}), 'suppress_quote': True}
+            part_results: list[dict[str, Any]] = []
+            for part_index, segment in enumerate(segments, start=1):
+                audit(
+                    'outbound_media_directive_part_send',
+                    source=str(source or ''),
+                    group_id=safe_group_id(group_id),
+                    part_index=part_index,
+                    part_count=len(segments),
+                    media_type=str(segment.get('type') or ''),
+                )
+                part_results.append(
+                    send_group_segments(
+                        group_id,
+                        [segment],
+                        source=source or 'group_media_reply_mixed',
+                        context=part_context,
+                    )
+                )
+            result = _aggregate_sequential_media_results(part_results)
+        else:
+            result = send_group_segments(group_id, segments, source=source or 'group_media_reply_mixed', context=context)
         if bool(result.get('success')):
             _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+        elif bool(result.get('partial_delivery')):
+            _dedupe_mark_delivery_unknown(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
+            audit('outbound_partial_media_delivery_claim_preserved', source=str(source or ''), group_id=safe_group_id(group_id), delivered_part_count=int(result.get('delivered_part_count') or 0), media_part_count=int(result.get('media_part_count') or 0))
         else:
             result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
         return result
@@ -1197,17 +1284,44 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
                 result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
             return result
         segments = build_reply_segments(text_body, source=source or 'private_media_reply_mixed', context=context, target_id=str(user_id or ''), is_group=False) if text_body else []
-        for path in media_paths:
-            segments.append({'type': 'image', 'data': {'file': path}})
-        for path in audio_paths:
-            segments.append({'type': 'record', 'data': {'file': path}})
+        if media_paths and audio_paths:
+            segments.extend(_ordered_media_directive_segments(prepared, media_paths, audio_paths))
+        else:
+            for path in media_paths:
+                segments.append({'type': 'image', 'data': {'file': path}})
+            for path in audio_paths:
+                segments.append({'type': 'record', 'data': {'file': path}})
         if not segments:
             _dedupe_release_claim(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
             return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
         audit('outbound_private_media_directive_reply_send', source=str(source or ''), user_id=safe_user_id(user_id), media_count=len(media_paths), audio_count=len(audio_paths), segment_count=len(segments), message_preview=preview_text(text_body, 120))
-        result = send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
+        if media_paths and audio_paths:
+            part_results: list[dict[str, Any]] = []
+            for part_index, segment in enumerate(segments, start=1):
+                audit(
+                    'outbound_private_media_directive_part_send',
+                    source=str(source or ''),
+                    user_id=safe_user_id(user_id),
+                    part_index=part_index,
+                    part_count=len(segments),
+                    media_type=str(segment.get('type') or ''),
+                )
+                part_results.append(
+                    send_private_segments(
+                        user_id,
+                        [segment],
+                        source=source or 'private_media_reply_mixed',
+                        context=context,
+                    )
+                )
+            result = _aggregate_sequential_media_results(part_results)
+        else:
+            result = send_private_segments(user_id, segments, source=source or 'private_media_reply_mixed', context=context)
         if bool(result.get('success')):
             _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+        elif bool(result.get('partial_delivery')):
+            _dedupe_mark_delivery_unknown(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
+            audit('outbound_private_partial_media_delivery_claim_preserved', source=str(source or ''), user_id=safe_user_id(user_id), delivered_part_count=int(result.get('delivered_part_count') or 0), media_part_count=int(result.get('media_part_count') or 0))
         else:
             result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
         return result
