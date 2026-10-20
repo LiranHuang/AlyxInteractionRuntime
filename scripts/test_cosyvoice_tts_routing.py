@@ -175,6 +175,9 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
     assert selected['speed'] == 1.0
     assert '日常聊天使用阳光、开朗、有活力' in selected['instruction']
+    assert '“哼”默认读作短促、轻盈、略带上扬且带一点笑意的傲娇轻哼' in selected['instruction']
+    assert '不要读成粗重、压低或带怒气的哼声' in selected['instruction']
+    assert '只有文本明确表达正在生气时才使用生气语气' in selected['instruction']
     assert '仅当文本明确进入暧昧或亲密场景时' in selected['instruction']
     assert '随情绪推进逐渐变得娇软' in selected['instruction']
     assert '不要从日常语句开始就娇柔' in selected['instruction']
