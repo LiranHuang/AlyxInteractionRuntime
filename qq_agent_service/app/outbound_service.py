@@ -1375,11 +1375,24 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
         return {'success': False, 'skipped': True, 'reason': deny_reason, 'delivery_status': 'blocked'}
     transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
     segments = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'outbound_segments', drop_at_segments=False)
-    if transport_name != 'qqbot':
+    has_audio = any(
+        isinstance(segment, dict)
+        and str(segment.get('type') or '').strip().lower() in {'record', 'voice', 'audio'}
+        for segment in segments
+    )
+    if transport_name != 'qqbot' and not has_audio:
         segments = _prepend_quote_segment_if_needed(segments, context)
+    elif has_audio and _quote_message_id_from_context(context):
+        audit(
+            'outbound_group_audio_quote_suppressed',
+            source=str(source or ''),
+            group_id=safe_group_id(group_id),
+            transport=transport_name,
+        )
     audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
-    res = client.send_group_segments(group_id, segments, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
+    reply_to_id = '' if has_audio else qqbot_reply_to_id(context)
+    res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))

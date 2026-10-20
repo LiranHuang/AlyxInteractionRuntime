@@ -270,6 +270,40 @@ def test_group_quote_reply_uses_napcat_reply_segment_without_at_segment():
         assert any(seg.get('type') == 'text' and seg.get('data', {}).get('text') == '这梗有点会玩喵' for seg in segments)
 
 
+def test_group_audio_reply_suppresses_incompatible_quote_segment():
+    with tempfile.TemporaryDirectory() as td:
+        old_client = outbound.get_napcat_client
+        old_group_access = outbound.group_message_access_decision
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
+        fake = FakeNapcat()
+        audio = Path(td) / 'voice.wav'
+        audio.write_bytes(b'fake-wav')
+        try:
+            outbound.get_napcat_client = lambda: fake
+            outbound.group_message_access_decision = lambda _group_id: (True, '')
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
+            result = outbound.send_group_reply(
+                '123456',
+                f'AUDIO:{audio}',
+                source='test_group_audio_without_quote',
+                context={'quote_message_id': '987654', 'inbound_message_id': '987654'},
+                mention_user_ids=[],
+                mention_sender=False,
+            )
+        finally:
+            outbound.get_napcat_client = old_client
+            outbound.group_message_access_decision = old_group_access
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+            outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
+        assert result['success'] is True
+        assert len(fake.group_calls) == 1
+        _gid, segments = fake.group_calls[0]
+        assert [segment.get('type') for segment in segments] == ['record']
+        assert not any(segment.get('type') == 'reply' for segment in segments)
+
+
 def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
     with tempfile.TemporaryDirectory() as td:
         old_client = outbound.get_napcat_client
@@ -970,6 +1004,7 @@ def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
 if __name__ == '__main__':
     test_group_media_directives_are_sent_as_image_segments()
     test_group_media_directive_caption_at_digits_becomes_at_segment()
+    test_group_audio_reply_suppresses_incompatible_quote_segment()
     test_group_inline_media_after_plain_mention_is_sent_as_image_segment()
     test_inline_media_wording_is_sent_as_plain_text()
     test_group_media_directives_keep_caption_when_sender_name_matches_context()
