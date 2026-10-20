@@ -169,6 +169,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert len(owners) == 1
     voice_config = owners[0]['config']
     assert voice_config['default_profile'] == 'alyx'
+    assert voice_config['request_timeout_seconds'] == 180
     assert set(voice_config['profiles']) == {'alyx'}
     selected = voice_config['profiles']['alyx']
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
@@ -183,9 +184,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '不要从日常语句开始就娇柔' in selected['instruction']
     assert '每秒约四个汉字' in selected['instruction']
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
+    assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
     manifest_profile = manifest['config']['profiles']['alyx']
     assert manifest_profile['speed'] == selected['speed']
     assert manifest_profile['instruction'] == selected['instruction']
+    plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
+    assert "request_timeout_seconds') or 180" in plugin_source
+    cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
+    assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
 

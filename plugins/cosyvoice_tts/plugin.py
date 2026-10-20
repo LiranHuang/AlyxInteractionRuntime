@@ -176,7 +176,7 @@ class CosyVoiceTTSService:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
                 with opener.open(
-                    http_request, timeout=float(self.config.get('request_timeout_seconds') or 120)
+                    http_request, timeout=float(self.config.get('request_timeout_seconds') or 180)
                 ) as response:
                     limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
                     pcm = response.read(limit + 1)

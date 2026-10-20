@@ -13,7 +13,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--url', default='http://127.0.0.1:18910/internal/cosyvoice-tts-generate')
     parser.add_argument('--profile', default='alyx')
     parser.add_argument('--contract', default='openclaw_tts')
-    parser.add_argument('--timeout-seconds', type=float, default=120)
+    parser.add_argument('--timeout-seconds', type=float, default=210)
     parser.add_argument('--output', required=True)
     parser.add_argument('--text', required=True)
     return parser
