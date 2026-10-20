@@ -88,7 +88,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 请始终用轻柔、温柔、娇柔、略带娇气的声音表达。<|endofprompt|>',
+                        'instruction': 'You are a helpful assistant. 保留参考音色，使用轻柔、自然、略带娇气的年轻女声；“哼”默认短促轻盈、略上扬，仅在文本明确生气时带怒意。<|endofprompt|>',
                     },
                 },
             })
@@ -110,7 +110,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="speed"' in request_body
             assert b'\r\n\r\n1.0\r\n' in request_body
             assert b'name="instruct_text"' in request_body
-            assert '请始终用轻柔、温柔、娇柔、略带娇气的声音表达。'.encode() in request_body
+            assert '保留参考音色，使用轻柔、自然、略带娇气的年轻女声'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
 
             requests_before_rejection = len(CosyHandler.requests)
@@ -128,6 +128,21 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert str(exc) == 'cosyvoice_request_prosody_required'
             assert len(CosyHandler.requests) == requests_before_rejection
 
+            try:
+                service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'profile': 'alyx',
+                    'text': '主人，慢一点。',
+                    'scene': '这是一个过长且包含具体内容的场景描述',
+                    'emotion': '紧张期待',
+                    'tone': '亲密轻柔',
+                    'prosody': '轻微气息、短促颤音',
+                })
+                raise AssertionError('overlong scene must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_scene_too_long'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
             service.generate({
                 'contract': 'qqma_alyx_voice',
                 'profile': 'alyx',
@@ -138,12 +153,40 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'prosody': '轻微气息、短促颤音、破碎停顿和克制呻吟',
             })
             dynamic_body = CosyHandler.requests[-1]
-            assert '当前场景：私密亲密场景'.encode() in dynamic_body
-            assert '当前情绪：紧张、期待并沉浸'.encode() in dynamic_body
-            assert '语气：亲密、娇弱、贴近耳语'.encode() in dynamic_body
-            assert '语调与韵律：轻微气息、短促颤音、破碎停顿和克制呻吟'.encode() in dynamic_body
+            assert '场景:私密亲密场景'.encode() in dynamic_body
+            assert '情绪:紧张、期待并沉浸'.encode() in dynamic_body
+            assert '语气:亲密、娇弱、贴近耳语'.encode() in dynamic_body
+            assert '韵律:轻微气息、短促颤音、破碎停顿和克制呻吟'.encode() in dynamic_body
+            assert '只读输入原文，不增删、改写、复述或重复。'.encode() in dynamic_body
+            instruct_marker = b'name="instruct_text"\r\n\r\n'
+            instruct_text = dynamic_body.split(instruct_marker, 1)[1].split(b'\r\n--', 1)[0].decode()
+            assert len(instruct_text) <= 220
             assert dynamic_body.count(b'<|endofprompt|>') == 1
             assert b'name="prompt_text"' not in dynamic_body
+
+            outlier_root = root / 'outlier'
+            outlier_service = CosyVoiceTTSService({
+                'base_url': f'http://127.0.0.1:{server.server_port}',
+                'default_profile': 'alyx',
+                'output_dir': str(outlier_root),
+                'allowed_output_roots': [str(outlier_root)],
+                'sample_rate': 1,
+                'profiles': service.config['profiles'],
+            })
+            try:
+                outlier_service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'profile': 'alyx',
+                    'text': '短句。',
+                    'scene': '私密对话',
+                    'emotion': '期待',
+                    'tone': '亲密轻柔',
+                    'prosody': '自然短句',
+                })
+                raise AssertionError('duration outlier must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc).startswith('cosyvoice_audio_duration_outlier:')
+            assert not outlier_root.exists()
     finally:
         server.shutdown()
         server.server_close()
@@ -207,12 +250,13 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
     assert selected['speed'] == 1.0
-    assert '始终使用轻柔、温柔、娇柔、略带娇气' in selected['instruction']
-    assert '语气自然亲近' in selected['instruction']
-    assert '避免高亢、强势或生硬' in selected['instruction']
-    assert '“哼”默认读作短促、轻盈、略带上扬且带一点笑意的傲娇轻哼' in selected['instruction']
-    assert '不要读成粗重、压低或带怒气的哼声' in selected['instruction']
-    assert '只有文本明确表达正在生气时才使用生气语气' in selected['instruction']
+    assert len(selected['instruction']) <= 100
+    assert '保留参考音色' in selected['instruction']
+    assert '使用轻柔、自然、略带娇气的年轻女声' in selected['instruction']
+    assert '“哼”默认短促轻盈、略上扬' in selected['instruction']
+    assert '仅在文本明确生气时带怒意' in selected['instruction']
+    assert '始终使用轻柔、温柔、娇柔、略带娇气' not in selected['instruction']
+    assert '在挺活跃后轻停顿' not in selected['instruction']
     assert '日常聊天使用阳光、开朗、有活力' not in selected['instruction']
     assert '仅当文本明确进入暧昧或亲密场景时' not in selected['instruction']
     assert '每秒约四个汉字' not in selected['instruction']
@@ -223,12 +267,18 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manifest_profile['instruction'] == selected['instruction']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
+    assert plugin_source.count("DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}") == 1
+    assert plugin_source.count('只读输入原文，不增删、改写、复述或重复。') == 1
+    assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
     manager_voice_client = (
         ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
     )
     manager_client_source = manager_voice_client.read_text(encoding='utf-8')
+    assert manager_client_source.count(
+        'STYLE_LIMITS = {"scene": 16, "emotion": 16, "tone": 20, "prosody": 32}'
+    ) == 1
     for field in ('scene', 'emotion', 'tone', 'prosody'):
         assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
         assert f'"{field}": style["{field}"]' in manager_client_source

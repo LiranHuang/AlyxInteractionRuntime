@@ -17,6 +17,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
+DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}
 
 
 class CosyVoiceTTSError(RuntimeError):
@@ -135,15 +136,16 @@ class CosyVoiceTTSService:
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
-        style_fields = ('scene', 'emotion', 'tone', 'prosody')
-        style_present = {name: bool(str(request.get(name) or '').strip()) for name in style_fields}
+        style_present = {
+            name: bool(str(request.get(name) or '').strip()) for name in DYNAMIC_STYLE_LIMITS
+        }
         dynamic_style: dict[str, str] = {}
         if contract == 'qqma_alyx_voice' or any(style_present.values()):
-            for name in style_fields:
+            for name, limit in DYNAMIC_STYLE_LIMITS.items():
                 value = ' '.join(str(request.get(name) or '').split())
                 if not value:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
-                if len(value) > 160:
+                if len(value) > limit:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_too_long')
                 if '<|' in value or '|>' in value or '\x00' in value:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_invalid')
@@ -175,11 +177,11 @@ class CosyVoiceTTSService:
                 raise CosyVoiceTTSError(f'cosyvoice_profile_instruction_required:{profile_name}')
             instruction = re.sub(r'(?:<\|endofprompt\|>\s*)+$', '', instruction).strip()
             instruction = (
-                f'{instruction} 当前场景：{dynamic_style["scene"]}；'
-                f'当前情绪：{dynamic_style["emotion"]}；'
-                f'语气：{dynamic_style["tone"]}；'
-                f'语调与韵律：{dynamic_style["prosody"]}。'
-                '请让表演符合当前场景，同时保持上述固定参考音色。<|endofprompt|>'
+                f'{instruction} 场景:{dynamic_style["scene"]}；'
+                f'情绪:{dynamic_style["emotion"]}；'
+                f'语气:{dynamic_style["tone"]}；'
+                f'韵律:{dynamic_style["prosody"]}。'
+                '只读输入原文，不增删、改写、复述或重复。<|endofprompt|>'
             )
         if instruction:
             endpoint = '/inference_instruct2'
@@ -217,13 +219,21 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_audio_too_large')
         if len(pcm) % 2:
             raise CosyVoiceTTSError('cosyvoice_pcm_length_invalid')
+        sample_rate = int(self.config.get('sample_rate') or 24000)
+        duration_seconds = len(pcm) / 2 / sample_rate
+        spoken_units = len(re.sub(r'\s+', '', spoken_text))
+        max_duration_seconds = max(8.0, spoken_units * 0.5 + 6.0)
+        if duration_seconds > max_duration_seconds:
+            raise CosyVoiceTTSError(
+                f'cosyvoice_audio_duration_outlier:{duration_seconds:.2f}>{max_duration_seconds:.2f}'
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         target = output_dir / f'{filename_prefix}-{uuid.uuid4().hex}.wav'
         temporary = target.with_suffix('.wav.tmp')
         with wave.open(str(temporary), 'wb') as output:
             output.setnchannels(1)
             output.setsampwidth(2)
-            output.setframerate(int(self.config.get('sample_rate') or 24000))
+            output.setframerate(sample_rate)
             output.writeframes(pcm)
         temporary.replace(target)
         return {
@@ -232,7 +242,7 @@ class CosyVoiceTTSService:
             'profile': profile_name,
             'audio_path': str(target),
             'mime_type': mimetypes.guess_type(str(target))[0] or 'audio/wav',
-            'sample_rate': int(self.config.get('sample_rate') or 24000),
+            'sample_rate': sample_rate,
         }
 
 
