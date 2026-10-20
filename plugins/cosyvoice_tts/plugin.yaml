@@ -23,5 +23,5 @@ config:
     alyx:
       prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
       prompt_text: You are a helpful assistant.<|endofprompt|>但是我点开你的这个资料的话，也算我调查过你了，知道吗？
-      speed: 0.8
+      speed: 1.0
       instruction: You are a helpful assistant. 请保留参考音色，始终使用轻柔、温柔、娇柔、略带娇气的年轻女声，语气自然亲近，避免高亢、强势或生硬；其中“哼”默认读作短促、轻盈、略带上扬且带一点笑意的傲娇轻哼，不要读成粗重、压低或带怒气的哼声，只有文本明确表达正在生气时才使用生气语气。不要夸张。<|endofprompt|>
