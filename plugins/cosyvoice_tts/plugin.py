@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import mimetypes
+import re
 import threading
 import time
 import urllib.request
@@ -129,6 +130,11 @@ class CosyVoiceTTSService:
         max_chars = max(1, int(self.config.get('max_chars') or 300))
         if len(text) > max_chars:
             raise CosyVoiceTTSError('cosyvoice_request_text_too_long')
+        spoken_text = text.replace('，', '')
+        spoken_text = re.sub(r'(?<=\d),(?=\d)', '', spoken_text)
+        spoken_text = re.sub(r'\s*,\s*', ' ', spoken_text).strip()
+        if not spoken_text:
+            raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
         prompt_wav = _path(
             profile.get('prompt_wav'), SERVICE_ROOT / 'state/plugins/cosyvoice_tts/missing.wav'
@@ -145,10 +151,10 @@ class CosyVoiceTTSService:
         instruction = str(request.get('instruction') or profile.get('instruction') or '').strip()
         if instruction:
             endpoint = '/inference_instruct2'
-            fields = {'tts_text': text, 'instruct_text': instruction}
+            fields = {'tts_text': spoken_text, 'instruct_text': instruction}
         else:
             endpoint = '/inference_zero_shot'
-            fields = {'tts_text': text, 'prompt_text': prompt_text}
+            fields = {'tts_text': spoken_text, 'prompt_text': prompt_text}
         payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
         http_request = urllib.request.Request(
             self._url(endpoint),

@@ -92,7 +92,9 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 },
             })
             assert service.probe()['ready'] is True
-            result = service.generate({'contract': 'multimodal_companion', 'text': '主人，测试完成。'})
+            spoken_source = '主人，测试完成，语音要连贯。Keep, it smooth. 数字1,000不拆开。'
+            spoken_expected = '主人测试完成语音要连贯。Keep it smooth. 数字1000不拆开。'
+            result = service.generate({'contract': 'multimodal_companion', 'text': spoken_source})
             target = Path(result['audio_path'])
             assert target.is_file()
             with wave.open(str(target), 'rb') as audio:
@@ -102,7 +104,8 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert audio.readframes(audio.getnframes()) == PCM_BYTES
             request_body = CosyHandler.requests[-1]
             assert b'name="tts_text"' in request_body
-            assert '主人，测试完成。'.encode() in request_body
+            assert spoken_expected.encode() in request_body
+            assert spoken_source.encode() not in request_body
             assert b'name="instruct_text"' in request_body
             assert '请用轻柔、温柔、略带娇气的声音表达。'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
