@@ -91,6 +91,35 @@ def test_scene_and_single_reason_contract_are_canonicalized() -> None:
     assert 'impression' not in meta
 
 
+def test_nested_scene_and_wardrobe_command_are_preserved_for_compatibility() -> None:
+    raw = {
+        'user_id': '534612161',
+        'reply': '换好了。',
+        'scene': {
+            'context': 'group',
+            'current': {'text': '暖色休息厅帘幕旁', 'confidence': 0.98},
+            'outfit': {
+                'action': 'add_and_set_current',
+                'id': 'outfit_002',
+                'name': '雪白夜宴黑丝装',
+                'description': '白色露肩荷叶边短裙，搭配薄透黑丝和黑色一字扣高跟鞋',
+            },
+        },
+    }
+    scene = normalize_model_reply_with_metadata(raw)['metadata']['scene']
+    assert scene == {
+        'number': 1,
+        'text': '暖色休息厅帘幕旁',
+        'confidence': 0.98,
+        'outfit': {
+            'action': 'add_and_set_current',
+            'id': 'outfit_002',
+            'name': '雪白夜宴黑丝装',
+            'prompt': '白色露肩荷叶边短裙，搭配薄透黑丝和黑色一字扣高跟鞋',
+        },
+    }
+
+
 def test_moderation_actions_are_structured_metadata() -> None:
     raw = {
         'user_id': '534612161',

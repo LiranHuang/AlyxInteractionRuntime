@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -70,39 +71,12 @@ def add_outfit(
     approval_source_message_id: Any,
     path: Path | None = None,
 ) -> dict[str, Any]:
-    approver = _clean(approved_by_user_id, limit=80)
-    source_message_id = _clean(approval_source_message_id, limit=80)
-    clean_name = _clean(name, limit=MAX_NAME_CHARS)
-    clean_prompt = _clean(prompt, limit=MAX_PROMPT_CHARS)
-    if approver != OWNER_USER_ID:
-        return {'updated': False, 'reason': 'unauthorized_approver'}
-    if not source_message_id:
-        return {'updated': False, 'reason': 'missing_approval_source_message_id'}
-    if not clean_name or not clean_prompt:
-        return {'updated': False, 'reason': 'missing_name_or_prompt'}
-
-    data = _read_store(path)
-    outfits = list_outfits(path=path)
-    normalized_prompt = _norm(clean_prompt)
-    if any(_norm(item.get('prompt')) == normalized_prompt for item in outfits):
-        return {'updated': False, 'reason': 'duplicate_prompt'}
-    outfit_id = f'outfit_{len(outfits) + 1:03d}'
-    item = {
-        'id': outfit_id,
-        'name': clean_name,
-        'prompt': clean_prompt,
-        'approved_by_user_id': approver,
-        'approval_source_message_id': source_message_id,
-        'approved_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-    }
-    current_outfit_id = str(get_wardrobe_state(path=path).get('current_outfit_id') or '')
-    if not current_outfit_id:
-        current_outfit_id = outfit_id
-    data['schema_version'] = SCHEMA_VERSION
-    data['current_outfit_id'] = current_outfit_id
-    data['outfits'] = [*outfits, item]
-    _write_store(data, path)
-    return {'updated': True, 'item': item, 'path': str(path or wardrobe_store_path())}
+    return apply_wardrobe_update(
+        update={'action': 'add', 'name': name, 'prompt': prompt},
+        approved_by_user_id=approved_by_user_id,
+        approval_source_message_id=approval_source_message_id,
+        path=path,
+    )
 
 
 def remove_outfit(
@@ -142,22 +116,76 @@ def set_current_outfit(
     approval_source_message_id: Any,
     path: Path | None = None,
 ) -> dict[str, Any]:
+    return apply_wardrobe_update(
+        update={'action': 'set_current', 'id': outfit_id},
+        approved_by_user_id=approved_by_user_id,
+        approval_source_message_id=approval_source_message_id,
+        path=path,
+    )
+
+
+def apply_wardrobe_update(
+    *,
+    update: Any,
+    approved_by_user_id: Any,
+    approval_source_message_id: Any,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Apply one authorized wardrobe transition with a single atomic store write."""
     approver = _clean(approved_by_user_id, limit=80)
     source_message_id = _clean(approval_source_message_id, limit=80)
-    target_id = _clean(outfit_id, limit=80)
     if approver != OWNER_USER_ID:
         return {'updated': False, 'reason': 'unauthorized_approver'}
     if not source_message_id:
         return {'updated': False, 'reason': 'missing_approval_source_message_id'}
+    if not isinstance(update, dict):
+        return {'updated': False, 'reason': 'invalid_update'}
+    action = _clean(update.get('action'), limit=40).lower()
+    if action not in {'add', 'add_and_set_current', 'set_current'}:
+        return {'updated': False, 'reason': 'unsupported_action'}
+
     outfits = list_outfits(path=path)
-    if not any(str(item.get('id') or '') == target_id for item in outfits):
-        return {'updated': False, 'reason': 'outfit_not_found'}
+    if action == 'set_current':
+        target_id = _clean(update.get('id') or update.get('outfit_id'), limit=80)
+        if not any(str(item.get('id') or '') == target_id for item in outfits):
+            return {'updated': False, 'reason': 'outfit_not_found'}
+        _write_store({'schema_version': SCHEMA_VERSION, 'current_outfit_id': target_id, 'outfits': outfits}, path)
+        return {'updated': True, 'action': action, 'outfit_id': target_id, 'path': str(path or wardrobe_store_path())}
+
+    clean_name = _clean(update.get('name'), limit=MAX_NAME_CHARS)
+    clean_prompt = _clean(update.get('prompt') or update.get('description'), limit=MAX_PROMPT_CHARS)
+    if not clean_name or not clean_prompt:
+        return {'updated': False, 'reason': 'missing_name_or_prompt'}
+    normalized_prompt = _norm(clean_prompt)
+    duplicate = next((item for item in outfits if _norm(item.get('prompt')) == normalized_prompt), None)
+    if duplicate:
+        duplicate_id = str(duplicate.get('id') or '')
+        if action != 'add_and_set_current':
+            return {'updated': False, 'reason': 'duplicate_prompt', 'outfit_id': duplicate_id}
+        _write_store({'schema_version': SCHEMA_VERSION, 'current_outfit_id': duplicate_id, 'outfits': outfits}, path)
+        return {'updated': True, 'action': 'set_existing_current', 'outfit_id': duplicate_id, 'item': duplicate, 'path': str(path or wardrobe_store_path())}
+
+    used_numbers = [
+        int(match.group(1))
+        for item in outfits
+        if (match := re.fullmatch(r'outfit_(\d+)', str(item.get('id') or '')))
+    ]
+    target_id = f'outfit_{max(used_numbers, default=0) + 1:03d}'
+    item = {
+        'id': target_id,
+        'name': clean_name,
+        'prompt': clean_prompt,
+        'approved_by_user_id': approver,
+        'approval_source_message_id': source_message_id,
+        'approved_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    }
+    current_id = target_id if action == 'add_and_set_current' or not outfits else str(get_wardrobe_state(path=path).get('current_outfit_id') or '')
     _write_store({
         'schema_version': SCHEMA_VERSION,
-        'current_outfit_id': target_id,
-        'outfits': outfits,
+        'current_outfit_id': current_id,
+        'outfits': [*outfits, item],
     }, path)
-    return {'updated': True, 'outfit_id': target_id, 'path': str(path or wardrobe_store_path())}
+    return {'updated': True, 'action': action, 'outfit_id': target_id, 'item': item, 'path': str(path or wardrobe_store_path())}
 
 
 def _read_store(path: Path | None = None) -> dict[str, Any]:
