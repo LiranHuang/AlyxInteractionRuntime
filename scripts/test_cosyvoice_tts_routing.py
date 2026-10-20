@@ -87,8 +87,8 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'alyx': {
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
-                        'speed': 1.0,
-                        'instruction': '日常聊天请用阳光、开朗、有活力的声音表达。',
+                        'speed': 0.8,
+                        'instruction': '请始终用轻柔、温柔、娇柔、略带娇气的声音表达。',
                     },
                 },
             })
@@ -108,9 +108,9 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert spoken_expected.encode() in request_body
             assert spoken_source.encode() not in request_body
             assert b'name="speed"' in request_body
-            assert b'\r\n\r\n1.0\r\n' in request_body
+            assert b'\r\n\r\n0.8\r\n' in request_body
             assert b'name="instruct_text"' in request_body
-            assert '日常聊天请用阳光、开朗、有活力的声音表达。'.encode() in request_body
+            assert '请始终用轻柔、温柔、娇柔、略带娇气的声音表达。'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
     finally:
         server.shutdown()
@@ -174,15 +174,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     selected = voice_config['profiles']['alyx']
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
-    assert selected['speed'] == 1.0
-    assert '日常聊天使用阳光、开朗、有活力' in selected['instruction']
+    assert selected['speed'] == 0.8
+    assert '始终使用轻柔、温柔、娇柔、略带娇气' in selected['instruction']
+    assert '语气自然亲近' in selected['instruction']
+    assert '避免高亢、强势或生硬' in selected['instruction']
     assert '“哼”默认读作短促、轻盈、略带上扬且带一点笑意的傲娇轻哼' in selected['instruction']
     assert '不要读成粗重、压低或带怒气的哼声' in selected['instruction']
     assert '只有文本明确表达正在生气时才使用生气语气' in selected['instruction']
-    assert '仅当文本明确进入暧昧或亲密场景时' in selected['instruction']
-    assert '随情绪推进逐渐变得娇软' in selected['instruction']
-    assert '不要从日常语句开始就娇柔' in selected['instruction']
-    assert '每秒约四个汉字' in selected['instruction']
+    assert '日常聊天使用阳光、开朗、有活力' not in selected['instruction']
+    assert '仅当文本明确进入暧昧或亲密场景时' not in selected['instruction']
+    assert '每秒约四个汉字' not in selected['instruction']
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
     assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
     manifest_profile = manifest['config']['profiles']['alyx']
