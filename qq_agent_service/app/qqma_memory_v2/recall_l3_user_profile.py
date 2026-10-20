@@ -285,6 +285,7 @@ def _read_group_profile(path: Path, *, group_id: str) -> dict[str, Any]:
 
 def _flatten_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    profile_user_id = _safe_id(profile.get('user_id'))
     for section in SECTIONS:
         raw_items = profile.get(section)
         if not isinstance(raw_items, list):
@@ -310,7 +311,9 @@ def _flatten_profile_items(profile: dict[str, Any]) -> list[dict[str, Any]]:
                 'evidence_l2_ids': evidence_l2_ids[:12],
                 'entity_terms': _anchor_terms(text),
                 'migration_source': str(raw.get('migration_source') or ''),
-                'profile_user_id': str(profile.get('user_id') or ''),
+                'subject_type': 'user',
+                'subject_user_id': profile_user_id,
+                'profile_user_id': profile_user_id,
                 'source_schema_version': str(profile.get('schema_version') or ''),
             })
     return out

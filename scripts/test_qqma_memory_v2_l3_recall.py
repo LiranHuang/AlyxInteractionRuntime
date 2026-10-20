@@ -95,6 +95,44 @@ def _write_group_profile(root: Path, group_id: str) -> None:
     )
 
 
+def test_cross_user_l3_recall_keeps_owner_binding(tmp_path: Path, monkeypatch) -> None:
+    recalled_user_id = '534612161'
+    current_user_id = '11111'
+    monkeypatch.setattr(
+        'qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile.embed_text',
+        lambda _value: [1.0],
+    )
+    monkeypatch.setattr(
+        'qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile.embed_texts',
+        lambda values: [[1.0] for _value in values],
+    )
+    _write_profile(tmp_path, recalled_user_id)
+    items = recall_l3_user_profile(
+        user_id=recalled_user_id,
+        query='偏好先行动修复再报告',
+        profile_root=tmp_path,
+        top_k=2,
+        min_score=0.0,
+    )
+    assert items
+    assert all(item.get('subject_type') == 'user' for item in items)
+    assert all(item.get('subject_user_id') == recalled_user_id for item in items)
+
+    packet = assembler.assemble_front_prompt(
+        user_id=current_user_id,
+        group_id='1072756612',
+        current_text=f'@{recalled_user_id} 你之前说过什么',
+        l1_packet={'prompt_messages': []},
+        recalled_l2=[],
+        recalled_l3=items,
+        use_llm_query_rewrite=False,
+    )
+    assert packet['l3_subject_user_ids'] == [recalled_user_id]
+    long_term_section = packet['prompt_text'].split('【长期记忆】', 1)[1]
+    assert recalled_user_id in long_term_section
+    assert f'subject_user_id={current_user_id}' not in long_term_section
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -188,6 +226,8 @@ def main() -> None:
         texts = [item['text'] for item in items]
         assert any('fallback' in text for text in texts), 'L3 recall should return relevant boundary/profile entries'
         assert all(item.get('profile_user_id') == '534612161' for item in items), 'L3 recall must stay on current user profile'
+        assert all(item.get('subject_type') == 'user' for item in items), 'user-profile L3 recall must declare user ownership'
+        assert all(item.get('subject_user_id') == '534612161' for item in items), 'every recalled L3 item must bind its owning user'
         assert all(item.get('evidence_l2_ids') for item in items), 'prompt-facing L3 recall must require current L2 evidence'
         assert all('evidence_legacy_ids' not in item for item in items), 'prompt-facing L3 recall must not expose legacy evidence path'
         assert not any('没有证据' in text for text in texts), 'L3 recall must reject unevidenced profile items'
