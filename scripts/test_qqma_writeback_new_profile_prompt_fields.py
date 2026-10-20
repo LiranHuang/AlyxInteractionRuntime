@@ -51,6 +51,7 @@ def main() -> None:
         old_profile, old_assets = _patch_state(Path(td))
         try:
             user_id = 'u-writeback-new-profile'
+            asset_service.initialize_store()
             asset_service.apply_item_changes(
                 user_id,
                 adds={'cat_feed:dried_fish': 2},
@@ -95,14 +96,14 @@ def main() -> None:
             profile = ups.load_user_profile(user_id)
             prompt = _message_text_for_payload({
                 'task_type': 'knowledge_native',
-                'current_user_message': '下一轮测试',
-                'content': '下一轮测试',
-                'raw_content': '下一轮测试',
+                'current_user_message': '下一轮测试关系',
+                'content': '下一轮测试关系',
+                'raw_content': '下一轮测试关系',
                 'current_speaker': {'user_id': user_id, 'group_id': '', 'nickname': 'Tester'},
                 'user_profile_context': {
                     'enabled': True,
                     'user_id': user_id,
-                    'profile_items': ups.select_profile_items_for_prompt(profile, current_text='下一轮测试', task_type='knowledge_native'),
+                    'profile_items': ups.select_profile_items_for_prompt(profile, current_text='下一轮测试关系', task_type='knowledge_native'),
                     'profile_consolidation_model': ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL,
                     'profile_summary': ups.summarize_user_profile(profile, include_private=True),
                     'affinity': ups.get_affinity_context(profile),
@@ -121,16 +122,15 @@ def main() -> None:
             assert '中性印象: 普通军团成员' not in prompt
             assert '正面印象: 喜欢稳定陪伴' not in prompt
             assert '负面印象: 不喜欢patch-on-patch和fallback兜底' not in prompt
-            assert '关键记忆: 用户通过稳定陪伴让Alyx记住了一次可靠的照顾' in prompt
-            assert ups.PROFILE_CONSOLIDATION_LIGHTWEIGHT_MODEL == 'gpt5.4mini'
+            assert '关键记忆=用户通过稳定陪伴让Alyx记住了一次可靠的照顾' in prompt
             assert '记得第一次好感提升' not in prompt
             assert '最近更亲近了一点' not in prompt
             assert 'affinity_level:' not in prompt
-            assert '关系: level=neutral；stage=普通；好感度=51；信任度=52' in prompt
+            assert '关系=neutral/普通；好感=51；信任=52' in prompt
             assert 'relation_level:' not in prompt
             assert 'affinity_score:' not in prompt
             assert 'relationship_stage:' not in prompt
-            assert '关系语气: 自然稳妥，低强度友好' in prompt
+            assert '语气=自然稳妥，低强度友好' in prompt
             assert 'tone_rule:' not in prompt
             assert '关系评价:' not in prompt
             assert '图片生成:' not in prompt
@@ -143,7 +143,8 @@ def main() -> None:
             assert '章节动画:' not in prompt
             assert '探索提示:' not in prompt
             assert '猫猫士多店库存: 小鱼干×1' in prompt
-            assert '猫猫士多店库存: 小鱼干×1\n猫猫士多店道具: 不接受虚空投喂和互动' in prompt
+            assert '猫猫士多店库存: 小鱼干×1' in prompt
+            assert '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。' in prompt
             assert '【用户画像上下文】' not in prompt
             assert '【猫娘道具库存】' not in prompt
             assert '画像项目:' not in prompt

@@ -248,7 +248,7 @@ def test_private_affinity_prompt_does_not_inherit_group_image_generation_gate():
 
     prompt = '\n'.join(backend._user_affinity_prompt_lines(payload))
 
-    assert '关系: level=neutral；stage=普通' in prompt
+    assert '关系=neutral/普通' in prompt
     assert '图片生成关系门槛' not in prompt
     assert 'required_relation_level=best_friend/soulmate' not in prompt
 

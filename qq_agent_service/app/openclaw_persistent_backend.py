@@ -45,8 +45,8 @@ _CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
-    '按 AGENTS.md「QQMA Group Moderation Policy」基于当前/近期上下文判断；证据不足或普通争执不动作。'
-    '`moderation_actions` 仅为请求，由执行层校验；无动作时省略或置空。普通 @ 与 proactive tick 同规则，禁止入口关键词/计数器预判。'
+    '按 AGENTS.md「QQMA Group Moderation Policy」看当前/近期上下文；证据不足或普通争执不动作。\n'
+    '`moderation_actions` 仅为请求，由执行层校验；无动作省略；@/proactive tick同规，禁入口关键词/计数器预判。'
 )
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
@@ -371,12 +371,11 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
     if not uid or not message_id.isdigit():
         return []
-    channel = '用户私聊 Alyx '
     return [
         '【记忆构建触发评估】',
-        f'这是{channel}的当前回复；仅当当前消息含稳定、可长期复用的信息且你会实际回复（非 NO_REPLY）时，才可在最终 JSON 增加 `memory_build_evidence`。',
-        '只有 confidence >= 0.78、evidence_message_ids 仅含短数字消息 id、且不是即时闲聊/表情/一次性情绪时才输出；不确定就省略。',
-        f'格式: {{"subject_user_id":"{uid}","group_id":"{gid}","evidence_message_ids":["{message_id}"],"confidence":0.0-1.0,"reason":"为什么值得构建记忆"}}。',
+        f'仅私聊实际回复且本条含稳定可复用信息、confidence>=0.78时输出 '
+        f'`memory_build_evidence={{subject_user_id:"{uid}",group_id:"{gid}",evidence_message_ids:["{message_id}"],'
+        'confidence:0.78-1,reason:"长期价值"}}`；证据仅当前数字消息id；闲聊/表情/一次性情绪/不确定/NO_REPLY省略。',
     ]
 
 
@@ -418,17 +417,22 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     lines = ['【用户好感度】']
     relationship_parts: list[str] = []
     if relation_level:
-        relationship_parts.append(f'level={relation_level}')
+        relationship_parts.append(relation_level)
     if relationship_stage:
-        relationship_parts.append(f'stage={relationship_stage}')
-    if affinity_score:
-        relationship_parts.append(f'好感度={affinity_score}')
-    if trust_score:
-        relationship_parts.append(f'信任度={trust_score}')
+        relationship_parts.append(relationship_stage)
+    relationship_line = ''
     if relationship_parts:
-        lines.append('关系: ' + '；'.join(relationship_parts))
-    if tone_rule:
-        lines.append(f'关系语气: {tone_rule[:120]}')
+        relationship_line = '关系=' + '/'.join(relationship_parts)
+    if affinity_score:
+        relationship_line += f'；好感={affinity_score}'
+    if trust_score:
+        relationship_line += f'；信任={trust_score}'
+    if relationship_line:
+        if tone_rule:
+            relationship_line += f'；语气={tone_rule[:120]}'
+        lines.append(relationship_line)
+    elif tone_rule:
+        lines.append(f'语气={tone_rule[:120]}')
     include_details = any(marker in str(current_text or '') for marker in _AFFINITY_DETAIL_MARKERS)
     storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
     chapter = storyline.get('chapter') if storyline.get('chapter') not in (None, '') else status.get('chapter')
@@ -445,8 +449,7 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     # signal, even though the persistence layer still enforces the lock.
     if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
         title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
-        progress_part = f' · {chapter_progress}%' if str(chapter_progress or '').strip() else ''
-        lines.append(f'剧情: 第{chapter or 1}章{title_part}{progress_part}')
+        lines.append(f'剧情=C{chapter or 1}{title_part}@{chapter_progress}%' if str(chapter_progress or '').strip() else f'剧情=C{chapter or 1}{title_part}')
     unlock = storyline.get('chapter_unlock_interaction') if isinstance(storyline.get('chapter_unlock_interaction'), dict) else {}
     target_chapter = unlock.get('target_chapter') if unlock.get('target_chapter') not in (None, '') else storyline.get('target_chapter')
     target_chapter_no = int(target_chapter or 0) if str(target_chapter or '').isdigit() else 0
@@ -477,35 +480,34 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
         event_id = str(unlock.get('event_id') or '').strip()
         event_title = str(unlock.get('title') or '').strip()
         unlock_field = str(unlock.get('field') or '').strip()
-        lines.append(f'下一章解锁所需: 好感度={required_affinity}；信任度={required_trust}；章节进度={chapter_boundary}%；')
-        lines.append(f'满足上述上限后正式解锁下一章的门槛互动: {requirement[:180]}')
+        lines[-1] += f'；解锁C{target_chapter_no}需好感{required_affinity}/信任{required_trust}/进度{chapter_boundary}%'
+        lines.append(f'门槛={requirement[:180]}')
         if event_id or event_title or unlock_field:
             label = event_id or event_title
             if event_id and event_title:
                 label += f'《{event_title[:32]}》'
             lines.append(
-                f'解锁印象画: {label}；门槛触发后使用 Alyx 图片技能'
-                f'（alyx-image-character-template）在当前回合生成；回写字段: {unlock_field}'
+                f'印象画={label}；触发用Alyx图片技能 alyx-image-character-template 本回合生成'
             )
         lines.append(
-            "解锁字段格式: affinity.chapter_unlock={requested:true,"
-            f"target_chapter:{target_chapter_no},field:\"{unlock_field}\",event_id:\"{event_id}\","
-            "interaction_type:\"specific_item|key_dialogue|promise|shared_activity\","
-            "evidence:\"本次互动为何满足门槛\",image_prompt:\"Alyx形象+用户头像+当前聊天语境\",confidence:0.86-1.0}"
+            "回写 affinity.chapter_unlock:requested=true,"
+            f"target_chapter={target_chapter_no},field={unlock_field},event_id={event_id},"
+            "interaction_type∈specific_item|key_dialogue|promise|shared_activity,"
+            "evidence=门槛依据,image_prompt=Alyx+用户头像+当前语境,confidence=0.86-1.0"
         )
     key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if include_details and clean_key_memories:
-        lines.append('关键记忆: ' + '；'.join(clean_key_memories[:3])[:220])
+        lines.append('关键记忆=' + '；'.join(clean_key_memories[:3])[:220])
     inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
     if str(payload.get('task_type') or '').strip() != 'observed_group_chat' and bool(inventory.get('enabled')):
         inventory_lines = cat_feeding.injection_lines(inventory)
         if inventory_lines:
             if inventory_lines[0].startswith('猫猫士多店库存:'):
-                lines.append('该用户' + inventory_lines[0])
+                lines.append(inventory_lines[0])
             policy = next((line for line in inventory_lines if line.startswith('猫猫士多店道具:')), '')
             if policy:
-                lines.append('道具规则: 仅库存道具经 item_changes 消耗才算真实投喂/陪玩；禁止虚空投喂。')
+                lines.append('道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。')
     if len(lines) == 1:
         lines.append('- 无')
     return lines
@@ -577,10 +579,10 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any], *, current_text: str = 
             )
     else:
         lines.append('潜在场景: 无')
-    lines.extend([
-        '连续性: 默认当前服饰；仅用户明确换装才切换衣柜，衣柜不是用户记忆。群聊场景按群共享，私聊按用户隔离；#1 当前场景可作事实，#2-3 是按时间排列的待验证假设。',
-        '`scene` 回写: 延续/细化/纠正时更新对应槽；新增潜在场景只写下一个连续空槽；结束时用空 text 清除；满3槽且无明确替换依据则 confidence<0.75、不写入。',
-    ])
+    lines.append(
+        '规则:服饰仅明确换装，否则延续；衣柜非用户记忆。scene群共享/私聊隔离；#1事实、#2-3时序待验；'
+        '延续/细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
+    )
     return lines
 
 
@@ -1458,20 +1460,20 @@ def _message_text_for_payload(payload: dict) -> str:
             if quoted_text:
                 quote_lines.append(f'内容: {quoted_text}')
             plan.add('quoted_context', quote_lines, source='payload.quoted_context', priority=50, selected_reason='quoted_context_present')
-        speaker_lines = [
-            '【当前发言人】',
-            f"user_id: {str(speaker.get('user_id') or '')}",
-            f"QQ昵称: {str(speaker.get('nickname') or '')}",
-            f"WOTB绑定: {bind_text}",
-            f"角色: {role_text}",
-        ]
+        speaker_fields = [f"uid={str(speaker.get('user_id') or '')}"]
         if is_group:
-            speaker_lines[2:2] = [
-                f"group_id: {group_id}",
-                f"群名片: {str(speaker.get('card') or '')}",
-                f"群头衔: {str(speaker.get('title') or speaker.get('special_title') or '')}",
-                f"群角色: {str(speaker.get('group_role') or '')}",
-            ]
+            speaker_fields.append(f"gid={group_id}")
+            for label, value in (
+                ('card', speaker.get('card')),
+                ('title', speaker.get('title') or speaker.get('special_title')),
+                ('grole', speaker.get('group_role')),
+            ):
+                if str(value or '').strip():
+                    speaker_fields.append(f'{label}={str(value).strip()}')
+        if str(speaker.get('nickname') or '').strip():
+            speaker_fields.append(f"qq={str(speaker.get('nickname') or '').strip()}")
+        speaker_fields.extend([f"wotb={bind_text}", f"role={role_text}"])
+        speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('relationship', _user_profile_and_affinity_prompt_lines(payload, current_text=base), source='payload.user_profile_context.affinity', priority=65)
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)

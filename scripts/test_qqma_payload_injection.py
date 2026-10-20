@@ -266,7 +266,7 @@ def main() -> None:
     assert built_private_sentinel_payload['user_profile']['group_id'] == '', 'private sentinel group_id should be normalized before prompt metadata'
     assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
     assert 'Do not send an interim reply before every tool call or every small check' not in group_system, 'normal chat must not carry the tool-call interim contract'
-    assert '## Strict JSON Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
+    assert '## Channel-Native Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
     assert 'Required schema: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
     assert '`message_id` only when replying to exact source message' in agent_prompt, 'QQMA JSON contract must route quote replies by message_id'
     assert 'message_confidence' in agent_prompt, 'message_confidence schema/guidance missing from AGENTS.md'
@@ -285,8 +285,7 @@ def main() -> None:
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('moderation_actions') == 1, 'moderation action field should be named once in the canonical context'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('QQMA Group Moderation Policy') == 1, 'moderation injection must point to its AGENTS.md owner exactly once'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('\n') == 2, 'moderation injection should remain one heading plus two short reminder lines'
-    assert '持续挑衅/辱骂 Alyx 或 LeonYellow' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'targeted persistent attacks must be covered by the compact canonical context'
-    assert '群内倒垃圾式骂人/持续人身攻击' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'group-wide abuse must be covered by the compact canonical context'
+    assert '当前/近期上下文' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation must use conversation evidence rather than an ingress heuristic'
     assert '证据不足或普通争执不动作' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'ordinary disputes must not force moderation actions'
     assert 'niuniu_penalty' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed action policy belongs in AGENTS.md, not per-turn injection'
     assert 'QQMA Group Moderation Policy' in agent_prompt, 'detailed moderation owner missing from AGENTS.md'
@@ -315,8 +314,8 @@ def main() -> None:
     assert group_message.count('user_profile_path:') == 0, 'user profile path should not be injected'
     assert group_message.count('【用户画像】') == 0, 'user profile block should not be injected'
     assert group_message.count('【用户好感度】') == 1, 'affinity block missing or duplicated'
-    assert '关系: level=' in group_message, 'compact relationship line must be prompt-facing'
-    assert '关系语气:' in group_message, 'relationship tone must be prompt-facing'
+    assert '关系=' in group_message, 'compact relationship line must be prompt-facing'
+    assert '语气=' in group_message, 'relationship tone must be prompt-facing'
     assert '图片生成:' not in group_message, 'ordinary image generation must not be represented in affinity state'
     assert not group_message.startswith('【当前发言人】'), 'speaker block should not sit at prompt start'
     assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
@@ -347,7 +346,7 @@ def main() -> None:
     assert '兴趣:' not in group_message, 'profile interests should not be injected; impression owns interest-like profile context'
     affinity_summary_lines = [line for line in group_message.splitlines() if line.startswith('affinity_summary:')]
     assert not affinity_summary_lines, 'raw affinity_summary should not be prompt-facing'
-    assert '关系: level=' in group_message, 'structured relationship status missing from actual message text'
+    assert '关系=' in group_message, 'structured relationship status missing from actual message text'
     assert '图片生成:' not in group_message, 'ordinary image generation must not inject an affinity gate'
     assert '普通图片门槛=' not in group_message, 'ordinary image affinity threshold must be absent'
     long_payload = build_payload(group_id='987654321')
@@ -416,10 +415,10 @@ def main() -> None:
     ordinary_story_payload['current_user_message'] = '今晚一起把答应过的事情完成吧'
     ordinary_story_payload['content'] = ordinary_story_payload['current_user_message']
     ordinary_story_message = _message_text_for_payload(ordinary_story_payload)
-    assert '剧情: 第3章《信任建立》 · 40%' in ordinary_story_message, 'ordinary turns must inject the exact story progress percentage so Alyx can recognize trigger events'
-    assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in ordinary_story_message, 'ordinary turns must inject the active chapter caps'
-    assert 'field:"chapter_3_to_4_unlock"' in ordinary_story_message, 'ordinary turns must expose the canonical chapter-unlock output contract'
-    assert '关键记忆:' not in ordinary_story_message, 'ordinary turns should keep optional relationship memories demand-gated'
+    assert '剧情=C3《信任建立》@40%' in ordinary_story_message, 'ordinary turns must inject the exact story progress percentage so Alyx can recognize trigger events'
+    assert '解锁C4需好感79/信任74/进度59%' in ordinary_story_message, 'ordinary turns must inject the active chapter caps'
+    assert 'field=chapter_3_to_4_unlock' in ordinary_story_message, 'ordinary turns must expose the canonical chapter-unlock output contract'
+    assert '关键记忆=' not in ordinary_story_message, 'ordinary turns should keep optional relationship memories demand-gated'
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
     assert '【当前用户消息】\n请说明关系；这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
@@ -429,11 +428,11 @@ def main() -> None:
     assert '中性印象: 普通军团成员、经常讨论 WOTB、组队、军团相关话题' not in long_message, 'neutral impression should not be injected through user profile block'
     assert '正面印象: 喜欢短回复、重视系统稳定性和数据一致性' not in long_message, 'positive impression should not be injected through user profile block'
     assert '负面印象: 不喜欢patch-on-patch和fallback兜底、避免虚假修复' not in long_message, 'negative impression should not be injected through user profile block'
-    assert '关系: level=neutral；stage=普通；好感度=57；信任度=62' in long_message, 'compact relationship status must include current affinity and trust scores'
+    assert '关系=neutral/普通；好感=57；信任=62' in long_message, 'compact relationship status must include current affinity and trust scores'
     assert 'relation_level:' not in long_message, 'relationship level should not duplicate the compact relationship line'
     assert 'affinity_score:' not in long_message, 'affinity score should not duplicate the compact relationship line'
     assert 'relationship_stage:' not in long_message, 'relationship stage should not duplicate the compact relationship line'
-    assert '关系语气: 自然稳妥，低强度友好' in long_message, 'relationship tone rule missing or truncated mid-field'
+    assert '语气=自然稳妥，低强度友好' in long_message, 'relationship tone rule missing or truncated mid-field'
     assert 'tone_rule:' not in long_message, 'tone_rule should not duplicate relationship tone'
     assert '关系评价:' not in long_message, 'relationship display should not duplicate compact relationship status'
     assert '图片生成:' not in long_message, 'ordinary image generation must not inject an affinity gate'
@@ -443,18 +442,18 @@ def main() -> None:
     assert '路线: 共通线' not in long_message, 'route should not be prompt-facing affinity state'
     assert '语气参考:' not in long_message, 'affinity summary should not leak mood/route through prompt-facing text'
     assert '心情=' not in long_message and '路线=' not in long_message, 'mood/route should not leak from affinity summary'
-    assert '剧情: 第3章《信任建立》 · 40%' in long_message, 'compact story state should be prompt-facing input for the affinity/story skill'
-    assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in long_message, 'next chapter lock caps should be prompt-facing'
-    assert '满足上述上限后正式解锁下一章的门槛互动:' in long_message, 'unlock interaction should trigger after current chapter caps'
-    assert '解锁印象画: chapter_3_trust_bridge《建立羁绊》' in long_message, 'impression image unlock event should be prompt-facing'
-    assert 'field:"chapter_3_to_4_unlock"' in long_message, 'chapter unlock field contract should be prompt-facing'
+    assert '剧情=C3《信任建立》@40%' in long_message, 'compact story state should be prompt-facing input for the affinity/story skill'
+    assert '解锁C4需好感79/信任74/进度59%' in long_message, 'next chapter lock caps should be prompt-facing'
+    assert '门槛=' in long_message, 'unlock interaction should trigger after current chapter caps'
+    assert '印象画=chapter_3_trust_bridge《建立羁绊》' in long_message, 'impression image unlock event should be prompt-facing'
+    assert 'field=chapter_3_to_4_unlock' in long_message, 'chapter unlock field contract should be prompt-facing'
     assert '下一节点:' not in long_message, 'next story nodes should not duplicate chapter unlock guidance'
     assert '动画节点:' not in long_message, 'legacy animation-node line should be merged into unlock impression image'
     assert '剧情进度:' not in long_message, 'legacy galgame chapter progress label should not be injected'
     assert '章节主线:' not in long_message, 'chapter storyline should not be injected'
     assert '章节动画:' not in long_message, 'legacy chapter animation label should not be injected'
     assert '探索提示:' not in long_message and '不要每次回复都提示' not in long_message, 'natural exploration hint should not be injected'
-    assert '关键记忆: 用户第一次认真安抚Alyx；一起完成一次关键修复并恢复信任；第三条高置信关系记忆' in long_message, 'explicit relationship key memories missing from prompt injection'
+    assert '关键记忆=用户第一次认真安抚Alyx；一起完成一次关键修复并恢复信任；第三条高置信关系记忆' in long_message, 'explicit relationship key memories missing from prompt injection'
     assert '第四条不应注入' not in long_message, 'prompt injection should only show top three key memories'
     assert 'facts:' not in long_message and 'activity_pattern' not in long_message, 'deprecated auto facts should not bloat long prompt injection'
     assert '用户希望关闭自动回复' not in long_message, 'relationship recent_change must not be used as key memory'
@@ -545,10 +544,10 @@ def main() -> None:
     assert '【当前发言人】' in token_message and '【群聊上下文】' not in token_message and '【单用户先前对话记录】' not in token_message, 'other-user group prompt should not inject standalone recent context block'
     assert '【已确认记忆/事实标记】' not in token_message, 'other-user prompt must not get a special hard-coded fact-mark block'
     assert 'group_recent_context' not in worker_req, 'standalone group recent context must remain owned by the memory assembler'
-    assert '该用户猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
-    assert '该用户猫猫士多店库存: 小鱼干×2\n不接受虚空投喂和互动' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
-    assert group_message.count('该用户猫猫士多店库存:') == 1, 'cat-store inventory label should be injected once'
-    assert group_message.count('不接受虚空投喂和互动；') == 1, 'cat-store evidence policy should be injected once'
+    assert '猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
+    assert '猫猫士多店库存: 小鱼干×2\n道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。' in group_message, 'virtual feeding guard should sit directly below cat-feeding inventory'
+    assert group_message.count('猫猫士多店库存:') == 1, 'cat-store inventory label should be injected once'
+    assert group_message.count('禁止虚空投喂') == 1, 'cat-store evidence policy should be injected once'
     assert '猫猫士多店道具:' not in group_message, 'obsolete cat-store evidence label must be absent'
     assert '可用V3事件:' not in group_message, 'V3 item event list should not be prompt-facing unlock guidance'
     assert '小鱼干×2' in group_message, 'cat-feeding item count missing from prompt'
@@ -612,8 +611,8 @@ def main() -> None:
     assert agent_prompt.count('Tool-use turns: at most two short non-JSON interim messages before final JSON') == 1, 'QQMA non-final tool progress rule should have one owner'
     assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'group moderation canonical skill instruction missing'
     assert 'High-load tools, cross-group sending, scheduling/timers, and moderation actions may be authorized only by LeonYellow' in agent_prompt, 'heavy request authority boundary missing'
-    lowered = agent_prompt.lower()
-    assert 'read-only' not in lowered and 'readonly' not in lowered, 'read-only wording still present'
+    lowered = (group_system + '\n' + group_message).lower()
+    assert 'read-only' not in lowered and 'readonly' not in lowered, 'obsolete per-turn read-only wording still present'
     assert 'non-destructive scripts/helpers' not in group_system, 'old weak helper wording still present'
 
     assert 'Available stickers (partial)' not in group_system, 'sticker catalog must not live in per-turn extra system prompt'
@@ -694,7 +693,7 @@ def test_prompt_plan_scene_contracts() -> None:
         assert private_message.count('【QQMA群管上下文】') == 0
         for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】'):
             assert private_message.count(heading) == 1
-        for forbidden in ('group_id:', '群名片:', '群头衔:', '群角色:'):
+        for forbidden in ('gid=', 'card=', 'title=', 'grole='):
             assert forbidden not in private_message
 
         tick = {

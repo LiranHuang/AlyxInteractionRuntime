@@ -107,10 +107,10 @@ def test_qqma_prompt_includes_group_title_and_role() -> None:
         },
         'user_profile_context': {'enabled': True, 'user_id': '534612161', 'affinity': {}},
     })
-    assert '群名片: NapCat群名片' in message
-    assert 'QQ昵称: NapCat昵称' in message
-    assert '群头衔: NapCat头衔' in message
-    assert '群角色: admin' in message
+    assert 'card=NapCat群名片' in message
+    assert 'qq=NapCat昵称' in message
+    assert 'title=NapCat头衔' in message
+    assert 'grole=admin' in message
 
 
 if __name__ == '__main__':

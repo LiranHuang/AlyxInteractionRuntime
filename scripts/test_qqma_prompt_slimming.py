@@ -6,6 +6,8 @@ from unittest.mock import patch
 from qq_agent_service.app.openclaw_persistent_backend import (
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _alyx_presence_prompt_lines,
+    _memory_build_evidence_contract_lines,
+    _message_text_for_payload,
     _user_affinity_prompt_lines,
 )
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
@@ -72,13 +74,13 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
     assert '衣柜可选: 1套（用户明确换装时提供详情）' in ordinary
     assert '- outfit_2「备用装」: 备用服装描述' in changing
     for required in (
-        '群聊场景按群共享，私聊按用户隔离', '#1 当前场景可作事实',
-        '#2-3 是按时间排列的待验证假设', '新增潜在场景只写下一个连续空槽',
-        '结束时用空 text 清除', 'confidence<0.75、不写入',
+        'scene群共享/私聊隔离', '#1事实', '#2-3时序待验',
+        '新增写下一连续空槽', '空text清除', 'confidence<0.75不写',
     ):
         assert required in ordinary
     assert len(ordinary) < len(changing)
-    assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 180
+    assert len(ordinary) <= 250
+    assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 150
     assert 'AGENTS.md「QQMA Group Moderation Policy」' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
     assert '`moderation_actions` 仅为请求，由执行层校验' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 
@@ -91,6 +93,7 @@ def test_story_state_and_unlock_output_contract_remain_complete() -> None:
             'tone_rule': '熟悉亲近，任务优先', 'chapter_progress': 59,
             'storyline': {
                 'chapter': 3, 'title': '信任建立', 'chapter_progress': 59,
+                'chapter_boundary_progress': 59,
                 'chapter_unlock_interaction': {
                     'target_chapter': 4, 'field': 'chapter_3_to_4_unlock',
                     'event_id': 'chapter_3_trust_bridge', 'title': '建立羁绊',
@@ -101,18 +104,71 @@ def test_story_state_and_unlock_output_contract_remain_complete() -> None:
     }
     rendered = '\n'.join(_user_affinity_prompt_lines(payload, current_text='今晚一起兑现承诺'))
     for required in (
-        '剧情: 第3章《信任建立》 · 59%', '下一章解锁所需:',
-        '满足上述上限后正式解锁下一章的门槛互动:',
-        '使用 Alyx 图片技能（alyx-image-character-template）在当前回合生成',
-        'affinity.chapter_unlock={requested:true', 'field:"chapter_3_to_4_unlock"',
-        'event_id:"chapter_3_trust_bridge"', 'interaction_type:', 'evidence:',
-        'image_prompt:', 'confidence:0.86-1.0',
+        '剧情=C3《信任建立》@59%', '解锁C4需好感79/信任74/进度59%', '门槛=',
+        'Alyx图片技能 alyx-image-character-template 本回合生成',
+        'affinity.chapter_unlock:requested=true', 'field=chapter_3_to_4_unlock',
+        'event_id=chapter_3_trust_bridge', 'interaction_type∈', 'evidence=门槛依据',
+        'image_prompt=Alyx+用户头像+当前语境', 'confidence=0.86-1.0',
     ):
         assert required in rendered
+    assert len(rendered) <= 480
+
+
+def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
+    wardrobe = {
+        'current_outfit_id': 'outfit_1',
+        'current_outfit': {'id': 'outfit_1', 'name': '当前装', 'prompt': '当前服装描述'},
+        'outfits': [{'id': 'outfit_1', 'name': '当前装', 'prompt': '当前服装描述'}],
+    }
+    scenes = [{'number': 1, 'text': '正在聊天', 'confidence': 0.95}]
+    affinity = {
+        'status': {
+            'level': 'close', 'stage': '亲密', 'score': 79, 'trust_score': 74,
+            'tone_rule': '熟悉亲近，任务优先', 'chapter_progress': 59,
+            'storyline': {
+                'chapter': 3, 'title': '信任建立', 'chapter_boundary_progress': 59,
+                'chapter_unlock_interaction': {
+                    'target_chapter': 4, 'field': 'chapter_3_to_4_unlock',
+                    'event_id': 'chapter_3_trust_bridge', 'title': '建立羁绊',
+                    'requirement': '完成一次证明可靠、认真倾听或兑现承诺的互动。',
+                },
+            },
+        },
+    }
+
+    def payload(group_id: str) -> dict:
+        return {
+            'task_type': 'chat', 'message_id': '12345', 'current_user_message': '今晚一起兑现承诺',
+            'current_speaker': {'user_id': 'u1', 'group_id': group_id, 'nickname': '测试用户', 'roles': ['member']},
+            'user_profile_context': {'user_id': 'u1', 'affinity': affinity},
+        }
+
+    with patch('qq_agent_service.app.openclaw_persistent_backend.get_wardrobe_state', return_value=wardrobe), patch(
+        'qq_agent_service.app.openclaw_persistent_backend.get_possible_scenes', return_value=scenes,
+    ), patch(
+        'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
+        return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
+    ):
+        group = payload('g1')
+        private = payload('')
+        _message_text_for_payload(group)
+        private_message = _message_text_for_payload(private)
+
+    group_blocks = {row['block_id']: row['chars'] for row in group['_prompt_plan']['blocks']}
+    private_blocks = {row['block_id']: row['chars'] for row in private['_prompt_plan']['blocks']}
+    assert group['_prompt_plan']['total_chars'] <= 1100
+    assert private['_prompt_plan']['total_chars'] <= 1150
+    assert group_blocks['relationship'] <= 555
+    assert group_blocks['alyx_presence'] <= 250
+    assert group_blocks['group_moderation'] <= 150
+    assert group_blocks['speaker_identity'] <= 110
+    assert private_blocks['memory_build'] <= 220
+    assert '【记忆构建触发评估】' in private_message
 
 
 if __name__ == '__main__':
     test_memory_prompt_drops_ranking_internals_but_keeps_evidence()
     test_fixed_policy_blocks_are_compact_without_contract_loss()
     test_story_state_and_unlock_output_contract_remain_complete()
+    test_dynamic_fixed_blocks_stay_within_scene_budgets()
     print('PASS: QQMA prompt slimming preserves memory, scene, moderation, and story contracts')

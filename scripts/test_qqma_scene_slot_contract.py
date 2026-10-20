@@ -76,13 +76,10 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
             assert wardrobe_text.count('outfit_002「居家装」') == 1
             assert '当前场景: Alyx 正在客厅和用户聊天 (confidence=0.96)' in text
             assert '- #2 稍后可能一起看电影 (confidence=0.88)' in text
-            assert '群聊场景按群共享，私聊按用户隔离' in text
+            assert 'scene群共享/私聊隔离' in text
             for required in (
-                '#1 当前场景可作事实',
-                '#2-3 是按时间排列的待验证假设',
-                '新增潜在场景只写下一个连续空槽',
-                '结束时用空 text 清除',
-                'confidence<0.75、不写入',
+                '#1事实', '#2-3时序待验', '新增写下一连续空槽',
+                '空text清除', 'confidence<0.75不写',
             ):
                 assert required in text
 

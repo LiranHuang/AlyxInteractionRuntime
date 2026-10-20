@@ -42,19 +42,18 @@ def _payload() -> dict:
 
 def test_ordinary_turn_keeps_story_state_and_unlock_contract() -> None:
     text = '\n'.join(_user_affinity_prompt_lines(_payload(), current_text='今晚一起把答应过的事情完成吧'))
-    assert '剧情: 第3章《信任建立》 · 59%' in text
-    assert '下一章解锁所需: 好感度=79；信任度=74；章节进度=59%' in text
-    assert '使用 Alyx 图片技能（alyx-image-character-template）在当前回合生成' in text
+    assert '剧情=C3《信任建立》@59%；解锁C4需好感79/信任74/进度59%' in text
+    assert 'Alyx图片技能 alyx-image-character-template 本回合生成' in text
     assert '使用WAI生成' not in text
-    assert 'field:"chapter_3_to_4_unlock"' in text
-    assert 'event_id:"chapter_3_trust_bridge"' in text
-    assert '关键记忆:' not in text
+    assert 'field=chapter_3_to_4_unlock' in text
+    assert 'event_id=chapter_3_trust_bridge' in text
+    assert '关键记忆=' not in text
 
 
 def test_explicit_relationship_query_still_includes_key_memories() -> None:
     text = '\n'.join(_user_affinity_prompt_lines(_payload(), current_text='我们的关系和剧情进度怎么样'))
-    assert '剧情: 第3章《信任建立》 · 59%' in text
-    assert '关键记忆: 用户曾认真兑现承诺' in text
+    assert '剧情=C3《信任建立》@59%' in text
+    assert '关键记忆=用户曾认真兑现承诺' in text
 
 
 if __name__ == '__main__':
