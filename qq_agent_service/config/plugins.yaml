@@ -257,7 +257,7 @@ plugins:
   state_dir: qq_agent_service/state/plugins/cosyvoice_tts
   config:
     base_url: http://127.0.0.1:50000
-    default_profile: alyx_candidate_1
+    default_profile: alyx
     sample_rate: 24000
     max_chars: 300
     max_response_bytes: 52428800
@@ -268,15 +268,10 @@ plugins:
     allowed_output_roots:
     - qq_agent_service/state/plugins/cosyvoice_tts/generated
     profiles:
-      alyx_candidate_1:
-        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/01-silver-soft.wav
-        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
-      alyx_candidate_2:
-        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/02-cool-tsundere.wav
-        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
-      alyx_candidate_3:
-        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/03-bright-playful.wav
-        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
+      alyx:
+        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
+        prompt_text: You are a helpful assistant.<|endofprompt|>但是我点开你的这个资料的话，也算我调查过你了，知道吗？
+        instruction: You are a helpful assistant. 请保留参考音色，用轻柔、温柔、略带娇气的年轻女声，以比平常稍慢的语速自然表达，不要夸张。<|endofprompt|>
 - name: weekly_legion_report
   module: plugins.weekly_legion_report.plugin
   factory: create_plugin

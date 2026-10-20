@@ -44,7 +44,7 @@ class CosyHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         size = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(size)
-        if self.path == '/inference_zero_shot':
+        if self.path in {'/inference_zero_shot', '/inference_instruct2'}:
             CosyHandler.requests.append(body)
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
@@ -56,7 +56,7 @@ class CosyHandler(BaseHTTPRequestHandler):
             request = json.loads(body.decode('utf-8'))
             assert request == {
                 'contract': 'openclaw_tts',
-                'profile': 'alyx_candidate_2',
+                'profile': 'alyx',
                 'text': 'OpenClaw 原生调用测试',
             }
             self._json({'audio_path': str(CosyHandler.cli_audio)})
@@ -79,14 +79,15 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 output.writeframes(PCM_BYTES)
             service = CosyVoiceTTSService({
                 'base_url': f'http://127.0.0.1:{server.server_port}',
-                'default_profile': 'alyx_candidate_1',
+                'default_profile': 'alyx',
                 'output_dir': str(root / 'out'),
                 'allowed_output_roots': [str(root / 'out')],
                 'sample_rate': 24000,
                 'profiles': {
-                    'alyx_candidate_1': {
+                    'alyx': {
                         'prompt_wav': str(prompt),
-                        'prompt_text': '候选参考文本',
+                        'prompt_text': '正式参考文本',
+                        'instruction': '请用轻柔、温柔、略带娇气的声音表达。',
                     },
                 },
             })
@@ -102,8 +103,9 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             request_body = CosyHandler.requests[-1]
             assert b'name="tts_text"' in request_body
             assert '主人，测试完成。'.encode() in request_body
-            assert b'name="prompt_text"' in request_body
-            assert '候选参考文本'.encode() in request_body
+            assert b'name="instruct_text"' in request_body
+            assert '请用轻柔、温柔、略带娇气的声音表达。'.encode() in request_body
+            assert b'name="prompt_text"' not in request_body
     finally:
         server.shutdown()
         server.server_close()
@@ -125,7 +127,6 @@ def test_openclaw_cli_uses_internal_plugin_contract() -> None:
                 sys.executable,
                 str(ROOT / 'scripts/openclaw_tts_cli.py'),
                 '--url', f'http://127.0.0.1:{server.server_port}/internal/cosyvoice-tts-generate',
-                '--profile', 'alyx_candidate_2',
                 '--output', str(target),
                 '--text', 'OpenClaw 原生调用测试',
             ], check=False, capture_output=True, text=True, timeout=10)
@@ -160,6 +161,13 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     config = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
     owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
     assert len(owners) == 1
+    voice_config = owners[0]['config']
+    assert voice_config['default_profile'] == 'alyx'
+    assert set(voice_config['profiles']) == {'alyx'}
+    selected = voice_config['profiles']['alyx']
+    assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
+    assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
+    assert '轻柔、温柔、略带娇气' in selected['instruction']
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
 

@@ -1,6 +1,7 @@
 [Unit]
 Description=QQAgent Unified Runtime
-After=network.target
+Wants=qqagent-cosyvoice.service
+After=network.target qqagent-cosyvoice.service
 
 [Service]
 WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
