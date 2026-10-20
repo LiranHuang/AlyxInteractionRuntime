@@ -90,6 +90,12 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'speed': 1.0,
                         'instruction': 'You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>',
                     },
+                    'alyx_gentle': {
+                        'prompt_wav': str(prompt),
+                        'prompt_text': '娇柔参考文本',
+                        'speed': 1.0,
+                        'instruction': 'You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；陈述句末平收或微降，疑问句末才上扬。<|endofprompt|>',
+                    },
                 },
             })
             assert service.probe()['ready'] is True
@@ -114,6 +120,20 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert '保留参考音色，妩媚柔和撩拨的年轻女声'.encode() in request_body
             assert '陈述句末平收或微降，疑问句末才上扬'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
+
+            alternate_result = service.generate({
+                'contract': 'qqma_alyx_voice',
+                'profile': 'alyx_gentle',
+                'text': '主人，温柔档位已经切好。',
+                'scene': '声线切换测试',
+                'emotion': '安心',
+                'tone': '温柔亲近',
+                'prosody': '柔和慢速，句末微降',
+            })
+            assert alternate_result['profile'] == 'alyx_gentle'
+            alternate_body = CosyHandler.requests[-1]
+            assert '娇柔温和、轻声自然的年轻女声'.encode() in alternate_body
+            assert b'\r\n\r\n1.0\r\n' in alternate_body
 
             requests_before_rejection = len(CosyHandler.requests)
             try:
@@ -247,7 +267,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     voice_config = owners[0]['config']
     assert voice_config['default_profile'] == 'alyx'
     assert voice_config['request_timeout_seconds'] == 180
-    assert set(voice_config['profiles']) == {'alyx'}
+    allowed_profiles = {'alyx', 'alyx_gentle', 'alyx_coquettish', 'alyx_sweet'}
+    assert set(voice_config['profiles']) == allowed_profiles
     selected = voice_config['profiles']['alyx']
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
@@ -266,11 +287,21 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '日常聊天使用阳光、开朗、有活力' not in selected['instruction']
     assert '仅当文本明确进入暧昧或亲密场景时' not in selected['instruction']
     assert '每秒约四个汉字' not in selected['instruction']
+    alternate_sources = {
+        'alyx_gentle': 'candidates_v3/01-gentle-realvoice.wav',
+        'alyx_coquettish': 'candidates_v3/02-coquettish-realvoice.wav',
+        'alyx_sweet': 'candidates_v3/03-sweet-clipped-realvoice.wav',
+    }
+    for profile_name, source_suffix in alternate_sources.items():
+        profile = voice_config['profiles'][profile_name]
+        assert profile['prompt_wav'].endswith(source_suffix)
+        assert profile['speed'] == 1.0
+        assert '保留参考音色' in profile['instruction']
+        assert '陈述句末平收或微降' in profile['instruction']
+        assert '疑问句末才上扬' in profile['instruction']
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
     assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
-    manifest_profile = manifest['config']['profiles']['alyx']
-    assert manifest_profile['speed'] == selected['speed']
-    assert manifest_profile['instruction'] == selected['instruction']
+    assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
     assert plugin_source.count("DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}") == 1
@@ -285,6 +316,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_client_source.count(
         'STYLE_LIMITS = {"scene": 16, "emotion": 16, "tone": 20, "prosody": 32}'
     ) == 1
+    assert manager_client_source.count(
+        'ALLOWED_PROFILES = ("alyx", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
+    ) == 1
+    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx")' in manager_client_source
+    assert '"profile": args.profile' in manager_client_source
+    assert '"profile": "alyx"' not in manager_client_source
     for field in ('scene', 'emotion', 'tone', 'prosody'):
         assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
         assert f'"{field}": style["{field}"]' in manager_client_source
@@ -297,6 +334,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末微降`') == 1
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
+    assert '--profile <alyx|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
+    manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
+    assert manager_agent_contract.count(
+        'profiles `alyx`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
+    ) == 1
+    assert 'with the fixed `alyx` profile' not in manager_agent_contract
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
 
