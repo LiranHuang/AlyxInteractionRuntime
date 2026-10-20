@@ -9,6 +9,7 @@ Commands:
 - `多模态 语音 <prompt>`
 - `多模态 全部 <prompt>`
 
-The plugin depends only on `PluginServices.multimodal_service()` and the optional public
-`MemoryService` contract. Image replies use `MEDIA:`; voice replies use `AUDIO:`.
-It is disabled by default until a production generation adapter is configured.
+Text generation uses `PluginServices.multimodal_service()` and optional `MemoryService`
+recall. Image generation resolves the single `comfyui_wai` plugin service; voice generation
+resolves the single `cosyvoice_tts` plugin service. Image replies use `MEDIA:` and voice
+replies use `AUDIO:`. Scope remains configuration-controlled.

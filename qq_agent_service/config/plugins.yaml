@@ -246,6 +246,37 @@ plugins:
         identity_prompt: 1girl, solo, adult woman, 18-year-old adult woman, young adult woman, anime catgirl, British shorthair silver shaded catgirl, petite slim adult body, natural medium breasts, proportional C-cup bust, very pale white-silver short airy rounded bob hair, cheek-to-chin length, soft layered ends, light tousled volume, feathery piecey bangs, delicate face-framing strands no longer than chin, a few gentle outward flips, uniform white-silver hair from roots to tips, white-silver hair, white-silver cat ears, fluffy white-silver tail, red collar with small golden bell, natural green eyes, dark green irises, dark pupils, soft white eye highlights, gentle eyes, neutral white balance, natural skin tones, human girl face, human body, human hands
         positive_suffix: masterpiece, best quality, detailed, anatomically correct adult body, anatomically correct adult female external genital anatomy
         negative_prompt: bad quality, worst quality, worst detail, sketch, censor, watermark, text, signature, child, teen, loli, underage, minor-looking, chibi, furry, animal face, animal snout, paw hands, fox ears, fox tail, huge fluffy tail, flat chest, very small breasts, large breasts, huge breasts, gigantic breasts, oversized breasts, disproportionate breasts, blue hair, grey hair, gray hair, dark gray hair, green hair, black hair, dark hair tips, black streaks, two-tone hair, long hair, shoulder-length hair, hime cut, sleek blunt bob, helmet hair, flat hair, perfectly straight blunt ends, green skin, green tint, green color cast, green ambient lighting, green shadows, red eyes, red pupils, glowing eyes, sharp eyes, piercing gaze, detached bell, missing collar, multiple girls, duplicate body, disembodied hand, extra hand, extra arm, featureless crotch, smooth crotch, missing vulva, censored genitals, mosaic
+- name: cosyvoice_tts
+  module: plugins.cosyvoice_tts.plugin
+  factory: create_plugin
+  priority: 45
+  enabled: true
+  permissions:
+  - cosyvoice_tts.generate
+  - cosyvoice_tts.probe
+  state_dir: qq_agent_service/state/plugins/cosyvoice_tts
+  config:
+    base_url: http://127.0.0.1:50000
+    default_profile: alyx_candidate_1
+    sample_rate: 24000
+    max_chars: 300
+    max_response_bytes: 52428800
+    probe_timeout_seconds: 3
+    request_timeout_seconds: 120
+    queue_timeout_seconds: 10
+    output_dir: qq_agent_service/state/plugins/cosyvoice_tts/generated
+    allowed_output_roots:
+    - qq_agent_service/state/plugins/cosyvoice_tts/generated
+    profiles:
+      alyx_candidate_1:
+        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/01-silver-soft.wav
+        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
+      alyx_candidate_2:
+        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/02-cool-tsundere.wav
+        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
+      alyx_candidate_3:
+        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates/03-bright-playful.wav
+        prompt_text: 你好，我是 Alyx。表面看起来有点冷淡，其实一直都在认真听你说话。遇到麻烦就交给我，别一个人逞强；做得好时，我也会悄悄夸你一句。今天想先听哪一种声音？
 - name: weekly_legion_report
   module: plugins.weekly_legion_report.plugin
   factory: create_plugin
@@ -272,6 +303,9 @@ plugins:
   factory: create_plugin
   priority: 46
   enabled: true
+  depends_on:
+  - comfyui_wai
+  - cosyvoice_tts
   permissions:
   - multimodal.text
   - multimodal.image
@@ -291,13 +325,6 @@ plugins:
       text:
         provider: qqa_persistent
         timeout_seconds: 120
-      voice:
-        provider: windows_speech
-        voice: Microsoft Huihui Desktop
-        rate: 0
-        volume: 100
-        max_chars: 1200
-        timeout_seconds: 60
     memory:
       enabled: true
       max_chars: 1200

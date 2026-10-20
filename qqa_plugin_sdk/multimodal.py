@@ -14,10 +14,3 @@ class MultimodalService(Protocol):
         context: dict[str, Any],
         memory: dict[str, Any],
     ) -> str: ...
-
-    def synthesize_voice(
-        self,
-        *,
-        text: str,
-        context: dict[str, Any],
-    ) -> str: ...

@@ -63,6 +63,7 @@ from plugins.non_at_business.runtime import route as non_at_group_route  # type:
 from plugins.join_workflows import review as join_request_review, card_rename as join_card_rename, welcome as join_welcome  # type: ignore
 from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
 from plugins.comfyui_wai.plugin import ComfyUIWAIError
+from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
@@ -142,6 +143,42 @@ async def internal_comfyui_wai_generate(request: Request):
         prompt_id=str(result.get('prompt_id') or '')[:120],
     )
     return result
+
+
+@app.post('/internal/cosyvoice-tts-generate')
+async def internal_cosyvoice_tts_generate(request: Request):
+    """OpenClaw's narrow bridge to the sole QQA-owned CosyVoice service."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        service = _plugin_route_service('cosyvoice_tts')
+        if service is None:
+            raise RuntimeError('cosyvoice_tts_plugin_unavailable')
+        result = service.generate(body)
+    except (ValueError, CosyVoiceTTSError) as exc:
+        unified_audit('internal_cosyvoice_tts_rejected', error_type=exc.__class__.__name__)
+        raise HTTPException(status_code=400, detail=str(exc)[:200])
+    except Exception as exc:
+        unified_audit(
+            'internal_cosyvoice_tts_failed',
+            contract=str(body.get('contract') or '')[:80],
+            error_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=502, detail='cosyvoice_tts_generation_failed')
+    unified_audit(
+        'internal_cosyvoice_tts_finished',
+        contract=str(result.get('contract') or '')[:80],
+        profile=str(result.get('profile') or '')[:80],
+        audio_path=str(result.get('audio_path') or '')[:300],
+    )
+    return result
+
+
 napcat_adapter = NapCatAdapter(NAPCAT_CFG)
 
 MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS = 300

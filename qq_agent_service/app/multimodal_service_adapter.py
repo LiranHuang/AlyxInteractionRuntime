@@ -1,59 +1,24 @@
 from __future__ import annotations
 
-import base64
 import copy
-import json
-import subprocess
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-QQAGENT_ROOT = SERVICE_ROOT.parent
 PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
-DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/multimodal_companion/generated'
-POWERSHELL_EXE = Path('/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe')
-_SPEECH_SCRIPT = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName System.Speech
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer
-try {
-  if ($request.voice) { $speaker.SelectVoice([string]$request.voice) }
-  $speaker.Rate = [int]$request.rate
-  $speaker.Volume = [int]$request.volume
-  $speaker.SetOutputToWaveFile([string]$request.output_path)
-  $speaker.Speak([string]$request.text)
-} finally {
-  $speaker.Dispose()
-}
-""".strip()
 
 
 class MultimodalProviderError(RuntimeError):
     pass
 
 
-def _path(value: str | Path, default: Path | None = None) -> Path:
-    text = str(value or '').strip()
-    if not text:
-        if default is None:
-            raise MultimodalProviderError('provider path is not configured')
-        return default
-    path = Path(text).expanduser()
-    return path if path.is_absolute() else QQAGENT_ROOT / path
-
-
 class ProductionMultimodalService:
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = copy.deepcopy(config or {})
         self.text = self.config.get('text') if isinstance(self.config.get('text'), dict) else {}
-        self.voice = self.config.get('voice') if isinstance(self.config.get('voice'), dict) else {}
-        self.output_root = _path(self.config.get('output_dir', ''), DEFAULT_OUTPUT_ROOT)
         self._last_probe: dict[str, Any] | None = None
         self._last_probe_at = 0.0
 
@@ -62,19 +27,9 @@ class ProductionMultimodalService:
         if self._last_probe is not None and now - self._last_probe_at < 5:
             return copy.deepcopy(self._last_probe)
         text_ready = str(self.text.get('provider') or 'qqa_persistent') == 'qqa_persistent'
-        voice_ready = (
-            str(self.voice.get('provider') or 'windows_speech') == 'windows_speech'
-            and POWERSHELL_EXE.is_file()
-        )
         result = {
             'text': {'provider': str(self.text.get('provider') or 'qqa_persistent'), 'ready': text_ready},
-            'image': {'provider': 'comfyui_wai_plugin', 'ready': False, 'plugin_required': True},
-            'voice': {
-                'provider': str(self.voice.get('provider') or 'windows_speech'),
-                'ready': voice_ready,
-                'voice': str(self.voice.get('voice') or 'Microsoft Huihui Desktop'),
-            },
-            'activation_ready': text_ready and voice_ready,
+            'activation_ready': text_ready,
         }
         self._last_probe = result
         self._last_probe_at = now
@@ -85,12 +40,7 @@ class ProductionMultimodalService:
             return copy.deepcopy(self._last_probe)
         return {
             'text': {'provider': str(self.text.get('provider') or 'qqa_persistent'), 'ready': True},
-            'image': {'provider': 'comfyui_wai_plugin', 'ready': False, 'plugin_required': True},
-            'voice': {
-                'provider': str(self.voice.get('provider') or 'windows_speech'),
-                'ready': POWERSHELL_EXE.is_file(),
-            },
-            'activation_ready': False,
+            'activation_ready': True,
         }
 
     def generate_text(self, *, prompt: str, context: dict[str, Any], memory: dict[str, Any]) -> str:
@@ -120,35 +70,6 @@ class ProductionMultimodalService:
         if not reply or reply in {'NO_REPLY', '__NO_REPLY__'}:
             raise MultimodalProviderError('persistent text provider returned no reply')
         return reply
-
-    def synthesize_voice(self, *, text: str, context: dict[str, Any]) -> str:
-        if not POWERSHELL_EXE.is_file():
-            raise MultimodalProviderError('Windows Speech PowerShell is unavailable')
-        content = str(text or '').strip()
-        if not content:
-            raise MultimodalProviderError('voice text is empty')
-        self.output_root.mkdir(parents=True, exist_ok=True)
-        target = self.output_root / f'voice-{uuid.uuid4().hex}.wav'
-        windows_path = subprocess.run(
-            ['wslpath', '-w', str(target)], check=True, capture_output=True, text=True, timeout=10
-        ).stdout.strip()
-        request = {
-            'text': content[:max(1, int(self.voice.get('max_chars') or 1200))],
-            'output_path': windows_path,
-            'voice': str(self.voice.get('voice') or 'Microsoft Huihui Desktop'),
-            'rate': max(-10, min(10, int(self.voice.get('rate') or 0))),
-            'volume': max(0, min(100, int(self.voice.get('volume') or 100))),
-        }
-        encoded = base64.b64encode(_SPEECH_SCRIPT.encode('utf-16le')).decode('ascii')
-        completed = subprocess.run(
-            [str(POWERSHELL_EXE), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-            input=json.dumps(request, ensure_ascii=False).encode('utf-8'),
-            capture_output=True,
-            timeout=float(self.voice.get('timeout_seconds') or 60),
-        )
-        if completed.returncode != 0 or not target.is_file() or target.stat().st_size <= 44:
-            raise MultimodalProviderError('Windows Speech synthesis failed')
-        return str(target)
 
 
 def load_multimodal_provider_config(path: Path = PLUGIN_CONFIG_PATH) -> dict[str, Any]:

@@ -91,6 +91,17 @@ class MultimodalCompanionPlugin:
             raise RuntimeError('comfyui_wai_missing_media_path')
         return path
 
+    def _generate_voice(self, *, text: str) -> str:
+        service = self.services.plugin_service('cosyvoice_tts')
+        result = service.generate({
+            'contract': 'multimodal_companion',
+            'text': text,
+        })
+        path = str(result.get('audio_path') or '').strip() if isinstance(result, dict) else ''
+        if not path:
+            raise RuntimeError('cosyvoice_tts_missing_audio_path')
+        return path
+
     def on_message(self, context: PluginContext) -> PluginResult:
         parsed = self._parse(context.content)
         if parsed is None:
@@ -123,10 +134,10 @@ class MultimodalCompanionPlugin:
                 image_path = self._generate_wai_image(prompt=prompt)
             if mode == 'voice':
                 voice_text = str(service.generate_text(prompt=prompt, context=legacy_context, memory=memory) or '').strip()
-                audio_path = str(service.synthesize_voice(text=voice_text, context=legacy_context) or '').strip()
+                audio_path = self._generate_voice(text=voice_text)
                 text_reply = voice_text
             elif mode == 'combined':
-                audio_path = str(service.synthesize_voice(text=text_reply, context=legacy_context) or '').strip()
+                audio_path = self._generate_voice(text=text_reply)
             lines = [text_reply] if text_reply else []
             if image_path:
                 lines.append(f'MEDIA:{image_path}')
@@ -186,12 +197,19 @@ class MultimodalCompanionPlugin:
         result = provider() if callable(provider) else {'activation_ready': True}
         wai = self.services.plugin_service('comfyui_wai')
         wai_probe = wai.probe() if callable(getattr(wai, 'probe', None)) else {'ready': True}
+        voice = self.services.plugin_service('cosyvoice_tts')
+        voice_probe = voice.probe() if callable(getattr(voice, 'probe', None)) else {'ready': True}
         return {
             'configured': True,
             'memory_available': self.services.memory is not None,
             **(result if isinstance(result, dict) else {}),
             'image': wai_probe,
-            'activation_ready': bool((result or {}).get('activation_ready', True)) and bool(wai_probe.get('ready', False)),
+            'voice': voice_probe,
+            'activation_ready': (
+                bool((result or {}).get('activation_ready', True))
+                and bool(wai_probe.get('ready', False))
+                and bool(voice_probe.get('ready', False))
+            ),
         }
 
     def shutdown(self) -> None:
@@ -209,10 +227,37 @@ class MultimodalCompanionPlugin:
                     provider_status = value
             else:
                 provider_status = {'activation_ready': True}
+        image_status: dict[str, Any] = {'provider': 'comfyui_wai', 'ready': False}
+        voice_status: dict[str, Any] = {'provider': 'cosyvoice_tts', 'ready': False}
+        try:
+            image = self.services.plugin_service('comfyui_wai')
+            probe = getattr(image, 'probe', None)
+            if callable(probe):
+                value = probe()
+                if isinstance(value, dict):
+                    image_status = value
+        except Exception:
+            pass
+        try:
+            voice = self.services.plugin_service('cosyvoice_tts')
+            probe = getattr(voice, 'probe', None)
+            if callable(probe):
+                value = probe()
+                if isinstance(value, dict):
+                    voice_status = value
+        except Exception:
+            pass
+        provider_status['image'] = image_status
+        provider_status['voice'] = voice_status
+        provider_status['activation_ready'] = (
+            bool(provider_status.get('activation_ready', False))
+            and bool(image_status.get('ready', False))
+            and bool(voice_status.get('ready', False))
+        )
         return {
             'name': self.name,
             'title': 'Multimodal Companion',
-            'description': 'Text, image, voice, and combined companion workflows through injected generation services.',
+            'description': 'Text, image, voice, and combined companion workflows through plugin-owned generation services.',
             'settings': [
                 {'key': 'scope.default', 'type': 'select', 'label': 'Default scope', 'options': ['disabled', 'enabled'], 'default': str(scope.get('default') or 'disabled')},
                 {'key': 'scope.enabled_groups', 'type': 'group_list', 'label': 'Enabled groups', 'default': list(scope.get('enabled_groups') or [])},

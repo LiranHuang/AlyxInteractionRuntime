@@ -51,12 +51,9 @@ class ComfyHandler(BaseHTTPRequestHandler):
         self._json({'prompt_id': f'prompt-{len(ComfyHandler.workflows)}'})
 
 
-class TextVoiceService:
+class TextService:
     def generate_text(self, **_kwargs):
         return 'text'
-
-    def synthesize_voice(self, **_kwargs):
-        return '/tmp/voice.wav'
 
 
 def main() -> None:
@@ -103,12 +100,15 @@ def main() -> None:
 
             plugin = MultimodalCompanionPlugin(
                 config={'scope': {'private_enabled': True}, 'commands': {'prefix': '多模态'}},
-                services=PluginServices(multimodal=TextVoiceService(), service_lookup=lambda name: wai if name == 'comfyui_wai' else None),
+                services=PluginServices(multimodal=TextService(), service_lookup=lambda name: wai if name == 'comfyui_wai' else None),
             )
             reply = plugin.on_message(PluginContext(content='多模态 图片 星空', user_id='u1'))
             assert reply.payload['image_path']
             assert ComfyHandler.workflows[-1]['2']['inputs']['text'] == '星空'
-        print('OK: all WAI caller contracts use the one comfyui_wai plugin owner')
+            adapter_source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
+            assert 'windows_speech' not in adapter_source
+            assert 'synthesize_voice' not in adapter_source
+        print('OK: WAI remains plugin-owned and the legacy voice adapter is retired')
     finally:
         server.shutdown()
         server.server_close()

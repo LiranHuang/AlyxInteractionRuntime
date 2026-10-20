@@ -26,10 +26,6 @@ class MultimodalStub:
         assert kwargs['memory']['l2'][0]['text'] == 'l2'
         return '生成文本'
 
-    def synthesize_voice(self, **kwargs):
-        assert kwargs['text'] == '生成文本'
-        return str(self.audio)
-
 
 class WAIStub:
     def __init__(self, image: Path):
@@ -41,6 +37,16 @@ class WAIStub:
         return {'media_path': str(self.image)}
 
 
+class TTSStub:
+    def __init__(self, audio: Path):
+        self.audio = audio
+
+    def generate(self, request):
+        assert request['contract'] == 'multimodal_companion'
+        assert request['text'] == '生成文本'
+        return {'audio_path': str(self.audio)}
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         service = MultimodalStub(Path(tmp))
@@ -49,7 +55,11 @@ def main() -> None:
             services=PluginServices(
                 multimodal=service,
                 memory=MemoryStub(),
-                service_lookup=lambda name: WAIStub(service.image) if name == 'comfyui_wai' else None,
+                service_lookup=lambda name: (
+                    WAIStub(service.image) if name == 'comfyui_wai'
+                    else TTSStub(service.audio) if name == 'cosyvoice_tts'
+                    else None
+                ),
             ),
         )
         for label, mode in [('文本', 'text'), ('图片', 'image'), ('语音', 'voice'), ('全部', 'combined')]:
@@ -61,7 +71,14 @@ def main() -> None:
         assert combined.reply.count('AUDIO:') == 1
         disabled = MultimodalCompanionPlugin(
             config={'scope': {'default': 'disabled'}},
-            services=PluginServices(multimodal=service, service_lookup=lambda name: WAIStub(service.image) if name == 'comfyui_wai' else None),
+            services=PluginServices(
+                multimodal=service,
+                service_lookup=lambda name: (
+                    WAIStub(service.image) if name == 'comfyui_wai'
+                    else TTSStub(service.audio) if name == 'cosyvoice_tts'
+                    else None
+                ),
+            ),
         ).on_message(PluginContext(content='多模态 图片 测试', group_id='9'))
         assert disabled.type == PluginResultType.PASS
         normal = plugin.on_message(PluginContext(content='普通消息', group_id='2'))

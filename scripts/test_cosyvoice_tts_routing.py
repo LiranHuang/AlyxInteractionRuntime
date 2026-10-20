@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import yaml
+
+from plugins.cosyvoice_tts.plugin import CosyVoiceTTSService
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PCM_BYTES = (b'\x00\x00\x01\x00\xff\xff\x00\x00') * 2400
+
+
+class CosyHandler(BaseHTTPRequestHandler):
+    requests: list[bytes] = []
+    cli_audio: Path | None = None
+
+    def log_message(self, _format, *_args):
+        return None
+
+    def _json(self, value):
+        payload = json.dumps(value).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        if self.path == '/openapi.json':
+            self._json({'openapi': '3.0.0'})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        size = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(size)
+        if self.path == '/inference_zero_shot':
+            CosyHandler.requests.append(body)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(PCM_BYTES)))
+            self.end_headers()
+            self.wfile.write(PCM_BYTES)
+            return
+        if self.path == '/internal/cosyvoice-tts-generate':
+            request = json.loads(body.decode('utf-8'))
+            assert request == {
+                'contract': 'openclaw_tts',
+                'profile': 'alyx_candidate_2',
+                'text': 'OpenClaw 原生调用测试',
+            }
+            self._json({'audio_path': str(CosyHandler.cli_audio)})
+            return
+        self.send_error(404)
+
+
+def test_service_wraps_one_model_response_as_wav() -> None:
+    server = ThreadingHTTPServer(('127.0.0.1', 0), CosyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            prompt = root / 'prompt.wav'
+            with wave.open(str(prompt), 'wb') as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(24000)
+                output.writeframes(PCM_BYTES)
+            service = CosyVoiceTTSService({
+                'base_url': f'http://127.0.0.1:{server.server_port}',
+                'default_profile': 'alyx_candidate_1',
+                'output_dir': str(root / 'out'),
+                'allowed_output_roots': [str(root / 'out')],
+                'sample_rate': 24000,
+                'profiles': {
+                    'alyx_candidate_1': {
+                        'prompt_wav': str(prompt),
+                        'prompt_text': '候选参考文本',
+                    },
+                },
+            })
+            assert service.probe()['ready'] is True
+            result = service.generate({'contract': 'multimodal_companion', 'text': '主人，测试完成。'})
+            target = Path(result['audio_path'])
+            assert target.is_file()
+            with wave.open(str(target), 'rb') as audio:
+                assert audio.getframerate() == 24000
+                assert audio.getnchannels() == 1
+                assert audio.getsampwidth() == 2
+                assert audio.readframes(audio.getnframes()) == PCM_BYTES
+            request_body = CosyHandler.requests[-1]
+            assert b'name="tts_text"' in request_body
+            assert '主人，测试完成。'.encode() in request_body
+            assert b'name="prompt_text"' in request_body
+            assert '候选参考文本'.encode() in request_body
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_openclaw_cli_uses_internal_plugin_contract() -> None:
+    server = ThreadingHTTPServer(('127.0.0.1', 0), CosyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server.server_thread = thread
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / 'source.wav'
+            source.write_bytes(b'RIFF' + b'\x00' * 80)
+            CosyHandler.cli_audio = source
+            target = root / 'openclaw.wav'
+            completed = subprocess.run([
+                sys.executable,
+                str(ROOT / 'scripts/openclaw_tts_cli.py'),
+                '--url', f'http://127.0.0.1:{server.server_port}/internal/cosyvoice-tts-generate',
+                '--profile', 'alyx_candidate_2',
+                '--output', str(target),
+                '--text', 'OpenClaw 原生调用测试',
+            ], check=False, capture_output=True, text=True, timeout=10)
+            assert completed.returncode == 0, completed.stderr
+            assert target.read_bytes() == source.read_bytes()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_all_callers_resolve_the_one_plugin_owner() -> None:
+    tree = ast.parse((ROOT / 'app/main.py').read_text(encoding='utf-8'))
+    function = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_cosyvoice_tts_generate'
+    )
+    calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+    assert any(
+        isinstance(call.func, ast.Name)
+        and call.func.id == '_plugin_route_service'
+        and call.args
+        and isinstance(call.args[0], ast.Constant)
+        and call.args[0].value == 'cosyvoice_tts'
+        for call in calls
+    )
+    companion = (ROOT / 'plugins/multimodal_companion/plugin.py').read_text(encoding='utf-8')
+    assert "plugin_service('cosyvoice_tts')" in companion
+    assert 'synthesize_voice' not in companion
+    adapter = (ROOT / 'qq_agent_service/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
+    assert 'windows_speech' not in adapter
+    assert 'Microsoft Huihui Desktop' not in adapter
+    config = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
+    assert len(owners) == 1
+    companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
+    assert companion_config['depends_on'].count('cosyvoice_tts') == 1
+
+
+if __name__ == '__main__':
+    test_service_wraps_one_model_response_as_wav()
+    test_openclaw_cli_uses_internal_plugin_contract()
+    test_all_callers_resolve_the_one_plugin_owner()
+    print('PASS: QQA and OpenClaw share one CosyVoice plugin contract')
