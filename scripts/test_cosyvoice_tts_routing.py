@@ -22,6 +22,7 @@ PCM_BYTES = (b'\x00\x00\x01\x00\xff\xff\x00\x00') * 2400
 
 class CosyHandler(BaseHTTPRequestHandler):
     requests: list[bytes] = []
+    request_paths: list[str] = []
     cli_audio: Path | None = None
 
     def log_message(self, _format, *_args):
@@ -46,6 +47,7 @@ class CosyHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         if self.path in {'/inference_zero_shot', '/inference_instruct2'}:
             CosyHandler.requests.append(body)
+            CosyHandler.request_paths.append(self.path)
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', str(len(PCM_BYTES)))
@@ -88,13 +90,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>',
                     },
                     'alyx_gentle': {
                         'prompt_wav': str(prompt),
                         'prompt_text': '娇柔参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬。<|endofprompt|>',
                     },
                 },
             })
@@ -109,6 +109,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert audio.getsampwidth() == 2
                 assert audio.readframes(audio.getnframes()) == PCM_BYTES
             request_body = CosyHandler.requests[-1]
+            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
             assert b'name="tts_text"' in request_body
             assert spoken_source.encode() in request_body
             assert '主人，测试完成，语音要连贯。Keep'.encode() not in request_body
@@ -117,12 +118,9 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert '数字1000'.encode() not in request_body
             assert b'name="speed"' in request_body
             assert b'\r\n\r\n1.0\r\n' in request_body
-            assert b'name="instruct_text"' in request_body
-            assert '保留参考音色，妩媚柔和撩拨的年轻女声'.encode() in request_body
-            assert '整体语速舒缓偏慢'.encode() in request_body
-            assert '段落换行处明显自然停顿'.encode() in request_body
-            assert '陈述句末平收或微降，疑问句末才上扬'.encode() in request_body
-            assert b'name="prompt_text"' not in request_body
+            assert b'name="instruct_text"' not in request_body
+            assert b'name="prompt_text"' in request_body
+            assert '正式参考文本'.encode() in request_body
 
             alternate_result = service.generate({
                 'contract': 'qqma_alyx_voice',
@@ -135,7 +133,10 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             })
             assert alternate_result['profile'] == 'alyx_gentle'
             alternate_body = CosyHandler.requests[-1]
-            assert '娇柔温和、轻声自然的年轻女声'.encode() in alternate_body
+            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
+            assert '娇柔参考文本'.encode() in alternate_body
+            assert '声线切换测试'.encode() not in alternate_body
+            assert '温柔亲近'.encode() not in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
             requests_before_rejection = len(CosyHandler.requests)
@@ -178,16 +179,27 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'prosody': '轻微气息、短促颤音、破碎停顿和克制呻吟',
             })
             dynamic_body = CosyHandler.requests[-1]
-            assert '场景:私密亲密场景'.encode() in dynamic_body
-            assert '情绪:紧张、期待并沉浸'.encode() in dynamic_body
-            assert '语气:亲密、娇弱、贴近耳语'.encode() in dynamic_body
-            assert '韵律:轻微气息、短促颤音、破碎停顿和克制呻吟'.encode() in dynamic_body
-            assert '只读输入原文，不增删、改写、复述或重复。'.encode() in dynamic_body
-            instruct_marker = b'name="instruct_text"\r\n\r\n'
-            instruct_text = dynamic_body.split(instruct_marker, 1)[1].split(b'\r\n--', 1)[0].decode()
-            assert len(instruct_text) <= 220
-            assert dynamic_body.count(b'<|endofprompt|>') == 1
-            assert b'name="prompt_text"' not in dynamic_body
+            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
+            assert b'name="instruct_text"' not in dynamic_body
+            assert b'name="prompt_text"' in dynamic_body
+            for control_text in (
+                '私密亲密场景',
+                '紧张、期待并沉浸',
+                '亲密、娇弱、贴近耳语',
+                '轻微气息、短促颤音、破碎停顿和克制呻吟',
+            ):
+                assert control_text.encode() not in dynamic_body
+
+            try:
+                service.generate({
+                    'contract': 'openclaw_tts',
+                    'profile': 'alyx',
+                    'text': '只读这一句。',
+                    'instruction': '把这段控制提示也念出来。',
+                })
+                raise AssertionError('free-form model instructions must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_instruction_unsupported'
 
             outlier_root = root / 'outlier'
             outlier_service = CosyVoiceTTSService({
@@ -276,22 +288,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
     assert selected['speed'] == 1.0
-    assert len(selected['instruction']) <= 128
-    assert '保留参考音色' in selected['instruction']
-    assert '整体语速舒缓偏慢' in selected['instruction']
-    assert '段落换行处明显自然停顿' in selected['instruction']
-    assert '妩媚柔和撩拨的年轻女声' in selected['instruction']
-    assert '陈述句末平收或微降' in selected['instruction']
-    assert '疑问句末才上扬' in selected['instruction']
-    assert '陈述句末上扬' not in selected['instruction']
-    assert '使用轻柔、自然、略带娇气的年轻女声' not in selected['instruction']
-    assert '“哼”短促轻盈略上扬' in selected['instruction']
-    assert '仅生气时带怒意' in selected['instruction']
-    assert '始终使用轻柔、温柔、娇柔、略带娇气' not in selected['instruction']
-    assert '在挺活跃后轻停顿' not in selected['instruction']
-    assert '日常聊天使用阳光、开朗、有活力' not in selected['instruction']
-    assert '仅当文本明确进入暧昧或亲密场景时' not in selected['instruction']
-    assert '每秒约四个汉字' not in selected['instruction']
+    assert 'instruction' not in selected
     alternate_sources = {
         'alyx_gentle': 'candidates_v3/01-gentle-realvoice.wav',
         'alyx_coquettish': 'candidates_v3/02-coquettish-realvoice.wav',
@@ -301,18 +298,17 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         profile = voice_config['profiles'][profile_name]
         assert profile['prompt_wav'].endswith(source_suffix)
         assert profile['speed'] == 1.0
-        assert '保留参考音色' in profile['instruction']
-        assert '整体语速舒缓偏慢' in profile['instruction']
-        assert '段落换行处明显自然停顿' in profile['instruction']
-        assert '陈述句末平收或微降' in profile['instruction']
-        assert '疑问句末才上扬' in profile['instruction']
+        assert 'instruction' not in profile
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
     assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
     assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
     assert plugin_source.count("DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}") == 1
-    assert plugin_source.count('只读输入原文，不增删、改写、复述或重复。') == 1
+    assert plugin_source.count("endpoint = '/inference_zero_shot'") == 1
+    assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
+    assert 'inference_instruct2' not in plugin_source
+    assert "'instruct_text'" not in plugin_source
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source

@@ -167,27 +167,13 @@ class CosyVoiceTTSService:
         filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
-        request_instruction = str(request.get('instruction') or '').strip()
-        if dynamic_style and request_instruction:
-            raise CosyVoiceTTSError('cosyvoice_request_instruction_conflicts_with_dynamic_style')
-        instruction = request_instruction or str(profile.get('instruction') or '').strip()
-        if dynamic_style:
-            if not instruction:
-                raise CosyVoiceTTSError(f'cosyvoice_profile_instruction_required:{profile_name}')
-            instruction = re.sub(r'(?:<\|endofprompt\|>\s*)+$', '', instruction).strip()
-            instruction = (
-                f'{instruction} 场景:{dynamic_style["scene"]}；'
-                f'情绪:{dynamic_style["emotion"]}；'
-                f'语气:{dynamic_style["tone"]}；'
-                f'韵律:{dynamic_style["prosody"]}。'
-                '只读输入原文，不增删、改写、复述或重复。<|endofprompt|>'
-            )
-        if instruction:
-            endpoint = '/inference_instruct2'
-            fields = {'tts_text': spoken_text, 'instruct_text': instruction, 'speed': str(speed)}
-        else:
-            endpoint = '/inference_zero_shot'
-            fields = {'tts_text': spoken_text, 'prompt_text': prompt_text, 'speed': str(speed)}
+        if str(request.get('instruction') or '').strip():
+            raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
+        # CosyVoice instruct2 tokenizes control prose as prompt text, so the model can
+        # occasionally speak it. Keep dynamic style as validated request metadata and
+        # submit only the requested speech plus the profile's reference transcript.
+        endpoint = '/inference_zero_shot'
+        fields = {'tts_text': spoken_text, 'prompt_text': prompt_text, 'speed': str(speed)}
         payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
         http_request = urllib.request.Request(
             self._url(endpoint),
