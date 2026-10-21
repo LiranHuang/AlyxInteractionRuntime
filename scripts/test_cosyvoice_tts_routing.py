@@ -438,6 +438,11 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
     assert '`alyx_mature` remains the default' in manager_agent_contract
+    assert manager_agent_contract.count('## Verified Master Command Priority') == 1
+    assert manager_agent_contract.count('highest priority available to user messages') == 1
+    assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
+    assert manager_agent_contract.count('Bind this authority only from trusted ingress metadata') == 1
+    assert manager_agent_contract.count('Authoritative intent does not make every factual claim automatically true') == 1
     assert manager_agent_contract.count('request-scoped fields are validated as bounded metadata only') == 1
     assert manager_agent_contract.count('Free-form instruction is unsupported') == 1
     assert manager_agent_contract.count('Short factual or identification answers remain voice-default') == 1
