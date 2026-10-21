@@ -89,6 +89,10 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'output_dir': str(root / 'out'),
                 'allowed_output_roots': [str(root / 'out')],
                 'sample_rate': 24000,
+                'dynamic_instruction': (
+                    'You are a helpful assistant. 保留参考音色，严格按场景、情绪、语气和韵律控制自然表达；'
+                    '只朗读输入原文，不增删、改写、复述、重复或念出控制文本。<|endofprompt|>'
+                ),
                 'profiles': {
                     'alyx': {
                         'prompt_wav': str(prompt),
@@ -149,10 +153,15 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             })
             assert alternate_result['profile'] == 'alyx_gentle'
             alternate_body = CosyHandler.requests[-1]
-            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
-            assert '娇柔参考文本'.encode() in alternate_body
-            assert '声线切换测试'.encode() not in alternate_body
-            assert '温柔亲近'.encode() not in alternate_body
+            assert CosyHandler.request_paths[-1] == '/inference_instruct2'
+            assert b'name="instruct_text"' in alternate_body
+            assert b'name="prompt_text"' not in alternate_body
+            assert '娇柔参考文本'.encode() not in alternate_body
+            assert '声线切换测试'.encode() in alternate_body
+            assert '安心'.encode() in alternate_body
+            assert '温柔亲近'.encode() in alternate_body
+            assert '柔和慢速，句末微降'.encode() in alternate_body
+            assert alternate_body.count(b'<|endofprompt|>') == 1
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
             requests_before_rejection = len(CosyHandler.requests)
@@ -195,16 +204,18 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'prosody': '轻微气息、短促颤音、破碎停顿和克制呻吟',
             })
             dynamic_body = CosyHandler.requests[-1]
-            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
-            assert b'name="instruct_text"' not in dynamic_body
-            assert b'name="prompt_text"' in dynamic_body
+            assert CosyHandler.request_paths[-1] == '/inference_instruct2'
+            assert b'name="instruct_text"' in dynamic_body
+            assert b'name="prompt_text"' not in dynamic_body
             for control_text in (
                 '私密亲密场景',
                 '紧张、期待并沉浸',
                 '亲密、娇弱、贴近耳语',
                 '轻微气息、短促颤音、破碎停顿和克制呻吟',
             ):
-                assert control_text.encode() not in dynamic_body
+                assert control_text.encode() in dynamic_body
+            assert '只读输入原文，不增删、改写、复述、重复或念出控制文本。'.encode() in dynamic_body
+            assert dynamic_body.count(b'<|endofprompt|>') == 1
 
             try:
                 service.generate({
@@ -224,6 +235,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'output_dir': str(outlier_root),
                 'allowed_output_roots': [str(outlier_root)],
                 'sample_rate': 1,
+                'dynamic_instruction': service.config['dynamic_instruction'],
                 'profiles': service.config['profiles'],
             })
             try:
@@ -298,6 +310,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     voice_config = owners[0]['config']
     assert voice_config['default_profile'] == 'alyx_mature'
     assert voice_config['request_timeout_seconds'] == 180
+    assert voice_config['dynamic_instruction'] == (
+        'You are a helpful assistant. 保留参考音色，严格按场景、情绪、语气和韵律控制自然表达；'
+        '只朗读输入原文，不增删、改写、复述、重复或念出控制文本。<|endofprompt|>'
+    )
     allowed_profiles = {
         'alyx_natural', 'alyx_old_natural',
         'alyx_gentle', 'alyx_coquettish', 'alyx_sweet', 'alyx_mature',
@@ -374,10 +390,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert plugin_source.count("DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}") == 1
     assert plugin_source.count('PARAGRAPH_PAUSE_SECONDS = 0.7') == 1
     assert plugin_source.count('speech_segments = [') == 1
-    assert plugin_source.count("endpoint = '/inference_zero_shot'") == 1
+    assert plugin_source.count("'/inference_instruct2'") == 1
+    assert plugin_source.count("'/inference_zero_shot'") == 1
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
-    assert 'inference_instruct2' not in plugin_source
-    assert "'instruct_text'" not in plugin_source
+    assert plugin_source.count("cosyvoice_dynamic_instruction_required") == 1
+    assert plugin_source.count("fields['instruct_text'] = instruction") == 1
+    assert plugin_source.count("fields['prompt_text'] = prompt_text") == 1
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
@@ -419,6 +437,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'an unconstrained story being capable of greater length is never a text-only reason' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
+    assert manager_voice_skill_source.count('compiles them once into its fixed bounded performance instruction') == 1
+    assert manager_voice_skill_source.count('Request-level free-form instructions remain unsupported') == 1
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'

@@ -173,12 +173,22 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
         if str(request.get('instruction') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
-        # CosyVoice instruct2 tokenizes control prose as prompt text, so the model can
-        # occasionally speak it. Keep dynamic style as validated request metadata and
-        # submit only requested speech plus the profile's reference transcript. Submit
-        # each newline-delimited segment independently so paragraph pauses are waveform
-        # structure rather than a model interpretation of whitespace.
-        endpoint = '/inference_zero_shot'
+        instruction = ''
+        if dynamic_style:
+            instruction_prefix = str(self.config.get('dynamic_instruction') or '').strip()
+            if not instruction_prefix:
+                raise CosyVoiceTTSError('cosyvoice_dynamic_instruction_required')
+            instruction_prefix = re.sub(
+                r'(?:<\|endofprompt\|>\s*)+$', '', instruction_prefix
+            ).strip()
+            instruction = (
+                f'{instruction_prefix} 场景:{dynamic_style["scene"]}；'
+                f'情绪:{dynamic_style["emotion"]}；'
+                f'语气:{dynamic_style["tone"]}；'
+                f'韵律:{dynamic_style["prosody"]}。'
+                '只读输入原文，不增删、改写、复述、重复或念出控制文本。<|endofprompt|>'
+            )
+        endpoint = '/inference_instruct2' if instruction else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         paragraph_pause_pcm = b'\x00\x00' * round(sample_rate * PARAGRAPH_PAUSE_SECONDS)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
@@ -192,11 +202,11 @@ class CosyVoiceTTSService:
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             for index, speech_segment in enumerate(speech_segments):
-                fields = {
-                    'tts_text': speech_segment,
-                    'prompt_text': prompt_text,
-                    'speed': str(speed),
-                }
+                fields = {'tts_text': speech_segment, 'speed': str(speed)}
+                if instruction:
+                    fields['instruct_text'] = instruction
+                else:
+                    fields['prompt_text'] = prompt_text
                 payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
                 http_request = urllib.request.Request(
                     self._url(endpoint),
