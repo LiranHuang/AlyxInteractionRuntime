@@ -2116,8 +2116,14 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
                 or int(delete.get('fence_refresh_attempts') or 0) >= 1
                 or delete.get('cas_recheck_completed_at')):
             return record
+        preservation_baseline = (
+            delete.get('preservation_baseline')
+            if isinstance(delete.get('preservation_baseline'), dict)
+            else _capture_cleanup_preservation_baseline(
+                record, list_session_identities(limit=5000)))
         snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
-        refreshed = _refresh_delete_request_after_cas_rejection(requested, snapshot)
+        refreshed = _refresh_delete_request_after_cas_rejection(
+            requested, snapshot, preservation_baseline=preservation_baseline)
         if refreshed is None:
             with _locked():
                 current = _owned_record(requested)
@@ -2211,6 +2217,19 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
         retry_at = float(record.get('delete', {}).get('next_retry_at') or 0)
         if retry_at > time.time():
             return record
+        if not isinstance(record.get('delete', {}).get('preservation_baseline'), dict):
+            preservation_baseline = _capture_cleanup_preservation_baseline(
+                record, list_session_identities(limit=5000))
+            with _locked():
+                current = _owned_record(requested)
+                if (current.get('state') != 'DELETE_RETRYABLE'
+                        or not isinstance(current.get('delete', {}).get('request'), dict)):
+                    return current
+                if not isinstance(current['delete'].get('preservation_baseline'), dict):
+                    current['delete']['preservation_baseline'] = preservation_baseline
+                    current['updated_at'] = now_iso()
+                    _write_json(_record_path(requested), current)
+            record = load_record(requested)
     if state in {'DELETE_READY', 'DELETE_RETRYABLE'}:
         request = begin_delete(requested)
         try:

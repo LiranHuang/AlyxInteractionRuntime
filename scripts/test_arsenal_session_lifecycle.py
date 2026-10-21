@@ -932,6 +932,9 @@ def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_retu
 
     assert cleaned['state'] == 'CLEANED'
     assert cleaned['verification']['passed'] is True
+    assert cleaned['verification']['preservation_baseline_used'] is True
+    assert cleaned['verification']['preservation_files_unchanged_after_delete'] is True
+    assert cleaned['verification']['preservation_other_sessions_unchanged_after_delete'] is True
     assert cleaned['delete']['attempt'] == 2
     assert cleaned['delete']['recovery_history'][-1]['reason'] == 'legacy_transient_gateway_delete_failure'
     assert not active.exists()
@@ -985,6 +988,7 @@ def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(t
 
     assert cleaned['state'] == 'CLEANED'
     assert cleaned['verification']['passed'] is True
+    assert cleaned['verification']['preservation_baseline_used'] is True
     assert cleaned['delete']['attempt'] == 3
     assert cleaned['delete']['fence_refresh_attempts'] == 1
     assert cleaned['delete']['fence_refresh_history'][-1]['request']['expectedSessionUpdatedAt'] == 789
