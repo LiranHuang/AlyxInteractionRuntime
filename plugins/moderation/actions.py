@@ -19,7 +19,7 @@ ALLOWED_ACTIONS = {
     'poke',
     'niuniu_penalty',
 }
-MAX_ACTIONS = 3
+MAX_ACTIONS = 8
 MAX_MUTE_SECONDS = 3 * 24 * 60 * 60
 
 # This capability is offered to QQMA for every group decision input (mentions and
@@ -67,6 +67,7 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     out: list[dict[str, Any]] = []
+    valid_action_count = 0
     for raw in value:
         if not isinstance(raw, dict):
             continue
@@ -116,9 +117,17 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
             except Exception:
                 lock_rounds = 0
             item['lock_rounds'] = max(0, min(99, lock_rounds))
-        out.append(item)
-        if len(out) >= MAX_ACTIONS:
-            break
+        valid_action_count += 1
+        if len(out) < MAX_ACTIONS:
+            out.append(item)
+    if valid_action_count > MAX_ACTIONS:
+        audit(
+            'qqma_moderation_actions_truncated',
+            raw_action_count=len(value),
+            valid_action_count=valid_action_count,
+            kept_action_count=len(out),
+            dropped_valid_action_count=valid_action_count - len(out),
+        )
     return out
 
 

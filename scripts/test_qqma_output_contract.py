@@ -218,6 +218,54 @@ def test_moderation_action_executor_dry_run_and_missing_target() -> None:
     assert results[2]['reason'] == 'missing_target_user_id'
 
 
+def test_multi_evidence_recall_keeps_terminal_mute_action() -> None:
+    raw_actions = [
+        {'action': 'recall', 'message_id': '888809991', 'target_user_id': '2105272244', 'reason': '第一条攻击'},
+        {'action': 'recall', 'message_id': '76923417', 'target_user_id': '2105272244', 'reason': '第二条攻击'},
+        {'action': 'recall', 'message_id': '311034676', 'target_user_id': '2105272244', 'reason': '第三条攻击'},
+        {'action': 'recall', 'message_id': '415695949', 'target_user_id': '2105272244', 'reason': '第四条攻击'},
+        {'action': 'mute', 'target_user_id': '2105272244', 'duration_seconds': 60, 'reason': '连续攻击'},
+    ]
+    actions = normalize_moderation_actions(raw_actions)
+    assert len(actions) == 5
+    assert [item['action'] for item in actions] == ['recall', 'recall', 'recall', 'recall', 'mute']
+    assert actions[3]['evidence_message_id'] == '415695949'
+    assert actions[4]['duration_seconds'] == 60
+
+    results = apply_qqma_moderation_actions(
+        actions,
+        group_id='111840729',
+        source_user_id='534612161',
+        source_message_id='-566794395',
+        dry_run=True,
+    )
+    assert len(results) == 5
+    assert all(item['ok'] is True and item['reason'] == 'dry_run' for item in results)
+    assert results[4]['action'] == 'mute'
+    assert results[4]['duration_seconds'] == 60
+
+
+def test_moderation_action_bound_remains_audited() -> None:
+    events: list[tuple[str, dict]] = []
+    old_audit = qqma_moderation_actions.audit
+    try:
+        qqma_moderation_actions.audit = lambda event, **fields: events.append((event, fields))
+        actions = normalize_moderation_actions([
+            {'action': 'recall', 'message_id': str(100000000 + index), 'reason': f'证据 {index}'}
+            for index in range(9)
+        ])
+    finally:
+        qqma_moderation_actions.audit = old_audit
+
+    assert len(actions) == qqma_moderation_actions.MAX_ACTIONS == 8
+    assert events == [('qqma_moderation_actions_truncated', {
+        'raw_action_count': 9,
+        'valid_action_count': 9,
+        'kept_action_count': 8,
+        'dropped_valid_action_count': 1,
+    })]
+
+
 def test_poke_bypasses_protected_member_moderation_guard() -> None:
     calls: list[dict] = []
 
@@ -325,6 +373,8 @@ if __name__ == '__main__':
     test_moderation_actions_align_with_group_moderation_skill_helpers()
     test_mention_user_ids_are_ignored_metadata()
     test_moderation_action_executor_dry_run_and_missing_target()
+    test_multi_evidence_recall_keeps_terminal_mute_action()
+    test_moderation_action_bound_remains_audited()
     test_poke_bypasses_protected_member_moderation_guard()
     test_cross_group_poke_uses_action_group_for_system_master()
     test_cross_group_action_requires_system_master()
