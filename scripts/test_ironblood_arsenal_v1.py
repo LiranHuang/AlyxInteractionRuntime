@@ -5061,7 +5061,7 @@ def test_private_qa_file_failure_does_not_add_text_fallback_path():
 
         def send_doc(user_id, file_path, **kwargs):
             calls.setdefault('docs', []).append((str(user_id), Path(file_path), dict(kwargs)))
-            return {'success': False, 'reason': 'napcat_api_failed'}
+            return {'success': False, 'reason': 'snowluma_api_failed'}
 
         with Patch(ironblood_arsenal, 'CHRONICLE_DIR', chronicle_dir), \
              Patch(ironblood_arsenal, 'PRIVATE_DOCUMENT_DIR', root / 'private_documents'), \

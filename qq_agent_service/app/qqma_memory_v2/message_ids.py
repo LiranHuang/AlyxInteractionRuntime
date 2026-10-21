@@ -6,11 +6,11 @@ from typing import Any
 
 
 def prompt_message_id(value: Any) -> str:
-    """Return the QQ/NapCat message id that is safe to show in QQMA prompts."""
+    """Return the QQ/Snowluma message id that is safe to show in QQMA prompts."""
     raw = str(value or '').strip()
     if not raw:
         return ''
-    # NapCat/OneBot message IDs are signed 32-bit integers. Negative values
+    # Snowluma/OneBot message IDs are signed 32-bit integers. Negative values
     # are transport IDs, not internal placeholders; preserve the sign so
     # provenance survives capture, batching, and recall.
     if re.fullmatch(r'-?\d+', raw):
@@ -20,7 +20,7 @@ def prompt_message_id(value: Any) -> str:
     if raw.startswith('ROBOT1.0_'):
         digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
         return f'qqbot:{digest}'
-    for prefix in ('qqa-in-', 'napcat-in-'):
+    for prefix in ('qqa-in-', 'snowluma-in-'):
         if raw.startswith(prefix):
             suffix = raw.removeprefix(prefix).strip()
             return suffix if re.fullmatch(r'-?\d+', suffix) else ''

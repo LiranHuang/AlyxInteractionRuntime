@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download a QQ file via NapCat and make it accessible on the host filesystem.
+"""Download a QQ file via Snowluma and make it accessible on the host filesystem.
 
 Usage:
     python3 scripts/download_qq_file.py <file_id>
@@ -20,18 +20,18 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 # Where downloaded files land on the host
 DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 
 # Docker container name
-CONTAINER_NAME = 'napcat'
+CONTAINER_NAME = 'snowluma'
 
 
 def _container_temp_dir() -> Path:
-    """The temp dir inside the NapCat container where get_file saves files."""
-    return Path('/app/.config/QQ/NapCat/temp')
+    """The temp dir inside the Snowluma container where get_file saves files."""
+    return Path('/app/.config/QQ/Snowluma/temp')
 
 
 def download_file(file_id: str) -> dict:
@@ -39,12 +39,12 @@ def download_file(file_id: str) -> dict:
     if not file_id:
         return {'ok': False, 'error': 'file_id is required'}
 
-    # 1. Call NapCat get_file API
-    client = get_napcat_client()
+    # 1. Call Snowluma get_file API
+    client = get_snowluma_client()
     res = client.get_file(file_id)
     if not res.get('ok'):
         body = res.get('body', {}) or {}
-        msg = str(body.get('message') or body.get('wording') or 'napcat_get_file_failed')
+        msg = str(body.get('message') or body.get('wording') or 'snowluma_get_file_failed')
         return {'ok': False, 'error': msg}
 
     data = res.get('body', {}).get('data', {}) or {}

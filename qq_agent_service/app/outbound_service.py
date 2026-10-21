@@ -14,7 +14,7 @@ from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
@@ -25,8 +25,8 @@ from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
-NAPCAT_SHARED_MEDIA_ROOT = PROJECT_ROOT
-NAPCAT_INLINE_MEDIA_MAX_BYTES = 0
+SNOWLUMA_SHARED_MEDIA_ROOT = PROJECT_ROOT
+SNOWLUMA_INLINE_MEDIA_MAX_BYTES = 0
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 OUTBOUND_DEDUPE_LOCK_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.lock'
 OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
@@ -46,17 +46,17 @@ def _context_transport(context: dict[str, Any] | None) -> str:
     ctx = context if isinstance(context, dict) else {}
     current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
     value = ctx.get('transport') or current_turn.get('transport')
-    transport = str(value or 'napcat').strip().lower()
-    return 'qqbot' if transport == 'qqbot' else 'napcat'
+    transport = str(value or 'snowluma').strip().lower()
+    return 'qqbot' if transport == 'qqbot' else 'snowluma'
 
 
 def _outbound_message_transport(target_id: str, *, is_group: bool, context: dict[str, Any] | None = None) -> tuple[str, Any]:
     # Keep outbound_service as the only transport selector. Passing the
-    # existing NapCat owner also preserves test/runtime dependency injection.
+    # existing Snowluma owner also preserves test/runtime dependency injection.
     return message_transport(
         target_id,
         is_group=is_group,
-        napcat_client=get_napcat_client(),
+        snowluma_client=get_snowluma_client(),
         transport=_context_transport(context),
     )
 
@@ -212,7 +212,7 @@ def _filter_deliverable_media_paths(media_paths: list[str], *, source: str = '',
 
 
 def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
-    """Return an original-byte image payload independent of NapCat file mounts."""
+    """Return an original-byte image payload independent of Snowluma file mounts."""
     resolved = candidate.resolve()
     raw = resolved.read_bytes()
     audit(
@@ -224,11 +224,11 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
     return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
 
 
-def _napcat_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
-    """Return one container-readable file URI for every local NapCat image."""
+def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
+    """Return one container-readable file URI for every local Snowluma image."""
     resolved = candidate.resolve()
     file_size = int(resolved.stat().st_size)
-    shared_root = NAPCAT_SHARED_MEDIA_ROOT.resolve()
+    shared_root = SNOWLUMA_SHARED_MEDIA_ROOT.resolve()
     try:
         resolved.relative_to(shared_root)
         staged = resolved
@@ -372,7 +372,7 @@ def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
     return 'sendmsg' in detail and ('onmsginfolistupdate' in detail or 'ntevent' in detail or 'timeout' in detail)
 
 
-def _napcat_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
+def _snowluma_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
     if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
         return False
     error = str(result.get('error') or '').strip().lower()
@@ -388,13 +388,13 @@ def _napcat_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: 
         return True
     if _sendmsg_timeout_detail(result):
         return True
-    # NapCat can complete the HTTP call but return a failed sendMsg result such
+    # Snowluma can complete the HTTP call but return a failed sendMsg result such
     # as an NTEvent onMsgInfoListUpdate timeout. The message may already have
     # reached QQ, so preserve the claim and avoid immediate duplicate sends.
     return False
 
 
-def _napcat_sendmsg_timeout_false_negative(result: dict[str, Any] | None) -> bool:
+def _snowluma_sendmsg_timeout_false_negative(result: dict[str, Any] | None) -> bool:
     if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
         return False
     body = result.get('body') if isinstance(result.get('body'), dict) else {}
@@ -452,7 +452,7 @@ def _temporary_private_group_candidates(client: Any, user_id: str, context: dict
     if not callable(call_api):
         return candidates
     try:
-        response = call_api('get_group_list', {}, timeout=8, expected_generation=_napcat_expected_generation(context))
+        response = call_api('get_group_list', {}, timeout=8, expected_generation=_snowluma_expected_generation(context))
     except TypeError:
         response = call_api('get_group_list', {}, timeout=8)
     except Exception as exc:
@@ -476,7 +476,7 @@ def _user_is_viable_temporary_group_member(client: Any, group_id: str, user_id: 
                 'get_group_member_info',
                 {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False},
                 timeout=8,
-                expected_generation=_napcat_expected_generation(context),
+                expected_generation=_snowluma_expected_generation(context),
             )
     except TypeError:
         try:
@@ -506,13 +506,13 @@ def _send_temporary_private_message(client: Any, user_id: str, message: Any, con
         audit('temporary_private_send_attempt', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), message_preview=preview_text(message_preview, 120))
         payload = {'user_id': int(user_id), 'group_id': int(group_id), 'message': message_payload}
         try:
-            response = client.call_api('send_private_msg', payload, timeout=send_timeout, expected_generation=_napcat_expected_generation(context))
+            response = client.call_api('send_private_msg', payload, timeout=send_timeout, expected_generation=_snowluma_expected_generation(context))
         except TypeError:
             response = client.call_api('send_private_msg', payload, timeout=send_timeout)
         if bool(response.get('ok')):
             audit('temporary_private_send_result', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), ok=True)
             return response
-        if _napcat_delivery_status_unknown(response):
+        if _snowluma_delivery_status_unknown(response):
             audit(
                 'temporary_private_send_delivery_unknown',
                 user_id=safe_user_id(user_id),
@@ -533,7 +533,7 @@ def _send_temporary_private_message(client: Any, user_id: str, message: Any, con
 
 
 def _finalize_dedupe_after_failed_send(result: dict[str, Any], target_id: str, source: str, text: str, key: str, *, ttl_seconds: int, is_group: bool) -> dict[str, Any]:
-    if _napcat_delivery_status_unknown(result, is_group=is_group):
+    if _snowluma_delivery_status_unknown(result, is_group=is_group):
         _dedupe_mark_delivery_unknown(target_id, source, text, key, ttl_seconds=ttl_seconds)
         result['delivery_status'] = 'unknown'
         result['delivery_status_unknown'] = True
@@ -759,20 +759,20 @@ def _result_payload(source: str, success: bool, body: dict[str, Any], status_cod
         'transport_duration_ms': transport_duration_ms,
     }
     # Compatibility is limited to the real legacy runtime. SnowLuma results must
-    # never be mislabeled with a NapCat-specific duration field.
-    if str(transport or '').strip().lower() == 'napcat':
-        payload['napcat_duration_ms'] = transport_duration_ms
+    # never be mislabeled with a Snowluma-specific duration field.
+    if str(transport or '').strip().lower() == 'snowluma':
+        payload['snowluma_duration_ms'] = transport_duration_ms
     return payload
 
 
 def _normalize_delivery_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return payload
-    if _napcat_sendmsg_timeout_false_negative(payload):
+    if _snowluma_sendmsg_timeout_false_negative(payload):
         payload['success'] = True
         payload['delivery_status'] = 'unknown'
         payload['delivery_status_unknown'] = True
-        payload['delivery_status_reason'] = 'napcat_sendmsg_timeout_false_negative'
+        payload['delivery_status_reason'] = 'snowluma_sendmsg_timeout_false_negative'
         return payload
     if bool(payload.get('success')):
         payload['delivery_status'] = 'success'
@@ -821,13 +821,13 @@ def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
     return ''
 
 
-def _napcat_expected_generation(context: dict[str, Any] | None) -> int | None:
-    """Bind an inbound reply to the NapCat account generation that received it."""
+def _snowluma_expected_generation(context: dict[str, Any] | None) -> int | None:
+    """Bind an inbound reply to the Snowluma account generation that received it."""
     ctx = context or {}
-    value = ctx.get('napcat_account_generation')
+    value = ctx.get('snowluma_account_generation')
     if value is None:
         current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
-        value = current_turn.get('napcat_account_generation')
+        value = current_turn.get('snowluma_account_generation')
     if value is None or str(value).strip() == '':
         return None
     try:
@@ -931,7 +931,7 @@ def build_image_segment(
             if exists:
                 file_size = int(candidate.stat().st_size)
                 if encode_local:
-                    file_value, file_size = _napcat_local_media_for_outbound(candidate, source=source)
+                    file_value, file_size = _snowluma_local_media_for_outbound(candidate, source=source)
                     payload_type = 'file_uri'
                 else:
                     file_value = str(candidate)
@@ -1134,7 +1134,7 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
             else:
                 candidate = _local_media_candidate_path(media_input)
                 if candidate.exists() and candidate.is_file():
-                    file_value, file_size = _napcat_local_media_for_outbound(candidate, source=source or 'outbound_segments')
+                    file_value, file_size = _snowluma_local_media_for_outbound(candidate, source=source or 'outbound_segments')
                     media_seg = {'type': st, 'data': {'file': file_value}}
                     audit(
                         'outbound_media_segment_normalized',
@@ -1158,7 +1158,7 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
     normalized = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
-    res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_segments(user_id, normalized, expected_generation=_napcat_expected_generation(context))
+    res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_segments(user_id, normalized, expected_generation=_snowluma_expected_generation(context))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
@@ -1410,9 +1410,9 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
     reply_to_id = qqbot_reply_to_id(context)
     if use_segments:
-        res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
+        res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_snowluma_expected_generation(context))
     else:
-        res = client.send_group_msg(group_id, prepared, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_msg(group_id, prepared, expected_generation=_napcat_expected_generation(context))
+        res = client.send_group_msg(group_id, prepared, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_msg(group_id, prepared, expected_generation=_snowluma_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
@@ -1451,7 +1451,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
-    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_msg(user_id, prepared, expected_generation=_napcat_expected_generation(context))
+    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_msg(user_id, prepared, expected_generation=_snowluma_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
@@ -1506,11 +1506,11 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     reply_to_id = '' if has_audio else qqbot_reply_to_id(context)
-    res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_napcat_expected_generation(context))
+    res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_snowluma_expected_generation(context))
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
-    if transport_name != 'qqbot' and _napcat_delivery_status_unknown(res, is_group=True):
+    if transport_name != 'qqbot' and _snowluma_delivery_status_unknown(res, is_group=True):
         payload['delivery_status'] = 'unknown'
         payload['delivery_status_unknown'] = True
         audit(

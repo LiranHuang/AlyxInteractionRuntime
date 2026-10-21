@@ -4,7 +4,7 @@ import tempfile
 from qq_agent_service.app import outbound_service as outbound
 
 
-class FakeNapcat:
+class FakeSnowluma:
     def __init__(self):
         self.private_msgs = []
         self.private_segments = []
@@ -20,17 +20,17 @@ class FakeNapcat:
 
 def _with_fake(fn):
     with tempfile.TemporaryDirectory() as td:
-        fake = FakeNapcat()
-        old_client = outbound.get_napcat_client
+        fake = FakeSnowluma()
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_append_turn = outbound.append_turn
         old_record_user_recent_context = outbound.record_user_recent_context
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             fn(fake)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.append_turn = old_append_turn
             outbound.record_user_recent_context = old_record_user_recent_context
@@ -119,7 +119,7 @@ def test_non_friend_private_text_falls_back_to_group_temporary_session() -> None
     conversation_calls = []
     recent_calls = []
 
-    class TemporaryFakeNapcat(FakeNapcat):
+    class TemporaryFakeSnowluma(FakeSnowluma):
         def __init__(self):
             super().__init__()
             self.api_calls = []
@@ -151,8 +151,8 @@ def test_non_friend_private_text_falls_back_to_group_temporary_session() -> None
             raise AssertionError(action)
 
     def run(_fake):
-        fake = TemporaryFakeNapcat()
-        outbound.get_napcat_client = lambda: fake
+        fake = TemporaryFakeSnowluma()
+        outbound.get_snowluma_client = lambda: fake
         outbound.append_turn = lambda *args, **kwargs: conversation_calls.append(args)
         outbound.record_user_recent_context = lambda *args, **kwargs: recent_calls.append((args, kwargs))
 
@@ -169,7 +169,7 @@ def test_non_friend_private_text_falls_back_to_group_temporary_session() -> None
 
 
 def test_verify_identify_fail_private_text_falls_back_to_group_temporary_session() -> None:
-    class TemporaryFakeNapcat(FakeNapcat):
+    class TemporaryFakeSnowluma(FakeSnowluma):
         def __init__(self):
             super().__init__()
             self.api_calls = []
@@ -201,8 +201,8 @@ def test_verify_identify_fail_private_text_falls_back_to_group_temporary_session
             raise AssertionError(action)
 
     def run(_fake):
-        fake = TemporaryFakeNapcat()
-        outbound.get_napcat_client = lambda: fake
+        fake = TemporaryFakeSnowluma()
+        outbound.get_snowluma_client = lambda: fake
 
         result = outbound.send_private_reply('670572603', '进阶战令确认页', source='router_reply')
 
@@ -214,18 +214,18 @@ def test_verify_identify_fail_private_text_falls_back_to_group_temporary_session
 
 
 def test_temporary_private_candidates_prefer_official_groups_before_group_list() -> None:
-    class CandidateFakeNapcat:
+    class CandidateFakeSnowluma:
         def call_api(self, action, payload, timeout=10, **_kwargs):
             assert action == 'get_group_list'
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'data': [{'group_id': 894271601}, {'group_id': 111840729}]}}
 
-    candidates = outbound._temporary_private_group_candidates(CandidateFakeNapcat(), '768571962', {})
+    candidates = outbound._temporary_private_group_candidates(CandidateFakeSnowluma(), '768571962', {})
 
     assert candidates[:3] == ['111840729', '469117293', '894271601']
 
 
 def test_temporary_private_media_timeout_does_not_retry_another_group() -> None:
-    class TimeoutFakeNapcat:
+    class TimeoutFakeSnowluma:
         def __init__(self):
             self.api_calls = []
 
@@ -255,7 +255,7 @@ def test_temporary_private_media_timeout_does_not_retry_another_group() -> None:
                 }
             raise AssertionError(action)
 
-    fake = TimeoutFakeNapcat()
+    fake = TimeoutFakeSnowluma()
     old_candidates = outbound._temporary_private_group_candidates
     try:
         outbound._temporary_private_group_candidates = lambda *_args, **_kwargs: ['111840729', '469117293']
@@ -279,7 +279,7 @@ def test_temporary_private_media_timeout_does_not_retry_another_group() -> None:
 
 
 def test_non_friend_private_no_temporary_group_releases_dedupe_claim() -> None:
-    class NoTemporaryFakeNapcat(FakeNapcat):
+    class NoTemporaryFakeSnowluma(FakeSnowluma):
         def send_private_msg(self, user_id, message, **_kwargs):
             self.private_msgs.append((user_id, message))
             return {
@@ -308,13 +308,13 @@ def test_non_friend_private_no_temporary_group_releases_dedupe_claim() -> None:
         assert len(fake.private_msgs) == 2
 
     with tempfile.TemporaryDirectory() as td:
-        fake = NoTemporaryFakeNapcat()
-        old_client = outbound.get_napcat_client
+        fake = NoTemporaryFakeSnowluma()
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             run(fake)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe

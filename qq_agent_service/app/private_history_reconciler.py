@@ -142,12 +142,12 @@ class PrivateHistoryReconciler:
         tmp.replace(self.state_path)
 
     def _dispatch_http(self, event: dict[str, Any]) -> bool:
-        headers = {'x-qqagent-transport': 'napcat_history'}
+        headers = {'x-qqagent-transport': 'snowluma_history'}
         if self.auth_token:
             headers[self.auth_header] = self.auth_token
         try:
             response = httpx.post(
-                str(self.config.get('webhook_url') or 'http://127.0.0.1:18910/api/v1/webhooks/napcat'),
+                str(self.config.get('webhook_url') or 'http://127.0.0.1:18910/api/v1/webhooks/snowluma'),
                 json=event,
                 headers=headers,
                 timeout=float(self.config.get('dispatch_timeout_seconds') or 5),

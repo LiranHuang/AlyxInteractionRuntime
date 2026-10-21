@@ -264,7 +264,7 @@ def main() -> None:
         quoted_context_obj={'present': False, 'text': ''},
         quoted_context='',
     )
-    assert built_private_sentinel_payload['_ingress_started_at'] == original_ingress_started_at, 'QQMA payload builder must preserve raw NapCat ingress timestamp'
+    assert built_private_sentinel_payload['_ingress_started_at'] == original_ingress_started_at, 'QQMA payload builder must preserve raw Snowluma ingress timestamp'
     assert built_private_sentinel_payload['user_profile']['group_id'] == '', 'private sentinel group_id should be normalized before prompt metadata'
     assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
     assert 'Do not send an interim reply before every tool call or every small check' not in group_system, 'normal chat must not carry the tool-call interim contract'

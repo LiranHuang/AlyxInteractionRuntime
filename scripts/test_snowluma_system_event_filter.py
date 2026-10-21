@@ -18,15 +18,15 @@ def assert_not_ignored(body: dict) -> None:
 def assert_main_group_invite_guard() -> None:
     calls: list[tuple[str, dict, int]] = []
 
-    class FakeNapCatClient:
+    class FakeSnowlumaClient:
         def call_api(self, api: str, params: dict, timeout: int = 0) -> dict:
             calls.append((api, dict(params), timeout))
             return {'ok': True, 'status_code': 200}
 
-    orig_client = app_main.get_napcat_client
+    orig_client = app_main.get_snowluma_client
     orig_dry_run = app_main.staging_outbound_dry_run
     try:
-        app_main.get_napcat_client = lambda: FakeNapCatClient()
+        app_main.get_snowluma_client = lambda: FakeSnowlumaClient()
         app_main.staging_outbound_dry_run = lambda: False
         result = _handle_main_group_unauthorized_inviter({
             'post_type': 'notice',
@@ -73,7 +73,7 @@ def assert_main_group_invite_guard() -> None:
         assert external.get('handled') is False and external.get('status') == 'not_main_group', external
         assert not calls, calls
     finally:
-        app_main.get_napcat_client = orig_client
+        app_main.get_snowluma_client = orig_client
         app_main.staging_outbound_dry_run = orig_dry_run
 
 
@@ -88,7 +88,7 @@ def main() -> None:
     assert_not_ignored({'post_type': 'message', 'message_type': 'group', 'group_id': 1, 'user_id': 2, 'message': [{'type': 'text', 'data': {'text': '@Alyx help'}}]})
     assert_not_ignored({'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 1, 'user_id': 2})
     assert_main_group_invite_guard()
-    print('OK: NapCat system event filter verified')
+    print('OK: Snowluma system event filter verified')
 
 
 if __name__ == '__main__':

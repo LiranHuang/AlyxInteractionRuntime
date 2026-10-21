@@ -1,0 +1,14 @@
+[Unit]
+Description=QQAgent Snowluma account reconciler
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=QQAGENT_SNOWLUMA_CONFIG_PATH=%h/.config/qqagent/snowluma.yaml
+ExecStart=%h/.venvs/qqagent-wsl/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/reconcile_snowluma_account.py --watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

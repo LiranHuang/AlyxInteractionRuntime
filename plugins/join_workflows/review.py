@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
 from qq_agent_service.app.outbound_service import send_group_reply
@@ -876,7 +876,7 @@ def _review_join_request_api(*, group_id: str, user_id: str, request_id: str, ap
     transport_name, client = message_transport(
         group_id,
         is_group=True,
-        napcat_client=get_napcat_client(),
+        snowluma_client=get_snowluma_client(),
     )
     if transport_name == 'qqbot':
         return client.set_group_add_request(

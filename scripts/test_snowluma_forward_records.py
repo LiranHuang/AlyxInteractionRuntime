@@ -10,9 +10,9 @@ for path in (SERVICE, ROOT):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from app.adapters.napcat_adapter import napcat_message_to_text, parse_napcat_segments
-from qq_agent_service.app import napcat_forward_records as fr
-from qq_agent_service.app.napcat_client import NapCatClientService
+from app.adapters.snowluma_adapter import snowluma_message_to_text, parse_snowluma_segments
+from qq_agent_service.app import snowluma_forward_records as fr
+from qq_agent_service.app.snowluma_client import SnowlumaClientService
 
 
 class Patch:
@@ -70,17 +70,17 @@ class FakeClient:
 
 
 def main() -> None:
-    segments = parse_napcat_segments([
+    segments = parse_snowluma_segments([
         {'type': 'forward', 'data': {'id': 'forward-abc', 'title': 'KKK-唐中唐打枪王的聊天记录'}},
         {'type': 'text', 'data': {'text': '旁边文字'}},
     ])
     assert fr.extract_forward_segment_ids(segments) == ['forward-abc']
     assert fr.extract_forward_ids_from_text('[合并转发聊天记录卡片:id=7643185700378512830]') == ['7643185700378512830']
     assert fr.extract_forward_ids_from_text('[CQ:forward,id=7643185700378512830]') == ['7643185700378512830']
-    assert '合并转发聊天记录卡片' in napcat_message_to_text([{'type': 'forward', 'data': {'id': 'forward-abc', 'title': '标题'}}])
+    assert '合并转发聊天记录卡片' in snowluma_message_to_text([{'type': 'forward', 'data': {'id': 'forward-abc', 'title': '标题'}}])
 
     client = FakeClient()
-    with Patch(fr, 'get_napcat_client', lambda: client):
+    with Patch(fr, 'get_snowluma_client', lambda: client):
         result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=2)
     assert client.calls == ['forward-abc']
     assert result[0]['ok'] is True
@@ -99,7 +99,7 @@ def main() -> None:
     assert '后续记录已截断' in observed_text
 
     client.calls.clear()
-    with Patch(fr, 'get_napcat_client', lambda: client):
+    with Patch(fr, 'get_snowluma_client', lambda: client):
         nested_result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=10, max_depth=2)
     assert client.calls == ['forward-abc']
     nested_record = nested_result[0]['records'][3]
@@ -112,18 +112,18 @@ def main() -> None:
     assert '  1. 内层甲: 第二层内容' in nested_text
 
     client.calls.clear()
-    with Patch(fr, 'get_napcat_client', lambda: client):
+    with Patch(fr, 'get_snowluma_client', lambda: client):
         shallow_result = fr.fetch_forward_records_from_segments(segments, limit_per_forward=10, max_depth=0)
     assert client.calls == ['forward-abc']
     assert shallow_result[0]['records'][3]['nested_forward_ids'] == ['nested-def']
     assert 'nested_forward_records' not in shallow_result[0]['records'][3]
 
     calls: list[tuple[str, dict]] = []
-    svc = object.__new__(NapCatClientService)
+    svc = object.__new__(SnowlumaClientService)
     svc.call_api = lambda action, payload: calls.append((action, payload)) or {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
     assert svc.get_forward_msg('12345')['ok'] is True
     assert calls == [('get_forward_msg', {'message_id': '12345'})]
-    print('OK: NapCat forward record read capability verified')
+    print('OK: Snowluma forward record read capability verified')
 
 
 if __name__ == '__main__':

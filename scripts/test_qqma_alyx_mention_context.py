@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
-from app.envelope import normalize_napcat_event
+from app.envelope import normalize_snowluma_event
 from app.inbound_turn import build_inbound_turn
 from qq_agent_service.app import router
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
@@ -31,7 +31,7 @@ def main() -> None:
     router_text = router._text_with_non_bot_at_mentions('@2267236706 帮我问问 @目标用户 今天来不来', segments, bot_id)
     assert router_text == rendered, router_text
 
-    envelope = normalize_napcat_event(
+    envelope = normalize_snowluma_event(
         {
             'post_type': 'message',
             'message_type': 'group',

@@ -275,10 +275,10 @@ def test_poke_bypasses_protected_member_moderation_guard() -> None:
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
     old_is_deputy = qqma_moderation_actions.is_deputy_or_above
-    old_client = qqma_moderation_actions.get_napcat_client
+    old_client = qqma_moderation_actions.get_snowluma_client
     try:
         qqma_moderation_actions.is_deputy_or_above = lambda user_id: True
-        qqma_moderation_actions.get_napcat_client = lambda: FakeClient()
+        qqma_moderation_actions.get_snowluma_client = lambda: FakeClient()
         results = apply_qqma_moderation_actions(
             [{'action': 'poke', 'target_user_id': '534612161', 'reason': '主人要求测试 poke'}],
             group_id='1072756612',
@@ -287,7 +287,7 @@ def test_poke_bypasses_protected_member_moderation_guard() -> None:
         )
     finally:
         qqma_moderation_actions.is_deputy_or_above = old_is_deputy
-        qqma_moderation_actions.get_napcat_client = old_client
+        qqma_moderation_actions.get_snowluma_client = old_client
 
     assert calls == [{'user_id': '534612161', 'group_id': '1072756612'}]
     assert results[0]['action'] == 'poke'
@@ -304,9 +304,9 @@ def test_cross_group_poke_uses_action_group_for_system_master() -> None:
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-    old_client = qqma_moderation_actions.get_napcat_client
+    old_client = qqma_moderation_actions.get_snowluma_client
     try:
-        qqma_moderation_actions.get_napcat_client = lambda: FakeClient()
+        qqma_moderation_actions.get_snowluma_client = lambda: FakeClient()
         actions = normalize_moderation_actions([
             {'action': 'poke', 'group_id': '111840729', 'target_user_id': '2105272244', 'reason': '主人要求跨群 poke'},
         ])
@@ -317,7 +317,7 @@ def test_cross_group_poke_uses_action_group_for_system_master() -> None:
             source_message_id='703444896',
         )
     finally:
-        qqma_moderation_actions.get_napcat_client = old_client
+        qqma_moderation_actions.get_snowluma_client = old_client
 
     assert actions[0]['group_id'] == '111840729'
     assert calls == [{'user_id': '2105272244', 'group_id': '111840729'}]
@@ -334,9 +334,9 @@ def test_cross_group_action_requires_system_master() -> None:
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-    old_client = qqma_moderation_actions.get_napcat_client
+    old_client = qqma_moderation_actions.get_snowluma_client
     try:
-        qqma_moderation_actions.get_napcat_client = lambda: FakeClient()
+        qqma_moderation_actions.get_snowluma_client = lambda: FakeClient()
         results = apply_qqma_moderation_actions(
             [{'action': 'poke', 'group_id': '111840729', 'target_user_id': '2105272244', 'reason': '跨群 poke'}],
             group_id='1072756612',
@@ -344,7 +344,7 @@ def test_cross_group_action_requires_system_master() -> None:
             source_message_id='703444896',
         )
     finally:
-        qqma_moderation_actions.get_napcat_client = old_client
+        qqma_moderation_actions.get_snowluma_client = old_client
 
     assert calls == []
     assert results[0]['group_id'] == '111840729'

@@ -11,7 +11,7 @@ security:
   timestamp_tolerance_seconds: 99999999999
 
 openclaw:
-  inbound_url: "http://127.0.0.1:18910/api/v1/webhooks/napcat"
+  inbound_url: "http://127.0.0.1:18910/api/v1/webhooks/snowluma"
   enabled: true
   timeout_seconds: 90
 

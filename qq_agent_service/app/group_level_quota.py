@@ -10,11 +10,11 @@ import httpx
 import yaml
 
 from qq_agent_service.app.acl import load_acl
-from qq_agent_service.app.config_service import get_napcat_adapter_config_path, load_runtime_config
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, load_runtime_config
 
 BASE = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = BASE.parent
-NAPCAT_CONFIG_PATH = get_napcat_adapter_config_path()
+SNOWLUMA_CONFIG_PATH = get_snowluma_adapter_config_path()
 STATE_DIR = BASE / 'state/group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
 CACHE_PATH = STATE_DIR / 'member_level_cache.json'
@@ -151,12 +151,12 @@ def quota_for_member(level: int | None, role: str | None) -> int:
     return _default_quota()
 
 
-def _napcat_cfg() -> dict[str, Any]:
-    return ((_load_yaml(NAPCAT_CONFIG_PATH) or {}).get('napcat', {}) or {})
+def _snowluma_cfg() -> dict[str, Any]:
+    return ((_load_yaml(SNOWLUMA_CONFIG_PATH) or {}).get('snowluma', {}) or {})
 
 
-def _napcat_headers() -> dict[str, str]:
-    cfg = _napcat_cfg()
+def _snowluma_headers() -> dict[str, str]:
+    cfg = _snowluma_cfg()
     headers = {'Content-Type': 'application/json'}
     auth_cfg = cfg.get('auth', {}) or {}
     if bool(auth_cfg.get('enabled', False)) and auth_cfg.get('token'):
@@ -166,13 +166,13 @@ def _napcat_headers() -> dict[str, str]:
 
 def _fetch_group_member_info(group_id: str, user_id: str, no_cache: bool = False) -> dict[str, Any]:
     _log('group_member_info_fetch_started', {'group_id': str(group_id), 'user_id': str(user_id), 'no_cache': bool(no_cache)})
-    cfg = _napcat_cfg()
+    cfg = _snowluma_cfg()
     api_base = str(cfg.get('api_base', 'http://127.0.0.1:3001')).rstrip('/')
     timeout_seconds = float(cfg.get('timeout_seconds', 45) or 45)
     payload = {'group_id': int(str(group_id)), 'user_id': int(str(user_id)), 'no_cache': bool(no_cache)}
     try:
         with httpx.Client(timeout=timeout_seconds) as client:
-            resp = client.post(f'{api_base}/get_group_member_info', json=payload, headers=_napcat_headers())
+            resp = client.post(f'{api_base}/get_group_member_info', json=payload, headers=_snowluma_headers())
             resp.raise_for_status()
             data = resp.json()
     except Exception as exc:

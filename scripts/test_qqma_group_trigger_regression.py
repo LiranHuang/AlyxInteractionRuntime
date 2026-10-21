@@ -1,4 +1,4 @@
-"""Regression replay for NapCat group @ and reply-to-bot ingress."""
+"""Regression replay for Snowluma group @ and reply-to-bot ingress."""
 from __future__ import annotations
 
 import importlib.util
@@ -25,22 +25,22 @@ def load_main():
 def replay(main, event: dict) -> tuple[dict, dict]:
     captured: dict = {}
     old = {
-        'auth': main.NAPCAT_CFG['napcat']['auth']['enabled'],
-        'validate': main.validate_napcat_inbound_account,
+        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
+        'validate': main.validate_snowluma_inbound_account,
         'gate': main.group_message_access_decision,
-        'guarded': main._process_napcat_message_guarded,
+        'guarded': main._process_snowluma_message_guarded,
         'audit': main.audit,
     }
     try:
-        main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
-        main.validate_napcat_inbound_account = lambda self_id: (True, '', {'generation': 1})
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 1})
         main.group_message_access_decision = lambda group_id: (True, '')
         main.audit = lambda *args, **kwargs: None
         def capture(*args, **kwargs):
             captured['args'] = args
             captured['kwargs'] = kwargs
-        main._process_napcat_message_guarded = capture
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat', json=event)
+        main._process_snowluma_message_guarded = capture
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json=event)
         assert response.status_code == 200, response.text
         for _ in range(30):
             if captured:
@@ -49,10 +49,10 @@ def replay(main, event: dict) -> tuple[dict, dict]:
         assert captured, response.json()
         return response.json(), captured
     finally:
-        main.NAPCAT_CFG['napcat']['auth']['enabled'] = old['auth']
-        main.validate_napcat_inbound_account = old['validate']
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old['auth']
+        main.validate_snowluma_inbound_account = old['validate']
         main.group_message_access_decision = old['gate']
-        main._process_napcat_message_guarded = old['guarded']
+        main._process_snowluma_message_guarded = old['guarded']
         main.audit = old['audit']
 
 
@@ -70,11 +70,11 @@ def main_test() -> None:
     # The route's last argument is reply_to_bot_mention; @ must not set it.
     assert captured['args'][-1] is False, captured
 
-    class FakeNapCat:
+    class FakeSnowluma:
         def get_msg(self, message_id):
             return {'data': {'message_id': int(message_id), 'sender': {'user_id': int(bot), 'nickname': 'Alyx'}}}
-    old_client = main.get_napcat_client
-    main.get_napcat_client = lambda: FakeNapCat()
+    old_client = main.get_snowluma_client
+    main.get_snowluma_client = lambda: FakeSnowluma()
     try:
         reply = {**base, 'message_id': f'replay-reply-{time.time_ns()}',
                  'raw_message': '[CQ:reply,id=987654] follow-up',
@@ -83,7 +83,7 @@ def main_test() -> None:
         _, captured = replay(main, reply)
         assert captured['args'][-1] is True, captured
     finally:
-        main.get_napcat_client = old_client
+        main.get_snowluma_client = old_client
 
 
 if __name__ == '__main__':

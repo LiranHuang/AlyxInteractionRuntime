@@ -32,7 +32,7 @@ def outbound_image_url(path: str) -> str:
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
 
-def parse_napcat_segments(message: Any) -> list[dict[str, Any]]:
+def parse_snowluma_segments(message: Any) -> list[dict[str, Any]]:
     if isinstance(message, list):
         segments: list[dict[str, Any]] = []
         for item in message:
@@ -57,12 +57,12 @@ def parse_napcat_segments(message: Any) -> list[dict[str, Any]]:
     return [{'type': 'text', 'data': {'text': str(message)}}]
 
 
-def napcat_message_to_text(message: Any) -> str:
+def snowluma_message_to_text(message: Any) -> str:
     if isinstance(message, str):
         text = message
     elif isinstance(message, list):
         parts = []
-        for item in parse_napcat_segments(message):
+        for item in parse_snowluma_segments(message):
             data = item.get('data', {})
             if item.get('type') == 'text':
                 parts.append(str(data.get('text', '')))
@@ -87,9 +87,9 @@ def napcat_message_to_text(message: Any) -> str:
     return text.strip()
 
 
-class NapCatAdapter:
+class SnowlumaAdapter:
     def __init__(self, config: dict[str, Any]):
-        self.cfg = config['napcat']
+        self.cfg = config['snowluma']
         self.timeout_seconds = self.cfg.get('timeout_seconds', 10)
 
     def _group_text_segments(self, envelope: dict[str, Any], text: str, quoted_message_id: str = '') -> str | list[dict[str, Any]]:
@@ -116,8 +116,8 @@ class NapCatAdapter:
             msg.append({'type': 'text', 'data': {'text': content[pos:]}})
         return msg
 
-    def to_napcat_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
-        scene = route.get('napcat', {}).get('message_scene', 'private')
+    def to_snowluma_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
+        scene = route.get('snowluma', {}).get('message_scene', 'private')
         content = envelope.get('content', {})
         text = content.get('text', '') if isinstance(content, dict) else str(content or '')
         conversation_id = envelope.get('conversation_ref', {}).get('id')
@@ -181,20 +181,20 @@ class NapCatAdapter:
             payload_format = 'onebot_group_message_array_mixed_text_image'
 
         try:
-            payload = self.to_napcat_payload(envelope, route)
+            payload = self.to_snowluma_payload(envelope, route)
         except ValueError as exc:
             return {
                 'status_code': 400,
                 'body': {'status': 'error', 'raw': str(exc)},
                 'request_payload': None,
-                'request_url': 'napcat-account-aware:send_msg',
+                'request_url': 'snowluma-account-aware:send_msg',
                 'outbound_image_payload_format': payload_format,
                 'error': 'invalid_outbound_payload',
             }
 
-        from qq_agent_service.app.napcat_client import get_napcat_client
+        from qq_agent_service.app.snowluma_client import get_snowluma_client
         result = await asyncio.to_thread(
-            get_napcat_client().call_api,
+            get_snowluma_client().call_api,
             'send_msg',
             payload,
             int(self.timeout_seconds),
@@ -203,7 +203,7 @@ class NapCatAdapter:
             'status_code': int(result.get('status_code') or 0),
             'body': result.get('body') or {},
             'request_payload': payload,
-            'request_url': 'napcat-account-aware:send_msg',
+            'request_url': 'snowluma-account-aware:send_msg',
             'outbound_image_payload_format': payload_format,
             'error': result.get('error') or '',
         }

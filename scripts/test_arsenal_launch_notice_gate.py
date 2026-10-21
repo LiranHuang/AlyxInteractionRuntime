@@ -251,7 +251,7 @@ def test_unknown_preview_reconciles_real_receipt_without_resend_and_uses_receipt
         state['delivery_path'] = str(root / 'receipt.delivery.json')
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
         client = _ReceiptClient([_receipt('123', text, images)])
-        with patch.object(gate, 'get_napcat_client', return_value=client), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             result = gate.sweep_due_gates(now_epoch=2000)
         assert result['reconciled_preview_run_ids'] == ['receipt-run']
         stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
@@ -278,7 +278,7 @@ def test_unknown_preview_rejects_unverified_or_ambiguous_receipts() -> None:
         with _sandbox(no_send) as root:
             state, text, images = _unknown_preview_state()
             (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
-            with patch.object(gate, 'get_napcat_client', return_value=_ReceiptClient(rows_for(text, images))), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+            with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient(rows_for(text, images))), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
                 assert gate.sweep_due_gates(now_epoch=2000)['reconciled_preview_run_ids'] == []
             stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
             assert stored['status'] == 'failed'
@@ -295,7 +295,7 @@ def test_master_reply_to_unknown_receipt_reconciles_before_confirming() -> None:
         state['remaining_deliveries'] = {gate.REMAINING_GROUP_IDS[0]: {'group_id': gate.REMAINING_GROUP_IDS[0], 'status': 'pending'}}
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
         client = _ReceiptClient([_receipt('321', text, images)])
-        with patch.object(gate, 'get_napcat_client', return_value=client), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             result = gate.handle_message(_reply('321', gate.APPROVAL_TEXT))
         assert result['status'] == 'sent'
         assert sent == [gate.REMAINING_GROUP_IDS[0]]
@@ -316,7 +316,7 @@ def test_historical_master_reply_after_unknown_receipt_stops_auto_dispatch() -> 
             state, text, images = _unknown_preview_state('NOTICE')
             (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
             client = _ReceiptClient([_receipt('123', text, images), history_reply(reply_text)])
-            with patch.object(gate, 'get_napcat_client', return_value=client), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+            with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
                 result = gate.sweep_due_gates(now_epoch=99999)
             assert result['dispatched_run_ids'] == []
             stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
@@ -341,7 +341,7 @@ def test_historical_master_confirmation_authorizes_existing_dispatcher_once() ->
         }
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
         client = _ReceiptClient([_receipt('123', text, images), confirmed])
-        with patch.object(gate, 'get_napcat_client', return_value=client), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             result = gate.sweep_due_gates(now_epoch=99999)
             repeated = gate.sweep_due_gates(now_epoch=99999)
         assert result['dispatched_run_ids'] == ['receipt-run']
@@ -363,7 +363,7 @@ def test_later_historical_pause_overrides_earlier_confirmation() -> None:
                   'message': [{'type': 'reply', 'data': {'id': '123'}}, {'type': 'text', 'data': {'text': '先暂停'}}]}
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
         client = _ReceiptClient([_receipt('123', text, images), confirmed, paused])
-        with patch.object(gate, 'get_napcat_client', return_value=client), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             assert gate.sweep_due_gates(now_epoch=99999)['dispatched_run_ids'] == []
         stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
         assert stored['status'] == 'paused'
@@ -377,7 +377,7 @@ def test_crashed_preview_send_intent_is_reconciled_or_left_without_resend() -> N
         state['status'] = 'preview_sending'
         state['preview_delivery'] = {'status': 'sending', 'result': {}}
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
-        with patch.object(gate, 'get_napcat_client', return_value=_ReceiptClient([])), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient([])), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             assert gate.sweep_due_gates(now_epoch=2000)['reconciled_preview_run_ids'] == []
         assert json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']['status'] == 'preview_sending'
 
@@ -393,7 +393,7 @@ def test_recovered_receipt_replaces_failed_run_delivery_mirror() -> None:
             'unknown_group_ids': [gate.PREVIEW_GROUP_ID]}), encoding='utf-8')
         state['delivery_path'] = str(delivery_path)
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
-        with patch.object(gate, 'get_napcat_client', return_value=_ReceiptClient([_receipt('123', text, images)])), patch.object(gate, 'read_napcat_account_state', return_value={'active_self_id': 'bot'}):
+        with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient([_receipt('123', text, images)])), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
             assert gate.sweep_due_gates(now_epoch=2000)['reconciled_preview_run_ids'] == ['receipt-run']
         mirror = json.loads(delivery_path.read_text(encoding='utf-8'))
         assert mirror['ok'] is True and mirror['pending_approval'] is True

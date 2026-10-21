@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from qq_agent_service.app.acl import is_deputy_or_above
 from qq_agent_service.app.audit_logger import audit as audit_event, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.outbound_service import send_group_text
 from qq_agent_service.app.qqbot_transport import message_transport
 
@@ -168,7 +168,7 @@ def _mute_user_default(group_id: str, user_id: str, duration_seconds: int, conte
     _transport_name, client = message_transport(
         group_id,
         is_group=True,
-        napcat_client=get_napcat_client(),
+        snowluma_client=get_snowluma_client(),
     )
     return client.set_group_ban(group_id, user_id, duration_seconds)
 

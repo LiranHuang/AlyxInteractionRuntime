@@ -649,7 +649,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
-            'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only NapCat send_poke, no text',
+            'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only Snowluma send_poke, no text',
             'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
             'silence_token': 'NO_REPLY',
         },

@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / 'qq_agent_service'))
 
-from app.envelope import normalize_napcat_event
+from app.envelope import normalize_snowluma_event
 from qq_agent_service.app import router
 
 
-def test_napcat_mface_is_preserved_as_inbound_media() -> None:
+def test_snowluma_mface_is_preserved_as_inbound_media() -> None:
     event = {
         'post_type': 'message',
         'message_type': 'private',
@@ -22,7 +22,7 @@ def test_napcat_mface_is_preserved_as_inbound_media() -> None:
         'message': [{'type': 'mface', 'data': {'url': 'https://example.invalid/sticker.gif', 'summary': '[动画表情]'}}],
     }
 
-    envelope = normalize_napcat_event(event, 'qq_private_default')
+    envelope = normalize_snowluma_event(event, 'qq_private_default')
 
     assert envelope['message_segments'] == event['message']
     assert envelope['media']['images'] == [{'url': 'https://example.invalid/sticker.gif', 'summary': '[动画表情]'}]
@@ -58,6 +58,6 @@ def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> No
 
 
 if __name__ == '__main__':
-    test_napcat_mface_is_preserved_as_inbound_media()
+    test_snowluma_mface_is_preserved_as_inbound_media()
     test_sticker_image_candidate_is_materialized_for_openclaw_image_tool()
     print('OK: inbound sticker media is forwarded to OpenClaw image tool')

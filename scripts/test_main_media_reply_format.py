@@ -33,15 +33,15 @@ def test_group_captioned_media_keeps_standalone_media_line() -> None:
     assert formatted == '@534612161 资产图来了\nMEDIA:/tmp/assets.jpg'
 
 
-def test_observed_quote_context_uses_napcat_raw_message_id() -> None:
+def test_observed_quote_context_uses_snowluma_raw_message_id() -> None:
     ctx = main._observed_quote_reply_context(
         {
-            'message_id': 'napcat-in-internal-id',
+            'message_id': 'snowluma-in-internal-id',
             'metadata': {'raw_message_id': 1481369826},
         },
         user_id='389465980',
     )
-    assert ctx['inbound_message_id'] == 'napcat-in-internal-id'
+    assert ctx['inbound_message_id'] == 'snowluma-in-internal-id'
     assert ctx['quote_message_id'] == '1481369826'
 
 
@@ -57,6 +57,6 @@ if __name__ == '__main__':
     test_group_audio_reply_is_not_prefixed_before_outbound_parser()
     test_group_text_reply_still_gets_plain_mention_prefix()
     test_group_captioned_media_keeps_standalone_media_line()
-    test_observed_quote_context_uses_napcat_raw_message_id()
+    test_observed_quote_context_uses_snowluma_raw_message_id()
     test_skill_reply_delivery_payload_reads_suppress_quote()
     print('OK: main media reply formatting verified')

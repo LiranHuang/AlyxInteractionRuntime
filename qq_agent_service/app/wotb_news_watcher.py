@@ -14,7 +14,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.outbound_service import send_group_text
 
 STATE_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.json'
@@ -798,7 +798,7 @@ def _mark_essence_if_sent(group_id: str, send_result: dict[str, Any], *, article
     message_id = str(send_result.get('message_id') or '').strip()
     if not bool(send_result.get('success')) or bool(send_result.get('skipped')) or not message_id:
         return {'success': False, 'skipped': True, 'reason': 'missing_sent_message_id'}
-    res = get_napcat_client().set_essence_msg(message_id)
+    res = get_snowluma_client().set_essence_msg(message_id)
     audit('wotb_news_essence_mark_result', group_id=safe_group_id(group_id), article_id=article_id, message_id=message_id, success=bool(res.get('ok')), status_code=int(res.get('status_code') or 0))
     return {'success': bool(res.get('ok')), 'message_id': message_id, 'result': res}
 

@@ -4,7 +4,7 @@ import tempfile
 from qq_agent_service.app import outbound_service as outbound
 
 
-class FakeNapcat:
+class FakeSnowluma:
     def __init__(self, ok=True):
         self.ok = ok
         self.group_calls = []
@@ -29,24 +29,24 @@ class FakeNapcat:
 
 def _with_patches(fake, fn):
     calls = []
-    old_client = outbound.get_napcat_client
+    old_client = outbound.get_snowluma_client
     old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
     old_append = outbound.group_memory.append_group_memory
     try:
         with tempfile.TemporaryDirectory() as td:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.group_memory.append_group_memory = lambda *args, **kwargs: calls.append((args, kwargs)) or True
             result = fn()
             return result, calls
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
         outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         outbound.group_memory.append_group_memory = old_append
 
 
 def test_successful_group_text_is_written_to_group_memory():
-    fake = FakeNapcat(ok=True)
+    fake = FakeSnowluma(ok=True)
     result, calls = _with_patches(fake, lambda: outbound.send_group_text('111840729', '功勋余额不足喵，解锁本轮 5 次对话需要1功勋。', source='router_reply'))
     assert result['success'] is True
     assert len(calls) == 1
@@ -61,21 +61,21 @@ def test_successful_group_text_is_written_to_group_memory():
 
 
 def test_failed_group_text_is_not_written_to_group_memory():
-    fake = FakeNapcat(ok=False)
+    fake = FakeSnowluma(ok=False)
     result, calls = _with_patches(fake, lambda: outbound.send_group_text('111840729', '发送失败不应写入', source='router_reply'))
     assert result['success'] is False
     assert calls == []
 
 
 def test_private_text_is_not_written_to_group_memory():
-    fake = FakeNapcat(ok=True)
+    fake = FakeSnowluma(ok=True)
     result, calls = _with_patches(fake, lambda: outbound.send_private_text('534612161', '私聊不写群记忆', source='router_reply'))
     assert result['success'] is True
     assert calls == []
 
 
 def test_successful_group_segments_text_is_written_to_group_memory():
-    fake = FakeNapcat(ok=True)
+    fake = FakeSnowluma(ok=True)
     segments = [
         {'type': 'at', 'data': {'qq': '3034130255'}},
         {'type': 'text', 'data': {'text': ' '}},

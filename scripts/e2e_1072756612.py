@@ -1,5 +1,5 @@
 import json,time,urllib.request
-URL='http://127.0.0.1:18910/api/v1/webhooks/napcat?token=napcat'
+URL='http://127.0.0.1:18910/api/v1/webhooks/snowluma?token=snowluma'
 SELF='2267236706'
 GROUP='1072756612'
 USER='534612161'
@@ -41,7 +41,7 @@ for cid,text,mention in cases:
       'post_type':'message','message_type':'group','group_id':int(GROUP),'user_id':int(USER),'self_id':int(SELF),
       'sender':{'user_id':int(USER),'nickname':'Leon','card':'M团 LeonYellow'},'message':msg,'raw_message':text,'message_id':int(time.time()*1000)%100000000
     }
-    req=urllib.request.Request(URL,data=json.dumps(body).encode('utf-8'),headers={'Content-Type':'application/json','Authorization':'napcat'},method='POST')
+    req=urllib.request.Request(URL,data=json.dumps(body).encode('utf-8'),headers={'Content-Type':'application/json','Authorization':'snowluma'},method='POST')
     with urllib.request.urlopen(req,timeout=20) as r:
         _=r.read()
     print('sent',cid,text)

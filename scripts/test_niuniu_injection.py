@@ -21,7 +21,7 @@ def run() -> dict:
             out['tests_failed'] += 1
             out['failed_tests'].append({'name': name, 'error': str(exc)})
 
-    class FakeMemberListNapcat:
+    class FakeMemberListSnowluma:
         def __init__(self, members):
             self.members = members
 
@@ -40,12 +40,12 @@ def run() -> dict:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma([
                     {'user_id': 10001, 'card': '甲'},
                     {'user_id': 10002, 'card': '乙'},
                 ])
@@ -95,7 +95,7 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
 
     def t_targeted_injection_costs_one_merit_after_validation():
         with tempfile.TemporaryDirectory() as td:
@@ -103,13 +103,13 @@ def run() -> dict:
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
             old_fund_receive = n.fund_receive_user
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
             calls = []
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma([
                     {'user_id': 10001, 'card': '甲'},
                     {'user_id': 10002, 'card': '乙'},
                 ])
@@ -138,7 +138,7 @@ def run() -> dict:
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
                 n.fund_receive_user = old_fund_receive
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
 
     def t_targeted_injection_insufficient_merit_does_not_mutate_niuniu_state():
         with tempfile.TemporaryDirectory() as td:
@@ -147,12 +147,12 @@ def run() -> dict:
             old_enabled = n.is_feature_enabled
             old_fund_receive = n.fund_receive_user
             old_get_wallet = n.get_wallet
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma([
                     {'user_id': 10001, 'card': '甲'},
                     {'user_id': 10002, 'card': '乙'},
                 ])
@@ -185,20 +185,20 @@ def run() -> dict:
                 n.is_feature_enabled = old_enabled
                 n.fund_receive_user = old_fund_receive
                 n.get_wallet = old_get_wallet
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
 
     def t_random_injection_skips_users_no_longer_in_group():
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
 
             try:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma([
                     {'user_id': 10001, 'card': '甲'},
                     {'user_id': 10003, 'card': '仍在群丙'},
                 ])
@@ -226,14 +226,14 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
 
     def t_targeted_injection_rejects_user_no_longer_in_group_before_merit_cost():
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
             old_fund_receive = n.fund_receive_user
             calls = []
 
@@ -241,7 +241,7 @@ def run() -> dict:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat([
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma([
                     {'user_id': 10001, 'card': '甲'},
                 ])
                 n.fund_receive_user = lambda *args, **kwargs: calls.append((args, kwargs)) or ({'available': 7}, {'tx_id': 'tx1'})
@@ -270,7 +270,7 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
                 n.fund_receive_user = old_fund_receive
 
     def t_injection_is_blocked_when_actor_fatigue_empty():
@@ -384,16 +384,16 @@ def run() -> dict:
         })
         assert parsed == [{'user_id': '10002', 'name': '群名片乙'}]
 
-        class FakeNapcat:
+        class FakeSnowluma:
             def get_group_member_info(self, group_id, user_id, no_cache=False):
                 return {'body': {'data': {'card': '群名片乙', 'nickname': '昵称乙'}}}
 
-        old_client = n.get_napcat_client
+        old_client = n.get_snowluma_client
         try:
-            n.get_napcat_client = lambda: FakeNapcat()
+            n.get_snowluma_client = lambda: FakeSnowluma()
             assert n._resolve_group_member_display_name('g1', '10002', '昵称乙') == '群名片乙'
         finally:
-            n.get_napcat_client = old_client
+            n.get_snowluma_client = old_client
 
     test_case('injection_amount_scales_with_niuniu_length', t_injection_amount_scales_with_niuniu_length)
     test_case('inject_reply_records_total_and_avatar_media', t_inject_reply_records_total_and_avatar_media)

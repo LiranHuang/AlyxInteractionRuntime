@@ -5,7 +5,7 @@ from typing import Any
 
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 
 ALLOWED_ACTIONS = {
@@ -133,7 +133,7 @@ def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:
 
 def _target_is_protected(group_id: str, target_user_id: str) -> tuple[bool, str]:
     try:
-        identity = get_napcat_client().get_group_member_identity(group_id, target_user_id, no_cache=False)
+        identity = get_snowluma_client().get_group_member_identity(group_id, target_user_id, no_cache=False)
     except Exception as exc:
         audit('qqma_moderation_member_identity_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(target_user_id), error_type=exc.__class__.__name__)
         return False, ''
@@ -235,7 +235,7 @@ def apply_qqma_moderation_actions(
         transport_name, transport_client = message_transport(
             gid,
             is_group=True,
-            napcat_client=get_napcat_client(),
+            snowluma_client=get_snowluma_client(),
         )
         action_transport = transport_name
         if kind == 'recall':
@@ -252,21 +252,21 @@ def apply_qqma_moderation_actions(
             result['duration_seconds'] = 0
             api_result = transport_client.set_group_ban(gid, target_user_id, 0)
         elif kind == 'kick':
-            api_result = get_napcat_client().call_api('set_group_kick', {'group_id': int(gid), 'user_id': int(target_user_id), 'reject_add_request': False}, timeout=12)
+            api_result = get_snowluma_client().call_api('set_group_kick', {'group_id': int(gid), 'user_id': int(target_user_id), 'reject_add_request': False}, timeout=12)
         elif kind == 'set_group_card':
             card = str(action.get('card') or '').strip()
             result['card'] = card
-            api_result = get_napcat_client().set_group_card(gid, target_user_id, card)
+            api_result = get_snowluma_client().set_group_card(gid, target_user_id, card)
         elif kind == 'set_group_special_title':
             title = str(action.get('title') or '').strip()
             duration = int(action.get('duration_seconds') or -1)
             result['title'] = title
             result['duration_seconds'] = duration
-            api_result = get_napcat_client().set_group_special_title(gid, target_user_id, title, duration)
+            api_result = get_snowluma_client().set_group_special_title(gid, target_user_id, title, duration)
         elif kind == 'set_essence':
-            api_result = get_napcat_client().set_essence_msg(evidence_message_id)
+            api_result = get_snowluma_client().set_essence_msg(evidence_message_id)
         elif kind == 'poke':
-            api_result = get_napcat_client().send_poke(target_user_id, gid)
+            api_result = get_snowluma_client().send_poke(target_user_id, gid)
         else:
             result.update({'skipped': True, 'reason': 'unknown_action'})
             results.append(result)

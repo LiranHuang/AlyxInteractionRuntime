@@ -7,12 +7,12 @@ from typing import Any
 
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'napcat_active_account.json'
+STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'snowluma_active_account.json'
 LEGACY_QQBOT_USER_IDS = {'2267236706'}
 
 
-def read_napcat_account_state() -> dict[str, Any]:
-    """Read the account state owned by the NapCat account reconciler."""
+def read_snowluma_account_state() -> dict[str, Any]:
+    """Read the account state owned by the Snowluma account reconciler."""
     try:
         value = json.loads(STATE_PATH.read_text(encoding='utf-8')) if STATE_PATH.exists() else {}
     except Exception:
@@ -20,16 +20,16 @@ def read_napcat_account_state() -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def active_napcat_account_id(*, require_ready: bool = True) -> str:
-    state = read_napcat_account_state()
+def active_snowluma_account_id(*, require_ready: bool = True) -> str:
+    state = read_snowluma_account_state()
     if require_ready and not bool(state.get('api_ready')):
         return ''
     return str(state.get('active_self_id') or '').strip()
 
 
-def napcat_webui_session() -> tuple[str, str]:
+def snowluma_webui_session() -> tuple[str, str]:
     """Return the reconciler-owned WebUI endpoint and a live credential."""
-    state = read_napcat_account_state()
+    state = read_snowluma_account_state()
     base = str(state.get('webui_base') or '').strip().rstrip('/')
     credential = str(state.get('webui_credential') or '').strip()
     expires_at = float(state.get('webui_credential_expires_at') or 0)
@@ -40,7 +40,7 @@ def napcat_webui_session() -> tuple[str, str]:
 
 def bot_user_ids() -> set[str]:
     ids = set(LEGACY_QQBOT_USER_IDS)
-    active = active_napcat_account_id(require_ready=False)
+    active = active_snowluma_account_id(require_ready=False)
     if active:
         ids.add(active)
     return ids
@@ -50,15 +50,15 @@ def is_bot_user_id(value: Any) -> bool:
     return str(value or '').strip() in bot_user_ids()
 
 
-def validate_napcat_inbound_account(self_id: Any) -> tuple[bool, str, dict[str, Any]]:
+def validate_snowluma_inbound_account(self_id: Any) -> tuple[bool, str, dict[str, Any]]:
     """Reject missing/stale native events before they enter the QQA business path."""
-    state = read_napcat_account_state()
+    state = read_snowluma_account_state()
     observed = str(self_id or '').strip()
     active = str(state.get('active_self_id') or '').strip()
     if not bool(state.get('api_ready')) or not active:
-        return False, 'napcat_account_not_ready', state
+        return False, 'snowluma_account_not_ready', state
     if not observed:
-        return False, 'napcat_self_id_missing', state
+        return False, 'snowluma_self_id_missing', state
     if observed != active:
-        return False, 'napcat_account_generation_mismatch', state
+        return False, 'snowluma_account_generation_mismatch', state
     return True, '', state

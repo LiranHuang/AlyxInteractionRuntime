@@ -204,7 +204,7 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         try:
             watcher._today_date_key = lambda: '2026-07-03'
@@ -229,7 +229,7 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
                 'message_zh': 'would send',
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9401'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
             state_after = watcher._read_json(state_path, {})
         finally:
@@ -237,7 +237,7 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['new_items'] == 0
     assert result['sent'] == 0
@@ -277,7 +277,7 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         try:
             watcher._today_date_key = lambda: '2026-05-29'
@@ -302,14 +302,14 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
                 'message_zh': f"【WoT Blitz 新闻】{article['title']}\n来源：{article['url']}",
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text)) or {'success': True, 'message_id': str(9000 + len(sent))}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}})()
             result = watcher.check_once()
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['sent'] == 2
     assert [gid for gid, _text in sent] == ['111840729', '894271601']
@@ -326,7 +326,7 @@ def test_check_once_routes_configured_official_article_url_through_same_path() -
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         try:
             watcher._today_date_key = lambda: '2026-06-08'
@@ -352,7 +352,7 @@ def test_check_once_routes_configured_official_article_url_through_same_path() -
                 'message_zh': f"要点：重铸版不再于 6 月 17 日发布。\n原文链接：{article['url']}",
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9201'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
             state_after = watcher._read_json(state_path, {})
             second = watcher.check_once()
@@ -361,7 +361,7 @@ def test_check_once_routes_configured_official_article_url_through_same_path() -
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['sent'] == 1
     assert second['sent'] == 0
@@ -382,7 +382,7 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         try:
             watcher._today_date_key = lambda: '2026-06-02'
@@ -407,7 +407,7 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
                 'message_zh': f"【WoT Blitz 新闻】{article['title']}\n要点：Type 5 Heavy Zetsu / O-Ho / Type 4 Heavy\n来源：{article['url']}",
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essence_calls.append(str(mid)) or {'ok': True, 'status_code': 200}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essence_calls.append(str(mid)) or {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
             state_after = watcher._read_json(state_path, {})
             second = watcher.check_once()
@@ -416,7 +416,7 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['sent'] == 1
     assert second['sent'] == 0
@@ -439,7 +439,7 @@ def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         original_now = watcher._now_dt
         try:
@@ -472,7 +472,7 @@ def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -
                 'message_zh': f"要点：12周年奖励箱包含高级账号、金币、全局经验和证书选择。\n原文链接：{article['url']}",
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9301'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
             second = watcher.check_once()
             third = watcher.check_once()
@@ -482,7 +482,7 @@ def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
             watcher._now_dt = original_now
     assert result['sent'] == 1
@@ -507,7 +507,7 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
         original_fetch = watcher._fetch_url
         original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
-        original_client = watcher.get_napcat_client
+        original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
         try:
             watcher._today_date_key = lambda: '2026-06-02'
@@ -533,7 +533,7 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
                 'message_zh': 'would send',
             }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
-            watcher.get_napcat_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
+            watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
             state = watcher._read_json(state_path, {})
         finally:
@@ -541,7 +541,7 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
             watcher._fetch_url = original_fetch
             watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
-            watcher.get_napcat_client = original_client
+            watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['sent'] == 0
     assert result['date_eligible_items'] == 0

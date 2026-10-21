@@ -41,13 +41,13 @@ def _extract_mentioned_user_ids(context: dict[str, Any]) -> list[str]:
 
 def _format_self(snapshot: dict[str, Any]) -> str:
     if snapshot.get('level_unavailable'):
-        return f"我查到了群成员信息，但 NapCat 没有返回群等级字段喵。当前按默认额度 {snapshot.get('quota', 5)} 次计算。\n今日已用：{snapshot.get('used', 0)} 次\n剩余：{snapshot.get('remaining', 0)} 次"
+        return f"我查到了群成员信息，但 Snowluma 没有返回群等级字段喵。当前按默认额度 {snapshot.get('quota', 5)} 次计算。\n今日已用：{snapshot.get('used', 0)} 次\n剩余：{snapshot.get('remaining', 0)} 次"
     return f"你的本群等级：{snapshot.get('level')}\n今日 QQMA 对话额度：{snapshot.get('quota')} 次\n今日已用：{snapshot.get('used')} 次\n剩余：{snapshot.get('remaining')} 次"
 
 
 def _format_other(snapshot: dict[str, Any]) -> str:
     if snapshot.get('level_unavailable'):
-        return f"我查到了群成员信息，但 NapCat 没有返回群等级字段喵。当前按默认额度 {snapshot.get('quota', 5)} 次计算。\n今日已用：{snapshot.get('used', 0)} 次"
+        return f"我查到了群成员信息，但 Snowluma 没有返回群等级字段喵。当前按默认额度 {snapshot.get('quota', 5)} 次计算。\n今日已用：{snapshot.get('used', 0)} 次"
     return f"该成员本群等级：{snapshot.get('level')}\n今日额度：{snapshot.get('quota')} 次\n今日已用：{snapshot.get('used')} 次"
 
 

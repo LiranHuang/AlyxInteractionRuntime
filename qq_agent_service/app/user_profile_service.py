@@ -737,7 +737,7 @@ def _profile_alias_index_add_recent_context(index: dict[str, Any]) -> None:
 def _profile_alias_index_add_group_memory(index: dict[str, Any]) -> None:
     """Index observed historical QQ names that are paired with numeric UIDs.
 
-    Group memory is the durable source that still preserves the NapCat-era
+    Group memory is the durable source that still preserves the Snowluma-era
     nickname/card pair when a recovered v2 profile is sparse.  Only observed
     human chat blocks are accepted; bot replies and non-numeric temporary
     identities are deliberately excluded.

@@ -14,8 +14,8 @@ from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.merit_ledger import STATE_DIR
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.napcat_client import get_napcat_client
-from qq_agent_service.app.napcat_account_runtime import is_bot_user_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
+from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.outbound_service import send_group_text
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
@@ -205,7 +205,7 @@ def _active_key(group_id: str, user_id: str) -> str:
 
 
 def _set_group_title(group_id: str, user_id: str, title: str, duration_seconds: int) -> dict[str, Any]:
-    client = get_napcat_client()
+    client = get_snowluma_client()
     if hasattr(client, 'set_group_special_title'):
         return client.set_group_special_title(group_id, user_id, title, duration_seconds)  # type: ignore[attr-defined]
     return client.call_api('set_group_special_title', {
@@ -218,7 +218,7 @@ def _set_group_title(group_id: str, user_id: str, title: str, duration_seconds: 
 
 def _owner_ids_from_member_list(group_id: str) -> list[str]:
     try:
-        res = get_napcat_client().get_group_member_list(group_id)
+        res = get_snowluma_client().get_group_member_list(group_id)
     except Exception:
         return []
     body = res.get('body') if isinstance(res, dict) else {}

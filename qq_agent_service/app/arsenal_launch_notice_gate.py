@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from .audit_logger import audit
-from .napcat_account_runtime import read_napcat_account_state
-from .napcat_client import get_napcat_client
+from .snowluma_account_runtime import read_snowluma_account_state
+from .snowluma_client import get_snowluma_client
 from .outbound_service import _split_media_directives, send_group_reply
 
 PREVIEW_GROUP_ID = '1072756612'
@@ -359,7 +359,7 @@ def _historical_master_reply(history: list[dict[str, Any]], *, preview_message_i
 def _reconcile_unknown_previews_locked(store: dict[str, Any], *, requested_reply_id: str = '',
                                        ignore_inbound_message_id: str = '') -> list[str]:
     """Promote only one fully verified official preview receipt; never resend."""
-    active_self_id = str(read_napcat_account_state().get('active_self_id') or '').strip()
+    active_self_id = str(read_snowluma_account_state().get('active_self_id') or '').strip()
     if not active_self_id:
         return []
     unknown = [state for state in store.get('gates', {}).values()
@@ -370,7 +370,7 @@ def _reconcile_unknown_previews_locked(store: dict[str, Any], *, requested_reply
     if not unknown:
         return []
     try:
-        history_result = get_napcat_client().call_api('get_group_msg_history', {'group_id': int(PREVIEW_GROUP_ID), 'count': RECEIPT_HISTORY_COUNT}, timeout=12)
+        history_result = get_snowluma_client().call_api('get_group_msg_history', {'group_id': int(PREVIEW_GROUP_ID), 'count': RECEIPT_HISTORY_COUNT}, timeout=12)
     except Exception:
         return []
     if not bool(history_result.get('ok')):
@@ -383,7 +383,7 @@ def _reconcile_unknown_previews_locked(store: dict[str, Any], *, requested_reply
             continue
         message_id = _receipt_message_id(candidates[0])
         try:
-            detail_result = get_napcat_client().get_msg(message_id)
+            detail_result = get_snowluma_client().get_msg(message_id)
         except Exception:
             continue
         if not bool(detail_result.get('ok')):

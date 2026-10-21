@@ -88,7 +88,7 @@ def test_group_outbound_uses_the_same_allowed_groups_decision() -> None:
             'acl': {'allowed_groups': ['1051881741']},
             'groups': {'registry': {}},
         }
-        outbound_service._outbound_message_transport = lambda *_args, **_kwargs: ('napcat', FakeTransport())
+        outbound_service._outbound_message_transport = lambda *_args, **_kwargs: ('snowluma', FakeTransport())
         outbound_service._write_group_outbound_memory = lambda *_args, **_kwargs: None
         outbound_service.audit = lambda *_args, **_kwargs: None
 
@@ -118,7 +118,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
     logs: list[tuple[str, dict]] = []
     old_load = config_service.load_runtime_config
     old_audit = main.audit
-    old_auth_enabled = main.NAPCAT_CFG['napcat']['auth']['enabled']
+    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
     try:
         config_service.load_runtime_config = lambda: {
             'acl': {'allowed_groups': ['1072756612']},
@@ -130,8 +130,8 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
             },
         }
         main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-        main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat', json={
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'self_id': str(main.BRIDGE_CFG.get('trigger', {}).get('self_id') or ''),
@@ -145,12 +145,12 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
         assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'group_not_allowed'}
         event_types = [event_type for event_type, _payload in logs]
         assert 'inbound_group_message_reception_denied' in event_types, event_types
-        assert 'inbound_napcat_raw' not in event_types, event_types
-        assert 'inbound_napcat_envelope' not in event_types, event_types
+        assert 'inbound_snowluma_raw' not in event_types, event_types
+        assert 'inbound_snowluma_envelope' not in event_types, event_types
     finally:
         config_service.load_runtime_config = old_load
         main.audit = old_audit
-        main.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
 
 if __name__ == '__main__':

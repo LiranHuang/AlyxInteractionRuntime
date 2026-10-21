@@ -556,7 +556,7 @@ def test_mirror_direct_bot_mention_quotes_inbound_message_not_json_metadata():
     assert delivered == 1
     kwargs = calls['send'][0][2]
     assert kwargs['context']['quote_message_id'] == '333444'
-    assert kwargs['context']['observed_reply_delivery'] == 'napcat_quote_no_at'
+    assert kwargs['context']['observed_reply_delivery'] == 'snowluma_quote_no_at'
     assert kwargs['mention_user_ids'] == []
     assert kwargs['mention_sender'] is False
 
@@ -666,7 +666,7 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
     assert calls['send'][0][2]['context']['task_type'] == 'observed_group_chat'
     assert calls['send'][0][2]['context']['lane'] == 'observed'
     assert calls['send'][0][2]['context']['quote_message_id'] == '987654'
-    assert calls['send'][0][2]['context']['observed_reply_delivery'] == 'napcat_quote_no_at'
+    assert calls['send'][0][2]['context']['observed_reply_delivery'] == 'snowluma_quote_no_at'
     assert calls['send'][0][2]['mention_user_ids'] == []
     assert calls['send'][0][2]['mention_sender'] is False
     assert calls['cursor'] == [('group:123', 'out-observed', 101)]
@@ -801,7 +801,7 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
     assert delivered == 1
     kwargs = calls['send'][0][2]
     assert kwargs['context']['quote_message_id'] == '555002'
-    assert kwargs['context']['observed_reply_delivery'] == 'napcat_quote_with_at'
+    assert kwargs['context']['observed_reply_delivery'] == 'snowluma_quote_with_at'
     assert kwargs['mention_user_ids'] == ['10001']
     assert kwargs['mention_sender'] is True
 
@@ -894,7 +894,7 @@ def test_mirror_direct_bot_mention_quotes_current_turn_even_when_model_metadata_
     assert delivered == 1
     kwargs = calls['send'][0][2]
     assert kwargs['context']['quote_message_id'] == '555779'
-    assert kwargs['context']['observed_reply_delivery'] == 'napcat_quote_no_at'
+    assert kwargs['context']['observed_reply_delivery'] == 'snowluma_quote_no_at'
     assert kwargs['mention_user_ids'] == []
     assert kwargs['mention_sender'] is False
 

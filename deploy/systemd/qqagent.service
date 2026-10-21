@@ -9,7 +9,7 @@ Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent
 Environment=OPENCLAW_WORKSPACE_ROOT=/mnt/d/OpenClawWorkspaces
 Environment=QQAGENT_REPO_ROOT=/mnt/d/OpenClawWorkspaces/QQAgent
 Environment=QQAGENT_QQBOT_CONFIG_PATH=%h/.config/qqagent/qqbot_adapter.yaml
-Environment=QQAGENT_NAPCAT_CONFIG_PATH=%h/.config/qqagent/napcat.yaml
+Environment=QQAGENT_SNOWLUMA_CONFIG_PATH=%h/.config/qqagent/snowluma.yaml
 Environment=QQMA_L2_LLM_QUERY_REWRITE=1
 Environment=QQMA_L2_RECALL_BACKEND=qqma_hybrid_v2
 EnvironmentFile=%h/.config/openclaw/gateway.env

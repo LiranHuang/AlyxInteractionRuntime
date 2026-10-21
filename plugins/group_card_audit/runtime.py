@@ -16,7 +16,7 @@ from qq_agent_service.app.group_registry import is_feature_enabled
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 QQAGENT_ROOT = SERVICE_ROOT.parent
-NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+SNOWLUMA_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 WOTB_BINDINGS_PATH = get_wotb_bindings_path()
 STATE_DIR = SERVICE_ROOT / 'state' / 'group_card_audit'
 LAST_PREVIEW_PATH = STATE_DIR / 'last_preview.json'
@@ -140,14 +140,14 @@ def _command_kind(text: str, context: dict[str, Any]) -> str | None:
     return None
 
 
-def _call_napcat(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.napcat_client import get_napcat_client
-    result = get_napcat_client().call_api(path, payload, timeout=20)
+def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    result = get_snowluma_client().call_api(path, payload, timeout=20)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
-def _clean_napcat_cache() -> bool:
-    result = _call_napcat('/clean_cache', {})
+def _clean_snowluma_cache() -> bool:
+    result = _call_snowluma('/clean_cache', {})
     if not isinstance(result, dict):
         return False
     status = str(result.get('status') or '').lower()
@@ -391,14 +391,14 @@ def parse_group_card(card: str, expected_game_id: str = '') -> dict[str, Any]:
 
 def _list_group_members(group_id: str, refresh: bool = False) -> tuple[list[dict[str, Any]], str]:
     if refresh:
-        _clean_napcat_cache()
+        _clean_snowluma_cache()
     payload: dict[str, Any] = {'group_id': int(group_id)}
     if refresh:
         payload['no_cache'] = True
-    result = _call_napcat('/get_group_member_list', payload)
+    result = _call_snowluma('/get_group_member_list', payload)
     data = result.get('data') if isinstance(result, dict) else None
     if not isinstance(data, list):
-        return [], 'NapCat 暂时没有返回群成员列表喵。'
+        return [], 'Snowluma 暂时没有返回群成员列表喵。'
     members: list[dict[str, Any]] = []
     for item in data:
         if not isinstance(item, dict):
@@ -416,14 +416,14 @@ def _list_group_members(group_id: str, refresh: bool = False) -> tuple[list[dict
 
 def _get_group_member_info(group_id: str, user_id: str, refresh: bool = False) -> tuple[dict[str, Any], str]:
     if refresh:
-        _clean_napcat_cache()
+        _clean_snowluma_cache()
     payload: dict[str, Any] = {'group_id': int(group_id), 'user_id': int(user_id)}
     if refresh:
         payload['no_cache'] = True
-    result = _call_napcat('/get_group_member_info', payload)
+    result = _call_snowluma('/get_group_member_info', payload)
     data = result.get('data') if isinstance(result, dict) else None
     if not isinstance(data, dict):
-        return {}, 'NapCat 暂时没有返回群成员详情喵。'
+        return {}, 'Snowluma 暂时没有返回群成员详情喵。'
     return {
         'user_id': str(data.get('user_id') or user_id or ''),
         'nickname': str(data.get('nickname') or ''),
@@ -555,9 +555,9 @@ def _load_valid_preview(group_id: str) -> tuple[dict[str, Any] | None, str]:
 
 
 def _set_group_card(group_id: str, user_id: str, card: str) -> tuple[bool, str]:
-    result = _call_napcat('/set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': card})
+    result = _call_snowluma('/set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': card})
     if not isinstance(result, dict):
-        return False, 'napcat_no_response'
+        return False, 'snowluma_no_response'
     status = str(result.get('status') or '').lower()
     retcode = result.get('retcode')
     if status == 'ok' or retcode in {0, '0', None}:
@@ -569,7 +569,7 @@ def _verify_applied_cards(group_id: str, changes: list[dict[str, Any]]) -> dict[
     delay_seconds = _execute_readback_delay_seconds()
     if delay_seconds > 0:
         time.sleep(delay_seconds)
-    _clean_napcat_cache()
+    _clean_snowluma_cache()
     confirmed_count = 0
     mismatches: list[dict[str, Any]] = []
     fetch_errors: list[str] = []

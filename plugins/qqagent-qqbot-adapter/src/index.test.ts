@@ -182,7 +182,7 @@ describe("qqagent qqbot adapter", () => {
     });
   });
 
-  it("plans official QQBot recall and group mute actions without touching NapCat", () => {
+  it("plans official QQBot recall and group mute actions without touching Snowluma", () => {
     expect(buildActionPlan({
       action: "recall_message",
       target: "qqbot:group:GROUP",

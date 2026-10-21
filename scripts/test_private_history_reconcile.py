@@ -22,7 +22,7 @@ from qq_agent_service.app import inbound_dedupe_service
 from qq_agent_service.app.private_history_reconciler import PrivateHistoryReconciler
 
 
-class FakeNapCatClient:
+class FakeSnowlumaClient:
     snowluma_account_id = '2267236706'
 
     def __init__(self) -> None:
@@ -50,7 +50,7 @@ def _row(message_id: int, text: str, ts: int, sender_id: int = 534612161) -> dic
 
 def test_missed_private_history_messages_are_recovered_once() -> None:
     now = int(time.time())
-    client = FakeNapCatClient()
+    client = FakeSnowlumaClient()
     dispatched: list[dict] = []
     with tempfile.TemporaryDirectory() as td:
         reconciler = PrivateHistoryReconciler(
@@ -96,32 +96,32 @@ def _load_main():
 
 def test_history_and_realtime_ingress_share_atomic_dedupe() -> None:
     main = _load_main()
-    old_auth_enabled = main.NAPCAT_CFG['napcat']['auth']['enabled']
-    old_validate = main.validate_napcat_inbound_account
-    old_process = main._process_napcat_message_guarded
+    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_validate = main.validate_snowluma_inbound_account
+    old_process = main._process_snowluma_message_guarded
     old_state_path = inbound_dedupe_service.STATE_PATH
     with tempfile.TemporaryDirectory() as td:
         try:
-            main.NAPCAT_CFG['napcat']['auth']['enabled'] = False
-            main.validate_napcat_inbound_account = lambda self_id: (True, '', {'generation': 3})
-            main._process_napcat_message_guarded = lambda *args, **kwargs: None
+            main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 3})
+            main._process_snowluma_message_guarded = lambda *args, **kwargs: None
             inbound_dedupe_service.STATE_PATH = Path(td) / 'dedupe.json'
             payload = _row(987654321, '实时漏报后由历史补回', int(time.time()))
             payload.update({'post_type': 'message', 'self_id': 2267236706, 'target_id': 2267236706})
             client = TestClient(main.app)
-            first = client.post('/api/v1/webhooks/napcat', headers={'x-qqagent-transport': 'napcat_history'}, json=payload)
+            first = client.post('/api/v1/webhooks/snowluma', headers={'x-qqagent-transport': 'snowluma_history'}, json=payload)
             assert first.status_code == 200, first.text
             assert first.json().get('queued') is True, first.json()
             payload['raw_message'] = '同一消息的实时格式化文本不同'
             payload['message'] = [{'type': 'text', 'data': {'text': payload['raw_message']}}]
-            duplicate = client.post('/api/v1/webhooks/napcat', headers={'x-qqagent-transport': 'napcat'}, json=payload)
+            duplicate = client.post('/api/v1/webhooks/snowluma', headers={'x-qqagent-transport': 'snowluma'}, json=payload)
             assert duplicate.status_code == 200, duplicate.text
             assert duplicate.json().get('reason') == 'inbound_duplicate', duplicate.json()
         finally:
             inbound_dedupe_service.STATE_PATH = old_state_path
-            main._process_napcat_message_guarded = old_process
-            main.validate_napcat_inbound_account = old_validate
-            main.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
+            main._process_snowluma_message_guarded = old_process
+            main.validate_snowluma_inbound_account = old_validate
+            main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
 
 def test_system_request_polling_has_one_serial_owner() -> None:

@@ -13,7 +13,7 @@ from qq_agent_service.app.qqma_memory_v2 import group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, render_l1_packet
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query
 from qq_agent_service.app import router
-from app.envelope import normalize_napcat_event
+from app.envelope import normalize_snowluma_event
 
 
 def main() -> None:
@@ -45,7 +45,7 @@ def main() -> None:
             group_id='1072756612',
             scene='group',
             role='user',
-            text='raw NapCat 数字 id 应该进入 user recent',
+            text='raw Snowluma 数字 id 应该进入 user recent',
             message_id='2072926756',
         )
         recent_context.record_user_recent_context(
@@ -53,8 +53,8 @@ def main() -> None:
             group_id='1072756612',
             scene='group',
             role='user',
-            text='旧 napcat-in uuid 应该从 prompt id 移除',
-            message_id='napcat-in-old-uuid',
+            text='旧 snowluma-in uuid 应该从 prompt id 移除',
+            message_id='snowluma-in-old-uuid',
         )
         recent_context.record_user_recent_context(
             '534612161',
@@ -147,9 +147,9 @@ def main() -> None:
         assert segments.get('schema_version') == 'qqma_l1_segmented_fifo_v1'
         assert len(segments.get('segment_1_latest') or []) <= 4
         assert (segments.get('inject_messages') or []) == [*(segments.get('segment_2_main') or []), *(segments.get('segment_1_latest') or [])]
-        assert 'message_id=2072926756' in rendered, 'user recent renderer should expose short QQ/NapCat message_id'
+        assert 'message_id=2072926756' in rendered, 'user recent renderer should expose short QQ/Snowluma message_id'
         assert 'message_id=qqa-in-' not in rendered, 'user recent renderer must not expose QQA internal message ids'
-        assert 'message_id=napcat-in-' not in rendered, 'user recent renderer must not expose napcat-prefixed internal ids'
+        assert 'message_id=snowluma-in-' not in rendered, 'user recent renderer must not expose snowluma-prefixed internal ids'
         assert '没有发送回执 id 的本地记录' in rendered, 'v2 temporary memory should preserve assistant turns in the user recent context window'
         assert '【稳定记忆】' not in rendered.split('【稳定记忆】', 1)[0], 'L1 should neutralize v2 stable-memory markers in recent text'
         assert '【长期记忆】' not in rendered.split('【长期记忆】', 1)[0], 'L1 should neutralize v2 long-term markers in recent text'
@@ -168,9 +168,9 @@ def main() -> None:
         assert captured.get('user_name') == 'Card'
         assert captured.get('sender_card') == 'Card'
 
-        envelope = normalize_napcat_event({'post_type': 'message', 'message_type': 'private', 'user_id': '534612161', 'message_id': 1440273785, 'message': '入口测试'}, 'private')
-        assert str(envelope.get('message_id') or '') == '1440273785', 'NapCat ingress should expose the short QQ message_id as canonical inbound message_id'
-        assert str(((envelope.get('metadata') or {}).get('raw_message_id')) or '') == '1440273785', 'raw NapCat id should stay only in metadata.raw_message_id'
+        envelope = normalize_snowluma_event({'post_type': 'message', 'message_type': 'private', 'user_id': '534612161', 'message_id': 1440273785, 'message': '入口测试'}, 'private')
+        assert str(envelope.get('message_id') or '') == '1440273785', 'Snowluma ingress should expose the short QQ message_id as canonical inbound message_id'
+        assert str(((envelope.get('metadata') or {}).get('raw_message_id')) or '') == '1440273785', 'raw Snowluma id should stay only in metadata.raw_message_id'
 
 
 if __name__ == '__main__':

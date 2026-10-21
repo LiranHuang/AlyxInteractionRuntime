@@ -40,8 +40,8 @@ def test_wotb_non_at_handler_timing_events():
     assert exit_payload['elapsed_since_ingress_ms'] >= 0
 
 
-def test_outbound_and_napcat_timing_fields_are_preserved():
-    old_client = outbound.get_napcat_client
+def test_outbound_and_snowluma_timing_fields_are_preserved():
+    old_client = outbound.get_snowluma_client
     old_audit = outbound.audit
     events = []
 
@@ -57,7 +57,7 @@ def test_outbound_and_napcat_timing_fields_are_preserved():
             return {'ok': True, 'status_code': 200, 'duration_ms': 5, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 'reply-2'}}}
 
     try:
-        outbound.get_napcat_client = lambda: FakeClient()
+        outbound.get_snowluma_client = lambda: FakeClient()
         outbound.audit = lambda event_type, **payload: events.append((event_type, payload))
         result = outbound.send_group_text(
             '1072756612',
@@ -73,12 +73,12 @@ def test_outbound_and_napcat_timing_fields_are_preserved():
             mention_user_ids=['534612161'],
         )
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
         outbound.audit = old_audit
     assert result['success'] is True
     assert result['transport'] == 'snowluma'
     assert result['transport_duration_ms'] == 7
-    assert 'napcat_duration_ms' not in result
+    assert 'snowluma_duration_ms' not in result
     assert result['outbound_elapsed_ms'] >= 0
     assert result['handler_elapsed_ms'] == 123
     assert result['elapsed_since_ingress_ms'] >= 0
@@ -91,5 +91,5 @@ def test_outbound_and_napcat_timing_fields_are_preserved():
 
 if __name__ == '__main__':
     test_wotb_non_at_handler_timing_events()
-    test_outbound_and_napcat_timing_fields_are_preserved()
+    test_outbound_and_snowluma_timing_fields_are_preserved()
     print('OK: WOTB timing instrumentation verified')

@@ -11,7 +11,7 @@ from typing import Any
 OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
 
 import yaml
-from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
@@ -29,9 +29,9 @@ QQBOT_ADAPTER_CONFIG_PATH = Path(
     os.getenv('QQAGENT_QQBOT_CONFIG_PATH')
     or PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'
 ).expanduser().resolve()
-NAPCAT_ADAPTER_CONFIG_PATH = Path(
-    os.getenv('QQAGENT_NAPCAT_CONFIG_PATH')
-    or PROJECT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+SNOWLUMA_ADAPTER_CONFIG_PATH = Path(
+    os.getenv('QQAGENT_SNOWLUMA_CONFIG_PATH')
+    or PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 ).expanduser().resolve()
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
@@ -45,9 +45,9 @@ def get_qqbot_adapter_config_path() -> Path:
     return QQBOT_ADAPTER_CONFIG_PATH
 
 
-def get_napcat_adapter_config_path() -> Path:
-    """Return the single NapCat config path used by runtime callers."""
-    return NAPCAT_ADAPTER_CONFIG_PATH
+def get_snowluma_adapter_config_path() -> Path:
+    """Return the single Snowluma config path used by runtime callers."""
+    return SNOWLUMA_ADAPTER_CONFIG_PATH
 
 
 def load_runtime_config() -> dict[str, Any]:
@@ -352,16 +352,16 @@ def get_qqmanager_group_memory_root() -> Path:
 
 def get_bot_identity() -> dict[str, str]:
     """Return the QQ bot identity used for first-party outbound records."""
-    active_id = active_napcat_account_id()
+    active_id = active_snowluma_account_id()
     if active_id:
         return {'self_id': active_id, 'name': 'Alyx'}
-    for path in (PROJECT_ROOT / 'config' / 'bridge.yaml', PROJECT_ROOT / 'config' / 'adapters' / 'napcat.yaml'):
+    for path in (PROJECT_ROOT / 'config' / 'bridge.yaml', PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'):
         try:
             data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
             if not isinstance(data, dict):
                 continue
             candidates = [data]
-            accounts = ((data.get('napcat') or {}).get('accounts') if isinstance(data.get('napcat'), dict) else None) or (data.get('accounts') if isinstance(data.get('accounts'), dict) else None)
+            accounts = ((data.get('snowluma') or {}).get('accounts') if isinstance(data.get('snowluma'), dict) else None) or (data.get('accounts') if isinstance(data.get('accounts'), dict) else None)
             if isinstance(accounts, dict) and isinstance(accounts.get('default'), dict):
                 candidates.append(accounts['default'])
             for item in candidates:

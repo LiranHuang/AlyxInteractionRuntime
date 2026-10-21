@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 
 import yaml
 
-from app.envelope import normalize_napcat_event
+from app.envelope import normalize_snowluma_event
 from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
@@ -112,7 +112,7 @@ def test_backend_fallbacks_are_disabled() -> None:
 
 
 def test_outbound_facing_envelope_contract_is_canonical() -> None:
-    envelope = normalize_napcat_event({
+    envelope = normalize_snowluma_event({
         'post_type': 'message',
         'message_type': 'group',
         'group_id': 10001,
@@ -123,7 +123,7 @@ def test_outbound_facing_envelope_contract_is_canonical() -> None:
         'message': [{'type': 'text', 'data': {'text': 'hello'}}],
     }, 'group')
     assert envelope['direction'] == 'inbound'
-    assert envelope['source']['system'] == 'napcat'
+    assert envelope['source']['system'] == 'snowluma'
     assert envelope['channel'] == {'platform': 'qq_gateway', 'scene': 'group'}
     assert envelope['conversation_ref']['id'] == '10001'
     assert envelope['content']['text'] == 'hello'

@@ -571,7 +571,7 @@ def _current_group_card_for_user(context: dict[str, Any], user_id: str) -> tuple
     uid = str(user_id or '').strip()
     if group_id and uid and group_id.isdigit() and uid.isdigit():
         try:
-            client = get_napcat_client()
+            client = get_snowluma_client()
             res = client.get_group_member_info(group_id, uid, no_cache=True)
             data = ((res or {}).get('body') or {}).get('data') if isinstance(res, dict) else None
             if isinstance(data, dict):
@@ -644,7 +644,7 @@ def _maybe_fix_group_card_after_bind(context: dict[str, Any], user_id: str, bind
     if desired == current_card:
         return ''
     try:
-        client = get_napcat_client()
+        client = get_snowluma_client()
         res = client.set_group_card(group_id, uid, desired)
         ok = bool((res or {}).get('ok')) if isinstance(res, dict) else False
     except Exception as exc:

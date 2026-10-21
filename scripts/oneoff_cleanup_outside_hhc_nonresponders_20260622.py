@@ -13,7 +13,7 @@ QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
 if str(QQAGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(QQAGENT_ROOT))
 
-from qq_agent_service.app.napcat_client import get_napcat_client  # noqa: E402
+from qq_agent_service.app.snowluma_client import get_snowluma_client  # noqa: E402
 
 GROUP_ID = '111840729'
 OPERATOR_USER_ID = '534612161'
@@ -94,7 +94,7 @@ def _send_master(text: str, *, dry_run: bool) -> None:
     if dry_run:
         print(text)
         return
-    get_napcat_client().send_private_msg(OPERATOR_USER_ID, text)
+    get_snowluma_client().send_private_msg(OPERATOR_USER_ID, text)
 
 
 def _notice_text(target: dict[str, Any]) -> str:
@@ -113,7 +113,7 @@ def main() -> int:
     if args.limit and args.limit > 0:
         targets = targets[:args.limit]
 
-    client = get_napcat_client()
+    client = get_snowluma_client()
     summary = {
         'dry_run': bool(args.dry_run),
         'target_count': len(targets),

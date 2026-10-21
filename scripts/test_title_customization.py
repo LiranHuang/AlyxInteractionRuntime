@@ -28,12 +28,12 @@ def test_purchase_then_confirm_sets_group_special_title():
     with tempfile.TemporaryDirectory() as td:
         original_state = title_customization.STATE_PATH
         original_lock = title_customization.LOCK_PATH
-        original_client = title_customization.get_napcat_client
+        original_client = title_customization.get_snowluma_client
         try:
             title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
             title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
             fake = FakeClient(ok=True)
-            title_customization.get_napcat_client = lambda: fake
+            title_customization.get_snowluma_client = lambda: fake
             user_id = f'title-user-{uuid4().hex}'
             grant_merit(user_id, 20, 'test grant', 'test')
             reply = merit_system.try_handle('购买 定制头衔卡7天', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
@@ -47,20 +47,20 @@ def test_purchase_then_confirm_sets_group_special_title():
         finally:
             title_customization.STATE_PATH = original_state
             title_customization.LOCK_PATH = original_lock
-            title_customization.get_napcat_client = original_client
+            title_customization.get_snowluma_client = original_client
 
 
 def test_permission_failure_mentions_group_owner():
     with tempfile.TemporaryDirectory() as td:
         original_state = title_customization.STATE_PATH
         original_lock = title_customization.LOCK_PATH
-        original_client = title_customization.get_napcat_client
+        original_client = title_customization.get_snowluma_client
         original_owners = title_customization.group_owner_ids
         original_send = title_customization.send_group_text
         try:
             title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
             title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
-            title_customization.get_napcat_client = lambda: FakeClient(ok=False)
+            title_customization.get_snowluma_client = lambda: FakeClient(ok=False)
             title_customization.group_owner_ids = lambda group_id: ['owner-1']
             sent = []
             title_customization.send_group_text = lambda group_id, text, **kw: sent.append((str(group_id), text, kw)) or {'success': True}
@@ -75,7 +75,7 @@ def test_permission_failure_mentions_group_owner():
         finally:
             title_customization.STATE_PATH = original_state
             title_customization.LOCK_PATH = original_lock
-            title_customization.get_napcat_client = original_client
+            title_customization.get_snowluma_client = original_client
             title_customization.group_owner_ids = original_owners
             title_customization.send_group_text = original_send
 

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.envelope import normalize_napcat_event
+from app.envelope import normalize_snowluma_event
 from plugins.all_members_counter import runtime as counter
 
 
@@ -63,8 +63,8 @@ def test_admin_real_all_members_counts() -> None:
         assert stats[week]['10001']['20001']['count'] == 1
 
 
-def test_napcat_envelope_preserves_sender_role() -> None:
-    envelope = normalize_napcat_event({
+def test_snowluma_envelope_preserves_sender_role() -> None:
+    envelope = normalize_snowluma_event({
         'post_type': 'message',
         'message_type': 'group',
         'group_id': 10001,
@@ -80,5 +80,5 @@ if __name__ == '__main__':
     test_plain_text_all_members_does_not_count()
     test_non_admin_real_all_members_does_not_count()
     test_admin_real_all_members_counts()
-    test_napcat_envelope_preserves_sender_role()
+    test_snowluma_envelope_preserves_sender_role()
     print('OK')

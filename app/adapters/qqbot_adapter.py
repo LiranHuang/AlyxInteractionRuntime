@@ -9,14 +9,14 @@ from typing import Any
 
 import yaml
 from qq_agent_service.app.config_service import (
-    get_napcat_adapter_config_path,
+    get_snowluma_adapter_config_path,
     get_qqbot_adapter_config_path,
 )
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = get_qqbot_adapter_config_path()
-NAPCAT_CONFIG_PATH = get_napcat_adapter_config_path()
+SNOWLUMA_CONFIG_PATH = get_snowluma_adapter_config_path()
 REGISTRY_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'qqbot_identity_registry.json'
 _LOCK = threading.RLock()
 
@@ -37,9 +37,9 @@ def load_qqbot_adapter_config() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def load_napcat_adapter_config() -> dict[str, Any]:
+def load_snowluma_adapter_config() -> dict[str, Any]:
     try:
-        data = yaml.safe_load(NAPCAT_CONFIG_PATH.read_text(encoding='utf-8')) if NAPCAT_CONFIG_PATH.exists() else {}
+        data = yaml.safe_load(SNOWLUMA_CONFIG_PATH.read_text(encoding='utf-8')) if SNOWLUMA_CONFIG_PATH.exists() else {}
     except Exception:
         data = {}
     return data if isinstance(data, dict) else {}
@@ -90,20 +90,20 @@ def _known_canonical_identity(kind: str, native_id: Any, cfg: dict[str, Any]) ->
     return str(item.get('canonical_id') or '').strip()
 
 
-def _onebot_webhook_runtime_active(napcat_cfg: dict[str, Any]) -> bool:
-    napcat = napcat_cfg.get('napcat') if isinstance(napcat_cfg.get('napcat'), dict) else {}
-    webhook = napcat.get('webhook') if isinstance(napcat.get('webhook'), dict) else {}
+def _onebot_webhook_runtime_active(snowluma_cfg: dict[str, Any]) -> bool:
+    snowluma = snowluma_cfg.get('snowluma') if isinstance(snowluma_cfg.get('snowluma'), dict) else {}
+    webhook = snowluma.get('webhook') if isinstance(snowluma.get('webhook'), dict) else {}
     if webhook.get('enabled') is False:
         return False
-    runtime = str(napcat.get('runtime') or 'napcat').strip().lower()
-    return runtime in {'napcat', 'onebot', 'snowluma'}
+    runtime = str(snowluma.get('runtime') or 'snowluma').strip().lower()
+    return runtime in {'snowluma', 'onebot'}
 
 
 def qqbot_onebot_overlap_suppression(
     payload: dict[str, Any],
     *,
     cfg: dict[str, Any] | None = None,
-    napcat_cfg: dict[str, Any] | None = None,
+    snowluma_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     qqbot_cfg = cfg if isinstance(cfg, dict) else load_qqbot_adapter_config()
     inbound = qqbot_cfg.get('inbound') if isinstance(qqbot_cfg.get('inbound'), dict) else {}
@@ -117,8 +117,8 @@ def qqbot_onebot_overlap_suppression(
     group_id = _known_canonical_identity('group', native_group_id, qqbot_cfg)
     if not group_id:
         return {'suppressed': False, 'reason': 'unmapped_group'}
-    current_napcat_cfg = napcat_cfg if isinstance(napcat_cfg, dict) else load_napcat_adapter_config()
-    if not _onebot_webhook_runtime_active(current_napcat_cfg):
+    current_snowluma_cfg = snowluma_cfg if isinstance(snowluma_cfg, dict) else load_snowluma_adapter_config()
+    if not _onebot_webhook_runtime_active(current_snowluma_cfg):
         return {'suppressed': False, 'reason': 'onebot_runtime_inactive', 'group_id': group_id}
     return {
         'suppressed': True,
@@ -445,7 +445,7 @@ def _append_ordered_target_segments(
         segments.append(_target_at_segment(mentioned_user))
 
 
-def qqbot_payload_to_napcat(payload: dict[str, Any]) -> dict[str, Any]:
+def qqbot_payload_to_snowluma(payload: dict[str, Any]) -> dict[str, Any]:
     scene = 'group' if str(payload.get('scene') or '').strip() == 'group' else 'private'
     native_user_id = str(payload.get('sender_openid') or '').strip()
     native_group_id = str(payload.get('group_openid') or '').strip()

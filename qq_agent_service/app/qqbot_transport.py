@@ -285,15 +285,15 @@ class QQBotTransport:
 _QQBOT_TRANSPORT = QQBotTransport()
 
 
-def message_transport(target_id: Any, *, is_group: bool, napcat_client: Any = None, transport: str = 'napcat') -> tuple[str, Any]:
+def message_transport(target_id: Any, *, is_group: bool, snowluma_client: Any = None, transport: str = 'snowluma') -> tuple[str, Any]:
     if str(transport or '').strip().lower() == 'qqbot':
         return 'qqbot', _QQBOT_TRANSPORT
-    if napcat_client is None:
-        from qq_agent_service.app.napcat_client import get_napcat_client
-        napcat_client = get_napcat_client()
-    runtime_getter = getattr(napcat_client, 'effective_runtime', None)
-    runtime = str(runtime_getter() if callable(runtime_getter) else 'napcat').strip().lower()
-    return (runtime if runtime in {'napcat', 'snowluma'} else 'napcat'), napcat_client
+    if snowluma_client is None:
+        from qq_agent_service.app.snowluma_client import get_snowluma_client
+        snowluma_client = get_snowluma_client()
+    runtime_getter = getattr(snowluma_client, 'effective_runtime', None)
+    runtime = str(runtime_getter() if callable(runtime_getter) else 'snowluma').strip().lower()
+    return ('snowluma' if runtime != 'qqbot' else 'qqbot'), snowluma_client
 
 
 def qqbot_reply_to_id(context: dict[str, Any] | None) -> str:

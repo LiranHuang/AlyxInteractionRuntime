@@ -13,7 +13,7 @@ from typing import Any
 
 from qq_agent_service.app import cat_feeding, arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
@@ -122,8 +122,8 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
     transport_name, transport_client = message_transport(
         uid,
         is_group=False,
-        napcat_client=get_napcat_client(),
-    ) if uid else ('napcat', get_napcat_client())
+        snowluma_client=get_snowluma_client(),
+    ) if uid else ('snowluma', get_snowluma_client())
     if not uid or (transport_name != 'qqbot' and not uid.isdigit()):
         audit('private_typing_status_skipped', route_key=route_key, session_id=session_id, reason='invalid_user_id', user_id=safe_user_id(uid))
         return False
@@ -759,7 +759,7 @@ def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', sessio
     if not gid or not uid or not gid.isdigit() or not uid.isdigit():
         audit('qqma_group_poke_skipped_invalid_target', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'skipped': True, 'reason': 'invalid_target'}
-    transport_name, _ = message_transport(gid, is_group=True, napcat_client=get_napcat_client())
+    transport_name, _ = message_transport(gid, is_group=True, snowluma_client=get_snowluma_client())
     if transport_name == 'qqbot':
         audit('qqma_group_poke_skipped_qqbot', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'skipped': True, 'reason': 'qqbot_group_management_unsupported'}
@@ -767,7 +767,7 @@ def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', sessio
         audit('qqma_group_poke_dry_run', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'dry_run': True}
     try:
-        result = get_napcat_client().send_poke(uid, group_id=gid)
+        result = get_snowluma_client().send_poke(uid, group_id=gid)
         success = bool(result.get('ok'))
         audit('qqma_group_poke_sent', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid), success=success, status_code=int(result.get('status_code') or 0), error=str(result.get('error') or '')[:80])
         return {'success': success, 'result': result, 'delivery_status': 'success' if success else 'failed'}
@@ -1268,7 +1268,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'suppress_quote': bool(output_is_interim),
                     'suppress_affinity_display': bool(output_is_interim),
                     'affinity_change': (profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
-                    'observed_reply_delivery': 'napcat_quote_no_at' if quote_no_at else ('napcat_quote_with_at' if quote_with_at else ''),
+                    'observed_reply_delivery': 'snowluma_quote_no_at' if quote_no_at else ('snowluma_quote_with_at' if quote_with_at else ''),
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                 },
                 dedupe_ttl_seconds=3600,

@@ -37,15 +37,15 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve), str(remark)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = m.get_napcat_client
+        old_get = m.get_snowluma_client
         old_audit = m.audit
-        old_auth_enabled = m.NAPCAT_CFG['napcat']['auth']['enabled']
+        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
         try:
-            m.get_napcat_client = lambda: Client()
+            m.get_snowluma_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            m.NAPCAT_CFG['napcat']['auth']['enabled'] = False
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
             client = TestClient(m.app)
-            response = client.post('/api/v1/webhooks/napcat', json={
+            response = client.post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request',
                 'request_type': 'friend',
                 'sub_type': 'add',
@@ -66,11 +66,11 @@ def run() -> dict:
             assert started['source'] == 'webhook', started
             assert started['verification_preview'] == '申请添加好友', started
             assert started['verification_empty'] is False, started
-            assert 'inbound_napcat_system_event_ignored' not in event_types, event_types
+            assert 'inbound_snowluma_system_event_ignored' not in event_types, event_types
         finally:
-            m.get_napcat_client = old_get
+            m.get_snowluma_client = old_get
             m.audit = old_audit
-            m.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
     def test_friend_request_webhook_empty_verification_still_auto_approves() -> None:
         calls: list[tuple[str, bool, str]] = []
@@ -81,15 +81,15 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve), str(remark)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = m.get_napcat_client
+        old_get = m.get_snowluma_client
         old_audit = m.audit
-        old_auth_enabled = m.NAPCAT_CFG['napcat']['auth']['enabled']
+        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
         try:
-            m.get_napcat_client = lambda: Client()
+            m.get_snowluma_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            m.NAPCAT_CFG['napcat']['auth']['enabled'] = False
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
             client = TestClient(m.app)
-            response = client.post('/api/v1/webhooks/napcat', json={
+            response = client.post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request',
                 'request_type': 'friend',
                 'sub_type': 'add',
@@ -105,9 +105,9 @@ def run() -> dict:
             assert started['verification_preview'] == '', started
             assert started['verification_empty'] is True, started
         finally:
-            m.get_napcat_client = old_get
+            m.get_snowluma_client = old_get
             m.audit = old_audit
-            m.NAPCAT_CFG['napcat']['auth']['enabled'] = old_auth_enabled
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
     def test_doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too() -> None:
         calls: list[tuple[str, bool]] = []
@@ -132,12 +132,12 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = m.get_napcat_client
+        old_get = m.get_snowluma_client
         old_audit = m.audit
         try:
-            m.get_napcat_client = lambda: Client()
+            m.get_snowluma_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            result = m.poll_napcat_doubt_friend_requests_once()
+            result = m.poll_snowluma_doubt_friend_requests_once()
             assert result == {'ok': True, 'polled': 2, 'handled': 2, 'skipped': 0}, result
             assert calls == [('doubt-flag-1', True), ('doubt-flag-empty', True)], calls
             started = [payload for event_type, payload in logs if event_type == 'friend_request_auto_approve_started']
@@ -145,7 +145,7 @@ def run() -> dict:
             assert [payload['verification_empty'] for payload in started] == [False, True], started
             assert all(payload['source'] == 'doubt_poll' for payload in started), started
         finally:
-            m.get_napcat_client = old_get
+            m.get_snowluma_client = old_get
             m.audit = old_audit
 
     def test_new_friend_private_message_gets_main_menu() -> None:

@@ -114,19 +114,19 @@ def main() -> None:
             assert '好感度: 53' in other['reply']
             assert '管理查看' not in other['reply']
 
-            class FakeNapCat:
+            class FakeSnowluma:
                 def get_group_member_identity(self, group_id, user_id, no_cache=False):
                     assert group_id == 'g-affinity'
                     assert user_id == 'u-target'
                     assert no_cache is False
                     return {'ok': True, 'card': 'M团 目标名片', 'nickname': '目标昵称'}
 
-            old_get_napcat_client = non_at_group_commands.get_napcat_client
+            old_get_snowluma_client = non_at_group_commands.get_snowluma_client
             try:
-                non_at_group_commands.get_napcat_client = lambda: FakeNapCat()
+                non_at_group_commands.get_snowluma_client = lambda: FakeSnowluma()
                 card_resolved = non_at_group_commands.route('他的好感度@u-target', _ctx_with_mention('u-target', 'u-target'))
             finally:
-                non_at_group_commands.get_napcat_client = old_get_napcat_client
+                non_at_group_commands.get_snowluma_client = old_get_snowluma_client
             assert card_resolved and card_resolved['handled'] is True
             assert card_resolved['reply'].splitlines()[0] == 'M团 目标名片'
             assert card_resolved['reply'].splitlines()[0] != 'u-target'

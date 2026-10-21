@@ -1,11 +1,11 @@
-napcat:
+snowluma:
   api_base: "http://127.0.0.1:3001"
   send_message_path: "/send_msg"
   timeout_seconds: 45
 
   webhook:
     enabled: true
-    source_name: napcat
+    source_name: snowluma
 
   mapping:
     private_scene_route: qq_friend_default
@@ -14,11 +14,11 @@ napcat:
   auth:
     enabled: true
     header_name: "Authorization"
-    token: "napcat"
+    token: "snowluma"
 
   accounts:
     default:
       enabled: true
       self_id: "2267236706"
       api_base: "http://127.0.0.1:3001"
-      token: "napcat"
+      token: "snowluma"

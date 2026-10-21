@@ -23,7 +23,7 @@ from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app import wotb_formatter
 from qq_agent_service.app import wotb_pending
 from qq_agent_service.app import wotb_resolver
@@ -61,7 +61,7 @@ AUTO_BIND_SUGGESTIONS_PATH = STATE_DIR / 'auto_bind_suggestions.json'
 PENDING_DELEGATE_BIND_PATH = STATE_DIR / 'pending_delegate_bindings.json'
 PENDING_DETAIL_QUERY_PATH = STATE_DIR / 'pending_detail_queries.json'
 SEEN_BIND_MESSAGES_PATH = STATE_DIR / 'seen_bind_messages.json'
-NAPCAT_CFG_PATH = Path('/home/leon/OpenClawWorkspaces/QQAgent/config/adapters/napcat.yaml')
+SNOWLUMA_CFG_PATH = Path('/home/leon/OpenClawWorkspaces/QQAgent/config/adapters/snowluma.yaml')
 
 CACHE_TTL_SECONDS = 600
 QUERY_PROVIDER = 'api_only'
@@ -360,8 +360,8 @@ def _load_runtime_cfg() -> dict[str, Any]:
         return {}
 
 
-def _napcat_api_call(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    client = get_napcat_client()
+def _snowluma_api_call(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    client = get_snowluma_client()
     res = client.call_api(path, payload, timeout=10)
     body = res.get('body') if isinstance(res.get('body'), dict) else None
     return body if isinstance(body, dict) else None
@@ -370,7 +370,7 @@ def _napcat_api_call(path: str, payload: dict[str, Any]) -> dict[str, Any] | Non
 def _lookup_group_member_card(group_id: str, target_user_id: str) -> tuple[str, str]:
     if not group_id or not target_user_id:
         return '', ''
-    data = _napcat_api_call('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(target_user_id), 'no_cache': False}) or {}
+    data = _snowluma_api_call('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(target_user_id), 'no_cache': False}) or {}
     _log('wotb_mentioned_user_member_info_response', {
         'group_id': group_id,
         'target_user_id': target_user_id,
@@ -385,7 +385,7 @@ def _lookup_group_member_card(group_id: str, target_user_id: str) -> tuple[str, 
     nickname = str(body.get('nickname') or '').strip()
     if card or nickname:
         return card, nickname
-    data2 = _napcat_api_call('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(target_user_id), 'no_cache': True}) or {}
+    data2 = _snowluma_api_call('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(target_user_id), 'no_cache': True}) or {}
     body2 = data2.get('data', {}) if isinstance(data2.get('data'), dict) else {}
     return str(body2.get('card') or '').strip(), str(body2.get('nickname') or '').strip()
 
@@ -393,7 +393,7 @@ def _lookup_group_member_card(group_id: str, target_user_id: str) -> tuple[str, 
 def _lookup_group_member_list(group_id: str) -> list[dict[str, Any]]:
     if not group_id:
         return []
-    data = _napcat_api_call('/get_group_member_list', {'group_id': int(group_id)}) or {}
+    data = _snowluma_api_call('/get_group_member_list', {'group_id': int(group_id)}) or {}
     body = data.get('data', []) if isinstance(data.get('data'), list) else []
     return [x for x in body if isinstance(x, dict)]
 
@@ -573,9 +573,9 @@ def _normalize_identity_token(value: str) -> str:
     return re.sub(r'[^a-z0-9]', '', text)
 
 
-def _call_napcat(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.napcat_client import get_napcat_client
-    result = get_napcat_client().call_api(path, payload, timeout=12)
+def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    result = get_snowluma_client().call_api(path, payload, timeout=12)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
@@ -587,7 +587,7 @@ def _resolve_sender_card(context: dict[str, Any]) -> str:
     user_id = str(context.get('user_id') or '').strip()
     if not group_id or not user_id or not group_id.isdigit() or not user_id.isdigit():
         return str(context.get('nickname') or context.get('display_name') or '').strip()
-    res = _call_napcat('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': True})
+    res = _call_snowluma('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': True})
     data = res.get('data') if isinstance(res, dict) else None
     if isinstance(data, dict):
         got = str(data.get('card') or '').strip()

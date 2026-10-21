@@ -7,7 +7,7 @@ import tempfile
 from PIL import Image
 
 from qq_agent_service.app import outbound_service as outbound
-from qq_agent_service.app import napcat_client
+from qq_agent_service.app import snowluma_client
 
 
 def _decode_base64_media(file_value: str) -> bytes:
@@ -15,7 +15,7 @@ def _decode_base64_media(file_value: str) -> bytes:
     return base64.b64decode(file_value.removeprefix('base64://').encode('ascii'))
 
 
-class FakeNapcat:
+class FakeSnowluma:
     def __init__(self, *, private_ok=True, group_ok=True):
         self.group_calls = []
         self.private_calls = []
@@ -48,7 +48,7 @@ class FakeNapcat:
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed', 'data': {'message_id': 123}}}
 
 
-class UnknownStatusNapcat(FakeNapcat):
+class UnknownStatusSnowluma(FakeSnowluma):
     def send_group_segments(self, group_id, segments, **_kwargs):
         self.group_calls.append((group_id, segments))
         return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
@@ -62,7 +62,7 @@ class UnknownStatusNapcat(FakeNapcat):
         return {'ok': False, 'status_code': 0, 'body': {'error': 'timed out'}, 'error': 'exception'}
 
 
-class SendMsgTimeoutNapcat(FakeNapcat):
+class SendMsgTimeoutSnowluma(FakeSnowluma):
     _timeout = 'Timeout: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate '
 
     def send_group_segments(self, group_id, segments, **_kwargs):
@@ -90,7 +90,7 @@ class SendMsgTimeoutNapcat(FakeNapcat):
         }
 
 
-class FileUploadEventCheckerNapcat(FakeNapcat):
+class FileUploadEventCheckerSnowluma(FakeSnowluma):
     _event_checker = 'EventChecker Failed: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate'
 
     def upload_private_file(self, user_id, file_path, name):
@@ -105,15 +105,15 @@ class FileUploadEventCheckerNapcat(FakeNapcat):
 
 def test_private_file_upload_uses_base64_payload_resource():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
-        fake = FakeNapcat()
+        old_client = outbound.get_snowluma_client
+        fake = FakeSnowluma()
         doc = Path(td) / '铁血信条_二_委员会决策.md'
         doc.write_text('content', encoding='utf-8')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             result = outbound.send_private_file('534612161', doc, name=doc.name, source='test_private_file_upload')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
         assert result['success'] is True
         assert len(fake.private_calls) == 1
         uid, file_ref, name = fake.private_calls[0]
@@ -127,36 +127,36 @@ def test_private_file_upload_uses_base64_payload_resource():
 
 def test_private_file_upload_eventchecker_reports_unknown_success():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
-        fake = FileUploadEventCheckerNapcat()
+        old_client = outbound.get_snowluma_client
+        fake = FileUploadEventCheckerSnowluma()
         doc = Path(td) / '铁血信条.txt'
         doc.write_text('content', encoding='utf-8')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             result = outbound.send_private_file('534612161', doc, name=doc.name, source='main_menu_creed_file')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
         assert result['success'] is True
         assert result['delivery_status'] == 'unknown'
         assert result['delivery_status_unknown'] is True
-        assert result['delivery_status_reason'] == 'napcat_sendmsg_timeout_false_negative'
-        assert result['transport'] == 'napcat'
+        assert result['delivery_status_reason'] == 'snowluma_sendmsg_timeout_false_negative'
+        assert result['transport'] == 'snowluma'
         assert result['transport_duration_ms'] == 60
-        assert result['napcat_duration_ms'] == 60
+        assert result['snowluma_duration_ms'] == 60
         assert len(fake.private_calls) == 1
 
 
-def test_napcat_media_segments_use_longer_transport_timeout():
-    assert napcat_client.MEDIA_SEGMENT_TIMEOUT_SECONDS == 60
-    assert napcat_client._segments_timeout([{'type': 'text', 'data': {'text': 'ok'}}]) == napcat_client.DEFAULT_TIMEOUT_SECONDS
-    assert napcat_client._segments_timeout([{'type': 'text', 'data': {'text': '图'}}, {'type': 'image', 'data': {'file': 'base64://abc'}}]) == napcat_client.MEDIA_SEGMENT_TIMEOUT_SECONDS
+def test_snowluma_media_segments_use_longer_transport_timeout():
+    assert snowluma_client.MEDIA_SEGMENT_TIMEOUT_SECONDS == 60
+    assert snowluma_client._segments_timeout([{'type': 'text', 'data': {'text': 'ok'}}]) == snowluma_client.DEFAULT_TIMEOUT_SECONDS
+    assert snowluma_client._segments_timeout([{'type': 'text', 'data': {'text': '图'}}, {'type': 'image', 'data': {'file': 'base64://abc'}}]) == snowluma_client.MEDIA_SEGMENT_TIMEOUT_SECONDS
 
 
 def test_private_forward_text_sends_chunked_nodes():
-    old_client = outbound.get_napcat_client
-    fake = FakeNapcat()
+    old_client = outbound.get_snowluma_client
+    fake = FakeSnowluma()
     try:
-        outbound.get_napcat_client = lambda: fake
+        outbound.get_snowluma_client = lambda: fake
         result = outbound.send_private_forward_text(
             '534612161',
             '铁血信条 总览',
@@ -164,7 +164,7 @@ def test_private_forward_text_sends_chunked_nodes():
             source='test_private_forward_text',
         )
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
     assert result['success'] is True
     assert len(fake.private_forward_calls) == 1
     uid, nodes = fake.private_forward_calls[0]
@@ -177,14 +177,14 @@ def test_private_forward_text_sends_chunked_nodes():
 
 def test_group_media_directives_are_sent_as_image_segments():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'cat.jpg'
         image.write_bytes(b'fake-jpg')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_group_reply(
@@ -195,7 +195,7 @@ def test_group_media_directives_are_sent_as_image_segments():
                 mention_user_ids=['534612161'],
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
@@ -213,14 +213,14 @@ def test_group_media_directives_are_sent_as_image_segments():
 
 def test_group_media_directive_caption_at_digits_becomes_at_segment():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'cat.jpg'
         image.write_bytes(b'fake-jpg')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_group_reply(
@@ -230,7 +230,7 @@ def test_group_media_directive_caption_at_digits_becomes_at_segment():
                 context={'display_name': 'Leon'},
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
@@ -243,24 +243,24 @@ def test_group_media_directive_caption_at_digits_becomes_at_segment():
         assert len([seg for seg in segments if seg.get('type') == 'image']) == 1
 
 
-def test_group_quote_reply_uses_napcat_reply_segment_without_at_segment():
+def test_group_quote_reply_uses_snowluma_reply_segment_without_at_segment():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result = outbound.send_group_reply(
                 '123456',
                 '这梗有点会玩喵',
                 source='test_observed_quote_delivery',
-                context={'quote_message_id': '987654', 'observed_reply_delivery': 'napcat_quote_no_at'},
+                context={'quote_message_id': '987654', 'observed_reply_delivery': 'snowluma_quote_no_at'},
                 mention_user_ids=[],
                 mention_sender=False,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         assert len(fake.group_calls) == 1
@@ -272,15 +272,15 @@ def test_group_quote_reply_uses_napcat_reply_segment_without_at_segment():
 
 def test_group_audio_reply_suppresses_incompatible_quote_segment():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_group_access = outbound.group_message_access_decision
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         audio = Path(td) / 'voice.wav'
         audio.write_bytes(b'fake-wav')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.group_message_access_decision = lambda _group_id: (True, '')
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
@@ -293,7 +293,7 @@ def test_group_audio_reply_suppresses_incompatible_quote_segment():
                 mention_sender=False,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.group_message_access_decision = old_group_access
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
@@ -306,14 +306,14 @@ def test_group_audio_reply_suppresses_incompatible_quote_segment():
 
 def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'asset.jpg'
         image.write_bytes(b'fake-jpg')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_group_reply(
@@ -325,7 +325,7 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
                 mention_sender=True,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
@@ -345,22 +345,22 @@ def test_group_inline_media_after_plain_mention_is_sent_as_image_segment():
 
 
 def test_inline_media_wording_is_sent_as_plain_text():
-    class PlainTextFake(FakeNapcat):
+    class PlainTextFake(FakeSnowluma):
         def send_group_msg(self, group_id, message, **_kwargs):
             self.group_calls.append((group_id, message))
             return {'ok': self.group_ok, 'status_code': 200, 'body': {'retcode': 0 if self.group_ok else 200, 'status': 'ok' if self.group_ok else 'failed'}}
 
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         fake = PlainTextFake()
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             reply = '农场 `MEDIA:farm_renders/*.jpg` 会走这个路径，测试 `MEDIA:farm.jpg` 不应吞掉正文。'
             result = outbound.send_group_reply('123456', reply, source='test_inline_media_wording_plain_text')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         assert fake.group_calls == [('123456', reply)]
@@ -368,13 +368,13 @@ def test_inline_media_wording_is_sent_as_plain_text():
 
 def test_group_media_directives_keep_caption_when_sender_name_matches_context():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'caption.jpg'
         image.write_bytes(b'fake-jpg')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result = outbound.send_group_reply(
                 '123456',
@@ -385,7 +385,7 @@ def test_group_media_directives_keep_caption_when_sender_name_matches_context():
                 mention_sender=True,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         _gid, segments = fake.group_calls[0]
@@ -401,13 +401,13 @@ def test_group_media_directives_keep_caption_when_sender_name_matches_context():
 
 def test_group_media_directives_keep_text_and_image_segments():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'avatar.jpg'
         image.write_bytes(b'fake-jpg')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result = outbound.send_group_reply(
                 '123456',
@@ -418,7 +418,7 @@ def test_group_media_directives_keep_text_and_image_segments():
                 mention_sender=True,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         _gid, segments = fake.group_calls[0]
@@ -432,17 +432,17 @@ def test_group_media_directives_keep_text_and_image_segments():
 
 def test_private_media_directives_are_sent_as_image_segments():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'cat.png'
         image.write_bytes(b'fake-png')
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result = outbound.send_private_reply('534612161', f'图来了\nMEDIA:"{image}"', source='test_media_directive_private')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         assert len(fake.private_calls) == 1
@@ -456,19 +456,19 @@ def test_private_media_directives_are_sent_as_image_segments():
 
 def test_private_media_directives_use_original_local_file_payload():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'cat.png'
         Image.new('RGBA', (64, 64), (255, 0, 0, 255)).save(image)
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             result = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_private_media_original')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert result['success'] is True
@@ -481,14 +481,14 @@ def test_private_media_directives_use_original_local_file_payload():
 
 def test_group_and_private_media_use_same_original_segment_path():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
-        fake = FakeNapcat()
+        fake = FakeSnowluma()
         image = Path(td) / 'cat.png'
         Image.new('RGB', (64, 64), (0, 255, 0)).save(image)
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.OUTBOUND_MEDIA_CACHE_DIR = Path(td) / 'cache'
             group_result = outbound.send_group_reply(
@@ -502,7 +502,7 @@ def test_group_and_private_media_use_same_original_segment_path():
                 source='test_same_media_path_private',
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.OUTBOUND_MEDIA_CACHE_DIR = old_cache
         assert group_result['success'] is True
@@ -587,20 +587,20 @@ def test_existing_local_jpeg_is_sent_as_original_file_for_outbound():
 
 def test_failed_private_media_send_does_not_poison_dedupe():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         image = Path(td) / 'cat.png'
         image.write_bytes(b'fake-png')
-        first = FakeNapcat(private_ok=False)
-        second = FakeNapcat(private_ok=True)
+        first = FakeSnowluma(private_ok=False)
+        second = FakeSnowluma(private_ok=True)
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.get_napcat_client = lambda: first
+            outbound.get_snowluma_client = lambda: first
             result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_failed_media_retry')
-            outbound.get_napcat_client = lambda: second
+            outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='test_failed_media_retry')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result1['success'] is False
         assert result2['success'] is True
@@ -610,20 +610,20 @@ def test_failed_private_media_send_does_not_poison_dedupe():
 
 def test_unknown_private_media_send_preserves_claim_and_suppresses_retry():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         image = Path(td) / 'cat.png'
         image.write_bytes(b'fake-png')
-        first = UnknownStatusNapcat()
-        second = FakeNapcat(private_ok=True)
+        first = UnknownStatusSnowluma()
+        second = FakeSnowluma(private_ok=True)
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.get_napcat_client = lambda: first
+            outbound.get_snowluma_client = lambda: first
             result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
-            outbound.get_napcat_client = lambda: second
+            outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result1['success'] is False
         assert result1['delivery_status'] == 'unknown'
@@ -633,22 +633,22 @@ def test_unknown_private_media_send_preserves_claim_and_suppresses_retry():
         assert len(second.private_calls) == 0
 
 
-def test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry():
+def test_snowluma_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         image = Path(td) / 'cat.png'
         image.write_bytes(b'fake-png')
-        first = SendMsgTimeoutNapcat()
-        second = FakeNapcat(private_ok=True)
+        first = SendMsgTimeoutSnowluma()
+        second = FakeSnowluma(private_ok=True)
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.get_napcat_client = lambda: first
+            outbound.get_snowluma_client = lambda: first
             result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
-            outbound.get_napcat_client = lambda: second
+            outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result1['success'] is True
         assert result1['delivery_status'] == 'unknown'
@@ -660,16 +660,16 @@ def test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_ret
 
 def test_missing_private_media_path_still_delivers_caption_text():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat(private_ok=True)
+        fake = FakeSnowluma(private_ok=True)
         missing = Path(td) / 'missing.png'
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             result = outbound.send_private_reply('534612161', f'图没了但字要到\nMEDIA:{missing}', source='test_missing_media_text_rescue')
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert result['success'] is True
         assert len(fake.private_calls) == 0
@@ -678,24 +678,24 @@ def test_missing_private_media_path_still_delivers_caption_text():
 
 def test_private_duplicate_text_is_claimed_before_send_and_suppressed():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        fake = FakeNapcat(private_ok=True)
+        fake = FakeSnowluma(private_ok=True)
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             first = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
             second = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
         assert first['success'] is True
         assert second['success'] is True and second['skipped'] is True
         assert fake.private_text_calls == [('534612161', '重复喵')]
 
 
-def test_duplicate_recall_uses_napcat_delete_msg_api():
-    class RecallFake(FakeNapcat):
+def test_duplicate_recall_uses_snowluma_delete_msg_api():
+    class RecallFake(FakeSnowluma):
         def __init__(self):
             super().__init__()
             self.deleted = []
@@ -705,17 +705,17 @@ def test_duplicate_recall_uses_napcat_delete_msg_api():
             return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
 
     fake = RecallFake()
-    old_client = outbound.get_napcat_client
+    old_client = outbound.get_snowluma_client
     try:
-        outbound.get_napcat_client = lambda: fake
+        outbound.get_snowluma_client = lambda: fake
         assert outbound._recall_duplicate_message('12345', source='qqma_session_mirror', target_id='534612161', is_group=False) is True
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
     assert fake.deleted == ['12345']
 
 
 def test_post_send_duplicate_detection_recalls_newer_message_id():
-    class RecallFake(FakeNapcat):
+    class RecallFake(FakeSnowluma):
         def __init__(self):
             super().__init__()
             self.deleted = []
@@ -726,27 +726,27 @@ def test_post_send_duplicate_detection_recalls_newer_message_id():
 
     with tempfile.TemporaryDirectory() as td:
         fake = RecallFake()
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             key = outbound._dedupe_key('534612161', 'qqma_session_mirror', '撞车喵')
             outbound._save_json(outbound.OUTBOUND_DEDUPE_PATH, {key: {'ts': 9999999999, 'status': 'sent', 'message_id': '111'}})
             outbound._dedupe_mark_sent('534612161', 'qqma_session_mirror', '撞车喵', ttl_seconds=3600, message_id='222', is_group=False)
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert fake.deleted == ['222']
 
 
 def test_group_sticker_reply_claims_dedupe_before_send_completes():
     with tempfile.TemporaryDirectory() as td:
-        fake = FakeNapcat()
-        old_client = outbound.get_napcat_client
+        fake = FakeSnowluma()
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             first = outbound.send_group_reply(
                 '111840729',
@@ -761,7 +761,7 @@ def test_group_sticker_reply_claims_dedupe_before_send_completes():
                 dedupe_ttl_seconds=3600,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert first['success'] is True
     assert second['success'] is True
@@ -773,11 +773,11 @@ def test_group_media_reply_releases_dedupe_claim_on_send_failure():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'reply.jpg'
         image.write_bytes(b'fake-jpg')
-        fake = FakeNapcat(group_ok=False)
-        old_client = outbound.get_napcat_client
+        fake = FakeSnowluma(group_ok=False)
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             first = outbound.send_group_reply(
                 '111840729',
@@ -792,7 +792,7 @@ def test_group_media_reply_releases_dedupe_claim_on_send_failure():
                 dedupe_ttl_seconds=3600,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert first['success'] is False
     assert second['success'] is False
@@ -803,12 +803,12 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'reply.jpg'
         image.write_bytes(b'fake-jpg')
-        first = UnknownStatusNapcat()
-        second = FakeNapcat(group_ok=True)
-        old_client = outbound.get_napcat_client
+        first = UnknownStatusSnowluma()
+        second = FakeSnowluma(group_ok=True)
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: first
+            outbound.get_snowluma_client = lambda: first
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result1 = outbound.send_group_reply(
                 '111840729',
@@ -816,7 +816,7 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
                 source='qqma_session_mirror',
                 dedupe_ttl_seconds=3600,
             )
-            outbound.get_napcat_client = lambda: second
+            outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
@@ -824,7 +824,7 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
                 dedupe_ttl_seconds=3600,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert result1['success'] is False
     assert result1['delivery_status'] == 'unknown'
@@ -835,21 +835,21 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
 
 
 def test_direct_group_segments_sendmsg_timeout_reports_unknown_success():
-    first = SendMsgTimeoutNapcat()
-    old_client = outbound.get_napcat_client
+    first = SendMsgTimeoutSnowluma()
+    old_client = outbound.get_snowluma_client
     try:
-        outbound.get_napcat_client = lambda: first
+        outbound.get_snowluma_client = lambda: first
         result = outbound.send_group_segments(
             '111840729',
             [{'type': 'image', 'data': {'file': 'base64://ZmFrZS1qcGc='}}],
             source='deer_checkin',
         )
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
     assert result['success'] is True
     assert result['delivery_status'] == 'unknown'
     assert result['delivery_status_unknown'] is True
-    assert result['delivery_status_reason'] == 'napcat_sendmsg_timeout_false_negative'
+    assert result['delivery_status_reason'] == 'snowluma_sendmsg_timeout_false_negative'
     assert result['retcode'] == 200
     assert result['status'] == 'failed'
     assert len(first.group_calls) == 1
@@ -859,12 +859,12 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'reply.jpg'
         image.write_bytes(b'fake-jpg')
-        first = SendMsgTimeoutNapcat()
-        second = FakeNapcat(group_ok=True)
-        old_client = outbound.get_napcat_client
+        first = SendMsgTimeoutSnowluma()
+        second = FakeSnowluma(group_ok=True)
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         try:
-            outbound.get_napcat_client = lambda: first
+            outbound.get_snowluma_client = lambda: first
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             result1 = outbound.send_group_reply(
                 '111840729',
@@ -872,7 +872,7 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
                 source='qqma_session_mirror',
                 dedupe_ttl_seconds=3600,
             )
-            outbound.get_napcat_client = lambda: second
+            outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
@@ -880,7 +880,7 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
                 dedupe_ttl_seconds=3600,
             )
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert result1['success'] is True
     assert result1['delivery_status'] == 'unknown'
@@ -891,10 +891,10 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
 
 
 def test_group_reply_suppress_quote_keeps_target_at_without_reply_segment():
-    fake = FakeNapcat()
-    old_client = outbound.get_napcat_client
+    fake = FakeSnowluma()
+    old_client = outbound.get_snowluma_client
     try:
-        outbound.get_napcat_client = lambda: fake
+        outbound.get_snowluma_client = lambda: fake
         result = outbound.send_group_reply(
             '111840729',
             '【牛牛锻炼】 @343282863 锻炼完成',
@@ -902,7 +902,7 @@ def test_group_reply_suppress_quote_keeps_target_at_without_reply_segment():
             context={'inbound_message_id': '1365972718', 'suppress_quote': True},
         )
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
     assert result['success'] is True
     assert len(fake.group_calls) == 1
     segments = fake.group_calls[0][1]
@@ -911,10 +911,10 @@ def test_group_reply_suppress_quote_keeps_target_at_without_reply_segment():
 
 
 def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
-    fake = FakeNapcat()
-    old_client = outbound.get_napcat_client
+    fake = FakeSnowluma()
+    old_client = outbound.get_snowluma_client
     try:
-        outbound.get_napcat_client = lambda: fake
+        outbound.get_snowluma_client = lambda: fake
         result = outbound.send_group_reply(
             '111840729',
             '收到 @3234387608 喵',
@@ -924,7 +924,7 @@ def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
             mention_sender=False,
         )
     finally:
-        outbound.get_napcat_client = old_client
+        outbound.get_snowluma_client = old_client
     assert result['success'] is True
     assert len(fake.group_calls) == 1
     segments = fake.group_calls[0][1]
@@ -936,9 +936,9 @@ def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
 
 def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_napcat_client
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
-        class OutputAwareFake(FakeNapcat):
+        class OutputAwareFake(FakeSnowluma):
             def __init__(self):
                 super().__init__()
                 self.group_text_calls = []
@@ -954,7 +954,7 @@ def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
         old_transport = outbound._outbound_message_transport
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            outbound._outbound_message_transport = lambda *_args, **_kwargs: ('napcat', fake)
+            outbound._outbound_message_transport = lambda *_args, **_kwargs: ('snowluma', fake)
             first = outbound.send_private_text(
                 '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
                 context={'session_id': 'session-1', 'output_id': 'output-1'}, dedupe_ttl_seconds=3600,
@@ -981,7 +981,7 @@ def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
             )
         finally:
             outbound._outbound_message_transport = old_transport
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert first['success'] is True
     assert second_output['success'] is True
@@ -1018,10 +1018,10 @@ if __name__ == '__main__':
     test_private_file_upload_eventchecker_reports_unknown_success()
     test_failed_private_media_send_does_not_poison_dedupe()
     test_unknown_private_media_send_preserves_claim_and_suppresses_retry()
-    test_napcat_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry()
+    test_snowluma_sendmsg_timeout_private_media_preserves_claim_and_suppresses_retry()
     test_missing_private_media_path_still_delivers_caption_text()
     test_private_duplicate_text_is_claimed_before_send_and_suppressed()
-    test_duplicate_recall_uses_napcat_delete_msg_api()
+    test_duplicate_recall_uses_snowluma_delete_msg_api()
     test_post_send_duplicate_detection_recalls_newer_message_id()
     test_group_sticker_reply_claims_dedupe_before_send_completes()
     test_group_media_reply_releases_dedupe_claim_on_send_failure()

@@ -14,7 +14,7 @@ import yaml
 from qq_agent_service.app.acl import is_leader_or_above
 from qq_agent_service.app.config_service import get_team_match_config
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.napcat_account_runtime import bot_user_ids, is_bot_user_id
+from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.outbound_service import send_group_segments
 from plugins.group_card_audit.runtime import parse_group_card
 

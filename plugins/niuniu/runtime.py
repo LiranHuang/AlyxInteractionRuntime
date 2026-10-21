@@ -19,8 +19,8 @@ from qq_agent_service.app.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICE
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
-from qq_agent_service.app.napcat_account_runtime import is_bot_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get_warehouse, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
 from qq_agent_service.app.time_service import beijing_now
 
@@ -545,7 +545,7 @@ def _resolve_group_member_display_name(group_id: str, user_id: str, fallback: st
     if not gid or not uid:
         return fallback_name
     try:
-        res = get_napcat_client().get_group_member_info(gid, uid, no_cache=False)
+        res = get_snowluma_client().get_group_member_info(gid, uid, no_cache=False)
         body = res.get('body') if isinstance(res.get('body'), dict) else {}
         data = body.get('data') if isinstance(body.get('data'), dict) else body
         if isinstance(data, dict):
@@ -598,7 +598,7 @@ def _current_group_members_by_id(group_id: str) -> dict[str, dict[str, Any]]:
     if not gid or gid == GLOBAL_GROUP_ID or not gid.isdigit():
         return {}
     try:
-        res = get_napcat_client().get_group_member_list(gid)
+        res = get_snowluma_client().get_group_member_list(gid)
     except Exception as exc:
         audit('niuniu_group_member_list_failed', group_id=safe_group_id(gid), error=preview_text(str(exc), 120))
         return {}

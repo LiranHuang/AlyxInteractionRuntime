@@ -263,7 +263,7 @@ def test_group_bot_at_reply_delivery_quotes_raw_qq_message_id():
             '534612161',
             '1072756612',
             '@Alyx 测试消息',
-            message_id='napcat-in-envelope-id',
+            message_id='snowluma-in-envelope-id',
             raw_message_id='464816450',
             display_name='Leon',
             raw_text=f'[CQ:at,qq={bot_id}] 测试消息',
@@ -432,7 +432,7 @@ def test_group_non_at_forward_card_short_text_is_submitted_to_qqma():
     patches = _base_patches(calls)
     segs = [{'type': 'forward', 'data': {'id': '123'}}]
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
-         Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda *_a, **_k: [{'ok': True, 'forward_id': '123', 'records': [{'sender': '甲', 'user_id': '1', 'time': '', 'text': '转发里长文本'}], 'truncated': False}]):
+         Patch(router.snowluma_forward_records, 'fetch_forward_records_from_message', lambda *_a, **_k: [{'ok': True, 'forward_id': '123', 'records': [{'sender': '甲', 'user_id': '1', 'time': '', 'text': '转发里长文本'}], 'truncated': False}]):
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '看',
             message_id='observed-forward-short', display_name='Leon', raw_text='看', message_segments=segs,
@@ -620,8 +620,8 @@ def test_router_attaches_first_four_forward_record_images():
     }]
     try:
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
-            Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []), \
-            Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'):
+            Patch(router.snowluma_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []), \
+            Patch(router.snowluma_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'):
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
                 message_id='observed-forward-card-images', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
@@ -666,8 +666,8 @@ def test_router_keeps_forward_record_animated_image_when_url_is_available():
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
-            stack.enter_context(Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
-            stack.enter_context(Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'))
+            stack.enter_context(Patch(router.snowluma_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
+            stack.enter_context(Patch(router.snowluma_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): [图片]'))
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
                 message_id='observed-forward-animated-image', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
@@ -712,9 +712,9 @@ def test_observed_non_at_quoted_forward_records_are_not_a_standalone_trigger():
             for patch in patches:
                 stack.enter_context(patch)
             stack.enter_context(Patch(router, '_record_observed_user_message_for_high_frequency', lambda **_k: {'triggered': False, 'count': 1}))
-            stack.enter_context(Patch(router, '_call_napcat', fake_call))
-            stack.enter_context(Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
-            stack.enter_context(Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 引用转发里的真实聊天内容' if records else ''))
+            stack.enter_context(Patch(router, '_call_snowluma', fake_call))
+            stack.enter_context(Patch(router.snowluma_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []))
+            stack.enter_context(Patch(router.snowluma_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 引用转发里的真实聊天内容' if records else ''))
             reply, events = router.handle_message(
                 'group', '534612161', '1072756612', '现在看不得得了',
                 message_id='observed-quoted-forward', display_name='Leon', raw_text='[CQ:reply,id=9988]现在看不得得了',
@@ -765,7 +765,7 @@ def test_team_match_not_team_request_does_not_consume_observed_path():
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
         result = team_match.observe_non_at_group_message(
             '商店7500金币的590工程怎么样？',
-            {'group_id': '111840729', 'user_id': '1310056977', 'message_id': 'napcat-in-b2d47ea3'},
+            {'group_id': '111840729', 'user_id': '1310056977', 'message_id': 'snowluma-in-b2d47ea3'},
         )
     assert result == {'handled': False, 'action': 'not_team_request', 'reply': ''}
     assert any(name == 'team_match_trigger_ignored' for name, _ in logs)
@@ -779,13 +779,13 @@ def test_team_match_negative_join_guard_does_not_consume_observed_path():
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
         result = team_match.observe_non_at_group_message(
             '520，521都收了不少红包吧？疯狂星期四文案都不发了，你们真是好起来了',
-            {'group_id': '111840729', 'user_id': '3268854023', 'message_id': 'napcat-in-negative-join'},
+            {'group_id': '111840729', 'user_id': '3268854023', 'message_id': 'snowluma-in-negative-join'},
         )
     assert result == {'handled': False, 'action': 'join_rejected_negative'}
     assert any(name == 'team_match_join_rejected_negative' for name, _ in logs)
 
 
-def test_napcat_non_at_group_path_skips_ordinary_text_for_tick():
+def test_snowluma_non_at_group_path_skips_ordinary_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -810,7 +810,7 @@ def test_napcat_non_at_group_path_skips_ordinary_text_for_tick():
         main.audit = lambda event_type, payload: events.append((event_type, payload))
         main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
-            {'message_id': 'napcat-observed-test'},
+            {'message_id': 'snowluma-observed-test'},
             {'message_type': 'group'},
             False,
             '这是一条超过十五个字的普通群聊测试消息',
@@ -837,7 +837,7 @@ def test_napcat_non_at_group_path_skips_ordinary_text_for_tick():
     assert skipped['reason'] == 'ordinary_non_at_replaced_by_proactive_scheduler'
 
 
-def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
+def test_snowluma_non_at_webhook_records_group_memory_before_observed_queue():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_webhook_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -874,7 +874,7 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
         Patch(main, '_queue_observed_non_at_group_message', fake_queue),
     ]
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -894,7 +894,7 @@ def test_napcat_non_at_webhook_records_group_memory_before_observed_queue():
     assert queue_calls and queue_calls[0]['kwargs']['group_memory_recorded'] is True
 
 
-def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
+def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_image_hold_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -935,13 +935,13 @@ def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
         Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
         Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
         Patch(main.threading, 'Thread', FakeThread),
-        Patch(main, '_process_napcat_message_async', fake_process),
+        Patch(main, '_process_snowluma_message_async', fake_process),
     ]
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
         client = TestClient(main.app)
-        image_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+        image_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -953,7 +953,7 @@ def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
             'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/non-at.jpg'}}],
             'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
         })
-        second_image_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+        second_image_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -965,7 +965,7 @@ def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
             'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/non-at-2.jpg'}}],
             'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
         })
-        text_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+        text_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -995,7 +995,7 @@ def test_napcat_non_at_image_does_not_feed_later_mentioned_text():
     assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _ in events)
 
 
-def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
+def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_sticker_hold_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -1028,13 +1028,13 @@ def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
         Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
         Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
         Patch(main.threading, 'Thread', FakeThread),
-        Patch(main, '_process_napcat_message_async', fake_process),
+        Patch(main, '_process_snowluma_message_async', fake_process),
     ]
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
         client = TestClient(main.app)
-        sticker_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+        sticker_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -1046,7 +1046,7 @@ def test_napcat_non_at_sticker_does_not_feed_later_mentioned_text():
             'message': [{'type': 'image', 'data': {'summary': '[动画表情]', 'sub_type': 1, 'url': 'https://example.invalid/sticker.jpg'}}],
             'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
         })
-        text_response = client.post('/api/v1/webhooks/napcat?token=napcat', json={
+        text_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -1080,7 +1080,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
 
     delete_calls: list[str] = []
 
-    class FakeNapCat:
+    class FakeSnowluma:
         def delete_msg(self, message_id):
             delete_calls.append(str(message_id))
             return {'ok': True, 'status_code': 200}
@@ -1089,7 +1089,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
         Patch(main, 'audit', lambda *args, **kwargs: None),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
-        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'get_snowluma_client', lambda: FakeSnowluma()),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target image recall'))),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('group memory should not run after target image recall'))),
         Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('observed queue should not run after target image recall'))),
@@ -1097,7 +1097,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 111840729,
@@ -1128,7 +1128,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
     delete_calls: list[str] = []
     state_dir = tempfile.TemporaryDirectory()
 
-    class FakeNapCat:
+    class FakeSnowluma:
         def delete_msg(self, message_id):
             delete_calls.append(str(message_id))
             return {'ok': True, 'status_code': 200}
@@ -1138,7 +1138,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
         Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', Path(state_dir.name) / 'group_message_recall_restrictions.json'),
-        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'get_snowluma_client', lambda: FakeSnowluma()),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target group recall'))),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('group memory should not run after target group recall'))),
         Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('observed queue should not run after target group recall'))),
@@ -1147,7 +1147,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
-            response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+            response = TestClient(main.app).post('/api/v1/webhooks/snowluma?token=snowluma', json={
                 'post_type': 'message',
                 'message_type': 'group',
                 'group_id': 111840729,
@@ -1167,7 +1167,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
     assert delete_calls == ['1736651719001']
 
 
-def test_target_user_group_message_recall_retries_napcat_timeout():
+def test_target_user_group_message_recall_retries_snowluma_timeout():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_message_recall_retry_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1176,11 +1176,11 @@ def test_target_user_group_message_recall_retries_napcat_timeout():
     delete_calls: list[str] = []
     events: list[tuple[str, dict]] = []
     results = [
-        {'ok': False, 'status_code': 200, 'error': 'napcat_api_failed', 'body': {'message': 'Timeout: recallMsg'}},
+        {'ok': False, 'status_code': 200, 'error': 'snowluma_api_failed', 'body': {'message': 'Timeout: recallMsg'}},
         {'ok': True, 'status_code': 200},
     ]
 
-    class FakeNapCat:
+    class FakeSnowluma:
         def delete_msg(self, message_id):
             delete_calls.append(str(message_id))
             return results.pop(0)
@@ -1189,7 +1189,7 @@ def test_target_user_group_message_recall_retries_napcat_timeout():
         patches = [
             Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
             Patch(main, 'GROUP_MESSAGE_RECALL_STATE_PATH', Path(tmpdir) / 'group_message_recall_restrictions.json'),
-            Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+            Patch(main, 'get_snowluma_client', lambda: FakeSnowluma()),
             Patch(main.time, 'sleep', lambda _seconds: None),
         ]
         with contextlib.ExitStack() as stack:
@@ -1276,7 +1276,7 @@ def test_main_group_target_user_text_is_not_recalled():
     delete_calls: list[str] = []
     queue_calls: list[dict] = []
 
-    class FakeNapCat:
+    class FakeSnowluma:
         def delete_msg(self, message_id):
             delete_calls.append(str(message_id))
             return {'ok': True, 'status_code': 200}
@@ -1285,7 +1285,7 @@ def test_main_group_target_user_text_is_not_recalled():
         Patch(main, 'audit', lambda *args, **kwargs: None),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
-        Patch(main, 'get_napcat_client', lambda: FakeNapCat()),
+        Patch(main, 'get_snowluma_client', lambda: FakeSnowluma()),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
@@ -1296,7 +1296,7 @@ def test_main_group_target_user_text_is_not_recalled():
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 111840729,
@@ -1315,7 +1315,7 @@ def test_main_group_target_user_text_is_not_recalled():
     assert queue_calls
 
 
-def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
+def test_snowluma_at_bot_message_is_not_queued_as_observed_non_at():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_at_skip_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1339,7 +1339,7 @@ def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
         main.audit = lambda event, payload=None: events.append((event, payload or {}))
         main.active_newcomer_followup = lambda *a, **k: None
         queued = main._queue_observed_non_at_group_message(
-            {'message_id': 'napcat-at-observed-skip', 'account_ref': {'self_id': '3889001743'}},
+            {'message_id': 'snowluma-at-observed-skip', 'account_ref': {'self_id': '3889001743'}},
             {'message_type': 'group'},
             False,
             '@Alyx 这是一条超过十个字的直接对话消息',
@@ -1365,7 +1365,7 @@ def test_napcat_at_bot_message_is_not_queued_as_observed_non_at():
     assert any(name == 'observed_non_at_queue_skipped_bot_mention' for name, _ in events)
 
 
-def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
+def test_snowluma_at_bot_only_webhook_enters_main_route_with_blank_content():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_at_only_webhook_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -1389,7 +1389,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
     patches = [
         Patch(main, 'threading', type('ThreadModule', (), {'Thread': FakeThread})),
         Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))),
-        Patch(main, '_process_napcat_message_guarded', fake_process),
+        Patch(main, '_process_snowluma_message_guarded', fake_process),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: False),
@@ -1398,7 +1398,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
-        response = TestClient(main.app).post('/api/v1/webhooks/napcat?token=napcat', json={
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma?token=snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
             'group_id': 1072756612,
@@ -1422,7 +1422,7 @@ def test_napcat_at_bot_only_webhook_enters_main_route_with_blank_content():
     assert not any(name == 'empty_mentioned_message_suppressed' for name, _ in events)
 
 
-def test_napcat_processing_guard_logs_exceptions():
+def test_snowluma_processing_guard_logs_exceptions():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_processing_guard_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1439,10 +1439,10 @@ def test_napcat_processing_guard_logs_exceptions():
     }
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(main, 'audit', lambda event, payload=None: events.append((event, payload or {}))))
-        stack.enter_context(Patch(main, '_process_napcat_message_async', boom))
-        main._process_napcat_message_guarded(envelope)
+        stack.enter_context(Patch(main, '_process_snowluma_message_async', boom))
+        main._process_snowluma_message_guarded(envelope)
 
-    failure = next(payload for name, payload in events if name == 'napcat_message_processing_failed')
+    failure = next(payload for name, payload in events if name == 'snowluma_message_processing_failed')
     assert failure['message_id'] == 'guarded-message'
     assert failure['group_id'] == '111840729'
     assert failure['user_id'] == '1351832451'
@@ -1450,7 +1450,7 @@ def test_napcat_processing_guard_logs_exceptions():
 
 
 
-def test_napcat_non_at_group_path_ignores_pure_image_without_image_branch():
+def test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_image_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1512,7 +1512,7 @@ def test_napcat_non_at_group_path_ignores_pure_image_without_image_branch():
         main.active_newcomer_followup = old_active
 
 
-def test_napcat_non_at_group_path_skips_ten_chars_text_for_tick():
+def test_snowluma_non_at_group_path_skips_ten_chars_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1541,7 +1541,7 @@ def test_napcat_non_at_group_path_skips_ten_chars_text_for_tick():
     assert len(started) == 0
 
 
-def test_napcat_non_at_group_path_queues_forward_card_short_text():
+def test_snowluma_non_at_group_path_queues_forward_card_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_forward_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1576,7 +1576,7 @@ def test_napcat_non_at_group_path_queues_forward_card_short_text():
     assert len(started) == 1
 
 
-def test_napcat_non_at_group_path_skips_reply_only_short_text():
+def test_snowluma_non_at_group_path_skips_reply_only_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_reply_short', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1613,7 +1613,7 @@ def test_napcat_non_at_group_path_skips_reply_only_short_text():
     assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _ in events)
 
 
-def test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick():
+def test_snowluma_non_at_group_path_skips_eleven_chars_text_for_tick():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_ten', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1699,8 +1699,8 @@ def test_router_expands_forward_card_text_before_qqma_payload():
         'truncated': False,
     }]
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9], patches[10], patches[11], patches[12], patches[13], patches[14], patches[15], \
-        Patch(router.napcat_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []), \
-        Patch(router.napcat_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 转发记录里的真实聊天内容'):
+        Patch(router.snowluma_forward_records, 'fetch_forward_records_from_message', lambda segments, text=None, limit_per_forward=50: forward_result if any(isinstance(seg, dict) and seg.get('type') == 'forward' for seg in (segments or [])) else []), \
+        Patch(router.snowluma_forward_records, 'format_forward_records_for_observed', lambda records: '【合并转发聊天记录内容】7643185700378512830\n1. 甲(10001): 转发记录里的真实聊天内容'):
         reply, events = router.handle_message(
             'group', '534612161', '1072756612', '[合并转发聊天记录卡片:id=7643185700378512830]',
             message_id='observed-forward-card', display_name='Leon', raw_text='[合并转发聊天记录卡片:id=7643185700378512830]', message_segments=[{'type': 'forward', 'data': {'id': '7643185700378512830'}}],
@@ -1711,9 +1711,9 @@ def test_router_expands_forward_card_text_before_qqma_payload():
     assert payload['task_type'] == 'observed_group_chat'
     assert '【合并转发聊天记录内容】7643185700378512830' in payload['current_user_message']
     assert '转发记录里的真实聊天内容' in payload['current_user_message']
-    assert any(e.get('event_type') == 'napcat_forward_records_context_loaded' for e in events)
+    assert any(e.get('event_type') == 'snowluma_forward_records_context_loaded' for e in events)
 
-def test_napcat_newcomer_non_at_group_path_queues_short_text():
+def test_snowluma_newcomer_non_at_group_path_queues_short_text():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_newcomer_short_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1742,7 +1742,7 @@ def test_napcat_newcomer_non_at_group_path_queues_short_text():
     assert len(started) == 1
 
 
-def test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate():
+def test_snowluma_non_at_group_path_skips_ordinary_text_before_memory_gate():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_observed_test_memory_missing', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1847,7 +1847,7 @@ def test_qqma_prompt_knows_arsenal_auto_recharge_capability():
     assert 'final Steam authorization remains a gated runner/QQMA verification boundary' in agent_prompt
 
 
-def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record():
+def test_snowluma_team_match_keyword_short_text_queues_even_without_memory_record():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_team_keyword_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1886,7 +1886,7 @@ def test_napcat_team_match_keyword_short_text_queues_even_without_memory_record(
     assert queued_event['team_match_keyword_hit'] is True
 
 
-def test_napcat_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record():
+def test_snowluma_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_recharge_keyword_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1950,29 +1950,29 @@ if __name__ == '__main__':
     test_router_keeps_forward_record_animated_image_when_url_is_available()
     test_team_match_not_team_request_does_not_consume_observed_path()
     test_team_match_negative_join_guard_does_not_consume_observed_path()
-    test_napcat_non_at_group_path_skips_ordinary_text_for_tick()
-    test_napcat_non_at_webhook_records_group_memory_before_observed_queue()
+    test_snowluma_non_at_group_path_skips_ordinary_text_for_tick()
+    test_snowluma_non_at_webhook_records_group_memory_before_observed_queue()
     test_main_group_target_user_image_is_recalled_before_downstream_routes()
     test_target_user_group_message_is_recalled_before_downstream_routes()
-    test_target_user_group_message_recall_retries_napcat_timeout()
+    test_target_user_group_message_recall_retries_snowluma_timeout()
     test_target_user_group_recall_unlock_requires_private_hhc_story_confession()
     test_main_group_target_user_text_is_not_recalled()
-    test_napcat_at_bot_message_is_not_queued_as_observed_non_at()
+    test_snowluma_at_bot_message_is_not_queued_as_observed_non_at()
     test_group_bot_at_reply_delivery_prefers_current_numeric_message_id()
-    test_napcat_non_at_group_path_ignores_pure_image_without_image_branch()
+    test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch()
     test_observed_image_text_is_tick_owned_without_image_branch()
-    test_napcat_non_at_group_path_skips_ten_chars_text_for_tick()
-    test_napcat_non_at_group_path_queues_forward_card_short_text()
-    test_napcat_non_at_group_path_skips_reply_only_short_text()
-    test_napcat_non_at_group_path_skips_eleven_chars_text_for_tick()
-    test_napcat_non_at_image_does_not_feed_later_mentioned_text()
-    test_napcat_non_at_sticker_does_not_feed_later_mentioned_text()
+    test_snowluma_non_at_group_path_skips_ten_chars_text_for_tick()
+    test_snowluma_non_at_group_path_queues_forward_card_short_text()
+    test_snowluma_non_at_group_path_skips_reply_only_short_text()
+    test_snowluma_non_at_group_path_skips_eleven_chars_text_for_tick()
+    test_snowluma_non_at_image_does_not_feed_later_mentioned_text()
+    test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text()
     test_router_expands_forward_card_text_before_qqma_payload()
-    test_napcat_newcomer_non_at_group_path_queues_short_text()
-    test_napcat_non_at_group_path_skips_ordinary_text_before_memory_gate()
+    test_snowluma_newcomer_non_at_group_path_queues_short_text()
+    test_snowluma_non_at_group_path_skips_ordinary_text_before_memory_gate()
     test_team_match_keyword_short_text_forwards_to_qqma_with_tool_instruction()
     test_arsenal_recharge_keyword_short_text_stays_tick_owned()
     test_passive_game_troubleshooting_statement_is_tick_owned()
-    test_napcat_team_match_keyword_short_text_queues_even_without_memory_record()
-    test_napcat_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record()
+    test_snowluma_team_match_keyword_short_text_queues_even_without_memory_record()
+    test_snowluma_arsenal_recharge_keyword_short_text_stays_tick_owned_without_memory_record()
     print('OK: observed non-at QQMA forwarding verified')

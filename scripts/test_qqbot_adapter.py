@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 from app.adapters import qqbot_adapter
-from qq_agent_service.app.napcat_client import NapCatClientService
+from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from qq_agent_service.app import qqbot_transport
 from qq_agent_service.app import user_profile_service as ups
 
@@ -18,12 +18,12 @@ class QQBotAdapterTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.original_config = qqbot_adapter.CONFIG_PATH
-        self.original_napcat_config = qqbot_adapter.NAPCAT_CONFIG_PATH
+        self.original_snowluma_config = qqbot_adapter.SNOWLUMA_CONFIG_PATH
         self.original_registry = qqbot_adapter.REGISTRY_PATH
         self.original_profile_root = ups.PROFILE_ROOT
         self.original_profile_log = ups.LOG_PATH
         qqbot_adapter.CONFIG_PATH = root / 'qqbot_adapter.yaml'
-        qqbot_adapter.NAPCAT_CONFIG_PATH = root / 'napcat.yaml'
+        qqbot_adapter.SNOWLUMA_CONFIG_PATH = root / 'snowluma.yaml'
         qqbot_adapter.REGISTRY_PATH = root / 'registry.json'
         ups.PROFILE_ROOT = root / 'memory' / 'user_profile_v2'
         ups.LOG_PATH = root / 'qqagent.log'
@@ -39,8 +39,8 @@ class QQBotAdapterTests(unittest.TestCase):
                 'users': {'LEON': '534612161', 'TARGET': '1558650100'},
             },
         }), encoding='utf-8')
-        qqbot_adapter.NAPCAT_CONFIG_PATH.write_text(yaml.safe_dump({
-            'napcat': {
+        qqbot_adapter.SNOWLUMA_CONFIG_PATH.write_text(yaml.safe_dump({
+            'snowluma': {
                 'runtime': 'snowluma',
                 'webhook': {'enabled': True},
             },
@@ -48,7 +48,7 @@ class QQBotAdapterTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         qqbot_adapter.CONFIG_PATH = self.original_config
-        qqbot_adapter.NAPCAT_CONFIG_PATH = self.original_napcat_config
+        qqbot_adapter.SNOWLUMA_CONFIG_PATH = self.original_snowluma_config
         qqbot_adapter.REGISTRY_PATH = self.original_registry
         ups.PROFILE_ROOT = self.original_profile_root
         ups.LOG_PATH = self.original_profile_log
@@ -145,7 +145,7 @@ class QQBotAdapterTests(unittest.TestCase):
             'user', native_id, sender_name='阳炎⑧号舰', group_id='111840729'
         )
         self.assertTrue(provisional.startswith('qqname_'))
-        qqbot_adapter.qqbot_payload_to_napcat({
+        qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'group',
             'group_openid': 'GROUP',
             'sender_openid': native_id,
@@ -203,7 +203,7 @@ class QQBotAdapterTests(unittest.TestCase):
         )
         for index, command in enumerate(commands):
             native_target = f'UNIFIED_TARGET_{index}'
-            body = qqbot_adapter.qqbot_payload_to_napcat({
+            body = qqbot_adapter.qqbot_payload_to_snowluma({
                 'scene': 'group',
                 'group_openid': 'GROUP',
                 'sender_openid': 'LEON',
@@ -226,7 +226,7 @@ class QQBotAdapterTests(unittest.TestCase):
             self.assertLess(command_segment_index, target_segment_index, command)
 
     def test_qqbot_duel_keeps_command_prefix_for_pocket_palou_router(self) -> None:
-        from app.adapters.napcat_adapter import napcat_message_to_text
+        from app.adapters.snowluma_adapter import snowluma_message_to_text
         from plugins.pocket_palou import runtime as pocket_palou
 
         segments: list[dict] = []
@@ -239,7 +239,7 @@ class QQBotAdapterTests(unittest.TestCase):
                 'display_name': '总部 团副 Dr_fanmo',
             }],
         )
-        content = napcat_message_to_text(segments)
+        content = snowluma_message_to_text(segments)
         parsed = pocket_palou._parse_kind(content, {  # noqa: SLF001
             'message_segments': segments,
             'user_id': '534612161',
@@ -252,7 +252,7 @@ class QQBotAdapterTests(unittest.TestCase):
         ])
 
     def test_payload_adapts_to_existing_message_contract(self) -> None:
-        body = qqbot_adapter.qqbot_payload_to_napcat({
+        body = qqbot_adapter.qqbot_payload_to_snowluma({
             'account_id': 'default',
             'message_id': 'ROBOT1.message',
             'scene': 'group',
@@ -281,7 +281,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(body['_qqa_mentioned_user_ids'], ['1558650100'])
 
         self._write_historical_name('1975618493', 'YK')
-        mapped = qqbot_adapter.qqbot_payload_to_napcat({
+        mapped = qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'group',
             'group_openid': 'GROUP',
             'sender_openid': 'UNKNOWN',
@@ -295,7 +295,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(profile['display_name'], 'YK')
         self.assertEqual(profile['groups_seen']['111840729']['display_name'], 'YK')
 
-        new_user = qqbot_adapter.qqbot_payload_to_napcat({
+        new_user = qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'group',
             'group_openid': 'GROUP',
             'sender_openid': 'BRAND_NEW',
@@ -311,7 +311,7 @@ class QQBotAdapterTests(unittest.TestCase):
         registry = json.loads(qqbot_adapter.REGISTRY_PATH.read_text(encoding='utf-8'))
         self.assertEqual(registry['users']['BRAND_NEW']['source'], 'sender_name_profile')
 
-        nameless = qqbot_adapter.qqbot_payload_to_napcat({
+        nameless = qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'private',
             'sender_openid': 'NO_NAME',
             'sender_name': '',
@@ -321,7 +321,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertTrue(nameless['user_id'].startswith('9'))
         self.assertTrue(nameless['_qqa_identity_trusted'])
         self.assertEqual(
-            qqbot_adapter.qqbot_payload_to_napcat({
+            qqbot_adapter.qqbot_payload_to_snowluma({
                 'scene': 'private',
                 'sender_openid': 'NO_NAME',
                 'sender_name': '',
@@ -375,8 +375,8 @@ class QQBotAdapterTests(unittest.TestCase):
 
         cfg['inbound']['suppress_when_onebot_runtime_active'] = True
         qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(cfg), encoding='utf-8')
-        qqbot_adapter.NAPCAT_CONFIG_PATH.write_text(yaml.safe_dump({
-            'napcat': {
+        qqbot_adapter.SNOWLUMA_CONFIG_PATH.write_text(yaml.safe_dump({
+            'snowluma': {
                 'runtime': 'qqbot',
                 'webhook': {'enabled': True},
             },
@@ -390,7 +390,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(inactive_result['reason'], 'onebot_runtime_inactive')
 
     def test_qqbot_sender_name_is_not_invented_as_group_card(self) -> None:
-        body = qqbot_adapter.qqbot_payload_to_napcat({
+        body = qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'group',
             'group_openid': 'GROUP',
             'sender_openid': 'TARGET',
@@ -401,7 +401,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(body['sender']['nickname'], 'Xx.')
         self.assertEqual(body['sender']['card'], '')
 
-        card_body = qqbot_adapter.qqbot_payload_to_napcat({
+        card_body = qqbot_adapter.qqbot_payload_to_snowluma({
             'scene': 'group',
             'group_openid': 'GROUP',
             'sender_openid': 'TARGET',
@@ -413,8 +413,8 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(card_body['sender']['card'], '总部 NuyoahXWX')
 
     def test_private_payload_does_not_inject_self_mention_into_command_text(self) -> None:
-        from app.envelope import normalize_napcat_event
-        from app.adapters.napcat_adapter import napcat_message_to_text
+        from app.envelope import normalize_snowluma_event
+        from app.adapters.snowluma_adapter import snowluma_message_to_text
         from plugins.arsenal import runtime as ironblood_arsenal
         from qq_agent_service.app import router as skill_router
 
@@ -425,7 +425,7 @@ class QQBotAdapterTests(unittest.TestCase):
             ('# 0 军火库', 'arsenal_menu'),
             ('＃ 0 军火库', 'arsenal_menu'),
         ):
-            body = qqbot_adapter.qqbot_payload_to_napcat({
+            body = qqbot_adapter.qqbot_payload_to_snowluma({
                 'account_id': 'default',
                 'message_id': f'ROBOT1.private.{text}',
                 'scene': 'private',
@@ -438,9 +438,9 @@ class QQBotAdapterTests(unittest.TestCase):
             self.assertEqual(body['message_type'], 'private')
             self.assertEqual(body['user_id'], '534612161')
             self.assertEqual([item['type'] for item in body['message']], ['text'])
-            self.assertEqual(napcat_message_to_text(body['message']), text)
+            self.assertEqual(snowluma_message_to_text(body['message']), text)
             self.assertEqual(body['raw_message'], text)
-            envelope = normalize_napcat_event(body, 'qq_friend_default')
+            envelope = normalize_snowluma_event(body, 'qq_friend_default')
             ironblood_arsenal._clear_session('534612161')
             routed = skill_router._route_plugins(envelope['content']['text'], {
                 'scene': 'private',
@@ -494,8 +494,8 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertFalse(hasattr(qqbot_adapter, 'transport_mode'))
         self.assertFalse(hasattr(qqbot_adapter, 'transport_mode_is'))
 
-    def test_napcat_client_stays_available_with_qqbot_config_present(self) -> None:
-        client = NapCatClientService()
+    def test_snowluma_client_stays_available_with_qqbot_config_present(self) -> None:
+        client = SnowlumaClientService()
         client._account_gate = lambda expected_generation=None: (True, '', {'generation': expected_generation or 0})  # type: ignore[method-assign]
         client._debug_call = lambda action, payload, timeout: (200, {'status': 'ok', 'retcode': 0})  # type: ignore[method-assign]
 

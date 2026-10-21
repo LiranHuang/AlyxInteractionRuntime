@@ -14,7 +14,7 @@ from plugins.weekly_legion_report.runtime import _extract_images, validate_weekl
 BASE = Path(__file__).resolve().parents[2]
 STATE_DIR = BASE / 'qq_agent_service' / 'state' / 'image_source_tests'
 LOG_PATH = BASE / 'qq_agent_service' / 'logs' / 'qqagent.log'
-NAPCAT_CFG = yaml.safe_load((BASE / 'config' / 'adapters' / 'napcat.yaml').read_text(encoding='utf-8')) or {}
+SNOWLUMA_CFG = yaml.safe_load((BASE / 'config' / 'adapters' / 'snowluma.yaml').read_text(encoding='utf-8')) or {}
 # test-only constant for debug skill trigger; not used by production feature gates.
 TEST_GROUP_ID = '1072756612'
 KEYWORDS = ('原图测试', '图片源测试', 'image source test')
@@ -143,9 +143,9 @@ def _copy_path(src: str, out_path: Path) -> tuple[bool, str]:
         return False, exc.__class__.__name__
 
 
-def _call_napcat(api: str, payload: dict[str, Any]) -> dict[str, Any]:
-    from qq_agent_service.app.napcat_client import get_napcat_client
-    result = get_napcat_client().call_api(api, payload, timeout=15)
+def _call_snowluma(api: str, payload: dict[str, Any]) -> dict[str, Any]:
+    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    result = get_snowluma_client().call_api(api, payload, timeout=15)
     return {'http_ok': bool(result.get('ok')), 'status_code': int(result.get('status_code') or 0), 'body': result.get('body') or {}}
 
 
@@ -230,7 +230,7 @@ def try_handle(content: str, context: dict | None = None) -> dict | None:
     get_msg_result = None
     msg_seg = None
     if raw_message_id.isdigit():
-        get_msg_result = _call_napcat('/get_msg', {'message_id': int(raw_message_id)})
+        get_msg_result = _call_snowluma('/get_msg', {'message_id': int(raw_message_id)})
         body = get_msg_result.get('body', {}) if isinstance(get_msg_result.get('body'), dict) else {}
         data = body.get('data', {}) if isinstance(body.get('data'), dict) else {}
         message_list = data.get('message', []) if isinstance(data.get('message'), list) else []
@@ -256,7 +256,7 @@ def try_handle(content: str, context: dict | None = None) -> dict | None:
 
     probe_file = str((msg_seg or {}).get('file') or seg_file or '')
     if probe_file:
-        gi = _call_napcat('/get_image', {'file': probe_file})
+        gi = _call_snowluma('/get_image', {'file': probe_file})
         gi_data = gi.get('body', {}).get('data', {}) if isinstance(gi.get('body'), dict) and isinstance(gi.get('body').get('data'), dict) else {}
         candidate = str(gi_data.get('file') or gi_data.get('path') or gi_data.get('url') or '')
         info = {'source': 'get_image', 'success': False, 'better_than_segment_url': False, 'error': ''}
@@ -290,7 +290,7 @@ def try_handle(content: str, context: dict | None = None) -> dict | None:
             info['error'] = str((gi.get('body', {}) or {}).get('message', '') or 'no_candidate')[:80]
         results.append(info)
 
-        gf = _call_napcat('/get_file', {'file': probe_file})
+        gf = _call_snowluma('/get_file', {'file': probe_file})
         gf_data = gf.get('body', {}).get('data', {}) if isinstance(gf.get('body'), dict) and isinstance(gf.get('body').get('data'), dict) else {}
         candidate = str(gf_data.get('file') or gf_data.get('path') or gf_data.get('url') or '')
         info = {'source': 'get_file', 'success': False, 'better_than_segment_url': False, 'error': ''}
@@ -359,5 +359,5 @@ def try_handle(content: str, context: dict | None = None) -> dict | None:
     elif tested_real_sources:
         reply = '这张图目前只能拿到压缩图源喵，后续最高贡献识别可能不稳定，建议用原图或文件形式发送。'
     else:
-        reply = '我没能从 NapCat 取到更高清图源喵。'
+        reply = '我没能从 Snowluma 取到更高清图源喵。'
     return {'handled': True, 'reply': reply}

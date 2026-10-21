@@ -7,8 +7,8 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
-from qq_agent_service.app.napcat_account_runtime import is_bot_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected
 from plugins.all_members_counter import runtime as all_members_counter
 from plugins.group_card_audit import runtime as group_card_audit
@@ -171,7 +171,7 @@ def _resolve_affinity_target_display_name(context: dict[str, Any], target_user_i
     group_id = str(context.get('group_id') or '').strip()
     if group_id and target:
         try:
-            identity = get_napcat_client().get_group_member_identity(group_id, target, no_cache=False)
+            identity = get_snowluma_client().get_group_member_identity(group_id, target, no_cache=False)
         except Exception as exc:
             audit('affinity_target_display_name_lookup_failed', group_id=group_id, user_id=target, error_type=exc.__class__.__name__)
             identity = {}

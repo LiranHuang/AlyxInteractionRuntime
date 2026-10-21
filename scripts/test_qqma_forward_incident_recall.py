@@ -12,7 +12,7 @@ import qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt as assemb
 
 def main() -> None:
     assert prompt_message_id('-1475842765') == '-1475842765'
-    assert prompt_message_id('napcat-in--505693051') == '-505693051'
+    assert prompt_message_id('snowluma-in--505693051') == '-505693051'
     assert prompt_message_id('qqa-in-internal') == ''
 
     with tempfile.TemporaryDirectory() as td:

@@ -17,8 +17,8 @@ from qq_agent_service.app.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
-from qq_agent_service.app.napcat_account_runtime import bot_user_ids, is_bot_user_id
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.outbound_service import send_group_text
 from qq_agent_service.app.time_service import beijing_now
 from qq_agent_service.app.user_profile_service import load_user_profile
@@ -426,7 +426,7 @@ def _cached_group_member_identities(group_id: str) -> tuple[dict[str, dict[str, 
         if cached and cached[0] > now:
             return cached[1], True
     try:
-        result = get_napcat_client().get_group_member_identities(gid)
+        result = get_snowluma_client().get_group_member_identities(gid)
     except Exception:
         return {}, False
     members = result.get('members') if isinstance(result, dict) else None
@@ -447,7 +447,7 @@ def _cached_stranger_nickname(user_id: str) -> str:
             return cached[1]
     value = ''
     try:
-        stranger = get_napcat_client().get_stranger_identity(uid)
+        stranger = get_snowluma_client().get_stranger_identity(uid)
         if bool(stranger.get('ok')):
             value = str(stranger.get('nickname') or '').strip()
     except Exception:
@@ -471,7 +471,7 @@ def _live_display_name(user_id: str, group_id: str = '') -> str:
             member = members.get(uid) or {}
         else:
             try:
-                member = get_napcat_client().get_group_member_identity(gid, uid)
+                member = get_snowluma_client().get_group_member_identity(gid, uid)
             except Exception:
                 member = {}
         if bool(member) and (loaded or bool(member.get('ok'))):

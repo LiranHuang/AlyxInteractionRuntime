@@ -7,13 +7,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.napcat_client import NapCatClientService
+from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.router import _build_current_speaker, _recent_identity_from_speaker
 
 
 def test_member_identity_normalizes_title_and_card() -> None:
-    client = NapCatClientService.__new__(NapCatClientService)
+    client = SnowlumaClientService.__new__(SnowlumaClientService)
 
     def fake_get_group_member_info(group_id: str, user_id: str, no_cache: bool = False) -> dict:
         assert group_id == '987654321'
@@ -40,10 +40,10 @@ def test_member_identity_normalizes_title_and_card() -> None:
     assert identity['title'] == '铁血头衔'
     assert identity['special_title'] == '铁血头衔'
     assert identity['role'] == 'admin'
-    assert identity['source'] == 'napcat.get_group_member_info'
+    assert identity['source'] == 'snowluma.get_group_member_info'
 
 
-def test_current_speaker_prefers_napcat_identity_over_inbound_snapshot() -> None:
+def test_current_speaker_prefers_snowluma_identity_over_inbound_snapshot() -> None:
     speaker = _build_current_speaker(
         'group',
         '534612161',
@@ -55,19 +55,19 @@ def test_current_speaker_prefers_napcat_identity_over_inbound_snapshot() -> None
         sender_role='member',
         group_member_identity={
             'ok': True,
-            'card': 'NapCat群名片',
-            'nickname': 'NapCat昵称',
-            'title': 'NapCat头衔',
+            'card': 'Snowluma群名片',
+            'nickname': 'Snowluma昵称',
+            'title': 'Snowluma头衔',
             'role': 'admin',
-            'source': 'napcat.get_group_member_info',
+            'source': 'snowluma.get_group_member_info',
         },
     )
-    assert speaker['card'] == 'NapCat群名片'
-    assert speaker['nickname'] == 'NapCat昵称'
-    assert speaker['title'] == 'NapCat头衔'
-    assert speaker['special_title'] == 'NapCat头衔'
+    assert speaker['card'] == 'Snowluma群名片'
+    assert speaker['nickname'] == 'Snowluma昵称'
+    assert speaker['title'] == 'Snowluma头衔'
+    assert speaker['special_title'] == 'Snowluma头衔'
     assert speaker['group_role'] == 'admin'
-    assert speaker['member_info_source'] == 'napcat.get_group_member_info'
+    assert speaker['member_info_source'] == 'snowluma.get_group_member_info'
 
 
 def test_recent_identity_uses_enriched_current_speaker() -> None:
@@ -80,15 +80,15 @@ def test_recent_identity_uses_enriched_current_speaker() -> None:
         '',
         group_member_identity={
             'ok': True,
-            'card': 'NapCat群名片',
-            'nickname': 'NapCat昵称',
-            'source': 'napcat.get_group_member_info',
+            'card': 'Snowluma群名片',
+            'nickname': 'Snowluma昵称',
+            'source': 'snowluma.get_group_member_info',
         },
     )
     identity = _recent_identity_from_speaker(speaker)
-    assert identity['sender_card'] == 'NapCat群名片'
-    assert identity['display_name'] == 'NapCat昵称'
-    assert identity['nickname'] == 'NapCat昵称'
+    assert identity['sender_card'] == 'Snowluma群名片'
+    assert identity['display_name'] == 'Snowluma昵称'
+    assert identity['nickname'] == 'Snowluma昵称'
 
 
 def test_qqma_prompt_includes_group_title_and_role() -> None:
@@ -98,23 +98,23 @@ def test_qqma_prompt_includes_group_title_and_role() -> None:
         'current_speaker': {
             'user_id': '534612161',
             'group_id': '987654321',
-            'card': 'NapCat群名片',
-            'nickname': 'NapCat昵称',
-            'title': 'NapCat头衔',
-            'special_title': 'NapCat头衔',
+            'card': 'Snowluma群名片',
+            'nickname': 'Snowluma昵称',
+            'title': 'Snowluma头衔',
+            'special_title': 'Snowluma头衔',
             'group_role': 'admin',
             'roles': ['普通成员'],
         },
         'user_profile_context': {'enabled': True, 'user_id': '534612161', 'affinity': {}},
     })
-    assert 'card=NapCat群名片' in message
-    assert 'qq=NapCat昵称' in message
-    assert 'title=NapCat头衔' in message
+    assert 'card=Snowluma群名片' in message
+    assert 'qq=Snowluma昵称' in message
+    assert 'title=Snowluma头衔' in message
     assert 'grole=admin' in message
 
 
 if __name__ == '__main__':
     test_member_identity_normalizes_title_and_card()
-    test_current_speaker_prefers_napcat_identity_over_inbound_snapshot()
+    test_current_speaker_prefers_snowluma_identity_over_inbound_snapshot()
     test_recent_identity_uses_enriched_current_speaker()
     test_qqma_prompt_includes_group_title_and_role()

@@ -4,7 +4,7 @@ from qq_agent_service.app import qqma_session_mirror as mirror
 # Keep this legacy regression deterministic even when the host identity map
 # routes the fixture user through QQBot. QQBot behavior has its own transport
 # action regression suite.
-mirror.message_transport = lambda *_args, **_kwargs: ('napcat', mirror.get_napcat_client())
+mirror.message_transport = lambda *_args, **_kwargs: ('snowluma', mirror.get_snowluma_client())
 
 
 def reset_typing_throttle() -> None:
@@ -12,7 +12,7 @@ def reset_typing_throttle() -> None:
         mirror._TYPING_STATUS_LAST_SENT_MS.clear()
 
 
-class FakeNapCat:
+class FakeSnowluma:
     def __init__(self):
         self.calls = []
 
@@ -23,59 +23,59 @@ class FakeNapCat:
 
 def test_private_typing_status_sends_event_type_one_from_mirror_poll():
     reset_typing_throttle()
-    fake = FakeNapCat()
-    old = mirror.get_napcat_client
+    fake = FakeSnowluma()
+    old = mirror.get_snowluma_client
     try:
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         assert mirror._send_private_typing_status('534612161', route_key='private:534612161', session_id='sess') is True
     finally:
-        mirror.get_napcat_client = old
+        mirror.get_snowluma_client = old
     assert fake.calls == [('534612161', 1)]
 
 
 def test_private_typing_status_skips_bad_user_id():
     reset_typing_throttle()
-    fake = FakeNapCat()
-    old = mirror.get_napcat_client
+    fake = FakeSnowluma()
+    old = mirror.get_snowluma_client
     try:
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         assert mirror._send_private_typing_status('', route_key='private:unknown', session_id='sess') is False
     finally:
-        mirror.get_napcat_client = old
+        mirror.get_snowluma_client = old
     assert fake.calls == []
 
 
-def test_private_typing_status_dry_run_does_not_call_napcat():
+def test_private_typing_status_dry_run_does_not_call_snowluma():
     reset_typing_throttle()
-    fake = FakeNapCat()
-    old = mirror.get_napcat_client
+    fake = FakeSnowluma()
+    old = mirror.get_snowluma_client
     try:
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         assert mirror._send_private_typing_status('534612161', route_key='private:534612161', session_id='sess', dry_run=True) is True
     finally:
-        mirror.get_napcat_client = old
+        mirror.get_snowluma_client = old
     assert fake.calls == []
 
 
 def test_private_typing_status_throttles_repeated_route_refresh():
     reset_typing_throttle()
-    fake = FakeNapCat()
-    old = mirror.get_napcat_client
+    fake = FakeSnowluma()
+    old = mirror.get_snowluma_client
     try:
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         assert mirror._send_private_typing_status('534612161', route_key='private:534612161', session_id='sess') is True
         assert mirror._send_private_typing_status('534612161', route_key='private:534612161', session_id='sess') is True
     finally:
-        mirror.get_napcat_client = old
+        mirror.get_snowluma_client = old
     assert fake.calls == [('534612161', 1)]
 
 
 def test_private_mirror_poll_refreshes_typing_before_querying_outputs():
     reset_typing_throttle()
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     try:
         mirror.active_routes = lambda: [{
             'route_key': 'private:534612161',
@@ -88,22 +88,22 @@ def test_private_mirror_poll_refreshes_typing_before_querying_outputs():
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror._post_json = lambda *_a, **_k: {'outputs': []}
         assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
     assert fake.calls == [('534612161', 1)]
 
 
 def test_private_mirror_final_output_stops_typing_and_completes_run():
     reset_typing_throttle()
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
@@ -120,7 +120,7 @@ def test_private_mirror_final_output_stops_typing_and_completes_run():
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror._post_json = lambda *_a, **_k: {'outputs': [{
             'id': 'final-1',
             'timestamp_ms': 200,
@@ -135,7 +135,7 @@ def test_private_mirror_final_output_stops_typing_and_completes_run():
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
@@ -146,10 +146,10 @@ def test_private_mirror_final_output_stops_typing_and_completes_run():
 
 def test_private_mirror_runless_final_output_completes_correlated_run():
     reset_typing_throttle()
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
@@ -167,7 +167,7 @@ def test_private_mirror_runless_final_output_completes_correlated_run():
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror.latest_turn_for_session_before = lambda session_id, _ts: {
             'run_id': 'run-1',
             'session_id': session_id,
@@ -187,7 +187,7 @@ def test_private_mirror_runless_final_output_completes_correlated_run():
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
@@ -199,10 +199,10 @@ def test_private_mirror_runless_final_output_completes_correlated_run():
 
 def test_private_observing_route_without_typing_window_does_not_send_typing():
     reset_typing_throttle()
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     try:
         mirror.active_routes = lambda: [{
             'route_key': 'private:534612161',
@@ -216,22 +216,22 @@ def test_private_observing_route_without_typing_window_does_not_send_typing():
             'last_seen_output_ids': [],
             'active_run_ids': ['stale-run'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror._post_json = lambda *_a, **_k: {'outputs': []}
         assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
     assert fake.calls == []
 
 
 def test_group_mirror_poll_does_not_send_private_typing():
     reset_typing_throttle()
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     try:
         mirror.active_routes = lambda: [{
             'route_key': 'group:111840729',
@@ -243,20 +243,20 @@ def test_group_mirror_poll_does_not_send_private_typing():
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror._post_json = lambda *_a, **_k: {'outputs': []}
         assert mirror.scan_once(worker_url='http://worker') == 0
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
     assert fake.calls == []
 
 
 if __name__ == '__main__':
     test_private_typing_status_sends_event_type_one_from_mirror_poll()
     test_private_typing_status_skips_bad_user_id()
-    test_private_typing_status_dry_run_does_not_call_napcat()
+    test_private_typing_status_dry_run_does_not_call_snowluma()
     test_private_typing_status_throttles_repeated_route_refresh()
     test_private_mirror_poll_refreshes_typing_before_querying_outputs()
     test_private_mirror_final_output_stops_typing_and_completes_run()
@@ -267,10 +267,10 @@ if __name__ == '__main__':
 
 
 def test_private_mirror_suppresses_repeated_same_reply_text():
-    fake = FakeNapCat()
+    fake = FakeSnowluma()
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_get = mirror.get_napcat_client
+    old_get = mirror.get_snowluma_client
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
@@ -292,7 +292,7 @@ def test_private_mirror_suppresses_repeated_same_reply_text():
             'last_seen_output_ids': [],
             'active_run_ids': ['run-1', 'run-2'],
         }]
-        mirror.get_napcat_client = lambda: fake
+        mirror.get_snowluma_client = lambda: fake
         mirror._post_json = lambda *_a, **_k: {'outputs': [
             {
                 'id': 'final-1',
@@ -322,7 +322,7 @@ def test_private_mirror_suppresses_repeated_same_reply_text():
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        mirror.get_napcat_client = old_get
+        mirror.get_snowluma_client = old_get
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend

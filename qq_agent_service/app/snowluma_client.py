@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import threading
 import time
@@ -9,12 +8,12 @@ from typing import Any
 
 import httpx
 import yaml
-from qq_agent_service.app.napcat_account_runtime import napcat_webui_session, read_napcat_account_state
+from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_napcat_adapter_config_path
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-NAPCAT_CFG_PATH = get_napcat_adapter_config_path()
+SNOWLUMA_CFG_PATH = get_snowluma_adapter_config_path()
 DEFAULT_TIMEOUT_SECONDS = 12
 MEDIA_SEGMENT_TIMEOUT_SECONDS = 120
 MEDIA_SEGMENT_TYPES = {'image', 'record', 'file', 'video'}
@@ -29,10 +28,10 @@ def _segments_timeout(segments: list[dict[str, Any]]) -> int:
     return DEFAULT_TIMEOUT_SECONDS
 
 
-class NapCatClientService:
+class SnowlumaClientService:
     def __init__(self) -> None:
-        cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
-        nap = cfg.get('napcat', {}) if isinstance(cfg, dict) else {}
+        cfg = yaml.safe_load(SNOWLUMA_CFG_PATH.read_text(encoding='utf-8')) or {}
+        nap = cfg.get('snowluma', {}) if isinstance(cfg, dict) else {}
         self.runtime = str(nap.get('runtime') or '').strip().lower()
         self.webui_base = str(nap.get('webui_base', 'http://127.0.0.1:6099/api')).rstrip('/')
         snowluma = nap.get('snowluma') if isinstance(nap.get('snowluma'), dict) else {}
@@ -56,27 +55,14 @@ class NapCatClientService:
         self._background_poll_lock = threading.Lock()
 
     def _effective_runtime(self) -> str:
-        state_runtime = str(read_napcat_account_state().get('runtime') or '').strip().lower()
-        if state_runtime in {'napcat', 'snowluma'}:
-            return state_runtime
-        return self.runtime if self.runtime in {'napcat', 'snowluma'} else 'napcat'
+        # Snowluma is the sole supported OneBot runtime.  The state file is
+        # still consulted for account generation, but it must not select a
+        # retired transport implementation.
+        return 'snowluma'
 
     def effective_runtime(self) -> str:
         """Return the OneBot runtime that will handle the next API call."""
         return self._effective_runtime()
-
-    @staticmethod
-    def _webui_headers(credential: str) -> dict[str, str]:
-        return {'Content-Type': 'application/json', 'Authorization': f'Bearer {credential}'}
-
-    @staticmethod
-    def _unwrap_webui(body: Any) -> dict[str, Any]:
-        if not isinstance(body, dict):
-            return {}
-        nested = body.get('data')
-        if 'code' in body and int(body.get('code') or 0) == 0 and isinstance(nested, dict):
-            return nested
-        return body
 
     def _snowluma_call(self, action: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
         headers = {'Content-Type': 'application/json'}
@@ -93,20 +79,12 @@ class NapCatClientService:
         return response.status_code, raw if isinstance(raw, dict) else {}
 
     def _debug_call(self, action: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
-        if self._effective_runtime() == 'snowluma':
-            return self._snowluma_call(action, payload, timeout)
-        state_base, credential = napcat_webui_session()
-        base = state_base or self.webui_base
-        if not credential:
-            raise RuntimeError('napcat_webui_session_not_ready')
-        response = httpx.post(
-            f'{base}/Debug/call',
-            json={'action': str(action).lstrip('/'), 'params': dict(payload or {})},
-            headers=self._webui_headers(credential),
-            timeout=timeout,
-        )
-        raw = response.json() if response.text else {}
-        return response.status_code, self._unwrap_webui(raw)
+        """Compatibility seam for callers that instrument OneBot requests.
+
+        It intentionally has no runtime selection or WebUI fallback: every
+        request is issued through the canonical Snowluma OneBot endpoint.
+        """
+        return self._snowluma_call(action, payload, timeout)
 
     def is_success(self, response_json: dict[str, Any] | None, http_status: int) -> bool:
         body = response_json if isinstance(response_json, dict) else {}
@@ -133,15 +111,15 @@ class NapCatClientService:
     def _generation_gate(self, expected_generation: int | None = None) -> tuple[bool, str, dict[str, Any]]:
         """Guard only explicitly generation-bound outbound requests.
 
-        OneBot actions are already bound to the configured NapCat/Snowluma
+        OneBot actions are already bound to the configured Snowluma/Snowluma
         endpoint. ``get_login_info`` is diagnostic metadata, not an action
         prerequisite; a failed probe must never suppress a moderation request.
         """
-        state = read_napcat_account_state()
+        state = read_snowluma_account_state()
         if expected_generation is None:
             return True, '', state
         if int(state.get('generation') or 0) != int(expected_generation):
-            return False, 'napcat_account_generation_mismatch', state
+            return False, 'snowluma_account_generation_mismatch', state
         return True, '', state
 
     def call_api(
@@ -157,7 +135,7 @@ class NapCatClientService:
         generation_ok, generation_error, account_state = self._generation_gate(expected_generation)
         if not generation_ok:
             audit(
-                'napcat_api_call_skipped_generation_mismatch',
+                'snowluma_api_call_skipped_generation_mismatch',
                 action=path,
                 transport=transport,
                 error=generation_error,
@@ -181,12 +159,12 @@ class NapCatClientService:
             if not isinstance(body, dict):
                 body = {}
             ok = self.is_success(body, status_code)
-            res = {'ok': ok, 'status_code': status_code, 'body': body, 'error': '' if ok else 'napcat_api_failed', 'duration_ms': duration_ms, 'transport': transport}
-            audit('napcat_api_call', transport=transport, action=path, ok=ok, status_code=status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
+            res = {'ok': ok, 'status_code': status_code, 'body': body, 'error': '' if ok else 'snowluma_api_failed', 'duration_ms': duration_ms, 'transport': transport}
+            audit('snowluma_api_call', transport=transport, action=path, ok=ok, status_code=status_code, retcode=body.get('retcode'), status=body.get('status'), message=preview_text(body.get('message', ''), 120), wording=preview_text(body.get('wording', ''), 120), duration_ms=duration_ms)
             return res
         except Exception as exc:
             duration_ms = int((time.time() - started_at) * 1000)
-            audit('napcat_api_call_failed', transport=transport, action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
+            audit('snowluma_api_call_failed', transport=transport, action=path, error=preview_text(str(exc), 300), duration_ms=duration_ms)
             return {'ok': False, 'status_code': 0, 'body': {'error': preview_text(str(exc), 300)}, 'error': 'exception', 'duration_ms': duration_ms, 'transport': transport}
 
     def call_background_api(self, action: str, payload: dict[str, Any], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict[str, Any]:
@@ -220,17 +198,14 @@ class NapCatClientService:
             try:
                 candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
                 if candidate.exists() and candidate.is_file():
-                    if self._effective_runtime() == 'snowluma':
-                        file_value = str(candidate)
-                        audit(
-                            'napcat_album_upload_local_file_path_prepared',
-                            group_id=safe_group_id(group_id),
-                            file_size=int(candidate.stat().st_size),
-                        )
-                    else:
-                        file_value = f"base64://{base64.b64encode(candidate.read_bytes()).decode('ascii')}"
+                    file_value = str(candidate)
+                    audit(
+                        'snowluma_album_upload_local_file_path_prepared',
+                        group_id=safe_group_id(group_id),
+                        file_size=int(candidate.stat().st_size),
+                    )
             except Exception as exc:
-                audit('napcat_album_upload_local_file_encode_failed', group_id=safe_group_id(group_id), error=preview_text(str(exc), 200))
+                audit('snowluma_album_upload_local_file_encode_failed', group_id=safe_group_id(group_id), error=preview_text(str(exc), 200))
         return self.call_api(
             'upload_image_to_qun_album',
             {
@@ -248,30 +223,30 @@ class NapCatClientService:
     def send_poke(self, user_id: str | int, group_id: str | int | None = None) -> dict[str, Any]:
         if str(group_id or '').strip():
             payload = {'group_id': int(group_id), 'user_id': int(user_id)}
-            audit('napcat_group_poke_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
+            audit('snowluma_group_poke_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
             return self.call_api('group_poke', payload, timeout=5)
         payload = {'user_id': int(user_id)}
-        audit('napcat_send_poke_request', group_id='', user_id=safe_user_id(user_id))
+        audit('snowluma_send_poke_request', group_id='', user_id=safe_user_id(user_id))
         return self.call_api('send_poke', payload, timeout=5)
 
     def delete_msg(self, message_id: str | int) -> dict[str, Any]:
         return self.call_api('delete_msg', {'message_id': int(message_id)}, timeout=5)
 
     def set_essence_msg(self, message_id: str | int) -> dict[str, Any]:
-        audit('napcat_set_essence_msg_request', message_id=str(message_id or '').strip())
+        audit('snowluma_set_essence_msg_request', message_id=str(message_id or '').strip())
         return self.call_api('set_essence_msg', {'message_id': int(message_id)}, timeout=5)
 
     def set_group_card(self, group_id: str | int, user_id: str | int, card: str) -> dict[str, Any]:
-        audit('napcat_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
+        audit('snowluma_set_group_card_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), card=preview_text(card, 80))
         return self.call_api('set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card or '')})
 
     def set_group_special_title(self, group_id: str | int, user_id: str | int, title: str, duration_seconds: int = -1) -> dict[str, Any]:
-        audit('napcat_set_group_special_title_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), title=preview_text(title, 40), duration_seconds=int(duration_seconds))
+        audit('snowluma_set_group_special_title_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), title=preview_text(title, 40), duration_seconds=int(duration_seconds))
         return self.call_api('set_group_special_title', {'group_id': int(group_id), 'user_id': int(user_id), 'special_title': str(title or ''), 'duration': int(duration_seconds)})
 
     def set_group_ban(self, group_id: str | int, user_id: str | int, duration_seconds: int) -> dict[str, Any]:
         duration = max(0, int(duration_seconds or 0))
-        audit('napcat_set_group_ban_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), duration_seconds=duration)
+        audit('snowluma_set_group_ban_request', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), duration_seconds=duration)
         return self.call_api('set_group_ban', {'group_id': int(group_id), 'user_id': int(user_id), 'duration': duration})
 
     def get_group_member_info(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
@@ -295,9 +270,9 @@ class NapCatClientService:
         return ' '.join(text.split())[:max_chars]
 
     def get_group_member_identity(self, group_id: str | int, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
-        """Read QQ group member display identity from NapCat's main member-info API.
+        """Read QQ group member display identity from Snowluma's main member-info API.
 
-        NapCat/OneBot variants expose special titles as either `title` or
+        Snowluma/OneBot variants expose special titles as either `title` or
         `special_title`; keep both normalized so prompt builders do not guess.
         """
         response = self.get_group_member_info(group_id, user_id, no_cache=no_cache)
@@ -315,8 +290,8 @@ class NapCatClientService:
             'title': title,
             'special_title': title,
             'role': role,
-            'source': 'napcat.get_group_member_info',
-            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+            'source': 'snowluma.get_group_member_info',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'snowluma_api_failed'),
         }
 
     def get_group_member_list(self, group_id: str | int) -> dict[str, Any]:
@@ -348,8 +323,8 @@ class NapCatClientService:
             'ok': bool(response.get('ok')) and isinstance(data, list),
             'group_id': str(group_id or ''),
             'members': members,
-            'source': 'napcat.get_group_member_list',
-            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+            'source': 'snowluma.get_group_member_list',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'snowluma_api_failed'),
         }
 
     def get_stranger_info(self, user_id: str | int, no_cache: bool = False) -> dict[str, Any]:
@@ -364,8 +339,8 @@ class NapCatClientService:
             'ok': bool(response.get('ok')) and bool(data),
             'user_id': str(user_id or ''),
             'nickname': nickname,
-            'source': 'napcat.get_stranger_info',
-            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed'),
+            'source': 'snowluma.get_stranger_info',
+            'error': '' if bool(response.get('ok')) else str(response.get('error') or 'snowluma_api_failed'),
         }
 
     def set_group_add_request(self, flag: str, sub_type: str = 'add', approve: bool = True, reason: str = '') -> dict[str, Any]:
@@ -401,9 +376,9 @@ class NapCatClientService:
         return self.call_api('get_forward_msg', {'message_id': fid})
 
     def get_file(self, file_id: str) -> dict[str, Any]:
-        """Download a file from NapCat using its file_id.
+        """Download a file from Snowluma using its file_id.
 
-        NapCat returns file info including the local path where the file
+        Snowluma returns file info including the local path where the file
         was saved. The file_id comes from a 'file' type segment in an
         inbound QQ message.
         """
@@ -411,11 +386,11 @@ class NapCatClientService:
         return self.call_api('get_file', {'file_id': fid})
 
 
-_CLIENT: NapCatClientService | None = None
+_CLIENT: SnowlumaClientService | None = None
 
 
-def get_napcat_client() -> NapCatClientService:
+def get_snowluma_client() -> SnowlumaClientService:
     global _CLIENT
     if _CLIENT is None:
-        _CLIENT = NapCatClientService()
+        _CLIENT = SnowlumaClientService()
     return _CLIENT

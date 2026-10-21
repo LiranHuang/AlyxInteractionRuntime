@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from qq_agent_service.app.napcat_client import NapCatClientService
+from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.weekly_legion_report import runtime as weekly
 
@@ -66,7 +66,7 @@ def test_snowluma_album_upload_uses_shared_local_path():
         image.write_bytes(b'fake image bytes')
         captured = {}
 
-        client = object.__new__(NapCatClientService)
+        client = object.__new__(SnowlumaClientService)
         client.runtime = 'snowluma'
         client.call_api = lambda action, payload, timeout=12: captured.update({'action': action, 'payload': payload, 'timeout': timeout}) or {'ok': True}
 
@@ -82,14 +82,14 @@ def test_snowluma_album_upload_uses_shared_local_path():
         assert captured['timeout'] == 120
 
 
-def test_napcat_webui_album_upload_keeps_base64_transport():
+def test_snowluma_webui_album_upload_keeps_base64_transport():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'final_report.jpg'
         image.write_bytes(b'fake image bytes')
         captured = {}
 
-        client = object.__new__(NapCatClientService)
-        client.runtime = 'napcat'
+        client = object.__new__(SnowlumaClientService)
+        client.runtime = 'snowluma'
         client.call_api = lambda action, payload, timeout=12: captured.update({'action': action, 'payload': payload, 'timeout': timeout}) or {'ok': True}
 
         result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', str(image))
@@ -107,7 +107,7 @@ def test_forward_uploads_stored_long_image_to_main_group_album():
         old_role = weekly.is_leader_or_above
         old_main_group = weekly._weekly_main_group_id
         old_album = weekly._weekly_main_group_album
-        old_client = weekly.get_napcat_client
+        old_client = weekly.get_snowluma_client
         old_mixed = weekly.send_group_mixed_text_image
         try:
             weekly.STATE_BASE = Path(td)
@@ -118,12 +118,12 @@ def test_forward_uploads_stored_long_image_to_main_group_album():
             weekly._weekly_main_group_album = lambda: ('album-123', '周报')
             uploads = []
 
-            class FakeNapCat:
+            class FakeSnowluma:
                 def upload_image_to_qun_album(self, group_id, album_id, album_name, file_path):
                     uploads.append((group_id, album_id, album_name, file_path))
                     return {'ok': True}
 
-            weekly.get_napcat_client = lambda: FakeNapCat()
+            weekly.get_snowluma_client = lambda: FakeSnowluma()
             weekly.send_group_mixed_text_image = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('must not send mixed group message'))
             gid = '1072756612'
             wd = weekly.week_dir('2026-W21', gid)
@@ -149,7 +149,7 @@ def test_forward_uploads_stored_long_image_to_main_group_album():
             weekly.is_leader_or_above = old_role
             weekly._weekly_main_group_id = old_main_group
             weekly._weekly_main_group_album = old_album
-            weekly.get_napcat_client = old_client
+            weekly.get_snowluma_client = old_client
             weekly.send_group_mixed_text_image = old_mixed
 
 
@@ -161,7 +161,7 @@ def test_forward_uses_album_upload_without_text_or_image_send_fallbacks():
         old_role = weekly.is_leader_or_above
         old_main_group = weekly._weekly_main_group_id
         old_album = weekly._weekly_main_group_album
-        old_client = weekly.get_napcat_client
+        old_client = weekly.get_snowluma_client
         old_mixed = weekly.send_group_mixed_text_image
         old_text = weekly.send_group_text
         old_image = weekly.send_group_image
@@ -173,11 +173,11 @@ def test_forward_uses_album_upload_without_text_or_image_send_fallbacks():
             weekly._weekly_main_group_id = lambda: '469117293'
             weekly._weekly_main_group_album = lambda: ('album-123', '周报')
             calls = {'album': 0, 'mixed': 0, 'text': 0, 'image': 0}
-            class FakeNapCat:
+            class FakeSnowluma:
                 def upload_image_to_qun_album(self, *args, **kwargs):
                     calls['album'] += 1
                     return {'ok': False, 'error': 'album unavailable'}
-            weekly.get_napcat_client = lambda: FakeNapCat()
+            weekly.get_snowluma_client = lambda: FakeSnowluma()
             weekly.send_group_mixed_text_image = lambda *args, **kwargs: calls.__setitem__('mixed', calls['mixed'] + 1) or {'success': False, 'error': 'mixed unavailable'}
             weekly.send_group_text = lambda *args, **kwargs: calls.__setitem__('text', calls['text'] + 1) or {'success': True}
             weekly.send_group_image = lambda *args, **kwargs: calls.__setitem__('image', calls['image'] + 1) or {'success': True}
@@ -205,7 +205,7 @@ def test_forward_uses_album_upload_without_text_or_image_send_fallbacks():
             weekly.is_leader_or_above = old_role
             weekly._weekly_main_group_id = old_main_group
             weekly._weekly_main_group_album = old_album
-            weekly.get_napcat_client = old_client
+            weekly.get_snowluma_client = old_client
             weekly.send_group_mixed_text_image = old_mixed
             weekly.send_group_text = old_text
             weekly.send_group_image = old_image
@@ -219,7 +219,7 @@ def test_forward_accepts_materialized_final_report_after_reopen():
         old_role = weekly.is_leader_or_above
         old_main_group = weekly._weekly_main_group_id
         old_album = weekly._weekly_main_group_album
-        old_client = weekly.get_napcat_client
+        old_client = weekly.get_snowluma_client
         try:
             weekly.STATE_BASE = Path(td)
             weekly.current_week_id = lambda now=None: '2026-W31'
@@ -229,12 +229,12 @@ def test_forward_accepts_materialized_final_report_after_reopen():
             weekly._weekly_main_group_album = lambda: ('album-456', '周报')
             uploads = []
 
-            class FakeNapCat:
+            class FakeSnowluma:
                 def upload_image_to_qun_album(self, group_id, album_id, album_name, file_path):
                     uploads.append((group_id, album_id, album_name, file_path))
                     return {'ok': True}
 
-            weekly.get_napcat_client = lambda: FakeNapCat()
+            weekly.get_snowluma_client = lambda: FakeSnowluma()
             gid = '469117293'
             wd = weekly.week_dir('2026-W31', gid)
             wd.mkdir(parents=True)
@@ -262,7 +262,7 @@ def test_forward_accepts_materialized_final_report_after_reopen():
             weekly.is_leader_or_above = old_role
             weekly._weekly_main_group_id = old_main_group
             weekly._weekly_main_group_album = old_album
-            weekly.get_napcat_client = old_client
+            weekly.get_snowluma_client = old_client
 
 
 def test_weekly_image_send_unknown_delivery_is_not_success():
@@ -1730,7 +1730,7 @@ if __name__ == '__main__':
     test_followup_prompt_appended_once()
     test_main_group_id_uses_single_weekly_report_config_owner()
     test_snowluma_album_upload_uses_shared_local_path()
-    test_napcat_webui_album_upload_keeps_base64_transport()
+    test_snowluma_webui_album_upload_keeps_base64_transport()
     test_forward_uploads_stored_long_image_to_main_group_album()
     test_forward_uses_album_upload_without_text_or_image_send_fallbacks()
     test_forward_accepts_materialized_final_report_after_reopen()

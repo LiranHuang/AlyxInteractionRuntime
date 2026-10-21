@@ -7,7 +7,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_DIR = SERVICE_ROOT / 'state/join_request'
@@ -74,7 +74,7 @@ def handle_group_increase(event: dict[str, Any], *, audit) -> dict[str, Any]:
         return {'handled': True, 'matched_pending': True, 'card_update_attempted': False, 'card_update_success': False, 'new_card': card, 'join_request_comment': join_request_comment, 'join_request_answer': join_request_answer, 'error': ''}
 
     audit('join_card_rename_started', {'group_id': group_id, 'user_id': user_id, 'new_card': card})
-    client = get_napcat_client()
+    client = get_snowluma_client()
     res = client.call_api('/set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': card}, timeout=12)
     ok = bool(res.get('ok', False))
     if ok:

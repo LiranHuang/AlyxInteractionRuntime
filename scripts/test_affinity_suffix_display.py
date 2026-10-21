@@ -4,7 +4,7 @@ import tempfile
 from qq_agent_service.app import outbound_service as outbound
 
 
-class FakeNapcat:
+class FakeSnowluma:
     def __init__(self):
         self.group_msgs = []
         self.group_segments = []
@@ -30,13 +30,13 @@ class FakeNapcat:
 
 def _with_fake(fn):
     with tempfile.TemporaryDirectory() as td:
-        fake = FakeNapcat()
-        old_client = outbound.get_napcat_client
+        fake = FakeSnowluma()
+        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         old_load_profile = outbound.load_user_profile
         old_get_affinity = outbound.get_affinity_context
         try:
-            outbound.get_napcat_client = lambda: fake
+            outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.load_user_profile = lambda uid: {'user_id': str(uid), 'affinity': {'score': 64 if str(uid) == '1040395659' else 50}}
 
@@ -47,7 +47,7 @@ def _with_fake(fn):
             outbound.get_affinity_context = fake_affinity_context
             fn(fake, Path(td))
         finally:
-            outbound.get_napcat_client = old_client
+            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
             outbound.load_user_profile = old_load_profile
             outbound.get_affinity_context = old_get_affinity
@@ -98,7 +98,7 @@ def test_group_qqma_reply_strips_affinity_suffix():
     _with_fake(run)
 
 
-def test_group_reply_numeric_inline_at_becomes_napcat_at_segment():
+def test_group_reply_numeric_inline_at_becomes_snowluma_at_segment():
     def run(fake, _td):
         res = outbound.send_group_reply(
             '1072756612',
@@ -117,7 +117,7 @@ def test_group_reply_numeric_inline_at_becomes_napcat_at_segment():
     _with_fake(run)
 
 
-def test_group_reply_numeric_at_after_punctuation_becomes_napcat_at_segment():
+def test_group_reply_numeric_at_after_punctuation_becomes_snowluma_at_segment():
     def run(fake, _td):
         text = '收到喵；@2493579363 也先别拿 Buldspider 做这种压力会话。'
         res = outbound.send_group_reply(
@@ -338,8 +338,8 @@ if __name__ == '__main__':
     test_private_qqa_reply_does_not_get_affinity_suffix()
     test_private_master_qqma_reply_gets_canonical_affinity_suffix()
     test_group_qqma_reply_strips_affinity_suffix()
-    test_group_reply_numeric_inline_at_becomes_napcat_at_segment()
-    test_group_reply_numeric_at_after_punctuation_becomes_napcat_at_segment()
+    test_group_reply_numeric_inline_at_becomes_snowluma_at_segment()
+    test_group_reply_numeric_at_after_punctuation_becomes_snowluma_at_segment()
     test_group_reply_embedded_word_at_digits_stays_plain_text()
     test_group_reply_cq_at_stays_plain_text()
     test_group_reply_plain_name_at_prefix_is_not_at_segment()

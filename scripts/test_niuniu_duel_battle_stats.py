@@ -1594,9 +1594,9 @@ def run() -> dict:
             base = Path(td)
             orig_state, orig_lock = n.STATE_PATH, n.LOCK_PATH
             old_enabled = n.is_feature_enabled
-            old_client = n.get_napcat_client
+            old_client = n.get_snowluma_client
 
-            class FakeMemberListNapcat:
+            class FakeMemberListSnowluma:
                 def get_group_member_list(self, group_id):
                     assert group_id == '123456789'
                     return {'ok': True, 'body': {'retcode': 0, 'data': [
@@ -1608,7 +1608,7 @@ def run() -> dict:
                 n.STATE_PATH = base / 'niuniu_duel.json'
                 n.LOCK_PATH = base / 'niuniu_duel.lock'
                 n.is_feature_enabled = lambda group_id, feature: True
-                n.get_napcat_client = lambda: FakeMemberListNapcat()
+                n.get_snowluma_client = lambda: FakeMemberListSnowluma()
                 with n._StateLock():
                     data = n._load_unlocked()
                     group = n._group(data, '123456789')
@@ -1647,7 +1647,7 @@ def run() -> dict:
                 n.STATE_PATH = orig_state
                 n.LOCK_PATH = orig_lock
                 n.is_feature_enabled = old_enabled
-                n.get_napcat_client = old_client
+                n.get_snowluma_client = old_client
 
     test_case('stats_text_helper_contains_core_numbers', t_stats_text_helper_contains_core_numbers)
     test_case('judgement_values_vary_with_probability_roll', t_judgement_values_vary_with_probability_roll)

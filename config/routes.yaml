@@ -1,18 +1,18 @@
 routes:
   qq_friend_default:
     enabled: true
-    adapter: napcat
+    adapter: snowluma
     route_key: qq_friend_default
     allowed_content_types:
       - text
-    napcat:
+    snowluma:
       message_scene: private
 
   qq_group_default:
     enabled: true
-    adapter: napcat
+    adapter: snowluma
     route_key: qq_group_default
     allowed_content_types:
       - text
-    napcat:
+    snowluma:
       message_scene: group

@@ -924,7 +924,7 @@ def test_polling_audit_cleanup_removes_only_expired_polling_events():
         entries = [
             {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms - 90_000_000, 'payload': {}},
             {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms, 'payload': {}},
-            {'event_type': 'inbound_napcat_raw', 'timestamp_ms': now_ms - 90_000_000, 'payload': {'keep': True}},
+            {'event_type': 'inbound_snowluma_raw', 'timestamp_ms': now_ms - 90_000_000, 'payload': {'keep': True}},
             {'event_type': 'qqma_mirror_no_active_routes', 'payload': {'legacy': True}},
         ]
         audit_logger.AUDIT_PATH.write_text('\n'.join(json.dumps(e) for e in entries) + '\n', encoding='utf-8')
@@ -935,7 +935,7 @@ def test_polling_audit_cleanup_removes_only_expired_polling_events():
             audit_logger.AUDIT_PATH = old_path
     assert result['removed'] == 2
     assert [e['event_type'] for e in remaining].count('qqma_mirror_no_active_routes') == 1
-    assert any(e['event_type'] == 'inbound_napcat_raw' for e in remaining)
+    assert any(e['event_type'] == 'inbound_snowluma_raw' for e in remaining)
 
 
 if __name__ == '__main__':

@@ -41,12 +41,12 @@ from qq_agent_service.app.admin_console import (
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
-from qq_agent_service.app.config_service import get_napcat_adapter_config_path, group_message_access_decision, load_runtime_config  # type: ignore
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, group_message_access_decision, load_runtime_config  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
-from qq_agent_service.app.napcat_client import get_napcat_client  # type: ignore
-from qq_agent_service.app.napcat_account_runtime import validate_napcat_inbound_account, is_bot_user_id
-from qq_agent_service.app import napcat_forward_records
+from qq_agent_service.app.snowluma_client import get_snowluma_client  # type: ignore
+from qq_agent_service.app.snowluma_account_runtime import validate_snowluma_inbound_account, is_bot_user_id
+from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
@@ -88,16 +88,16 @@ from app.adapters.qqbot_adapter import (
     is_qqbot_self,
     load_qqbot_adapter_config,
     qqbot_onebot_overlap_suppression,
-    qqbot_payload_to_napcat,
+    qqbot_payload_to_snowluma,
 )
 from qq_agent_service.app.qqbot_transport import message_transport
 
-from bridge.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments, is_allowed_outbound_image_path, outbound_image_url
-from bridge.envelope import normalize_napcat_event
+from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments, is_allowed_outbound_image_path, outbound_image_url
+from bridge.envelope import normalize_snowluma_event
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load((BASE / 'config/bridge.yaml').read_text(encoding='utf-8')) or {}
-NAPCAT_CFG = yaml.safe_load(get_napcat_adapter_config_path().read_text(encoding='utf-8')) or {}
+SNOWLUMA_CFG = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
@@ -179,7 +179,7 @@ async def internal_cosyvoice_tts_generate(request: Request):
     return result
 
 
-napcat_adapter = NapCatAdapter(NAPCAT_CFG)
+snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
 
 MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS = 300
 MENTIONED_IMAGE_TEXT_HOLD_MAX = 200
@@ -190,7 +190,7 @@ QQMA_EXECUTED_MESSAGE_MAX = 2000
 QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
 QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
-NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
+SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
@@ -204,7 +204,7 @@ RECALL_DELETE_ATTEMPTS = 3
 RECALL_DELETE_RETRY_DELAY_SECONDS = 0.35
 
 
-def _napcat_event_time_seconds(body: dict[str, Any]) -> float | None:
+def _snowluma_event_time_seconds(body: dict[str, Any]) -> float | None:
     value = body.get('time')
     if value is None or value == '':
         return None
@@ -217,17 +217,17 @@ def _napcat_event_time_seconds(body: dict[str, Any]) -> float | None:
     return event_ts
 
 
-def _napcat_stale_replay_age_seconds(body: dict[str, Any], *, now: float | None = None) -> float | None:
+def _snowluma_stale_replay_age_seconds(body: dict[str, Any], *, now: float | None = None) -> float | None:
     if str(body.get('post_type') or '') != 'message':
         return None
-    event_ts = _napcat_event_time_seconds(body)
+    event_ts = _snowluma_event_time_seconds(body)
     if event_ts is None:
         return None
     return float(now if now is not None else time.time()) - event_ts
 
 
-def _is_napcat_stale_replay_message(body: dict[str, Any], *, now: float | None = None, max_age_seconds: int = NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS) -> bool:
-    age = _napcat_stale_replay_age_seconds(body, now=now)
+def _is_snowluma_stale_replay_message(body: dict[str, Any], *, now: float | None = None, max_age_seconds: int = SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS) -> bool:
+    age = _snowluma_stale_replay_age_seconds(body, now=now)
     return age is not None and age > max_age_seconds
 
 
@@ -615,7 +615,7 @@ def _delete_msg_for_recall(message_id: str, *, group_id: str, user_id: str, reas
         transport_name, transport_client = message_transport(
             group_id or user_id,
             is_group=bool(str(group_id or '').strip()),
-            napcat_client=get_napcat_client(),
+            snowluma_client=get_snowluma_client(),
         )
         result = (
             transport_client.delete_msg(mid, group_id=group_id, user_id=user_id)
@@ -897,14 +897,14 @@ async def _startup_weekly_auto_finalize() -> None:
     _start_system_request_poll_thread()
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
-        napcat_auth = NAPCAT_CFG.get('napcat', {}).get('auth', {}) if isinstance(NAPCAT_CFG.get('napcat'), dict) else {}
+        snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
         acl_cfg = (CFG.get('acl') or {}) if isinstance(CFG, dict) else {}
         start_private_history_reconciler(
-            client=get_napcat_client(),
+            client=get_snowluma_client(),
             config=history_cfg,
             priority_user_ids=list(acl_cfg.get('private_allowed_users') or []),
-            auth_header=str(napcat_auth.get('header_name') or 'Authorization'),
-            auth_token=str(napcat_auth.get('token') or ''),
+            auth_header=str(snowluma_auth.get('header_name') or 'Authorization'),
+            auth_token=str(snowluma_auth.get('token') or ''),
         )
     service = _plugin_route_service('wotb')
     if service is not None:
@@ -1087,7 +1087,7 @@ def _startup_notice_thread_entry(delay_seconds: int) -> None:
         audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
 
 
-def _napcat_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+def _snowluma_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     data = body.get('data') if isinstance(body, dict) else {}
     if not isinstance(data, dict):
         return []
@@ -1176,7 +1176,7 @@ def _approve_friend_request_event(event: dict[str, str], *, use_doubt_api: bool 
     if not flag:
         audit('friend_request_auto_approve_failed', {'source': source, 'user_id': user_id, 'reason': 'missing_flag'})
         return {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}
-    client = get_napcat_client()
+    client = get_snowluma_client()
     if use_doubt_api:
         result = client.set_doubt_friends_add_request(flag, approve=True)
     else:
@@ -1192,7 +1192,7 @@ def _approve_friend_request_event(event: dict[str, str], *, use_doubt_api: bool 
     return {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}
 
 
-def _napcat_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
+def _snowluma_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     data = body.get('data') if isinstance(body, dict) else []
     if isinstance(data, list):
         return [row for row in data if isinstance(row, dict)]
@@ -1202,8 +1202,8 @@ def _napcat_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def poll_napcat_doubt_friend_requests_once() -> dict[str, Any]:
-    client = get_napcat_client()
+def poll_snowluma_doubt_friend_requests_once() -> dict[str, Any]:
+    client = get_snowluma_client()
     res = client.get_doubt_friends_add_request(count=20)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     if not bool(res.get('ok', False)):
@@ -1212,7 +1212,7 @@ def poll_napcat_doubt_friend_requests_once() -> dict[str, Any]:
 
     handled = 0
     skipped = 0
-    rows = _napcat_doubt_friend_rows(body)
+    rows = _snowluma_doubt_friend_rows(body)
     for row in rows:
         event = _friend_request_event_from_payload(row, 'doubt_poll')
         if event is None:
@@ -1226,8 +1226,8 @@ def poll_napcat_doubt_friend_requests_once() -> dict[str, Any]:
     return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
 
 
-def poll_napcat_system_join_requests_once() -> dict[str, Any]:
-    client = get_napcat_client()
+def poll_snowluma_system_join_requests_once() -> dict[str, Any]:
+    client = get_snowluma_client()
     res = client.call_background_api('get_group_system_msg', {}, timeout=12)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     if not bool(res.get('ok', False)):
@@ -1237,7 +1237,7 @@ def poll_napcat_system_join_requests_once() -> dict[str, Any]:
     handled = 0
     skipped = 0
     saw_unchecked = False
-    rows = _napcat_system_join_rows(body)
+    rows = _snowluma_system_join_rows(body)
     for row in rows:
         if bool(row.get('checked', False)):
             skipped += 1
@@ -1281,9 +1281,9 @@ def _system_request_poll_loop() -> None:
         try:
             if kind == 'join':
                 cfg = (CFG.get('join_request_review') or {}) if isinstance(CFG, dict) else {}
-                result = poll_napcat_system_join_requests_once() if bool(cfg.get('enabled', False)) else {'ok': True, 'polled': 0, 'handled': 0}
+                result = poll_snowluma_system_join_requests_once() if bool(cfg.get('enabled', False)) else {'ok': True, 'polled': 0, 'handled': 0}
             else:
-                result = poll_napcat_doubt_friend_requests_once()
+                result = poll_snowluma_doubt_friend_requests_once()
         except Exception as exc:
             audit('system_request_poll_error', {'kind': kind, 'error': str(exc)[:200]})
         poll_join_next = not poll_join_next
@@ -1422,13 +1422,13 @@ def _division_from_hint_or_clan(hint: str, clan_tag: str) -> str:
     return ''
 
 
-def _napcat_api_call(path: str, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
-    client = get_napcat_client()
+def _snowluma_api_call(path: str, payload: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    client = get_snowluma_client()
     res = client.call_api(path, payload, timeout=12)
     return bool(res.get('ok')), {'status_code': int(res.get('status_code') or 0), 'body': res.get('body') if isinstance(res.get('body'), dict) else {}}
 
 
-def is_napcat_success(response_json: dict[str, Any] | None, http_status: int) -> bool:
+def is_snowluma_success(response_json: dict[str, Any] | None, http_status: int) -> bool:
     body = response_json if isinstance(response_json, dict) else {}
     if int(http_status or 0) < 200 or int(http_status or 0) >= 300:
         return False
@@ -1510,11 +1510,11 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
         return False, {}
     info: dict[str, Any] = {'quote_message_id': reply_id}
     try:
-        result = get_napcat_client().get_msg(reply_id)
+        result = get_snowluma_client().get_msg(reply_id)
     except Exception as exc:
         info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
         return False, info
-    # NapCat OneBot responses are normally wrapped as ``body.data``.  The
+    # Snowluma OneBot responses are normally wrapped as ``body.data``.  The
     # Snowluma/recorded replay path can expose the same object directly as
     # ``body`` or ``result.data``; normalize those transport envelopes here so
     # reply-trigger routing does not depend on the adapter's response wrapper.
@@ -1634,8 +1634,8 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
     try:
         record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''), source_facts=image_sources)
         forward_ids = [
-            *napcat_forward_records.extract_forward_segment_ids(message_segments),
-            *napcat_forward_records.extract_forward_ids_from_text(raw_text),
+            *snowluma_forward_records.extract_forward_segment_ids(message_segments),
+            *snowluma_forward_records.extract_forward_ids_from_text(raw_text),
         ]
         if forward_ids:
             record_forward_incident(
@@ -1703,7 +1703,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
     return bool(wrote)
 
 
-def _napcat_raw_message_id(envelope: dict[str, Any]) -> str:
+def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
     return prompt_message_id(metadata.get('raw_message_id'))
 
@@ -1892,11 +1892,11 @@ def _local_group_reply_context(
         '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    transport = str(metadata.get('transport') or 'napcat').strip().lower()
-    if transport not in {'napcat', 'qqbot'}:
-        transport = 'napcat'
-    if metadata.get('napcat_account_generation') is not None:
-        context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+    transport = str(metadata.get('transport') or 'snowluma').strip().lower()
+    if transport not in {'snowluma', 'qqbot'}:
+        transport = 'snowluma'
+    if metadata.get('snowluma_account_generation') is not None:
+        context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
     context['transport'] = transport
     return context
 
@@ -1912,7 +1912,7 @@ def _observed_quote_reply_context(
     source: str = '',
 ) -> dict[str, Any]:
     inbound_message_id = str(envelope.get('message_id', '') or '')
-    quote_message_id = _napcat_raw_message_id(envelope)
+    quote_message_id = _snowluma_raw_message_id(envelope)
     context = {
         'inbound_message_id': inbound_message_id,
         'quote_message_id': quote_message_id,
@@ -1920,16 +1920,16 @@ def _observed_quote_reply_context(
         'display_name': str(display_name or ''),
         'sender_card': str(sender_card or ''),
         'nickname': str(nickname or ''),
-        'observed_reply_delivery': 'napcat_quote_no_at',
+        'observed_reply_delivery': 'snowluma_quote_no_at',
         'source': str(source or ''),
         '_ingress_started_at': float(ingress_started_at or 0.0),
     }
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    transport = str(metadata.get('transport') or 'napcat').strip().lower()
-    if transport not in {'napcat', 'qqbot'}:
-        transport = 'napcat'
-    if metadata.get('napcat_account_generation') is not None:
-        context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+    transport = str(metadata.get('transport') or 'snowluma').strip().lower()
+    if transport not in {'snowluma', 'qqbot'}:
+        transport = 'snowluma'
+    if metadata.get('snowluma_account_generation') is not None:
+        context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
     context['transport'] = transport
     return context
 
@@ -2067,10 +2067,10 @@ def _tail_runtime_from_log() -> dict[str, Any]:
     return runtime
 
 
-def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, reply_to_bot_mention: bool = False) -> None:
+def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, reply_to_bot_mention: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
-    audit('perf_marker', {'stage': 'napcat_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+    audit('perf_marker', {'stage': 'snowluma_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     if observed_non_at and not _mark_qqma_message_executing_once(inbound_message_id, group_id=group_id, user_id=user_id, reason='observed_non_at'):
         audit('perf_marker', {'stage': 'qqma_duplicate_suppressed', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
         return
@@ -2098,7 +2098,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
         raw_message_id=str(metadata.get('raw_message_id') or ''),
         ingress_started_at=ingress_started_at,
         trusted_identity=bool(metadata.get('identity_trusted', False)),
-        transport=str(metadata.get('transport') or 'napcat'),
+        transport=str(metadata.get('transport') or 'snowluma'),
         reply_to_bot_mention=reply_to_bot_mention,
         account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
     )
@@ -2125,9 +2125,9 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             )
         audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
         return
-    inbound_transport = str(metadata.get('transport') or 'napcat').strip().lower()
-    if inbound_transport not in {'napcat', 'qqbot'}:
-        inbound_transport = 'napcat'
+    inbound_transport = str(metadata.get('transport') or 'snowluma').strip().lower()
+    if inbound_transport not in {'snowluma', 'qqbot'}:
+        inbound_transport = 'snowluma'
     final_reply = _format_group_reply(raw_reply, user_id, scene, display_name, group_id=group_id, transport=inbound_transport).strip() or '这个我现在不太确定喵。'
     outbound_target_id = str(group_id or user_id)
     runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
@@ -2155,7 +2155,7 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             'message_id': f"reply-{int(time.time())}-{idx+1}",
             'direction': 'outbound',
             'channel': 'qq_group_default' if scene == 'group' else 'qq_friend_default',
-            'target': {'system': 'napcat', 'route_key': 'qq_group_default' if scene == 'group' else 'qq_friend_default'},
+            'target': {'system': 'snowluma', 'route_key': 'qq_group_default' if scene == 'group' else 'qq_friend_default'},
             'conversation_ref': {'id': outbound_target_id},
             'content_type': 'text',
             'content': {'text': str(segment or '')},
@@ -2165,13 +2165,13 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
             'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
         }
         if staging_outbound_dry_run():
-            would_send_payload = napcat_adapter.to_napcat_payload(envelope_out, {'napcat': {'message_scene': 'group' if scene == 'group' else 'private'}})
+            would_send_payload = snowluma_adapter.to_snowluma_payload(envelope_out, {'snowluma': {'message_scene': 'group' if scene == 'group' else 'private'}})
             sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
             reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or ''), 'transport': inbound_transport}
-            if metadata.get('napcat_account_generation') is not None:
-                reply_context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+            if metadata.get('snowluma_account_generation') is not None:
+                reply_context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
             mention_user_ids = None
             mention_sender = False
             if qqma_direct_reply:
@@ -2212,12 +2212,12 @@ def _process_napcat_message_async(envelope: dict[str, Any], body: dict[str, Any]
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
 
 
-def _process_napcat_message_guarded(*args: Any, **kwargs: Any) -> None:
+def _process_snowluma_message_guarded(*args: Any, **kwargs: Any) -> None:
     envelope = args[0] if args and isinstance(args[0], dict) else {}
     try:
-        _process_napcat_message_async(*args, **kwargs)
+        _process_snowluma_message_async(*args, **kwargs)
     except Exception as exc:
-        audit('napcat_message_processing_failed', {
+        audit('snowluma_message_processing_failed', {
             'message_id': str(envelope.get('message_id', '') or ''),
             'group_id': str(((envelope.get('conversation_ref') or {}) if isinstance(envelope.get('conversation_ref'), dict) else {}).get('id') or ''),
             'user_id': str(((envelope.get('user_ref') or {}) if isinstance(envelope.get('user_ref'), dict) else {}).get('id') or ''),
@@ -2226,7 +2226,7 @@ def _process_napcat_message_guarded(*args: Any, **kwargs: Any) -> None:
         })
 
 
-def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '', *, group_id: str = '', transport: str = 'napcat') -> str:
+def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '', *, group_id: str = '', transport: str = 'snowluma') -> str:
     text = str(reply or '').strip()
     if scene != 'group':
         return text
@@ -2477,7 +2477,7 @@ def _handle_user_poke_to_self(body: dict[str, Any]) -> dict[str, Any]:
         audit('inbound_user_poke_reply_dry_run', {'group_id': group_id, 'user_id': user_id})
         return {'accepted': True, 'handled': True, 'dry_run': True, 'action': 'reply_poke', 'group_id': group_id, 'user_id': user_id}
     try:
-        result = get_napcat_client().send_poke(user_id, group_id=group_id or None)
+        result = get_snowluma_client().send_poke(user_id, group_id=group_id or None)
     except Exception as exc:
         audit('inbound_user_poke_reply_failed', {'group_id': group_id, 'user_id': user_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]})
         return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False, 'error': exc.__class__.__name__}
@@ -2542,7 +2542,7 @@ def _handle_main_group_unauthorized_inviter(body: dict[str, Any]) -> dict[str, A
         audit('main_group_invite_guard_kick_dry_run', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
         return {'handled': True, 'status': 'dry_run_kicked_unauthorized_inviter', 'operator_id': operator_id, 'success': True}
     try:
-        result = get_napcat_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
+        result = get_snowluma_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
     except Exception as exc:
         audit('main_group_invite_guard_kick_failed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
         return {'handled': True, 'status': 'kick_failed', 'operator_id': operator_id, 'success': False, 'error': exc.__class__.__name__}
@@ -2642,7 +2642,7 @@ async def qqbot_webhook(request: Request):
     native_user_id = str(payload.get('sender_openid') or '').strip()
     if is_qqbot_self(native_user_id):
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'})
-    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, napcat_cfg=NAPCAT_CFG)
+    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, snowluma_cfg=SNOWLUMA_CFG)
     if bool(overlap.get('suppressed')):
         audit('qqbot_ingress_suppressed_onebot_active', {
             'message_id': str(payload.get('message_id') or ''),
@@ -2661,7 +2661,7 @@ async def qqbot_webhook(request: Request):
             'message_id': str(payload.get('message_id') or ''),
         }, status_code=202)
     try:
-        body = qqbot_payload_to_napcat(payload)
+        body = qqbot_payload_to_snowluma(payload)
     except QQBotUserIdentityUnresolved as exc:
         audit('qqbot_user_identity_unresolved', {
             'native_user_id': exc.native_user_id,
@@ -2675,17 +2675,17 @@ async def qqbot_webhook(request: Request):
             'reason': 'qqbot_user_identity_unresolved',
             'message_id': str(payload.get('message_id') or ''),
         })
-    napcat_auth = NAPCAT_CFG.get('napcat', {}).get('auth', {}) if isinstance(NAPCAT_CFG.get('napcat'), dict) else {}
-    header_name = str(napcat_auth.get('header_name') or 'Authorization')
+    snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
+    header_name = str(snowluma_auth.get('header_name') or 'Authorization')
     synthetic_request = _json_request(
         body,
-        path='/api/v1/webhooks/napcat',
+        path='/api/v1/webhooks/snowluma',
         headers={
-            header_name: str(napcat_auth.get('token') or ''),
+            header_name: str(snowluma_auth.get('token') or ''),
             'x-qqagent-transport': 'qqbot',
         },
     )
-    task = asyncio.create_task(napcat_webhook(synthetic_request), name=f"qqbot-ingress-{str(body.get('message_id') or '')[:40]}")
+    task = asyncio.create_task(snowluma_webhook(synthetic_request), name=f"qqbot-ingress-{str(body.get('message_id') or '')[:40]}")
     QQBOT_INGRESS_TASKS.add(task)
     task.add_done_callback(_qqbot_ingress_done)
     audit('qqbot_ingress_adapted', {
@@ -2700,18 +2700,19 @@ async def qqbot_webhook(request: Request):
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(body.get('message_id') or '')}, status_code=202)
 
 
-@app.post('/api/v1/webhooks/napcat')
-async def napcat_webhook(request: Request):
+@app.post('/api/v1/webhooks/snowluma')
+async def snowluma_webhook(request: Request):
     ingress_started_at = time.time()
     body = await request.json()
-    header_token = request.headers.get(NAPCAT_CFG['napcat']['auth']['header_name'], '')
+    header_token = request.headers.get(SNOWLUMA_CFG['snowluma']['auth']['header_name'], '')
     query_token = request.query_params.get('token', '')
-    expected_token = NAPCAT_CFG['napcat']['auth']['token']
-    if NAPCAT_CFG['napcat']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
-        raise HTTPException(status_code=401, detail='bad_napcat_token')
-    configured_onebot_runtime = get_napcat_client().effective_runtime()
+    expected_token = SNOWLUMA_CFG['snowluma']['auth']['token']
+    if SNOWLUMA_CFG['snowluma']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
+        raise HTTPException(status_code=401, detail='bad_snowluma_token')
+    runtime_getter = getattr(get_snowluma_client(), 'effective_runtime', None)
+    configured_onebot_runtime = str(runtime_getter() if callable(runtime_getter) else 'snowluma').strip().lower()
     ingress_transport = str(request.headers.get('x-qqagent-transport') or configured_onebot_runtime).strip().lower()
-    if ingress_transport not in {'napcat', 'snowluma', 'napcat_history', 'qqbot'}:
+    if ingress_transport not in {'snowluma', 'snowluma_history', 'qqbot'}:
         audit('inbound_transport_rejected', {
             'transport': ingress_transport,
             'post_type': str(body.get('post_type') or ''),
@@ -2719,10 +2720,10 @@ async def napcat_webhook(request: Request):
         })
         raise HTTPException(status_code=400, detail='invalid_transport')
 
-    if ingress_transport in {'napcat', 'snowluma', 'napcat_history'}:
-        account_ok, account_error, account_state = validate_napcat_inbound_account(body.get('self_id'))
+    if ingress_transport in {'snowluma', 'snowluma_history'}:
+        account_ok, account_error, account_state = validate_snowluma_inbound_account(body.get('self_id'))
         if not account_ok:
-            audit('inbound_napcat_account_ignored', {
+            audit('inbound_snowluma_account_ignored', {
                 'transport': ingress_transport,
                 'onebot_runtime': configured_onebot_runtime,
                 'reason': account_error,
@@ -2737,17 +2738,17 @@ async def napcat_webhook(request: Request):
                 'reason': account_error,
                 'transport': ingress_transport,
             })
-        body['_qqagent_napcat_generation'] = int(account_state.get('generation') or 0)
+        body['_qqagent_snowluma_generation'] = int(account_state.get('generation') or 0)
 
     _cleanup_join_state()
     post_type = str(body.get('post_type', '') or '')
-    if ingress_transport in {'napcat', 'snowluma'} and _is_napcat_stale_replay_message(body):
-        age = _napcat_stale_replay_age_seconds(body)
-        audit('inbound_napcat_stale_replay_ignored', {
+    if ingress_transport == 'snowluma' and _is_snowluma_stale_replay_message(body):
+        age = _snowluma_stale_replay_age_seconds(body)
+        audit('inbound_snowluma_stale_replay_ignored', {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,
             'age_seconds': int(age or 0),
-            'max_age_seconds': NAPCAT_STALE_REPLAY_MAX_AGE_SECONDS,
+            'max_age_seconds': SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS,
             'post_type': post_type,
             'message_type': str(body.get('message_type', '') or ''),
             'group_id': str(body.get('group_id', '') or ''),
@@ -2755,7 +2756,7 @@ async def napcat_webhook(request: Request):
             'message_id': str(body.get('message_id', '') or ''),
             'event_time': str(body.get('time') or ''),
         })
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'napcat_stale_replay'})
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'snowluma_stale_replay'})
     if post_type == 'request':
         request_type = str(body.get('request_type', '') or '')
         sub_type = str(body.get('sub_type', '') or '')
@@ -2803,7 +2804,7 @@ async def napcat_webhook(request: Request):
 
     ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
     if ignored_system_event:
-        audit('inbound_napcat_system_event_ignored', {
+        audit('inbound_snowluma_system_event_ignored', {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,
             'reason': ignore_reason,
@@ -2842,7 +2843,7 @@ async def napcat_webhook(request: Request):
 
     if post_type == 'message':
         scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
-        dedupe_content = str(body.get('raw_message') or napcat_message_to_text(body.get('message')) or '')
+        dedupe_content = str(body.get('raw_message') or snowluma_message_to_text(body.get('message')) or '')
         if should_suppress_duplicate_inbound(
             scene=scene_for_dedupe,
             user_id=str(body.get('user_id') or ''),
@@ -2863,14 +2864,14 @@ async def napcat_webhook(request: Request):
         if bool(gate_result.get('handled')):
             return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
 
-    route_key = NAPCAT_CFG['napcat']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else NAPCAT_CFG['napcat']['mapping']['private_scene_route']
-    envelope = normalize_napcat_event(body, route_key)
+    route_key = SNOWLUMA_CFG['snowluma']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else SNOWLUMA_CFG['snowluma']['mapping']['private_scene_route']
+    envelope = normalize_snowluma_event(body, route_key)
     envelope_metadata = envelope.setdefault('metadata', {})
-    if ingress_transport in {'napcat', 'snowluma', 'napcat_history'} and isinstance(envelope_metadata, dict):
-        envelope_metadata['napcat_account_generation'] = int(body.get('_qqagent_napcat_generation') or 0)
+    if ingress_transport in {'snowluma', 'snowluma_history'} and isinstance(envelope_metadata, dict):
+        envelope_metadata['snowluma_account_generation'] = int(body.get('_qqagent_snowluma_generation') or 0)
         envelope_metadata['onebot_runtime'] = configured_onebot_runtime
         envelope_metadata['ingress_transport'] = ingress_transport
-    audit('inbound_napcat_raw', {
+    audit('inbound_snowluma_raw', {
         'transport': ingress_transport,
         'onebot_runtime': configured_onebot_runtime,
         'post_type': str(body.get('post_type', '') or ''),
@@ -2883,9 +2884,9 @@ async def napcat_webhook(request: Request):
         'raw_message': body.get('raw_message', ''),
         'message': body.get('message', []),
     })
-    audit('inbound_napcat_envelope', envelope)
+    audit('inbound_snowluma_envelope', envelope)
     if str(body.get('post_type', '') or '') == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
-        audit('inbound_napcat_self_message_ignored', {
+        audit('inbound_snowluma_self_message_ignored', {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,
             'message_id': str(body.get('message_id', '') or ''),
@@ -3010,7 +3011,7 @@ async def napcat_webhook(request: Request):
     group_memory_recorded = False
     if scene == 'group' and str(user_id or '') != str(self_id or ''):
         try:
-            group_context_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+            group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
             group_memory_recorded = _capture_group_memory(
                 str(group_id or ''), str(user_id or ''), group_context_message_id,
                 str(raw_text or ''), message_segments, str(self_id or ''),
@@ -3023,7 +3024,7 @@ async def napcat_webhook(request: Request):
         target_group_recall = _recall_target_group_message(
             group_id=str(group_id or ''),
             user_id=str(user_id or ''),
-            message_id=_napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
+            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
             dry_run=staging_outbound_dry_run(),
         )
         if bool(target_group_recall.get('handled')):
@@ -3031,7 +3032,7 @@ async def napcat_webhook(request: Request):
         target_image_recall = _recall_main_group_target_image_message(
             group_id=str(group_id or ''),
             user_id=str(user_id or ''),
-            message_id=_napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
+            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
             media=media,
             message_segments=message_segments,
             dry_run=staging_outbound_dry_run(),
@@ -3041,7 +3042,7 @@ async def napcat_webhook(request: Request):
     if scene == 'group' and not group_memory_recorded:
         try:
             if str(user_id or '') != str(self_id or ''):
-                group_context_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+                group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
                 group_memory_recorded = _capture_group_memory(
                     str(group_id or ''),
                     str(user_id or ''),
@@ -3077,24 +3078,24 @@ async def napcat_webhook(request: Request):
             'transport': ingress_transport,
             '_plugin_dispatch_named': _dispatch_named_plugin,
         }
-        if metadata.get('napcat_account_generation') is not None:
-            tm_ctx['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+        if metadata.get('snowluma_account_generation') is not None:
+            tm_ctx['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
     if not mentioned:
         slash_handled, slash_reply = maybe_handle_slash_command(
             scene=scene,
             user_id=user_id,
             group_id=group_id,
             content=str(clean_content or '').strip(),
-            message_id=_napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
         )
         if slash_handled:
             slash_context = {
-                'inbound_message_id': _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+                'inbound_message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
                 'sender_user_id': str(user_id or ''),
                 'transport': ingress_transport,
             }
-            if metadata.get('napcat_account_generation') is not None:
-                slash_context['napcat_account_generation'] = int(metadata.get('napcat_account_generation') or 0)
+            if metadata.get('snowluma_account_generation') is not None:
+                slash_context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
             if scene == 'group':
                 send_group_text(str(group_id or ''), slash_reply, source='qqma_slash_command_non_at', context=slash_context, mention_sender=False)
             else:
@@ -3168,8 +3169,8 @@ async def napcat_webhook(request: Request):
                             sender_card=str(sender_card or ''),
                             nickname=str(nickname or ''),
                         )
-                        reply_context['quote_message_id'] = _napcat_raw_message_id(envelope)
-                        reply_context['observed_reply_delivery'] = 'napcat_quote_no_at'
+                        reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
+                        reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
                         if handler_name == 'wotb':
                             audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
                         send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
@@ -3237,11 +3238,11 @@ async def napcat_webhook(request: Request):
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
-    if local_request and ingress_transport != 'napcat_history':
-        await asyncio.to_thread(_process_napcat_message_guarded, *process_args)
+    if local_request and ingress_transport != 'snowluma_history':
+        await asyncio.to_thread(_process_snowluma_message_guarded, *process_args)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
     threading.Thread(
-        target=_process_napcat_message_guarded,
+        target=_process_snowluma_message_guarded,
         args=process_args,
         daemon=True,
     ).start()
@@ -3288,7 +3289,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
     effective_group_memory_recorded = bool(group_memory_recorded)
     if not (newcomer_active or team_match_keyword_hit or has_forward_card):
-        scheduler_message_id = _napcat_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+        scheduler_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
         if effective_group_memory_recorded:
             try:
                 qqma_proactive_scheduler.record_inbound_activity(
@@ -3339,7 +3340,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         })
         return False
     threading.Thread(
-        target=_process_napcat_message_guarded,
+        target=_process_snowluma_message_guarded,
         args=(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, True),
         daemon=True,
     ).start()
@@ -3521,16 +3522,16 @@ async def admin_console_preferences_update(request: Request):
 @app.get('/admin/api/status')
 async def admin_status(request: Request):
     ensure_admin_request(request)
-    from qq_agent_service.app.napcat_account_runtime import read_napcat_account_state
-    napcat_state = read_napcat_account_state()
-    napcat_health = 'ok' if bool(napcat_state.get('api_ready')) else 'down'
+    from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
+    snowluma_state = read_snowluma_account_state()
+    snowluma_health = 'ok' if bool(snowluma_state.get('api_ready')) else 'down'
     return {
         'service': 'qqagent-unified',
         'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
         'conversation_mode': 'inprocess',
         'async_enabled': bool((CFG.get('async_reply', {}) or {}).get('enabled', False)),
         'persistent_backend_enabled': bool((CFG.get('persistent_backend', {}) or {}).get('enabled', False)),
-        'napcat_api_health': napcat_health,
+        'snowluma_api_health': snowluma_health,
     }
 
 

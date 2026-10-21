@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 import uuid
-from app.adapters.napcat_adapter import napcat_message_to_text, parse_napcat_segments
+from app.adapters.snowluma_adapter import snowluma_message_to_text, parse_snowluma_segments
 
 
 def now_iso() -> str:
@@ -37,10 +37,10 @@ def _extract_media(segments: list[dict[str, Any]]) -> dict[str, list[dict[str, A
     return media
 
 
-def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, Any]:
-    transport = str(event.get('_qqa_transport') or 'napcat').strip().lower()
-    if transport not in {'napcat', 'qqbot'}:
-        transport = 'napcat'
+def normalize_snowluma_event(event: dict[str, Any], route_key: str) -> dict[str, Any]:
+    transport = str(event.get('_qqa_transport') or 'snowluma').strip().lower()
+    if transport not in {'snowluma', 'qqbot'}:
+        transport = 'snowluma'
     message_type = event.get('message_type', 'unknown')
     scene = 'group' if message_type == 'group' else 'private'
     group_id = str(event.get('group_id') or '')
@@ -54,8 +54,8 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
     display_name = event.get('nickname') or sender_nickname or user_id
     raw_message = event.get('message', '')
     raw_message_id = str(event.get('message_id') or '').strip()
-    message_segments = parse_napcat_segments(raw_message)
-    text = napcat_message_to_text(raw_message)
+    message_segments = parse_snowluma_segments(raw_message)
+    text = snowluma_message_to_text(raw_message)
     quoted_message_id = ''
     for segment in message_segments:
         if segment.get('type') == 'reply':
@@ -101,8 +101,8 @@ def normalize_napcat_event(event: dict[str, Any], route_key: str) -> dict[str, A
             'value': '',
         },
         'metadata': {
-            'napcat_event_type': event.get('post_type', 'unknown'),
-            'napcat_event_time': event.get('time'),
+            'snowluma_event_type': event.get('post_type', 'unknown'),
+            'snowluma_event_time': event.get('time'),
             'raw_message_id': raw_message_id,
             'self_id': str(event.get('self_id') or ''),
             'account_id': str(event.get('account_id') or ''),

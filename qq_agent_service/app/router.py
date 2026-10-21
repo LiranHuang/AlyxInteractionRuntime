@@ -21,13 +21,13 @@ from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
 from qq_agent_service.app import cat_feeding
-from qq_agent_service.app import napcat_forward_records
+from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.napcat_client import get_napcat_client
-from qq_agent_service.app.napcat_account_runtime import active_napcat_account_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
@@ -104,7 +104,7 @@ if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
 _MENTION_PARSE_MODULE = importlib.util.module_from_spec(_MENTION_PARSE_SPEC)
 _MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
 _shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
-NAPCAT_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'napcat.yaml'
+SNOWLUMA_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
@@ -274,12 +274,12 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
 
 
 def _bot_self_id() -> str:
-    active_id = active_napcat_account_id()
+    active_id = active_snowluma_account_id()
     if active_id:
         return active_id
     try:
-        cfg = yaml.safe_load(NAPCAT_CFG_PATH.read_text(encoding='utf-8')) or {}
-        accounts = ((cfg.get('napcat') or {}).get('accounts') or {}) if isinstance(cfg, dict) else {}
+        cfg = yaml.safe_load(SNOWLUMA_CFG_PATH.read_text(encoding='utf-8')) or {}
+        accounts = ((cfg.get('snowluma') or {}).get('accounts') or {}) if isinstance(cfg, dict) else {}
         default = accounts.get('default') if isinstance(accounts, dict) else {}
         self_id = str((default or {}).get('self_id') or '').strip() if isinstance(default, dict) else ''
         if self_id:
@@ -407,7 +407,7 @@ def _affinity_target_display_name(target_user_id: str, message_segments: list[di
     gid = str(group_id or '').strip()
     if gid and target:
         try:
-            identity = get_napcat_client().get_group_member_identity(gid, target, no_cache=False)
+            identity = get_snowluma_client().get_group_member_identity(gid, target, no_cache=False)
         except Exception:
             identity = {}
         if isinstance(identity, dict) and identity.get('ok'):
@@ -482,7 +482,7 @@ def _read_group_member_identity_for_prompt(
     user_id: str | None,
     audit_events: list[dict] | None = None,
     route: str = '',
-    transport: str = 'napcat',
+    transport: str = 'snowluma',
     display_name: str = '',
     sender_card: str = '',
     nickname: str = '',
@@ -513,13 +513,13 @@ def _read_group_member_identity_for_prompt(
             }})
         return identity
     try:
-        identity = get_napcat_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
+        identity = get_snowluma_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
     except Exception as exc:
         if audit_events is not None:
-            audit_events.append({'event_type': 'napcat_group_member_identity_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'route': route, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:200]}})
+            audit_events.append({'event_type': 'snowluma_group_member_identity_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'route': route, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:200]}})
         return {}
     if audit_events is not None:
-        audit_events.append({'event_type': 'napcat_group_member_identity_read', 'payload': {
+        audit_events.append({'event_type': 'snowluma_group_member_identity_read', 'payload': {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'route': route,
@@ -985,7 +985,7 @@ def _submit_observed_non_at_to_qqma(
     forward_image_segments: list[dict] | None = None,
     high_frequency_context: dict[str, Any] | None = None,
     raw_message_id: str = '',
-    transport: str = 'napcat',
+    transport: str = 'snowluma',
     account_id: str = '',
 ) -> list[dict]:
     events: list[dict] = []
@@ -1031,7 +1031,7 @@ def _submit_observed_non_at_to_qqma(
         },
         '_openclaw_ingress': {
             'user_trigger': True,
-            'transport': str(transport or 'napcat').strip().lower(),
+            'transport': str(transport or 'snowluma').strip().lower(),
             'account_id': str(account_id or '').strip(),
             'user_id': str(user_id or '').strip(),
             'group_id': str(group_id or '').strip(),
@@ -1153,7 +1153,7 @@ def _submit_selected_observed_non_at(
     raw_message_id: str = '',
     submit_reason: str = 'observed_non_at',
     high_frequency_context: dict[str, Any] | None = None,
-    transport: str = 'napcat',
+    transport: str = 'snowluma',
     account_id: str = '',
 ) -> None:
     if submit_reason == 'high_frequency':
@@ -1891,7 +1891,7 @@ def _parse_cq_message_segments(raw_message: str) -> list[dict]:
     return segments
 
 
-def _normalize_napcat_message_segments(raw_message: Any) -> list[dict]:
+def _normalize_snowluma_message_segments(raw_message: Any) -> list[dict]:
     if isinstance(raw_message, list):
         return [dict(seg) for seg in raw_message if isinstance(seg, dict)]
     if isinstance(raw_message, str):
@@ -1990,9 +1990,9 @@ def _onebot_message_id_int(value: str) -> int | None:
     return int(text)
 
 
-def _call_napcat(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.napcat_client import get_napcat_client
-    result = get_napcat_client().call_api(path, payload, timeout=15)
+def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    result = get_snowluma_client().call_api(path, payload, timeout=15)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
@@ -2005,7 +2005,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
         data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
         inline_text_value = data.get('text') or data.get('content') or data.get('body') or ''
         if isinstance(inline_text_value, list):
-            inline_text = _segments_to_text(_normalize_napcat_message_segments(inline_text_value))
+            inline_text = _segments_to_text(_normalize_snowluma_message_segments(inline_text_value))
         else:
             inline_text = str(inline_text_value).strip()
         if inline_text:
@@ -2026,20 +2026,20 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     quoted_message_id_int = _onebot_message_id_int(quoted_message_id)
     if not quoted_message_id or quoted_message_id_int is None:
         return None, [], []
-    result = _call_napcat('/get_msg', {'message_id': quoted_message_id_int})
+    result = _call_snowluma('/get_msg', {'message_id': quoted_message_id_int})
     data = result.get('data') if isinstance(result, dict) else None
     if not isinstance(data, dict):
         return None, [], []
     raw_message = data.get('message', [])
-    quoted_segments = _normalize_napcat_message_segments(raw_message)
+    quoted_segments = _normalize_snowluma_message_segments(raw_message)
     quoted_media = _extract_media_from_segments(quoted_segments)
     text = _segments_to_text(quoted_segments)
     forward_text = ''
     forward_image_segments: list[dict] = []
     try:
-        forward_results = napcat_forward_records.fetch_forward_records_from_message(quoted_segments, text=text, limit_per_forward=50)
-        forward_text = napcat_forward_records.format_forward_records_for_observed(forward_results)
-        forward_image_segments = napcat_forward_records.image_segments_from_forward_results(forward_results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
+        forward_results = snowluma_forward_records.fetch_forward_records_from_message(quoted_segments, text=text, limit_per_forward=50)
+        forward_text = snowluma_forward_records.format_forward_records_for_observed(forward_results)
+        forward_image_segments = snowluma_forward_records.image_segments_from_forward_results(forward_results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     except Exception:
         forward_text = ''
         forward_image_segments = []
@@ -2197,16 +2197,16 @@ def _download_inbound_text_file(url: str, name: str, message_id: str, index: int
     return out_path.resolve(), total
 
 
-def _napcat_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
-    res = get_napcat_client().get_file(file_id)
+def _snowluma_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
+    res = get_snowluma_client().get_file(file_id)
     if not bool(res.get('ok')):
-        raise ValueError('napcat_get_file_failed')
+        raise ValueError('snowluma_get_file_failed')
     data = ((res.get('body') or {}) if isinstance(res.get('body'), dict) else {}).get('data', {})
     data = data if isinstance(data, dict) else {}
     source = str(data.get('file') or data.get('url') or '').strip()
     file_name = str(data.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
     if not source:
-        raise ValueError('napcat_get_file_empty')
+        raise ValueError('snowluma_get_file_empty')
     if source.startswith(('http://', 'https://')):
         path, _ = _download_inbound_text_file(source, file_name, message_id, index)
         return path
@@ -2216,7 +2216,7 @@ def _napcat_file_to_host_path(file_id: str, name: str, message_id: str, index: i
     QQ_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     out_path = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(file_name, message_id, index)
     result = subprocess.run(
-        ['docker', 'cp', f'napcat:{source}', str(out_path)],
+        ['docker', 'cp', f'snowluma:{source}', str(out_path)],
         capture_output=True,
         text=True,
         timeout=15,
@@ -2243,7 +2243,7 @@ def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] 
             if source_path is None and raw_url.startswith(('http://', 'https://')):
                 source_path, _ = _download_inbound_text_file(raw_url, name, message_id, idx)
             if source_path is None and raw_file_id:
-                source_path = _napcat_file_to_host_path(raw_file_id, name, message_id, idx)
+                source_path = _snowluma_file_to_host_path(raw_file_id, name, message_id, idx)
             if source_path is None:
                 raise FileNotFoundError('no_readable_text_file_source')
             text, byte_count = _read_limited_text_file(source_path)
@@ -2327,11 +2327,11 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
 
 def _append_forward_records_context(content: str, raw_text: str, message_segments: list[dict] | None, audit_events: list[dict], *, group_id: str | None, user_id: str | None, message_id: str) -> tuple[str, str, str, list[dict]]:
     source_text = str(raw_text or content or '')
-    results = napcat_forward_records.fetch_forward_records_from_message(message_segments, text=source_text, limit_per_forward=50)
-    forward_text = napcat_forward_records.format_forward_records_for_observed(results)
+    results = snowluma_forward_records.fetch_forward_records_from_message(message_segments, text=source_text, limit_per_forward=50)
+    forward_text = snowluma_forward_records.format_forward_records_for_observed(results)
     if not forward_text:
         return content, raw_text, '', []
-    audit_events.append({'event_type': 'napcat_forward_records_context_loaded', 'payload': {
+    audit_events.append({'event_type': 'snowluma_forward_records_context_loaded', 'payload': {
         'group_id': str(group_id or ''),
         'user_id': str(user_id or ''),
         'message_id': str(message_id or ''),
@@ -2340,14 +2340,14 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     }})
     next_content = f'{str(content or "").strip()}\n\n{forward_text}'.strip()
     next_raw_text = f'{str(raw_text or "").strip()}\n\n{forward_text}'.strip()
-    forward_image_segments = napcat_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
+    forward_image_segments = snowluma_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'napcat', reply_to_bot_mention: bool = False, account_id: str = '') -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'snowluma', reply_to_bot_mention: bool = False, account_id: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
-    inbound_transport = str(transport or 'napcat').strip().lower()
-    if inbound_transport not in {'napcat', 'qqbot'}:
-        inbound_transport = 'napcat'
+    inbound_transport = str(transport or 'snowluma').strip().lower()
+    if inbound_transport not in {'snowluma', 'qqbot'}:
+        inbound_transport = 'snowluma'
     trace_id = _trace_id_for_message(message_id, ingress_started_at)
     bot_self_id = _bot_self_id()
     qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
@@ -2462,8 +2462,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         content, raw_text, _forward_records_text, _forward_image_segments = _append_forward_records_context(content, raw_text, message_segments, audit_events, group_id=group_id, user_id=user_id, message_id=str(message_id or ''))
         if _forward_records_text and scene == 'group':
             forward_ids = [
-                *napcat_forward_records.extract_forward_segment_ids(message_segments),
-                *napcat_forward_records.extract_forward_ids_from_text(str(raw_text or content or '')),
+                *snowluma_forward_records.extract_forward_segment_ids(message_segments),
+                *snowluma_forward_records.extract_forward_ids_from_text(str(raw_text or content or '')),
             ]
             incident = record_forward_incident(
                 user_id=user_id,
@@ -2481,7 +2481,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'event_id': str(incident.get('event_id') or ''),
             }})
     except Exception as exc:
-        audit_events.append({'event_type': 'napcat_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
+        audit_events.append({'event_type': 'snowluma_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
     bypass_hit = _is_chat_gate_bypass(content, message_segments)
     if chat_gate_enabled and trusted_identity:

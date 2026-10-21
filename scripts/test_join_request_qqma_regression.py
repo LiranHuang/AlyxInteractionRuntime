@@ -80,7 +80,7 @@ def run() -> dict:
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
         client = Client()
-        m.get_napcat_client = lambda: client
+        m.get_snowluma_client = lambda: client
         m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
         m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
         send_calls = []

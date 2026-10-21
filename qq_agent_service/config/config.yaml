@@ -27,7 +27,7 @@ deny_patterns:
 - 日志
 - 配置
 - bridge
-- napcat
+- snowluma
 - openclaw
 rate_limit:
   window_seconds: 60

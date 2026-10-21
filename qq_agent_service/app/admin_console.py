@@ -16,7 +16,7 @@ from qqa_core import PluginRuntime, load_plugin_manifests
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import AUDIT_PATH, audit, read_tail_lines
 from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.napcat_account_runtime import read_napcat_account_state
+from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
@@ -292,7 +292,7 @@ def runtime_status(runtime: PluginRuntime) -> dict[str, Any]:
     host = runtime.host()
     if not host.plugins:
         host.load()
-    napcat = read_napcat_account_state()
+    snowluma = read_snowluma_account_state()
     worker = _fetch_json('http://127.0.0.1:18916/health')
     runtime_config = load_runtime_config()
     persistent = runtime_config.get('persistent_backend') if isinstance(runtime_config.get('persistent_backend'), dict) else {}
@@ -307,9 +307,9 @@ def runtime_status(runtime: PluginRuntime) -> dict[str, Any]:
             'session_key': str(worker.get('session_key') or ''),
             'last_error': str(worker.get('last_error') or ''),
         },
-        'napcat': {
-            'status': 'ok' if bool(napcat.get('api_ready')) else 'down',
-            'account_id': str(napcat.get('account_id') or ''),
+        'snowluma': {
+            'status': 'ok' if bool(snowluma.get('api_ready')) else 'down',
+            'account_id': str(snowluma.get('account_id') or ''),
         },
         'timestamp': int(time.time()),
     }
@@ -323,8 +323,8 @@ def _event_node(event: str) -> str:
         return 'ingress'
     if 'outbound' in value or 'send_' in value or value.endswith('_send'):
         return 'outbound'
-    if value.startswith('napcat_'):
-        return 'napcat'
+    if value.startswith('snowluma_'):
+        return 'snowluma'
     if 'qqma' in value or 'openclaw' in value or 'backend' in value:
         return 'qqma'
     return ''
@@ -351,7 +351,7 @@ def _build_recent_dispatches(limit: int) -> dict[str, Any]:
         latency = next(
             (
                 float(payload[key])
-                for key in ('duration_ms', 'elapsed_ms', 'latency_ms', 'transport_duration_ms', 'napcat_duration_ms')
+                for key in ('duration_ms', 'elapsed_ms', 'latency_ms', 'transport_duration_ms', 'snowluma_duration_ms')
                 if isinstance(payload.get(key), (int, float))
             ),
             None,

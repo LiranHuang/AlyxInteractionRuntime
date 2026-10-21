@@ -4,7 +4,7 @@ from typing import Any
 import re
 
 from qq_agent_service.app.audit_logger import preview_text
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
 FORWARD_CARD_ID_RE = re.compile(r'(?:\[合并转发聊天记录卡片:[^\]]*?(?:id=)?|\[CQ:forward,id=)([A-Za-z0-9_-]{6,})')
@@ -214,7 +214,7 @@ def fetch_forward_record(forward_id: str | int, *, limit: int = 50, max_depth: i
     if fid in visited:
         return {'ok': False, 'forward_id': fid, 'records': [], 'error': 'recursive_forward_skipped'}
     visited.add(fid)
-    res = get_napcat_client().get_forward_msg(fid)
+    res = get_snowluma_client().get_forward_msg(fid)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     nodes = _nodes_from_response_body(body)
     return _forward_record_from_nodes(

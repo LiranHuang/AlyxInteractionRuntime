@@ -30,7 +30,7 @@ from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RA
 from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health
-from qq_agent_service.app.napcat_client import get_napcat_client
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
@@ -5402,7 +5402,7 @@ def _forward_weekly_report_to_main_group(group_id: str, requested_by: str) -> tu
         'requested_by': str(requested_by or ''),
         'image_path': image_path,
     })
-    upload_res = get_napcat_client().upload_image_to_qun_album(main_group_id, album_id, album_name, image_path)
+    upload_res = get_snowluma_client().upload_image_to_qun_album(main_group_id, album_id, album_name, image_path)
     if bool(upload_res.get('ok')):
         _log('weekly_report_upload_to_main_album_success', {
             'source_group_id': source_group_id,

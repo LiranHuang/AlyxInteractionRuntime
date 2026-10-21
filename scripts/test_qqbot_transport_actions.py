@@ -87,15 +87,15 @@ def test_join_review_requires_existing_native_user_mapping() -> None:
 
 def test_qqbot_context_selects_qqbot_for_unmapped_target_without_fallback() -> None:
     fake = object()
-    name, client = transport.message_transport('999', is_group=True, napcat_client=fake, transport='qqbot')
+    name, client = transport.message_transport('999', is_group=True, snowluma_client=fake, transport='qqbot')
     assert name == 'qqbot'
     assert client is transport._QQBOT_TRANSPORT
 
 
-def test_default_context_selects_original_napcat_client_even_for_mapped_target() -> None:
+def test_default_context_selects_original_snowluma_client_even_for_mapped_target() -> None:
     fake = object()
-    name, client = transport.message_transport('111', is_group=True, napcat_client=fake)
-    assert name == 'napcat'
+    name, client = transport.message_transport('111', is_group=True, snowluma_client=fake)
+    assert name == 'snowluma'
     assert client is fake
 
 
@@ -106,7 +106,7 @@ def test_onebot_context_reports_effective_snowluma_runtime() -> None:
             return 'snowluma'
 
     fake = FakeSnowLuma()
-    name, client = transport.message_transport('111', is_group=True, napcat_client=fake)
+    name, client = transport.message_transport('111', is_group=True, snowluma_client=fake)
     assert name == 'snowluma'
     assert client is fake
 
@@ -115,6 +115,6 @@ if __name__ == '__main__':
     test_qqbot_action_payloads_use_native_openids()
     test_join_review_requires_existing_native_user_mapping()
     test_qqbot_context_selects_qqbot_for_unmapped_target_without_fallback()
-    test_default_context_selects_original_napcat_client_even_for_mapped_target()
+    test_default_context_selects_original_snowluma_client_even_for_mapped_target()
     test_onebot_context_reports_effective_snowluma_runtime()
     print('qqbot transport action tests passed')

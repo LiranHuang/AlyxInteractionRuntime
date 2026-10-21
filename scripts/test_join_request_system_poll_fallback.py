@@ -55,12 +55,12 @@ def run() -> dict:
                 },
             }
 
-    orig_client = m.get_napcat_client
+    orig_client = m.get_snowluma_client
     orig_enabled = m.is_feature_enabled
     orig_handle = m.join_request_review.handle_group_add_request
     orig_audit = m.audit
     try:
-        m.get_napcat_client = lambda: Client()
+        m.get_snowluma_client = lambda: Client()
         m.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
         m.audit = audit
 
@@ -70,7 +70,7 @@ def run() -> dict:
             return {'accepted': True, 'handled': True, 'status': 'approved'}
 
         m.join_request_review.handle_group_add_request = handle
-        result = m.poll_napcat_system_join_requests_once()
+        result = m.poll_snowluma_system_join_requests_once()
         assert result == {'ok': True, 'polled': 3, 'handled': 1, 'skipped': 2}, result
         assert len(handled) == 1, handled
         event = handled[0]
@@ -88,7 +88,7 @@ def run() -> dict:
         out['tests_failed'] += 1
         out['failed_tests'].append({'name': 'system_poll_fallback_dispatch', 'error': str(exc)})
     finally:
-        m.get_napcat_client = orig_client
+        m.get_snowluma_client = orig_client
         m.is_feature_enabled = orig_enabled
         m.join_request_review.handle_group_add_request = orig_handle
         m.audit = orig_audit

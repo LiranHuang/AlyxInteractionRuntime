@@ -125,7 +125,7 @@ def test_machine_payload_does_not_impersonate_user_ingress() -> None:
     assert 'openclaw_identity' not in req
 
 
-def test_napcat_self_id_is_not_forwarded_as_qqbot_account() -> None:
+def test_snowluma_self_id_is_not_forwarded_as_qqbot_account() -> None:
     payload = {
         'task_type': 'chat',
         'current_user_message': '普通私聊',
@@ -133,7 +133,7 @@ def test_napcat_self_id_is_not_forwarded_as_qqbot_account() -> None:
         'group': {'group_id': '', 'allowed': True},
         '_openclaw_ingress': {
             'user_trigger': True,
-            'transport': 'napcat',
+            'transport': 'snowluma',
             'account_id': '2267236706',
         },
     }
@@ -142,7 +142,7 @@ def test_napcat_self_id_is_not_forwarded_as_qqbot_account() -> None:
     )
     assert req['openclaw_identity']['channel'] == 'webchat'
     assert req['openclaw_identity']['source_channel'] == 'qqbot'
-    assert req['openclaw_identity']['source_transport'] == 'napcat'
+    assert req['openclaw_identity']['source_transport'] == 'snowluma'
     assert 'source_account_id' not in req['openclaw_identity']
 
 

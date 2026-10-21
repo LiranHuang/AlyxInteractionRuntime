@@ -17,13 +17,13 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAPCAT_CONFIG = Path(
-    os.getenv('QQAGENT_NAPCAT_CONFIG_PATH')
-    or ROOT / 'config' / 'adapters' / 'napcat.yaml'
+SNOWLUMA_CONFIG = Path(
+    os.getenv('QQAGENT_SNOWLUMA_CONFIG_PATH')
+    or ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 ).expanduser().resolve()
-STATE_PATH = ROOT / 'qq_agent_service' / 'state' / 'napcat_active_account.json'
-CONTAINER = 'napcat'
-CONTAINER_CONFIG_DIR = '/app/napcat/config'
+STATE_PATH = ROOT / 'qq_agent_service' / 'state' / 'snowluma_active_account.json'
+CONTAINER = 'snowluma'
+CONTAINER_CONFIG_DIR = '/app/snowluma/config'
 POLL_SECONDS = 2.0
 SNOWLUMA_POLL_SECONDS = 30.0
 WEBUI_CREDENTIAL_TTL_SECONDS = 45 * 60
@@ -46,23 +46,27 @@ def _docker_exec(script: str, *, check: bool = True) -> str:
 
 
 def _load_cfg() -> dict[str, Any]:
-    data = yaml.safe_load(NAPCAT_CONFIG.read_text(encoding='utf-8')) or {}
-    napcat = data.get('napcat') if isinstance(data.get('napcat'), dict) else {}
-    return napcat
+    data = yaml.safe_load(SNOWLUMA_CONFIG.read_text(encoding='utf-8')) or {}
+    snowluma = data.get('snowluma') if isinstance(data.get('snowluma'), dict) else {}
+    return snowluma
 
 
 def _runtime() -> str:
-    return str(_load_cfg().get('runtime') or 'napcat').strip().lower()
+    """QQA has one supported transport runtime: Snowluma."""
+    return 'snowluma'
 
 
 def _snowluma_cfg() -> dict[str, Any]:
     cfg = _load_cfg()
     snowluma = cfg.get('snowluma') if isinstance(cfg.get('snowluma'), dict) else {}
+    auth = cfg.get('auth') if isinstance(cfg.get('auth'), dict) else {}
+    accounts = cfg.get('accounts') if isinstance(cfg.get('accounts'), dict) else {}
+    default_account = accounts.get('default') if isinstance(accounts.get('default'), dict) else {}
     return {
         'webui_base': str(snowluma.get('webui_base') or cfg.get('webui_base') or 'http://127.0.0.1:6099/api').rstrip('/'),
-        'onebot_base': str(snowluma.get('onebot_base') or 'http://127.0.0.1:3001').rstrip('/'),
-        'account_id': str(snowluma.get('account_id') or '').strip(),
-        'access_token': str(snowluma.get('access_token') or '').strip(),
+        'onebot_base': str(snowluma.get('onebot_base') or default_account.get('api_base') or cfg.get('api_base') or 'http://127.0.0.1:3001').rstrip('/'),
+        'account_id': str(snowluma.get('account_id') or default_account.get('self_id') or '').strip(),
+        'access_token': str(snowluma.get('access_token') or default_account.get('token') or auth.get('token') or '').strip(),
     }
 
 
@@ -70,7 +74,7 @@ def _canonical_onebot_config() -> dict[str, Any]:
     cfg = _load_cfg()
     auth = cfg.get('auth') if isinstance(cfg.get('auth'), dict) else {}
     token = str(auth.get('token') or '')
-    webhook_url = f'http://host.docker.internal:18910/api/v1/webhooks/napcat?token={token}'
+    webhook_url = f'http://host.docker.internal:18910/api/v1/webhooks/snowluma?token={token}'
     return {
         'network': {
             'httpServers': [{
@@ -203,11 +207,11 @@ def _webui_credential() -> tuple[str, float]:
     expires_at = float(state.get('webui_credential_expires_at') or 0)
     if credential and expires_at > time.time() + 60:
         return credential, expires_at
-    raw = _docker_exec("cat /app/napcat/config/webui.json", check=True)
+    raw = _docker_exec("cat /app/snowluma/config/webui.json", check=True)
     token = str((json.loads(raw) if raw else {}).get('token') or '')
     if not token:
-        raise RuntimeError('napcat_webui_token_missing')
-    digest = hashlib.sha256(f'{token}.napcat'.encode('utf-8')).hexdigest()
+        raise RuntimeError('snowluma_webui_token_missing')
+    digest = hashlib.sha256(f'{token}.snowluma'.encode('utf-8')).hexdigest()
     response = httpx.post(
         f'{_webui_base()}/auth/login',
         json={'hash': digest},
@@ -218,7 +222,7 @@ def _webui_credential() -> tuple[str, float]:
     data = body.get('data') if isinstance(body, dict) and isinstance(body.get('data'), dict) else {}
     credential = str(data.get('Credential') or '').strip()
     if response.status_code != 200 or not credential:
-        raise RuntimeError('napcat_webui_auth_failed')
+        raise RuntimeError('snowluma_webui_auth_failed')
     return credential, time.time() + WEBUI_CREDENTIAL_TTL_SECONDS
 
 
@@ -232,7 +236,7 @@ def _webui_post(path: str, payload: dict[str, Any], credential: str) -> dict[str
     )
     body = response.json() if response.text else {}
     if response.status_code != 200 or not isinstance(body, dict) or int(body.get('code') or 0) != 0:
-        raise RuntimeError(f'napcat_webui_call_failed:{path}')
+        raise RuntimeError(f'snowluma_webui_call_failed:{path}')
     data = body.get('data')
     return data if isinstance(data, dict) else {}
 
@@ -293,52 +297,7 @@ def _reconcile_account(account_id: str, credential: str) -> bool:
 
 
 def reconcile_once() -> dict[str, Any]:
-    if _runtime() == 'snowluma':
-        return reconcile_snowluma_once()
-    credential, credential_expires_at = _webui_credential()
-    account_id, nickname, online = _probe_login_info(credential)
-    if not account_id.isdigit() or not online:
-        return _write_state(
-            api_ready=False,
-            reconcile_status='login_account_unresolved',
-            webui_base=_webui_base(),
-            webui_credential=credential,
-            webui_credential_expires_at=credential_expires_at,
-        )
-    previous = _read_state()
-    generation = int(previous.get('generation') or 0)
-    if str(previous.get('active_self_id') or '') != account_id:
-        generation += 1
-    if str(previous.get('active_self_id') or '') != account_id:
-        _write_state(active_self_id=account_id, generation=generation, api_ready=False, reconcile_status='account_changed')
-    changed = _reconcile_account(account_id, credential)
-    status = _webui_post('/Debug/call', {'action': 'get_status', 'params': {}}, credential)
-    status_data = status.get('data') if isinstance(status.get('data'), dict) else {}
-    probed_id, nickname, online = _probe_login_info(credential)
-    ready = probed_id == account_id and online and bool(status_data.get('online')) and bool(status_data.get('good'))
-    updates = {
-        'active_self_id': account_id,
-        'nickname': nickname,
-        'generation': generation,
-        'api_ready': ready,
-        'webui_base': _webui_base(),
-        'webui_credential': credential,
-        'webui_credential_expires_at': credential_expires_at,
-        'webhook_expected': ready,
-        'reconcile_status': 'ready' if ready else 'webui_probe_failed',
-        'onebot_config_changed': changed,
-        'error': '',
-    }
-    was_ready = bool(previous.get('api_ready')) and str(previous.get('active_self_id') or '') == account_id
-    if ready and not was_ready:
-        now_epoch = time.time()
-        updates['ready_since_at'] = _now()
-        updates['ready_since_epoch'] = now_epoch
-    elif ready:
-        for key in ('ready_since_at', 'ready_since_epoch'):
-            if key in previous:
-                updates[key] = previous.get(key)
-    return _write_state(**updates)
+    return reconcile_snowluma_once()
 
 
 def main() -> int:
@@ -350,7 +309,7 @@ def main() -> int:
         state = reconcile_once()
         print(json.dumps({key: value for key, value in state.items() if key != 'webui_credential'}, ensure_ascii=False))
         return 0
-    poll_seconds = float(args.interval) if args.interval is not None else (SNOWLUMA_POLL_SECONDS if _runtime() == 'snowluma' else POLL_SECONDS)
+    poll_seconds = float(args.interval) if args.interval is not None else SNOWLUMA_POLL_SECONDS
     last_summary = ''
     while True:
         try:
@@ -370,7 +329,7 @@ def main() -> int:
                 'reconcile_status': 'reconcile_error',
                 'error': f'{exc.__class__.__name__}: {exc}',
             }
-            if 'napcat_webui_call_failed' in str(exc) or 'napcat_webui_auth_failed' in str(exc):
+            if 'snowluma_webui_call_failed' in str(exc) or 'snowluma_webui_auth_failed' in str(exc):
                 updates['webui_credential'] = ''
                 updates['webui_credential_expires_at'] = 0
             _write_state(**updates)
