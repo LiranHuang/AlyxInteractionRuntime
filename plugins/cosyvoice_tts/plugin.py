@@ -18,37 +18,6 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
 INSTRUCT_CONTROL_VALUES = {
-    'language': {
-        'zh': '中文',
-        'en': '英语',
-        'ja': '日语',
-        'ko': '韩语',
-        'de': '德语',
-        'es': '西班牙语',
-        'fr': '法语',
-        'it': '意大利语',
-        'ru': '俄语',
-    },
-    'dialect': {
-        'none': '',
-        'guangdong': '广东话',
-        'northeast': '东北话',
-        'gansu': '甘肃话',
-        'guizhou': '贵州话',
-        'henan': '河南话',
-        'hubei': '湖北话',
-        'hunan': '湖南话',
-        'jiangxi': '江西话',
-        'minnan': '闽南话',
-        'ningxia': '宁夏话',
-        'shanxi': '山西话',
-        'shaanxi': '陕西话',
-        'shandong': '山东话',
-        'shanghai': '上海话',
-        'sichuan': '四川话',
-        'tianjin': '天津话',
-        'yunnan': '云南话',
-    },
     'emotion': {
         'neutral': '',
         'calm': '平静',
@@ -59,16 +28,6 @@ INSTRUCT_CONTROL_VALUES = {
         'surprised': '惊讶',
         'disgusted': '厌恶',
         'excited': '兴奋',
-    },
-    'emotion_intensity': {
-        'subtle': '轻微的',
-        'normal': '',
-        'strong': '强烈的',
-    },
-    'warmth': {
-        'cool': '偏冷',
-        'neutral': '',
-        'warm': '温暖',
     },
     'delivery_style': {
         'neutral': '',
@@ -84,21 +43,6 @@ INSTRUCT_CONTROL_VALUES = {
         'storytelling': '自然讲述故事的感觉',
         'mysterious': '神秘含蓄的感觉',
     },
-    'style_intensity': {
-        'subtle': '稍微体现',
-        'normal': '体现',
-        'strong': '明显体现',
-    },
-    'formality': {
-        'casual': '自然随意',
-        'neutral': '',
-        'formal': '正式得体',
-    },
-    'confidence': {
-        'hesitant': '略带犹豫',
-        'natural': '',
-        'confident': '自信坚定',
-    },
     'speaking_rate': {
         'very_slow': '尽可能慢',
         'slow': '稍慢',
@@ -113,59 +57,13 @@ INSTRUCT_CONTROL_VALUES = {
         'loud': '响亮',
         'very_loud': '尽可能响亮',
     },
-    'pitch': {
-        'low': '偏低',
-        'normal': '',
-        'high': '偏高',
-    },
-    'pitch_range': {
-        'narrow': '较窄',
-        'normal': '',
-        'wide': '较宽',
-    },
-    'intonation': {
-        'flat': '平直',
-        'natural': '',
-        'rising': '整体略微上扬',
-        'falling': '整体略微下沉',
-        'dynamic': '富有起伏',
-    },
-    'energy': {
-        'subdued': '克制低缓',
-        'normal': '',
-        'energetic': '饱满有活力',
-    },
-    'vocal_texture': {
-        'natural': '',
-        'breathy': '略带气声',
-        'whispery': '接近耳语',
-        'husky': '略带沙哑',
-    },
-    'articulation': {
-        'relaxed': '放松',
-        'normal': '',
-        'clear': '清晰',
-        'crisp': '干脆利落',
-    },
-    'rhythm': {
-        'clipped': '短促',
-        'natural': '',
-        'smooth': '顺滑连贯',
-        'flowing': '舒展流动',
-        'bouncy': '轻快跳跃',
-    },
-    'pause_style': {
-        'tight': '较少停顿',
-        'natural': '',
-        'relaxed': '停顿舒缓',
-        'dramatic': '带有明显的戏剧停顿',
-    },
-    'emphasis': {
-        'light': '轻微',
-        'normal': '',
-        'strong': '明显',
-    },
 }
+RETIRED_INSTRUCT_CONTROL_FIELDS = (
+    'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
+    'formality', 'confidence', 'pitch', 'pitch_range', 'intonation', 'energy',
+    'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
+    'scene', 'prosody', 'tone',
+)
 PARAGRAPH_PAUSE_SECONDS = 0.7
 
 
@@ -287,6 +185,9 @@ class CosyVoiceTTSService:
             segment.strip() for segment in re.split(r'(?:\r?\n)+', spoken_text) if segment.strip()
         ]
         profile_name, profile = self._profile(request)
+        for retired_name in RETIRED_INSTRUCT_CONTROL_FIELDS:
+            if str(request.get(retired_name) or '').strip():
+                raise CosyVoiceTTSError(f'cosyvoice_request_{retired_name}_unsupported')
         control_present = {
             name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_CONTROL_VALUES
         }
@@ -295,9 +196,6 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_request_control_unsupported')
         instruct_controls: dict[str, str] = {}
         if use_instruct2:
-            for legacy_name in ('scene', 'prosody', 'tone'):
-                if str(request.get(legacy_name) or '').strip():
-                    raise CosyVoiceTTSError(f'cosyvoice_request_{legacy_name}_unsupported')
             for name, allowed_values in INSTRUCT_CONTROL_VALUES.items():
                 value = str(request.get(name) or '').strip()
                 if not value:
@@ -305,14 +203,6 @@ class CosyVoiceTTSService:
                 if value not in allowed_values:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_unsupported')
                 instruct_controls[name] = value
-            if instruct_controls['language'] != 'zh' and instruct_controls['dialect'] != 'none':
-                raise CosyVoiceTTSError('cosyvoice_request_dialect_language_mismatch')
-            if instruct_controls['emotion'] == 'neutral' and instruct_controls['emotion_intensity'] != 'normal':
-                raise CosyVoiceTTSError('cosyvoice_request_emotion_intensity_mismatch')
-            if instruct_controls['delivery_style'] == 'neutral' and instruct_controls['style_intensity'] != 'normal':
-                raise CosyVoiceTTSError('cosyvoice_request_style_intensity_mismatch')
-            if instruct_controls['vocal_texture'] == 'whispery' and instruct_controls['volume'] in {'loud', 'very_loud'}:
-                raise CosyVoiceTTSError('cosyvoice_request_vocal_texture_volume_mismatch')
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:
@@ -341,49 +231,20 @@ class CosyVoiceTTSService:
                 name: INSTRUCT_CONTROL_VALUES[name][value]
                 for name, value in instruct_controls.items()
             }
-            spoken_language = control_text['dialect'] or control_text['language']
             clauses: list[str] = []
             if control_text['emotion']:
-                clauses.append(
-                    f"保持{control_text['emotion_intensity']}{control_text['emotion']}情绪"
-                )
-            if control_text['warmth']:
-                clauses.append(f"整体感觉{control_text['warmth']}")
+                clauses.append(f"保持{control_text['emotion']}情绪")
             if control_text['delivery_style']:
-                clauses.append(
-                    f"{control_text['style_intensity']}{control_text['delivery_style']}"
-                )
-            if control_text['formality']:
-                clauses.append(f"表达{control_text['formality']}")
-            if control_text['confidence']:
-                clauses.append(f"表达时{control_text['confidence']}")
+                clauses.append(f"体现{control_text['delivery_style']}")
             if control_text['speaking_rate']:
                 clauses.append(f"使用{control_text['speaking_rate']}的语速")
             if control_text['volume']:
                 clauses.append(f"使用{control_text['volume']}的音量")
-            if control_text['pitch']:
-                clauses.append(f"保持{control_text['pitch']}的音高")
-            if control_text['pitch_range']:
-                clauses.append(f"保持{control_text['pitch_range']}的音域")
-            if control_text['intonation']:
-                clauses.append(f"采用{control_text['intonation']}的语调")
-            if control_text['energy']:
-                clauses.append(f"表达能量{control_text['energy']}")
-            if control_text['vocal_texture']:
-                clauses.append(f"声音{control_text['vocal_texture']}")
-            if control_text['articulation']:
-                clauses.append(f"咬字{control_text['articulation']}")
-            if control_text['rhythm']:
-                clauses.append(f"节奏{control_text['rhythm']}")
-            if control_text['pause_style']:
-                clauses.append(control_text['pause_style'])
-            if control_text['emphasis']:
-                clauses.append(f"重音{control_text['emphasis']}")
-            command = f'请用{spoken_language}说这句话'
+            command = '请说这句话'
             if clauses:
                 command = f'{command}，' + '，'.join(clauses)
             else:
-                command = f'请用{spoken_language}自然地说这句话'
+                command = '请自然地说这句话'
             instruct_text = f'You are a helpful assistant. {command}。<|endofprompt|>'
         endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
