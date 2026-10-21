@@ -93,6 +93,7 @@ def _cfg() -> dict[str, Any]:
         'worker_endpoint': str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT).strip(),
         'min_confidence': float(cfg.get('min_confidence') or 0.75),
         'max_new_items_per_run': max(1, int(cfg.get('max_new_items_per_run') or 1)),
+        'review_retry_max_attempts': max(1, int(cfg.get('review_retry_max_attempts') or 3)),
         'only_publish_date_today': bool(cfg.get('only_publish_date_today', True)),
         'poll_interval_seconds': max(60, int(cfg.get('poll_interval_seconds') or 300)),
         'initial_delay_seconds': max(0, int(cfg.get('initial_delay_seconds') or 30)),
@@ -830,7 +831,23 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
         state = _read_json(state_path, {'seen_ids': [], 'sent_ids': [], 'items': {}})
         seen = set(str(x) for x in (state.get('seen_ids') if isinstance(state.get('seen_ids'), list) else []))
         seen_keys = set(str(x) for x in (state.get('seen_keys') if isinstance(state.get('seen_keys'), list) else []))
+        review_retry_counts = state.get('review_retry_counts') if isinstance(state.get('review_retry_counts'), dict) else {}
+        state['review_retry_counts'] = review_retry_counts
         _rebuild_seen_keys_from_state(state, seen_keys)
+        for failed_id, failed_row in (state.get('items') if isinstance(state.get('items'), dict) else {}).items():
+            if not isinstance(failed_row, dict):
+                continue
+            failed_item = failed_row.get('item') if isinstance(failed_row.get('item'), dict) else {}
+            failed_review = failed_row.get('review') if isinstance(failed_row.get('review'), dict) else {}
+            retry_count = int(review_retry_counts.get(str(failed_id)) or 0)
+            if (
+                failed_item
+                and failed_review.get('_worker_ok') is False
+                and retry_count < int(cfg['review_retry_max_attempts'])
+                and (not cfg.get('only_publish_date_today') or _is_today_item(failed_item))
+            ):
+                seen.discard(str(failed_id))
+                seen_keys.discard(str(failed_item.get('dedupe_key') or _item_dedupe_key(failed_item)))
         items = _collect_items(cfg)
         new_items = [item for item in items if str(item.get('id') or '') not in seen and str(item.get('dedupe_key') or _item_dedupe_key(item)) not in seen_keys]
         if bootstrap:
@@ -865,6 +882,18 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 article = _extract_article(item)
                 review = _evaluate_with_qqma(article, cfg)
                 delivered: list[dict[str, Any]] = []
+                if review.get('_worker_ok') is False:
+                    retry_count = int(review_retry_counts.get(iid) or 0) + 1
+                    review_retry_counts[iid] = retry_count
+                    state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
+                    if retry_count < int(cfg['review_retry_max_attempts']):
+                        processed.append({'id': iid, 'forwarded': False, 'retry_pending': True, 'review_attempt': retry_count, 'title': item.get('title')})
+                        audit('wotb_news_review_retry_scheduled', article_id=iid, source=str(item.get('source') or ''), attempt=retry_count, max_attempts=int(cfg['review_retry_max_attempts']), error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=preview_text(str(review.get('error_message') or ''), 200))
+                        continue
+                    _mark_seen_item(state, seen, seen_keys, item, reason=f'review_worker_retry_exhausted:{retry_count}')
+                    audit('wotb_news_review_retry_exhausted', article_id=iid, source=str(item.get('source') or ''), attempts=retry_count, error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=preview_text(str(review.get('error_message') or ''), 200))
+                    continue
+                review_retry_counts.pop(iid, None)
                 if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
                     message = _build_forward_message(article, review)
                     delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article=article)

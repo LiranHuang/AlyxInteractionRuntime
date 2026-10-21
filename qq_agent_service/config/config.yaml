@@ -578,9 +578,11 @@ wotb_news:
   - '111840729'
   - '894271601'
   - '572532390'
+  - '1051881741'
   worker_endpoint: http://127.0.0.1:18916/generate
   min_confidence: 0.75
   max_new_items_per_run: 1
+  review_retry_max_attempts: 3
   only_publish_date_today: true
   poll_interval_seconds: 300
   initial_delay_seconds: 30

@@ -552,6 +552,63 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
     assert skipped['community:gsn:1084']['skipped_reason'] == 'publish_date_not_today:2026-05-22'
 
 
+def test_check_once_retries_worker_failure_before_marking_item_seen() -> None:
+    sent: list[str] = []
+    evaluations: list[str] = []
+    item = {
+        'id': 'community:gsn:retryable',
+        'source': 'community_bulletin',
+        'title': 'Retryable community bulletin',
+        'description': 'Retry this after a transient worker failure.',
+        'body': 'Retry this after a transient worker failure.',
+        'url': 'https://t.me/Channel_GSN/retryable',
+        'published_at': '2026-06-02T13:35:02+00:00',
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        original_cfg = watcher._cfg
+        original_collect = watcher._collect_items
+        original_eval = watcher._evaluate_with_qqma
+        original_send = watcher.send_group_text
+        try:
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'target_group_ids': ['1072756612', '1051881741'],
+                'min_confidence': 0.75,
+                'max_new_items_per_run': 1,
+                'review_retry_max_attempts': 3,
+                'only_publish_date_today': False,
+                'state_path': state_path,
+            }
+            watcher._collect_items = lambda _cfg: [item]
+
+            def evaluate(_article, _cfg):
+                evaluations.append('called')
+                if len(evaluations) == 1:
+                    return {'_worker_ok': False, 'error_type': 'TemporaryWorkerError', 'error_message': 'retry me'}
+                return {'_worker_ok': True, 'should_forward': True, 'confidence': 0.95, 'message_zh': 'worker recovered'}
+
+            watcher._evaluate_with_qqma = evaluate
+            watcher.send_group_text = lambda gid, *_args, **_kwargs: sent.append(gid) or {'success': True, 'message_id': f'msg-{gid}'}
+            first = watcher.check_once()
+            after_first = watcher._read_json(state_path, {})
+            second = watcher.check_once()
+            after_second = watcher._read_json(state_path, {})
+        finally:
+            watcher._cfg = original_cfg
+            watcher._collect_items = original_collect
+            watcher._evaluate_with_qqma = original_eval
+            watcher.send_group_text = original_send
+    assert first['sent'] == 0
+    assert first['processed'][0]['retry_pending'] is True
+    assert 'community:gsn:retryable' not in after_first.get('seen_ids', [])
+    assert after_first['review_retry_counts']['community:gsn:retryable'] == 1
+    assert second['sent'] == 2
+    assert sent == ['1072756612', '1051881741']
+    assert 'community:gsn:retryable' in after_second.get('seen_ids', [])
+    assert 'community:gsn:retryable' not in after_second.get('review_retry_counts', {})
+
+
 def run() -> dict:
     test_extract_feed_items_from_official_context()
     test_extract_community_items_from_telegram_public_page()
@@ -566,6 +623,7 @@ def run() -> dict:
     test_check_once_routes_community_item_through_same_qqma_and_send_path()
     test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once()
     test_check_once_skips_non_today_items_before_qqma_and_send()
+    test_check_once_retries_worker_failure_before_marking_item_seen()
     return {'passed': True}
 
 
