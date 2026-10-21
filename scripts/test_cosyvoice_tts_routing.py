@@ -424,6 +424,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('condense any longer draft into one complete spoken version of at most 300 characters') == 1
     assert 'an unconstrained story being capable of greater length is never a text-only reason' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
+    assert manager_voice_skill_source.count('audible control must be authored into the exact speakable text itself') == 1
+    assert manager_voice_skill_source.count('Prefer two or three short, naturally speakable clauses') == 1
+    assert manager_voice_skill_source.count('Use interrogative wording and a question mark only for a genuine question') == 1
+    assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
+    assert manager_voice_skill_source.count('do not rely on them to change the audio') == 1
+    assert 'instead of relying on punctuation alone' not in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     assert manager_voice_skill_source.count('validates the four structured fields as bounded metadata but never submits them') == 1
     assert 'compiles them once into its fixed bounded performance instruction' not in manager_voice_skill_source
