@@ -264,7 +264,6 @@ plugins:
     probe_timeout_seconds: 3
     request_timeout_seconds: 180
     queue_timeout_seconds: 10
-    dynamic_instruction: You are a helpful assistant. 保留参考音色，严格按场景、情绪、语气和韵律控制自然表达；只朗读输入原文，不增删、改写、复述、重复或念出控制文本。<|endofprompt|>
     output_dir: qq_agent_service/state/plugins/cosyvoice_tts/generated
     allowed_output_roots:
     - qq_agent_service/state/plugins/cosyvoice_tts/generated
