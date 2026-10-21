@@ -298,7 +298,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     voice_config = owners[0]['config']
     assert voice_config['default_profile'] == 'alyx'
     assert voice_config['request_timeout_seconds'] == 180
-    allowed_profiles = {'alyx', 'alyx_gentle', 'alyx_coquettish', 'alyx_sweet'}
+    allowed_profiles = {'alyx', 'alyx_natural', 'alyx_gentle', 'alyx_coquettish', 'alyx_sweet'}
     assert set(voice_config['profiles']) == allowed_profiles
     selected = voice_config['profiles']['alyx']
     assert selected['prompt_wav'].endswith('/candidates_v4_direct/02-direct-natural.wav')
@@ -310,6 +310,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['speed'] == 1.05
     assert 'instruction' not in selected
     alternate_sources = {
+        'alyx_natural': 'candidates_v4_direct/01-direct-natural.wav',
         'alyx_gentle': 'candidates_v3/01-gentle-realvoice.wav',
         'alyx_coquettish': 'candidates_v3/02-coquettish-realvoice.wav',
         'alyx_sweet': 'candidates_v3/03-sweet-clipped-realvoice.wav',
@@ -342,7 +343,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'STYLE_LIMITS = {"scene": 16, "emotion": 16, "tone": 20, "prosody": 32}'
     ) == 1
     assert manager_client_source.count(
-        'ALLOWED_PROFILES = ("alyx", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
+        'ALLOWED_PROFILES = ("alyx", "alyx_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
     ) == 1
     assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx")' in manager_client_source
     assert '"profile": args.profile' in manager_client_source
@@ -359,12 +360,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末微降`') == 1
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
-    assert '--profile <alyx|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
+    assert '--profile <alyx|alyx_natural|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
-        'profiles `alyx`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
+        'profiles `alyx`, `alyx_natural`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
     ) == 1
     assert 'with the fixed `alyx` profile' not in manager_agent_contract
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
