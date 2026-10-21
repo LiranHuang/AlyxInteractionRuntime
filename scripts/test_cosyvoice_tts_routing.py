@@ -444,6 +444,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
     assert '`alyx_mature` remains the default' in manager_agent_contract
+    assert manager_agent_contract.count('Short factual or identification answers remain voice-default') == 1
+    assert 'dry factual' not in manager_agent_contract
     assert manager_agent_contract.count('Requested stories and fictional scenes are voice-default turns') == 1
     assert manager_agent_contract.count('condense it into one complete spoken version of at most 300 characters') == 1
     assert 'A normal “讲个故事” request never qualifies for that long-reply exception' in manager_agent_contract
