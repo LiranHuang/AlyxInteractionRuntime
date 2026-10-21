@@ -318,7 +318,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'instruction' not in selected
     natural = voice_config['profiles']['alyx_natural']
     assert natural['prompt_wav'].endswith(
-        '/human_samples/reference_20261021_authorized/alyx-authorized-reference.wav'
+        '/human_samples/reference_20261021_natural_replacement/alyx-natural-reference.wav'
     )
     assert natural['prompt_text'] == (
         'You are a helpful assistant.<|endofprompt|>'

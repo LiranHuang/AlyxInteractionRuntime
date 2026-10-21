@@ -21,7 +21,7 @@ config:
     - qq_agent_service/state/plugins/cosyvoice_tts/generated
   profiles:
     alyx_natural:
-      prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261021_authorized/alyx-authorized-reference.wav
+      prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261021_natural_replacement/alyx-natural-reference.wav
       prompt_text: You are a helpful assistant.<|endofprompt|>我一想到，一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。我下播之后，就忍不住，轻哼起来。
       speed: 1.0
     alyx_old_natural:
