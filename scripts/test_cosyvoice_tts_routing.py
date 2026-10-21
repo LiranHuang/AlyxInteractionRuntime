@@ -62,7 +62,7 @@ class CosyHandler(BaseHTTPRequestHandler):
             request = json.loads(body.decode('utf-8'))
             assert request == {
                 'contract': 'openclaw_tts',
-                'profile': 'alyx',
+                'profile': 'alyx_natural',
                 'text': 'OpenClaw 原生调用测试',
             }
             self._json({'audio_path': str(CosyHandler.cli_audio)})
@@ -296,24 +296,27 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
     assert len(owners) == 1
     voice_config = owners[0]['config']
-    assert voice_config['default_profile'] == 'alyx'
+    assert voice_config['default_profile'] == 'alyx_natural'
     assert voice_config['request_timeout_seconds'] == 180
     allowed_profiles = {
-        'alyx', 'alyx_natural', 'alyx_old_natural',
+        'alyx_natural', 'alyx_old_natural',
         'alyx_gentle', 'alyx_coquettish', 'alyx_sweet',
     }
     assert set(voice_config['profiles']) == allowed_profiles
-    selected = voice_config['profiles']['alyx']
-    assert selected['prompt_wav'].endswith('/candidates_v4_direct/02-direct-natural.wav')
-    assert '/human_samples/reference_20261020/' not in selected['prompt_wav']
+    assert 'alyx' not in voice_config['profiles']
+    selected = voice_config['profiles']['alyx_natural']
+    assert selected['prompt_wav'].endswith('/candidates_v4_direct/01-direct-natural.wav')
     assert selected['prompt_text'] == (
         'You are a helpful assistant.<|endofprompt|>'
         '主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？'
     )
-    assert selected['speed'] == 1.05
+    assert selected['speed'] == 1.0
     assert 'instruction' not in selected
+    assert all(
+        not profile['prompt_wav'].endswith('candidates_v4_direct/02-direct-natural.wav')
+        for profile in voice_config['profiles'].values()
+    )
     alternate_sources = {
-        'alyx_natural': 'candidates_v4_direct/01-direct-natural.wav',
         'alyx_old_natural': 'candidates_v4_direct/04-retired-original-default.wav',
         'alyx_gentle': 'candidates_v3/01-gentle-realvoice.wav',
         'alyx_coquettish': 'candidates_v3/02-coquettish-realvoice.wav',
@@ -349,6 +352,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
+    assert "parser.add_argument('--profile', default='alyx_natural')" in cli_source
+    assert "parser.add_argument('--profile', default='alyx')" not in cli_source
     manager_voice_client = (
         ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
     )
@@ -357,11 +362,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'STYLE_LIMITS = {"scene": 16, "emotion": 16, "tone": 20, "prosody": 32}'
     ) == 1
     assert manager_client_source.count(
-        'ALLOWED_PROFILES = ("alyx", "alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
+        'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
     ) == 1
-    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx")' in manager_client_source
+    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx_natural")' in manager_client_source
     assert '"profile": args.profile' in manager_client_source
     assert '"profile": "alyx"' not in manager_client_source
+    assert 'default="alyx"' not in manager_client_source
     for field in ('scene', 'emotion', 'tone', 'prosody'):
         assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
         assert f'"{field}": style["{field}"]' in manager_client_source
@@ -374,12 +380,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末微降`') == 1
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
-    assert '--profile <alyx|alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
+    assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
-        'profiles `alyx`, `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
+        'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
     ) == 1
     assert 'with the fixed `alyx` profile' not in manager_agent_contract
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
