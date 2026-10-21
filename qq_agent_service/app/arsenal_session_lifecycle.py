@@ -39,6 +39,8 @@ NONTERMINAL_STATES = {
 }
 COORDINATOR_INTERVAL_SECONDS = 2.0
 GATEWAY_FAILURE_PROBE_INTERVAL_SECONDS = 15.0
+DELETE_RETRY_BASE_SECONDS = 30.0
+DELETE_RETRY_MAX_SECONDS = 300.0
 COORDINATOR_STOP = threading.Event()
 COORDINATOR_WAKE = threading.Event()
 COORDINATOR_THREAD: threading.Thread | None = None
@@ -960,27 +962,41 @@ def record_delete_success(run_id: str, response: dict[str, Any]) -> dict[str, An
         return record
 
 
+def _classify_delete_error(detail: str) -> tuple[str, str]:
+    lowered = detail.casefold()
+    if any(token in lowered for token in ('outcome_unknown', 'ack_timeout', 'unconfirmed_result', 'not found', 'missing')):
+        return 'DELETE_UNKNOWN', 'unknown'
+    if 'changed before deletion' in lowered or 'lifecycle' in lowered and 'changed' in lowered:
+        return 'IDENTITY_MISMATCH_HELD', 'identity_mismatch'
+    if any(token in lowered for token in (
+        'gateway not reachable', 'econnrefused', 'etimedout', 'connection refused',
+        'connection timed out', 'still active', 'unavailable', 'archive', 'disk',
+        'enospc', 'temporar',
+    )):
+        return 'DELETE_RETRYABLE', 'retryable'
+    return 'CLEANUP_FAILED_HELD', 'failed'
+
+
 def record_delete_error(run_id: str, error: Exception) -> dict[str, Any]:
     requested = str(run_id or '').strip()
     detail = str(error or '')[:500]
-    lowered = detail.casefold()
-    if any(token in lowered for token in ('outcome_unknown', 'ack_timeout', 'unconfirmed_result', 'not found', 'missing')):
-        state, outcome = 'DELETE_UNKNOWN', 'unknown'
-    elif 'changed before deletion' in lowered or 'lifecycle' in lowered and 'changed' in lowered:
-        state, outcome = 'IDENTITY_MISMATCH_HELD', 'identity_mismatch'
-    elif any(token in lowered for token in ('still active', 'unavailable', 'archive', 'disk', 'enospc', 'temporar')):
-        state, outcome = 'DELETE_RETRYABLE', 'retryable'
-    else:
-        state, outcome = 'CLEANUP_FAILED_HELD', 'failed'
+    state, outcome = _classify_delete_error(detail)
     with _locked():
         record = _owned_record(requested)
         if record.get('state') != 'DELETE_IN_FLIGHT':
             raise LifecycleInvariantError(f'delete_error_wrong_state:{record.get("state")}')
+        attempt = int(record['delete'].get('attempt') or 0)
+        next_retry_at = None
+        if state == 'DELETE_RETRYABLE':
+            delay = min(DELETE_RETRY_MAX_SECONDS, DELETE_RETRY_BASE_SECONDS * (2 ** max(0, min(attempt - 1, 10))))
+            next_retry_at = time.time() + delay
+        elif state == 'DELETE_UNKNOWN' and attempt < 3:
+            next_retry_at = time.time() + DELETE_RETRY_BASE_SECONDS
         record['delete'].update({
             'outcome': outcome,
             'last_error_class': error.__class__.__name__,
             'last_error': detail,
-            'next_retry_at': time.time() + 30 if state in {'DELETE_RETRYABLE', 'DELETE_UNKNOWN'} and int(record['delete'].get('attempt') or 0) < 3 else None,
+            'next_retry_at': next_retry_at,
         })
         record['state'] = state
         record['updated_at'] = now_iso()
@@ -2095,6 +2111,35 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
     record = load_record(requested)
     state = str(record.get('state') or '')
     snapshot: dict[str, Any] | None = None
+    if state == 'CLEANUP_FAILED_HELD':
+        delete = record.get('delete') if isinstance(record.get('delete'), dict) else {}
+        classified_state, _ = _classify_delete_error(str(delete.get('last_error') or ''))
+        if (classified_state != 'DELETE_RETRYABLE'
+                or not isinstance(delete.get('request'), dict)
+                or int(delete.get('attempt') or 0) < 1):
+            return record
+        with _locked():
+            current = _owned_record(requested)
+            current_delete = current.get('delete') if isinstance(current.get('delete'), dict) else {}
+            current_classified_state, _ = _classify_delete_error(str(current_delete.get('last_error') or ''))
+            if (current.get('state') != 'CLEANUP_FAILED_HELD'
+                    or current_classified_state != 'DELETE_RETRYABLE'
+                    or not isinstance(current_delete.get('request'), dict)
+                    or int(current_delete.get('attempt') or 0) < 1):
+                return current
+            current_delete.setdefault('recovery_history', []).append({
+                'recovered_at': now_iso(),
+                'from_state': 'CLEANUP_FAILED_HELD',
+                'reason': 'legacy_transient_gateway_delete_failure',
+                'error': str(current_delete.get('last_error') or ''),
+            })
+            current_delete['outcome'] = 'retryable'
+            current_delete['next_retry_at'] = time.time()
+            current['state'] = 'DELETE_RETRYABLE'
+            current['updated_at'] = now_iso()
+            _write_json(_record_path(requested), current)
+        record = load_record(requested)
+        state = 'DELETE_RETRYABLE'
     if state == 'TURN_RUNNING':
         snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
         record = reconcile_gateway_failed_turn(requested, snapshot)
@@ -2231,7 +2276,7 @@ def process_all_once() -> list[dict[str, Any]]:
             if orphaned is not None:
                 results.append(orphaned)
             continue
-        if state not in {'TURN_RUNNING', 'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING'}:
+        if state not in {'TURN_RUNNING', 'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING', 'CLEANUP_FAILED_HELD'}:
             continue
         if state == 'TURN_RUNNING':
             now = time.monotonic()

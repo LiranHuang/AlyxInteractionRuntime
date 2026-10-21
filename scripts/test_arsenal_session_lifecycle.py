@@ -856,6 +856,88 @@ def test_unknown_retry_reuses_the_immutable_request_without_rebinding() -> None:
             )
 
 
+@pytest.mark.parametrize(('prior_attempts', 'expected_delay'), [(0, 30.0), (5, 300.0)])
+def test_gateway_unreachable_delete_failure_is_retryable_with_bounded_backoff(
+        tmp_path, monkeypatch, prior_attempts, expected_delay) -> None:
+    state = tmp_path / 'lifecycle'
+    monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
+    monkeypatch.setattr(lifecycle, 'LEASE_PATH', state / 'lease.json')
+    monkeypatch.setattr(lifecycle, 'LOCK_PATH', state / 'lock')
+    monkeypatch.setattr(lifecycle, 'ACTIVE_RUN_PATH', tmp_path / 'active.json')
+    monkeypatch.setattr(lifecycle.time, 'time', lambda: 1000.0)
+    _prepare_business_durable_turn(tmp_path)
+    lifecycle.reconcile_gateway_terminal_receipt('run-1', _gateway_done_snapshot())
+    lifecycle.capture_predelete_digest('run-1', [])
+    lifecycle.build_delete_request('run-1', _gateway_done_snapshot(updatedAt=789))
+    record = lifecycle.load_record('run-1')
+    record['delete']['attempt'] = prior_attempts
+    lifecycle._write_json(lifecycle._record_path('run-1'), record)
+    lifecycle.begin_delete('run-1')
+
+    retryable = lifecycle.record_delete_error(
+        'run-1', RuntimeError(
+            'gateway_sessions_delete_failed:Gateway not reachable at ws://127.0.0.1:18789 (ETIMEDOUT).'))
+
+    assert retryable['state'] == 'DELETE_RETRYABLE'
+    assert retryable['delete']['outcome'] == 'retryable'
+    assert retryable['delete']['attempt'] == prior_attempts + 1
+    assert retryable['delete']['next_retry_at'] == 1000.0 + expected_delay
+
+
+def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_returns(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    archive = tmp_path / 'official-archive.zst'
+    archive.write_bytes(b'official archive')
+    monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
+    monkeypatch.setattr(lifecycle, 'LEASE_PATH', state / 'lease.json')
+    monkeypatch.setattr(lifecycle, 'LOCK_PATH', state / 'lock')
+    monkeypatch.setattr(lifecycle, 'ACTIVE_RUN_PATH', active)
+    _prepare_business_durable_turn(tmp_path)
+    _write(active, {'run_id': 'run-1'})
+    lifecycle.reconcile_gateway_terminal_receipt('run-1', _gateway_done_snapshot())
+    other = {'key': 'agent:other:main', 'agentId': 'other', 'sessionId': 'other-1'}
+    lifecycle.capture_predelete_digest('run-1', [other])
+    lifecycle.build_delete_request('run-1', _gateway_done_snapshot(updatedAt=789))
+    legacy = lifecycle.load_record('run-1')
+    legacy['state'] = 'CLEANUP_FAILED_HELD'
+    legacy['delete'].update({
+        'attempt': 1,
+        'outcome': 'failed',
+        'last_error_class': 'RuntimeError',
+        'last_error': (
+            'gateway_sessions_delete_failed:Gateway not reachable at '
+            'ws://127.0.0.1:18789 (ETIMEDOUT).'),
+        'next_retry_at': None,
+    })
+    lifecycle._write_json(lifecycle._record_path('run-1'), legacy)
+
+    with (
+        patch.object(openclaw_cli, 'delete_session', return_value={
+            'ok': True,
+            'key': lifecycle.SESSION_KEY,
+            'deleted': True,
+            'archived': [str(archive)],
+        }) as delete,
+        patch.object(openclaw_cli, 'describe_session_identity', return_value={
+            'exists': False,
+            'key': lifecycle.SESSION_KEY,
+            'agentId': lifecycle.AGENT_ID,
+        }),
+        patch.object(openclaw_cli, 'list_session_identities', return_value=[other]),
+    ):
+        cleaned = lifecycle.process_all_once()[0]
+
+    assert cleaned['state'] == 'CLEANED'
+    assert cleaned['verification']['passed'] is True
+    assert cleaned['delete']['attempt'] == 2
+    assert cleaned['delete']['recovery_history'][-1]['reason'] == 'legacy_transient_gateway_delete_failure'
+    assert not active.exists()
+    delete.assert_called_once()
+
+
 def test_changed_timestamp_cas_rebuilds_once_after_exact_terminal_readback(tmp_path, monkeypatch) -> None:
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
