@@ -110,12 +110,8 @@ ARSENAL_CATALOG_UPDATE_MINUTE = 10
 ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4, 5, 6}
 ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
 BEIJING_TZ = ZoneInfo('Asia/Shanghai')
-PROACTIVE_TOPIC_ACTION_WEIGHTS = {
-    'continue_topic': 1,
-    'new_topic': 1,
-    'poke': 1,
-    'no_reply': 1,
-}
+PROACTIVE_TOPIC_REPLY_THRESHOLD = 0.5
+PROACTIVE_TOPIC_ROLL_SALT = 'qqma-topic-roll-v1'
 _TOPIC_TASK = 'group_proactive_topic'
 BOT_USER_IDS = {'2267236706'}
 
@@ -610,17 +606,31 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     latest_poke_user_id = _latest_active_user_id_from_recent_context(recent_ctx)
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
+    batch_id = str(recent_ctx.get('batch_id') or '').strip()
+    batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
+    roll_key = batch_id or f'{group_id}|{"|".join(batch_message_ids)}'
+    roll_hex = hashlib.sha256(f'{PROACTIVE_TOPIC_ROLL_SALT}|{roll_key}'.encode()).hexdigest()[:13]
+    topic_reply_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
+    active_topic_reply = topic_reply_roll > PROACTIVE_TOPIC_REPLY_THRESHOLD
+    topic_reply_mode = 'active_topic_reply' if active_topic_reply else 'observe'
+    topic_reply_rule = (
+        '本轮随机数大于 0.5：必须选择话题动作并实际回复；有可接续的有效旧话题时优先接旧话题，否则开新话题。'
+        '主动话题回复优先调用 Alyx 语音技能生成语音；语音不可用时再使用文本。'
+        if active_topic_reply else
+        '本轮随机数小于或等于 0.5：观察群动态，不因随机机制主动发起或接续话题；'
+        '只有确有必要时才回复或 POKE，否则 reply 必须精确写 NO_REPLY。'
+    )
     message = (
-        'QQA 主动找话题 tick：仅基于本次已封存 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文，也不要求必须回复。'
+        'QQA 主动找话题 tick：仅基于本次已封存 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
         '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
         '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
         'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
-        '每次只能选择一个动作；优先静默只观察群动态，非必要不回复，reply 必须是 NO_REPLY。'
+        '每次只能选择一个动作。topic_reply_roll 已由系统按本次封存 batch 计算，不得自行重抽。'
+        f'本轮 topic_reply_roll={topic_reply_roll:.6f}，阈值={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f}。{topic_reply_rule}'
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
-    batch_id = str(recent_ctx.get('batch_id') or '').strip()
     payload = {
         'task_type': _TOPIC_TASK,
         'content': message,
@@ -631,7 +641,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
         'batch_id': batch_id,
-        'batch_message_ids': list(recent_ctx.get('batch_message_ids') or []),
+        'batch_message_ids': batch_message_ids,
         'batch_seal': dict(recent_ctx.get('batch_seal') or {}),
         **({'idempotency_key': f'qqma-group-tick:{batch_id}'} if batch_id else {}),
         'current_speaker': {},
@@ -643,13 +653,16 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'context_required': ['current_user_message', 'current_speaker', 'quoted_context', 'group_recent_context'],
         },
         'group_proactive_topic': {
-            'decision_mode': 'topic_poke_or_silent_then_topic_subtype',
+            'decision_mode': 'sealed_batch_pseudorandom_topic_gate',
             'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],
-            'action_weights': dict(PROACTIVE_TOPIC_ACTION_WEIGHTS),
+            'topic_reply_roll': round(topic_reply_roll, 6),
+            'topic_reply_threshold': PROACTIVE_TOPIC_REPLY_THRESHOLD,
+            'topic_reply_mode': topic_reply_mode,
+            'topic_reply_preferred_modality': 'voice',
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
-            'poke_rule': 'choose one top-level action from topic_action, POKE, and NO_REPLY; if choosing topic_action, then choose continue_topic or new_topic; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only Snowluma send_poke, no text',
+            'poke_rule': 'obey topic_reply_mode first: active_topic_reply requires one topic action; observe permits POKE only when context makes it necessary, otherwise NO_REPLY; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only Snowluma send_poke, no text',
             'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
             'silence_token': 'NO_REPLY',
         },

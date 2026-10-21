@@ -470,6 +470,36 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
 
 
+def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
+    active_recent = _recent('1072756612')
+    active_recent['batch_id'] = 'qqma-g20-1072756612-test-2'
+    active_recent['batch_message_ids'] = ['9001', '9002']
+    active = scheduler._topic_payload('1072756612', active_recent)
+    active_again = scheduler._topic_payload('1072756612', active_recent)
+
+    active_topic = active['group_proactive_topic']
+    assert active_topic['decision_mode'] == 'sealed_batch_pseudorandom_topic_gate'
+    assert 0.5 < active_topic['topic_reply_roll'] <= 1.0
+    assert active_topic['topic_reply_mode'] == 'active_topic_reply'
+    assert active_topic['topic_reply_preferred_modality'] == 'voice'
+    assert active_topic['topic_reply_roll'] == active_again['group_proactive_topic']['topic_reply_roll']
+    assert '必须选择话题动作并实际回复' in active['current_user_message']
+    assert '优先调用 Alyx 语音技能生成语音' in active['current_user_message']
+    assert '优先静默只观察群动态' not in active['current_user_message']
+    assert 'action_weights' not in active_topic
+
+    observe_recent = _recent('1072756612')
+    observe_recent['batch_id'] = 'qqma-g20-1072756612-test-0'
+    observe_recent['batch_message_ids'] = ['9001', '9002']
+    observe = scheduler._topic_payload('1072756612', observe_recent)
+    observe_topic = observe['group_proactive_topic']
+
+    assert 0.0 <= observe_topic['topic_reply_roll'] <= 0.5
+    assert observe_topic['topic_reply_mode'] == 'observe'
+    assert '观察群动态，不因随机机制主动发起或接续话题' in observe['current_user_message']
+    assert '否则 reply 必须精确写 NO_REPLY' in observe['current_user_message']
+
+
 def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None:
     calls: list[str] = []
 
@@ -1289,6 +1319,7 @@ if __name__ == '__main__':
     test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path()
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_group_tick_payload_exposes_selected_recent_context_image_refs()
+    test_topic_payload_uses_stable_sealed_batch_random_gate()
     test_weekly_user_asset_tax_runs_once_per_week_without_model_submit()
     test_mirror_ignores_reply_delivery_mentions_without_json_user()
     test_mirror_accepts_only_allowed_proactive_poke_candidate()
