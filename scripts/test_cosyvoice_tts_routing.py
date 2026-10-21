@@ -62,7 +62,7 @@ class CosyHandler(BaseHTTPRequestHandler):
             request = json.loads(body.decode('utf-8'))
             assert request == {
                 'contract': 'openclaw_tts',
-                'profile': 'alyx_mature',
+                'profile': 'alyx_natural',
                 'text': 'OpenClaw 原生调用测试',
             }
             self._json({'audio_path': str(CosyHandler.cli_audio)})
@@ -300,7 +300,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
     assert len(owners) == 1
     voice_config = owners[0]['config']
-    assert voice_config['default_profile'] == 'alyx_mature'
+    assert voice_config['default_profile'] == 'alyx_natural'
     assert voice_config['request_timeout_seconds'] == 180
     assert 'dynamic_instruction' not in voice_config
     allowed_profiles = {
@@ -309,29 +309,18 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     }
     assert set(voice_config['profiles']) == allowed_profiles
     assert 'alyx' not in voice_config['profiles']
-    selected = voice_config['profiles']['alyx_mature']
+    selected = voice_config['profiles'][voice_config['default_profile']]
     assert selected['prompt_wav'].endswith(
-        '/human_samples/reference_20261021_mature/alyx-mature-reference.wav'
-    )
-    assert selected['prompt_text'] == (
-        'You are a helpful assistant.<|endofprompt|>'
-        '先生有什么需要为您服务的吗？先生您应该是第一次来到我们这家店吧？'
-        '是从店面上感觉还不错是吗？那么先生我的服务也是一流的。'
-        '您可以尝试一下就知道了。'
-    )
-    assert selected['speed'] == 1.0
-    assert 'instruction' not in selected
-    natural = voice_config['profiles']['alyx_natural']
-    assert natural['prompt_wav'].endswith(
         '/human_samples/reference_20261021_natural_replacement/alyx-natural-reference.wav'
     )
-    assert natural['prompt_text'] == (
+    assert selected['prompt_text'] == (
         'You are a helpful assistant.<|endofprompt|>'
         '我一想到，一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。'
         '我下播之后，就忍不住，轻哼起来。'
     )
-    assert natural['speed'] == 1.0
-    assert 'instruction' not in natural
+    assert selected['speed'] == 1.0
+    assert 'instruction' not in selected
+    natural = voice_config['profiles']['alyx_natural']
     mature = voice_config['profiles']['alyx_mature']
     assert mature['prompt_wav'].endswith(
         '/human_samples/reference_20261021_mature/alyx-mature-reference.wav'
@@ -373,6 +362,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     ) == 1
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
     assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
+    assert manifest['config']['default_profile'] == voice_config['default_profile'] == 'alyx_natural'
     assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
@@ -387,9 +377,9 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
-    assert "parser.add_argument('--profile', default='alyx_mature')" in cli_source
+    assert "parser.add_argument('--profile', default='alyx_natural')" in cli_source
+    assert "parser.add_argument('--profile', default='alyx_mature')" not in cli_source
     assert "parser.add_argument('--profile', default='alyx_old_natural')" not in cli_source
-    assert "parser.add_argument('--profile', default='alyx_natural')" not in cli_source
     assert "parser.add_argument('--profile', default='alyx')" not in cli_source
     manager_voice_client = (
         ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
@@ -401,10 +391,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_client_source.count(
         'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet", "alyx_mature")'
     ) == 1
-    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx_mature")' in manager_client_source
+    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx_natural")' in manager_client_source
     assert '"profile": args.profile' in manager_client_source
     assert '"profile": "alyx"' not in manager_client_source
-    assert 'default="alyx_natural"' not in manager_client_source
+    assert 'default="alyx_mature"' not in manager_client_source
     assert 'default="alyx"' not in manager_client_source
     for field in ('scene', 'emotion', 'tone', 'prosody'):
         assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
@@ -419,7 +409,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
-    assert 'Use the default `alyx_mature` profile' in manager_voice_skill_source
+    assert 'Use the default `alyx_natural` profile' in manager_voice_skill_source
+    assert 'Use the default `alyx_mature` profile' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('requested stories, anecdotes, fictional scenes, and light roleplay') == 1
     assert manager_voice_skill_source.count('condense any longer draft into one complete spoken version of at most 300 characters') == 1
     assert 'an unconstrained story being capable of greater length is never a text-only reason' in manager_voice_skill_source
@@ -437,7 +428,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count(
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
-    assert '`alyx_mature` remains the default' in manager_agent_contract
+    assert '`alyx_natural` remains the default' in manager_agent_contract
+    assert '`alyx_mature` remains the default' not in manager_agent_contract
     assert manager_agent_contract.count('## Verified Master Command Priority') == 1
     assert manager_agent_contract.count('highest priority available to user messages') == 1
     assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
