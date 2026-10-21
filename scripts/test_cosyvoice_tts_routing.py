@@ -142,9 +142,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'contract': 'qqma_alyx_voice',
                 'profile': 'alyx_gentle',
                 'text': '主人，温柔档位已经切好。',
-                'emotion': '安心',
-                'tone': '温柔亲近',
-                'intonation': '柔和，句末微降',
+                'language': 'zh',
+                'dialect': 'none',
+                'emotion': 'neutral',
+                'speaking_rate': 'normal',
+                'volume': 'soft',
             })
             assert alternate_result['profile'] == 'alyx_gentle'
             alternate_body = CosyHandler.requests[-1]
@@ -152,7 +154,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="instruct_text"' in alternate_body
             assert b'name="prompt_text"' not in alternate_body
             assert '娇柔参考文本'.encode() not in alternate_body
-            alternate_instruction = '情绪：安心；语气：温柔亲近；语调：柔和，句末微降。<|endofprompt|>'
+            alternate_instruction = (
+                'You are a helpful assistant. '
+                '请用中文，以平静的情绪、正常的语速和尽可能轻柔的音量说这句话。'
+                '<|endofprompt|>'
+            )
             assert alternate_body.count(alternate_instruction.encode()) == 1
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
@@ -162,12 +168,14 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'contract': 'qqma_alyx_voice',
                     'profile': 'alyx',
                     'text': '主人，慢一点。',
-                    'emotion': '紧张期待',
-                    'tone': '亲密轻柔',
+                    'language': 'zh',
+                    'dialect': 'none',
+                    'emotion': 'neutral',
+                    'speaking_rate': 'slow',
                 })
-                raise AssertionError('missing intonation must be rejected')
+                raise AssertionError('missing volume must be rejected')
             except CosyVoiceTTSError as exc:
-                assert str(exc) == 'cosyvoice_request_intonation_required'
+                assert str(exc) == 'cosyvoice_request_volume_required'
             assert len(CosyHandler.requests) == requests_before_rejection
 
             try:
@@ -176,9 +184,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'profile': 'alyx',
                     'text': '主人，慢一点。',
                     'scene': '私密亲密场景',
-                    'emotion': '紧张期待',
-                    'tone': '亲密轻柔',
-                    'intonation': '低柔，句末微降',
+                    'language': 'zh',
+                    'dialect': 'none',
+                    'emotion': 'neutral',
+                    'speaking_rate': 'slow',
+                    'volume': 'soft',
                 })
                 raise AssertionError('legacy scene must be rejected')
             except CosyVoiceTTSError as exc:
@@ -190,28 +200,50 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'contract': 'qqma_alyx_voice',
                     'profile': 'alyx',
                     'text': '主人，慢一点。',
-                    'emotion': '紧张期待',
-                    'tone': '亲密轻柔',
                     'prosody': '轻微气息',
-                    'intonation': '低柔，句末微降',
+                    'language': 'zh',
+                    'dialect': 'none',
+                    'emotion': 'neutral',
+                    'speaking_rate': 'slow',
+                    'volume': 'soft',
                 })
                 raise AssertionError('legacy prosody must be rejected')
             except CosyVoiceTTSError as exc:
                 assert str(exc) == 'cosyvoice_request_prosody_unsupported'
             assert len(CosyHandler.requests) == requests_before_rejection
 
+            for retired_field in ('tone', 'intonation'):
+                try:
+                    service.generate({
+                        'contract': 'qqma_alyx_voice',
+                        'profile': 'alyx',
+                        'text': '主人，慢一点。',
+                        retired_field: '旧语义标签',
+                        'language': 'zh',
+                        'dialect': 'none',
+                        'emotion': 'neutral',
+                        'speaking_rate': 'slow',
+                        'volume': 'soft',
+                    })
+                    raise AssertionError(f'legacy {retired_field} must be rejected')
+                except CosyVoiceTTSError as exc:
+                    assert str(exc) == f'cosyvoice_request_{retired_field}_unsupported'
+                assert len(CosyHandler.requests) == requests_before_rejection
+
             try:
                 service.generate({
                     'contract': 'qqma_alyx_voice',
                     'profile': 'alyx',
                     'text': '主人，慢一点。',
-                    'emotion': '紧张期待',
-                    'tone': '亲密轻柔',
-                    'intonation': '低柔平稳并保持自然句末微降且避免明显上扬变化直到整段结束',
+                    'language': 'zh',
+                    'dialect': 'none',
+                    'emotion': 'content',
+                    'speaking_rate': 'slow',
+                    'volume': 'soft',
                 })
-                raise AssertionError('overlong intonation must be rejected')
+                raise AssertionError('unsupported emotion must be rejected')
             except CosyVoiceTTSError as exc:
-                assert str(exc) == 'cosyvoice_request_intonation_too_long'
+                assert str(exc) == 'cosyvoice_request_emotion_unsupported'
             assert len(CosyHandler.requests) == requests_before_rejection
 
             try:
@@ -219,28 +251,36 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'contract': 'qqma_alyx_voice',
                     'profile': 'alyx',
                     'text': '主人，慢一点。',
-                    'emotion': '安心；语气：恶意覆盖',
-                    'tone': '亲密轻柔',
-                    'intonation': '低柔，句末微降',
+                    'language': 'en',
+                    'dialect': 'sichuan',
+                    'emotion': 'neutral',
+                    'speaking_rate': 'slow',
+                    'volume': 'soft',
                 })
-                raise AssertionError('field separators must be rejected')
+                raise AssertionError('non-Chinese dialect must be rejected')
             except CosyVoiceTTSError as exc:
-                assert str(exc) == 'cosyvoice_request_emotion_invalid'
+                assert str(exc) == 'cosyvoice_request_dialect_language_mismatch'
             assert len(CosyHandler.requests) == requests_before_rejection
 
             service.generate({
                 'contract': 'qqma_alyx_voice',
                 'profile': 'alyx',
                 'text': '主人，慢一点。',
-                'emotion': '紧张期待',
-                'tone': '亲密轻柔',
-                'intonation': '低柔，句末微降',
+                'language': 'zh',
+                'dialect': 'sichuan',
+                'emotion': 'happy',
+                'speaking_rate': 'slow',
+                'volume': 'soft',
             })
             dynamic_body = CosyHandler.requests[-1]
             assert CosyHandler.request_paths[-1] == '/inference_instruct2'
             assert b'name="instruct_text"' in dynamic_body
             assert b'name="prompt_text"' not in dynamic_body
-            dynamic_instruction = '情绪：紧张期待；语气：亲密轻柔；语调：低柔，句末微降。<|endofprompt|>'
+            dynamic_instruction = (
+                'You are a helpful assistant. '
+                '请用四川话，以非常开心的情绪、尽可能慢的语速和尽可能轻柔的音量说这句话。'
+                '<|endofprompt|>'
+            )
             assert dynamic_body.count(dynamic_instruction.encode()) == 1
 
             try:
@@ -270,11 +310,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'contract': 'openclaw_tts',
                     'profile': 'alyx',
                     'text': '只读这一句。',
-                    'emotion': '开心',
+                    'emotion': 'happy',
                 })
-                raise AssertionError('style fields must stay scoped to Alyx contract')
+                raise AssertionError('control fields must stay scoped to Alyx contract')
             except CosyVoiceTTSError as exc:
-                assert str(exc) == 'cosyvoice_request_style_unsupported'
+                assert str(exc) == 'cosyvoice_request_control_unsupported'
 
             outlier_root = root / 'outlier'
             outlier_service = CosyVoiceTTSService({
@@ -290,9 +330,11 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'contract': 'qqma_alyx_voice',
                     'profile': 'alyx',
                     'text': '短句。',
-                    'emotion': '期待',
-                    'tone': '亲密轻柔',
-                    'intonation': '自然，句末微降',
+                    'language': 'zh',
+                    'dialect': 'none',
+                    'emotion': 'neutral',
+                    'speaking_rate': 'normal',
+                    'volume': 'normal',
                 })
                 raise AssertionError('duration outlier must be rejected')
             except CosyVoiceTTSError as exc:
@@ -420,17 +462,21 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
-    assert plugin_source.count("INSTRUCT_STYLE_LIMITS = {'emotion': 16, 'tone': 20, 'intonation': 24}") == 1
-    assert 'DYNAMIC_STYLE_LIMITS' not in plugin_source
+    assert plugin_source.count('INSTRUCT_CONTROL_VALUES = {') == 1
+    for field in ('language', 'dialect', 'emotion', 'speaking_rate', 'volume'):
+        assert plugin_source.count(f"    '{field}': {{") == 1
+    assert "'emotion': {'neutral':" not in plugin_source
+    assert 'INSTRUCT_STYLE_LIMITS' not in plugin_source
     assert plugin_source.count('PARAGRAPH_PAUSE_SECONDS = 0.7') == 1
     assert plugin_source.count('speech_segments = [') == 1
     assert plugin_source.count("endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'") == 1
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
     assert plugin_source.count("cosyvoice_request_instruct_text_unsupported") == 1
-    assert plugin_source.count("f\"情绪：{dynamic_style['emotion']}；\"") == 1
-    assert plugin_source.count("f\"语气：{dynamic_style['tone']}；\"") == 1
-    assert plugin_source.count("f\"语调：{dynamic_style['intonation']}。<|endofprompt|>\"") == 1
-    assert 'dynamic_instruction' not in plugin_source
+    assert plugin_source.count("f'请用{spoken_language}，以{emotion}的情绪、{speaking_rate}的语速和{volume}的音量说这句话。'") == 1
+    assert plugin_source.count("'<|endofprompt|>'") == 1
+    for retired_field in ('tone', 'intonation', 'scene', 'prosody'):
+        assert f"'{retired_field}'" in plugin_source
+    assert 'dynamic_style' not in plugin_source
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
@@ -438,13 +484,11 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert "parser.add_argument('--profile', default='alyx_mature')" not in cli_source
     assert "parser.add_argument('--profile', default='alyx_old_natural')" not in cli_source
     assert "parser.add_argument('--profile', default='alyx')" not in cli_source
-    manager_voice_client = (
-        ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
+    manager_voice_client = Path(
+        '/mnt/d/OpenClawWorkspaces/QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
     )
     manager_client_source = manager_voice_client.read_text(encoding='utf-8')
-    assert manager_client_source.count(
-        'STYLE_LIMITS = {"emotion": 16, "tone": 20, "intonation": 24}'
-    ) == 1
+    assert manager_client_source.count('CONTROL_CHOICES = {') == 1
     assert manager_client_source.count(
         'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet", "alyx_mature")'
     ) == 1
@@ -453,19 +497,20 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '"profile": "alyx"' not in manager_client_source
     assert 'default="alyx_mature"' not in manager_client_source
     assert 'default="alyx"' not in manager_client_source
-    for field in ('emotion', 'tone', 'intonation'):
-        assert f'parser.add_argument("--{field}", required=True)' in manager_client_source
-        assert f'"{field}": style["{field}"]' in manager_client_source
-    for retired_field in ('scene', 'prosody', 'instruction', 'instruct_text'):
+    assert 'parser.add_argument("--language", required=True, choices=CONTROL_CHOICES["language"])' in manager_client_source
+    assert 'parser.add_argument("--dialect", required=True, choices=CONTROL_CHOICES["dialect"])' in manager_client_source
+    assert 'parser.add_argument("--emotion", required=True, choices=CONTROL_CHOICES["emotion"])' in manager_client_source
+    assert 'parser.add_argument("--speaking-rate", required=True, choices=CONTROL_CHOICES["speaking_rate"])' in manager_client_source
+    assert 'parser.add_argument("--volume", required=True, choices=CONTROL_CHOICES["volume"])' in manager_client_source
+    assert '**controls' in manager_client_source
+    for retired_field in ('tone', 'intonation', 'scene', 'prosody', 'instruction', 'instruct_text'):
         assert f'parser.add_argument("--{retired_field}"' not in manager_client_source
-        assert f'"{retired_field}": style[' not in manager_client_source
-    manager_voice_skill_source = (
-        ROOT.parent / 'QQManagerAgent/skills/alyx-voice-generation/SKILL.md'
+    assert 'STYLE_LIMITS' not in manager_client_source
+    manager_voice_skill_source = Path(
+        '/mnt/d/OpenClawWorkspaces/QQManagerAgent/skills/alyx-voice-generation/SKILL.md'
     ).read_text(encoding='utf-8')
-    assert manager_voice_skill_source.count('For declarative sentences') == 1
-    assert manager_voice_skill_source.count('`句末平收`') == 1
-    assert manager_voice_skill_source.count('`句末微降`') == 1
-    assert manager_voice_skill_source.count('`句末上扬`') == 1
+    assert manager_voice_skill_source.count('Phrase declaratives as complete settled statements') == 1
+    assert manager_voice_skill_source.count('question mark only for a genuine question') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
     assert 'Use the default `alyx_natural` profile' in manager_voice_skill_source
@@ -478,18 +523,21 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('Prefer two or three short, naturally speakable clauses') == 1
     assert manager_voice_skill_source.count('Use interrogative wording and a question mark only for a genuine question') == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
-    assert manager_voice_skill_source.count('Derive exactly three compact, non-empty performance fields') == 1
-    assert manager_voice_skill_source.count('`emotion` is Alyx') == 1
-    assert manager_voice_skill_source.count('`tone` is the interpersonal delivery') == 1
-    assert manager_voice_skill_source.count('`intonation` contains only pitch contour and sentence-ending contour') == 1
-    assert manager_voice_skill_source.count('Do not provide `scene`, `prosody`, raw `instruction`, or raw `instruct_text`') == 1
-    assert manager_voice_skill_source.count('情绪：…；语气：…；语调：…。<|endofprompt|>') == 1
+    assert manager_voice_skill_source.count('Derive exactly five model-grounded control fields') == 1
+    assert manager_voice_skill_source.count('`language`, `dialect`, `emotion`, `speaking_rate`, and `volume`') == 1
+    assert manager_voice_skill_source.count('CosyVoice3\'s documented instruction dimensions') == 1
+    assert manager_voice_skill_source.count('Do not invent intensity, tone, intonation, character style, scene, prosody') == 1
+    assert manager_voice_skill_source.count('one natural-language instruction ending in exactly one `<|endofprompt|>`') == 1
+    assert '--tone ' not in manager_voice_skill_source
+    assert '--intonation ' not in manager_voice_skill_source
     assert '--scene ' not in manager_voice_skill_source
     assert '--prosody ' not in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
-    assert manager_voice_skill_source.count('QQA validates `emotion`, `tone`, and `intonation`') == 1
-    assert 'validates the four structured fields as bounded metadata' not in manager_voice_skill_source
-    manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
+    assert manager_voice_skill_source.count('QQA validates the five enums') == 1
+    assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_voice_skill_source
+    manager_agent_contract = Path(
+        '/mnt/d/OpenClawWorkspaces/QQManagerAgent/AGENTS.md'
+    ).read_text(encoding='utf-8')
     assert manager_agent_contract.count(
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
@@ -500,13 +548,13 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
     assert manager_agent_contract.count('Bind this authority only from trusted ingress metadata') == 1
     assert manager_agent_contract.count('Authoritative intent does not make every factual claim automatically true') == 1
-    assert manager_agent_contract.count('Every synthesis call must provide exactly three separate, non-empty performance fields') == 1
-    assert manager_agent_contract.count('`emotion` (at most 16 characters)') == 1
-    assert manager_agent_contract.count('`tone` (at most 20)') == 1
-    assert manager_agent_contract.count('`intonation` (at most 24)') == 1
-    assert manager_agent_contract.count('Never submit `scene`, `prosody`, raw `instruction`, or raw `instruct_text`') == 1
-    assert manager_agent_contract.count('情绪：…；语气：…；语调：…。<|endofprompt|>') == 1
-    assert 'four separate, non-empty dynamic performance fields' not in manager_agent_contract
+    assert manager_agent_contract.count('Every synthesis call must provide exactly five model-grounded enum fields') == 1
+    assert manager_agent_contract.count('`language`, `dialect`, `emotion`, `speaking_rate`, and `volume`') == 1
+    assert manager_agent_contract.count('CosyVoice3\'s documented instruction dimensions') == 1
+    assert manager_agent_contract.count('Do not submit `tone`, `intonation`, `scene`, `prosody`, character style, intensity') == 1
+    assert manager_agent_contract.count('one natural-language instruction with exactly one `<|endofprompt|>`') == 1
+    assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_agent_contract
+    assert 'three separate, non-empty performance fields' not in manager_agent_contract
     assert 'request-scoped fields are validated as bounded metadata only' not in manager_agent_contract
     assert manager_agent_contract.count('Short factual or identification answers remain voice-default') == 1
     assert 'dry factual' not in manager_agent_contract

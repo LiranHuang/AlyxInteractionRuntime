@@ -17,7 +17,55 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
-INSTRUCT_STYLE_LIMITS = {'emotion': 16, 'tone': 20, 'intonation': 24}
+INSTRUCT_CONTROL_VALUES = {
+    'language': {
+        'zh': '中文',
+        'en': '英语',
+        'ja': '日语',
+        'ko': '韩语',
+        'de': '德语',
+        'es': '西班牙语',
+        'fr': '法语',
+        'it': '意大利语',
+        'ru': '俄语',
+    },
+    'dialect': {
+        'none': '',
+        'guangdong': '广东话',
+        'northeast': '东北话',
+        'gansu': '甘肃话',
+        'guizhou': '贵州话',
+        'henan': '河南话',
+        'hubei': '湖北话',
+        'hunan': '湖南话',
+        'jiangxi': '江西话',
+        'minnan': '闽南话',
+        'ningxia': '宁夏话',
+        'shanxi': '山西话',
+        'shaanxi': '陕西话',
+        'shandong': '山东话',
+        'shanghai': '上海话',
+        'sichuan': '四川话',
+        'tianjin': '天津话',
+        'yunnan': '云南话',
+    },
+    'emotion': {
+        'neutral': '平静',
+        'happy': '非常开心',
+        'sad': '非常伤心',
+        'angry': '非常生气',
+    },
+    'speaking_rate': {
+        'normal': '正常',
+        'slow': '尽可能慢',
+        'fast': '尽可能快',
+    },
+    'volume': {
+        'normal': '正常',
+        'soft': '尽可能轻柔',
+        'loud': '尽可能响亮',
+    },
+}
 PARAGRAPH_PAUSE_SECONDS = 0.7
 
 
@@ -139,26 +187,26 @@ class CosyVoiceTTSService:
             segment.strip() for segment in re.split(r'(?:\r?\n)+', spoken_text) if segment.strip()
         ]
         profile_name, profile = self._profile(request)
-        style_present = {
-            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_STYLE_LIMITS
+        control_present = {
+            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_CONTROL_VALUES
         }
         use_instruct2 = contract == 'qqma_alyx_voice'
-        if not use_instruct2 and any(style_present.values()):
-            raise CosyVoiceTTSError('cosyvoice_request_style_unsupported')
-        dynamic_style: dict[str, str] = {}
+        if not use_instruct2 and any(control_present.values()):
+            raise CosyVoiceTTSError('cosyvoice_request_control_unsupported')
+        instruct_controls: dict[str, str] = {}
         if use_instruct2:
-            for legacy_name in ('scene', 'prosody'):
+            for legacy_name in ('scene', 'prosody', 'tone', 'intonation'):
                 if str(request.get(legacy_name) or '').strip():
                     raise CosyVoiceTTSError(f'cosyvoice_request_{legacy_name}_unsupported')
-            for name, limit in INSTRUCT_STYLE_LIMITS.items():
-                value = ' '.join(str(request.get(name) or '').split())
+            for name, allowed_values in INSTRUCT_CONTROL_VALUES.items():
+                value = str(request.get(name) or '').strip()
                 if not value:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
-                if len(value) > limit:
-                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_too_long')
-                if any(token in value for token in ('<|', '|>', '\x00', ':', '：', ';', '；')):
-                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_invalid')
-                dynamic_style[name] = value
+                if value not in allowed_values:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_unsupported')
+                instruct_controls[name] = value
+            if instruct_controls['language'] != 'zh' and instruct_controls['dialect'] != 'none':
+                raise CosyVoiceTTSError('cosyvoice_request_dialect_language_mismatch')
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:
@@ -183,10 +231,16 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
         instruct_text = ''
         if use_instruct2:
+            language = INSTRUCT_CONTROL_VALUES['language'][instruct_controls['language']]
+            dialect = INSTRUCT_CONTROL_VALUES['dialect'][instruct_controls['dialect']]
+            spoken_language = dialect or language
+            emotion = INSTRUCT_CONTROL_VALUES['emotion'][instruct_controls['emotion']]
+            speaking_rate = INSTRUCT_CONTROL_VALUES['speaking_rate'][instruct_controls['speaking_rate']]
+            volume = INSTRUCT_CONTROL_VALUES['volume'][instruct_controls['volume']]
             instruct_text = (
-                f"情绪：{dynamic_style['emotion']}；"
-                f"语气：{dynamic_style['tone']}；"
-                f"语调：{dynamic_style['intonation']}。<|endofprompt|>"
+                'You are a helpful assistant. '
+                f'请用{spoken_language}，以{emotion}的情绪、{speaking_rate}的语速和{volume}的音量说这句话。'
+                '<|endofprompt|>'
             )
         endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
