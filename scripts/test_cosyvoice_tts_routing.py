@@ -307,7 +307,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'You are a helpful assistant.<|endofprompt|>'
         '主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？'
     )
-    assert selected['speed'] == 1.0
+    assert selected['speed'] == 1.05
     assert 'instruction' not in selected
     alternate_sources = {
         'alyx_gentle': 'candidates_v3/01-gentle-realvoice.wav',
@@ -361,7 +361,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
-    assert 'Keep the numeric profile speed at `1.0`' in manager_voice_skill_source
+    assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
         'profiles `alyx`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
