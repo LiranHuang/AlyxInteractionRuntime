@@ -50,20 +50,120 @@ INSTRUCT_CONTROL_VALUES = {
         'yunnan': '云南话',
     },
     'emotion': {
-        'neutral': '平静',
-        'happy': '非常开心',
-        'sad': '非常伤心',
-        'angry': '非常生气',
+        'neutral': '',
+        'calm': '平静',
+        'happy': '开心',
+        'sad': '伤心',
+        'angry': '生气',
+        'fearful': '害怕',
+        'surprised': '惊讶',
+        'disgusted': '厌恶',
+        'excited': '兴奋',
+    },
+    'emotion_intensity': {
+        'subtle': '轻微的',
+        'normal': '',
+        'strong': '强烈的',
+    },
+    'warmth': {
+        'cool': '偏冷',
+        'neutral': '',
+        'warm': '温暖',
+    },
+    'delivery_style': {
+        'neutral': '',
+        'gentle': '柔和自然的感觉',
+        'affectionate': '亲昵温暖的感觉',
+        'playful': '俏皮灵动的感觉',
+        'teasing': '带笑意和轻微撩拨感',
+        'alluring': '妩媚含蓄的感觉',
+        'alluring_teasing': '柔和妩媚并略带撩拨感',
+        'comforting': '安抚温和的感觉',
+        'serious': '严肃克制的感觉',
+        'authoritative': '坚定有权威感的感觉',
+        'storytelling': '自然讲述故事的感觉',
+        'mysterious': '神秘含蓄的感觉',
+    },
+    'style_intensity': {
+        'subtle': '稍微体现',
+        'normal': '体现',
+        'strong': '明显体现',
+    },
+    'formality': {
+        'casual': '自然随意',
+        'neutral': '',
+        'formal': '正式得体',
+    },
+    'confidence': {
+        'hesitant': '略带犹豫',
+        'natural': '',
+        'confident': '自信坚定',
     },
     'speaking_rate': {
-        'normal': '正常',
-        'slow': '尽可能慢',
-        'fast': '尽可能快',
+        'very_slow': '尽可能慢',
+        'slow': '稍慢',
+        'normal': '',
+        'fast': '稍快',
+        'very_fast': '尽可能快',
     },
     'volume': {
-        'normal': '正常',
-        'soft': '尽可能轻柔',
-        'loud': '尽可能响亮',
+        'very_soft': '非常轻柔',
+        'soft': '轻柔',
+        'normal': '',
+        'loud': '响亮',
+        'very_loud': '尽可能响亮',
+    },
+    'pitch': {
+        'low': '偏低',
+        'normal': '',
+        'high': '偏高',
+    },
+    'pitch_range': {
+        'narrow': '较窄',
+        'normal': '',
+        'wide': '较宽',
+    },
+    'intonation': {
+        'flat': '平直',
+        'natural': '',
+        'rising': '整体略微上扬',
+        'falling': '整体略微下沉',
+        'dynamic': '富有起伏',
+    },
+    'energy': {
+        'subdued': '克制低缓',
+        'normal': '',
+        'energetic': '饱满有活力',
+    },
+    'vocal_texture': {
+        'natural': '',
+        'breathy': '略带气声',
+        'whispery': '接近耳语',
+        'husky': '略带沙哑',
+    },
+    'articulation': {
+        'relaxed': '放松',
+        'normal': '',
+        'clear': '清晰',
+        'crisp': '干脆利落',
+    },
+    'rhythm': {
+        'clipped': '短促',
+        'natural': '',
+        'smooth': '顺滑连贯',
+        'flowing': '舒展流动',
+        'bouncy': '轻快跳跃',
+    },
+    'pause_style': {
+        'tight': '较少停顿',
+        'natural': '',
+        'relaxed': '停顿舒缓',
+        'dramatic': '带有明显的戏剧停顿',
+    },
+    'emphasis': {
+        'light': '轻微',
+        'normal': '',
+        'strong': '明显',
     },
 }
 PARAGRAPH_PAUSE_SECONDS = 0.7
@@ -195,7 +295,7 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_request_control_unsupported')
         instruct_controls: dict[str, str] = {}
         if use_instruct2:
-            for legacy_name in ('scene', 'prosody', 'tone', 'intonation'):
+            for legacy_name in ('scene', 'prosody', 'tone'):
                 if str(request.get(legacy_name) or '').strip():
                     raise CosyVoiceTTSError(f'cosyvoice_request_{legacy_name}_unsupported')
             for name, allowed_values in INSTRUCT_CONTROL_VALUES.items():
@@ -207,6 +307,12 @@ class CosyVoiceTTSService:
                 instruct_controls[name] = value
             if instruct_controls['language'] != 'zh' and instruct_controls['dialect'] != 'none':
                 raise CosyVoiceTTSError('cosyvoice_request_dialect_language_mismatch')
+            if instruct_controls['emotion'] == 'neutral' and instruct_controls['emotion_intensity'] != 'normal':
+                raise CosyVoiceTTSError('cosyvoice_request_emotion_intensity_mismatch')
+            if instruct_controls['delivery_style'] == 'neutral' and instruct_controls['style_intensity'] != 'normal':
+                raise CosyVoiceTTSError('cosyvoice_request_style_intensity_mismatch')
+            if instruct_controls['vocal_texture'] == 'whispery' and instruct_controls['volume'] in {'loud', 'very_loud'}:
+                raise CosyVoiceTTSError('cosyvoice_request_vocal_texture_volume_mismatch')
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:
@@ -231,17 +337,54 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
         instruct_text = ''
         if use_instruct2:
-            language = INSTRUCT_CONTROL_VALUES['language'][instruct_controls['language']]
-            dialect = INSTRUCT_CONTROL_VALUES['dialect'][instruct_controls['dialect']]
-            spoken_language = dialect or language
-            emotion = INSTRUCT_CONTROL_VALUES['emotion'][instruct_controls['emotion']]
-            speaking_rate = INSTRUCT_CONTROL_VALUES['speaking_rate'][instruct_controls['speaking_rate']]
-            volume = INSTRUCT_CONTROL_VALUES['volume'][instruct_controls['volume']]
-            instruct_text = (
-                'You are a helpful assistant. '
-                f'请用{spoken_language}，以{emotion}的情绪、{speaking_rate}的语速和{volume}的音量说这句话。'
-                '<|endofprompt|>'
-            )
+            control_text = {
+                name: INSTRUCT_CONTROL_VALUES[name][value]
+                for name, value in instruct_controls.items()
+            }
+            spoken_language = control_text['dialect'] or control_text['language']
+            clauses: list[str] = []
+            if control_text['emotion']:
+                clauses.append(
+                    f"保持{control_text['emotion_intensity']}{control_text['emotion']}情绪"
+                )
+            if control_text['warmth']:
+                clauses.append(f"整体感觉{control_text['warmth']}")
+            if control_text['delivery_style']:
+                clauses.append(
+                    f"{control_text['style_intensity']}{control_text['delivery_style']}"
+                )
+            if control_text['formality']:
+                clauses.append(f"表达{control_text['formality']}")
+            if control_text['confidence']:
+                clauses.append(f"表达时{control_text['confidence']}")
+            if control_text['speaking_rate']:
+                clauses.append(f"使用{control_text['speaking_rate']}的语速")
+            if control_text['volume']:
+                clauses.append(f"使用{control_text['volume']}的音量")
+            if control_text['pitch']:
+                clauses.append(f"保持{control_text['pitch']}的音高")
+            if control_text['pitch_range']:
+                clauses.append(f"保持{control_text['pitch_range']}的音域")
+            if control_text['intonation']:
+                clauses.append(f"采用{control_text['intonation']}的语调")
+            if control_text['energy']:
+                clauses.append(f"表达能量{control_text['energy']}")
+            if control_text['vocal_texture']:
+                clauses.append(f"声音{control_text['vocal_texture']}")
+            if control_text['articulation']:
+                clauses.append(f"咬字{control_text['articulation']}")
+            if control_text['rhythm']:
+                clauses.append(f"节奏{control_text['rhythm']}")
+            if control_text['pause_style']:
+                clauses.append(control_text['pause_style'])
+            if control_text['emphasis']:
+                clauses.append(f"重音{control_text['emphasis']}")
+            command = f'请用{spoken_language}说这句话'
+            if clauses:
+                command = f'{command}，' + '，'.join(clauses)
+            else:
+                command = f'请用{spoken_language}自然地说这句话'
+            instruct_text = f'You are a helpful assistant. {command}。<|endofprompt|>'
         endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         paragraph_pause_pcm = b'\x00\x00' * round(sample_rate * PARAGRAPH_PAUSE_SECONDS)
