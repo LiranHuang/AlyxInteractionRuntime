@@ -938,6 +938,68 @@ def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_retu
     delete.assert_called_once()
 
 
+def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    archive = tmp_path / 'official-archive.zst'
+    archive.write_bytes(b'official archive')
+    monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
+    monkeypatch.setattr(lifecycle, 'LEASE_PATH', state / 'lease.json')
+    monkeypatch.setattr(lifecycle, 'LOCK_PATH', state / 'lock')
+    monkeypatch.setattr(lifecycle, 'ACTIVE_RUN_PATH', active)
+    _prepare_business_durable_turn(tmp_path)
+    _write(active, {'run_id': 'run-1'})
+    lifecycle.reconcile_gateway_terminal_receipt('run-1', _gateway_done_snapshot())
+    other = {'key': 'agent:other:main', 'agentId': 'other', 'sessionId': 'other-1'}
+    lifecycle.capture_predelete_digest('run-1', [other])
+    lifecycle.build_delete_request('run-1', _gateway_done_snapshot(updatedAt=789))
+    held = lifecycle.load_record('run-1')
+    held['state'] = 'IDENTITY_MISMATCH_HELD'
+    held['delete'].update({
+        'attempt': 2,
+        'outcome': 'identity_mismatch',
+        'last_error_class': 'RuntimeError',
+        'last_error': (
+            'gateway_sessions_delete_failed:Session '
+            'agent:qqmanageragent:arsenal-catalog-update-v2 changed before deletion. Retry.'),
+        'next_retry_at': None,
+    })
+    lifecycle._write_json(lifecycle._record_path('run-1'), held)
+
+    with (
+        patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
+            _gateway_done_snapshot(updatedAt=999),
+            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+        ]),
+        patch.object(openclaw_cli, 'delete_session', return_value={
+            'ok': True,
+            'key': lifecycle.SESSION_KEY,
+            'deleted': True,
+            'archived': [str(archive)],
+        }) as delete,
+        patch.object(openclaw_cli, 'list_session_identities', return_value=[other]),
+    ):
+        cleaned = lifecycle.process_all_once()[0]
+
+    assert cleaned['state'] == 'CLEANED'
+    assert cleaned['verification']['passed'] is True
+    assert cleaned['delete']['attempt'] == 3
+    assert cleaned['delete']['fence_refresh_attempts'] == 1
+    assert cleaned['delete']['fence_refresh_history'][-1]['request']['expectedSessionUpdatedAt'] == 789
+    assert cleaned['delete']['request']['expectedSessionUpdatedAt'] == 999
+    assert not active.exists()
+    delete.assert_called_once_with(
+        lifecycle.SESSION_KEY,
+        agent_id=lifecycle.AGENT_ID,
+        expected_session_id='session-1',
+        expected_lifecycle_revision='revision-1',
+        expected_session_updated_at=999,
+        delete_transcript=True,
+    )
+
+
 def test_changed_timestamp_cas_rebuilds_once_after_exact_terminal_readback(tmp_path, monkeypatch) -> None:
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
@@ -1028,7 +1090,16 @@ def test_changed_timestamp_cas_refresh_is_bounded_and_unknown_results_never_refr
     record = lifecycle.load_record('run-1')
     record['delete']['attempt'] = 2
     lifecycle._write_json(lifecycle._record_path('run-1'), record)
-    assert lifecycle._refresh_delete_request_after_cas_rejection('run-1', _gateway_done_snapshot(updatedAt=456)) is None
+    refreshed = lifecycle._refresh_delete_request_after_cas_rejection(
+        'run-1', _gateway_done_snapshot(updatedAt=456))
+    assert refreshed is not None
+    assert refreshed['state'] == 'DELETE_READY'
+    assert refreshed['delete']['fence_refresh_attempts'] == 1
+    lifecycle.begin_delete('run-1')
+    lifecycle.record_delete_error(
+        'run-1', RuntimeError('gateway_sessions_delete_failed: session changed before deletion'))
+    assert lifecycle._refresh_delete_request_after_cas_rejection(
+        'run-1', _gateway_done_snapshot(updatedAt=789)) is None
     assert lifecycle.load_record('run-1')['state'] == 'IDENTITY_MISMATCH_HELD'
 
     # A lost or unknown response has no explicit CAS rejection and is never

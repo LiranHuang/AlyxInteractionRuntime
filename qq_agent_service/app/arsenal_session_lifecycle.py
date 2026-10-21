@@ -704,7 +704,6 @@ def _refresh_delete_request_after_cas_rejection(
             record.get('state') != 'IDENTITY_MISMATCH_HELD'
             or not _is_official_cas_changed_error(RuntimeError(str(delete.get('last_error') or '')))
             or int(delete.get('fence_refresh_attempts') or 0) >= 1
-            or int(delete.get('attempt') or 0) >= 2
             or not isinstance(old_updated_at, int)
             or isinstance(old_updated_at, bool)
             or old_request.get('key') != SESSION_KEY
@@ -2111,6 +2110,28 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
     record = load_record(requested)
     state = str(record.get('state') or '')
     snapshot: dict[str, Any] | None = None
+    if state == 'IDENTITY_MISMATCH_HELD':
+        delete = record.get('delete') if isinstance(record.get('delete'), dict) else {}
+        if (not _is_official_cas_changed_error(RuntimeError(str(delete.get('last_error') or '')))
+                or int(delete.get('fence_refresh_attempts') or 0) >= 1
+                or delete.get('cas_recheck_completed_at')):
+            return record
+        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        refreshed = _refresh_delete_request_after_cas_rejection(requested, snapshot)
+        if refreshed is None:
+            with _locked():
+                current = _owned_record(requested)
+                current_delete = current.get('delete') if isinstance(current.get('delete'), dict) else {}
+                if (current.get('state') == 'IDENTITY_MISMATCH_HELD'
+                        and not current_delete.get('cas_recheck_completed_at')):
+                    current_delete['cas_recheck_completed_at'] = now_iso()
+                    current_delete['cas_recheck_result'] = 'identity_or_terminal_fence_mismatch'
+                    current['updated_at'] = now_iso()
+                    _write_json(_record_path(requested), current)
+                return current
+        record = refreshed
+        state = 'DELETE_READY'
+        snapshot = None
     if state == 'CLEANUP_FAILED_HELD':
         delete = record.get('delete') if isinstance(record.get('delete'), dict) else {}
         classified_state, _ = _classify_delete_error(str(delete.get('last_error') or ''))
@@ -2276,7 +2297,7 @@ def process_all_once() -> list[dict[str, Any]]:
             if orphaned is not None:
                 results.append(orphaned)
             continue
-        if state not in {'TURN_RUNNING', 'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING', 'CLEANUP_FAILED_HELD'}:
+        if state not in {'TURN_RUNNING', 'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY', 'DELETE_RETRYABLE', 'DELETE_UNKNOWN', 'DELETE_SUCCEEDED', 'VERIFYING', 'IDENTITY_MISMATCH_HELD', 'CLEANUP_FAILED_HELD'}:
             continue
         if state == 'TURN_RUNNING':
             now = time.monotonic()
