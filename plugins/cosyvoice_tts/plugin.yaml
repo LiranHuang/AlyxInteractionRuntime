@@ -40,3 +40,7 @@ config:
       prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v3/03-sweet-clipped-realvoice.wav
       prompt_text: You are a helpful assistant.<|endofprompt|>主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？
       speed: 1.0
+    alyx_service:
+      prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261021_service/alyx-service-reference.wav
+      prompt_text: You are a helpful assistant.<|endofprompt|>先生有什么需要为您服务的吗？先生您应该是第一次来到我们这家店吧？是从店面上感觉还不错是吗？那么先生我的服务也是一流的。您可以尝试一下就知道了。
+      speed: 1.0

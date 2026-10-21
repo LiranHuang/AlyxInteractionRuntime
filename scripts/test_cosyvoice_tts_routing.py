@@ -300,7 +300,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert voice_config['request_timeout_seconds'] == 180
     allowed_profiles = {
         'alyx_natural', 'alyx_old_natural',
-        'alyx_gentle', 'alyx_coquettish', 'alyx_sweet',
+        'alyx_gentle', 'alyx_coquettish', 'alyx_sweet', 'alyx_service',
     }
     assert set(voice_config['profiles']) == allowed_profiles
     assert 'alyx' not in voice_config['profiles']
@@ -324,6 +324,19 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     )
     assert natural['speed'] == 1.0
     assert 'instruction' not in natural
+    service = voice_config['profiles']['alyx_service']
+    assert service['prompt_wav'].endswith(
+        '/human_samples/reference_20261021_service/alyx-service-reference.wav'
+    )
+    assert service['prompt_text'] == (
+        'You are a helpful assistant.<|endofprompt|>'
+        '先生有什么需要为您服务的吗？先生您应该是第一次来到我们这家店吧？'
+        '是从店面上感觉还不错是吗？那么先生我的服务也是一流的。'
+        '您可以尝试一下就知道了。'
+    )
+    assert service['speed'] == 1.0
+    assert 'instruction' not in service
+    assert service['prompt_wav'] != natural['prompt_wav']
     assert all(
         '/candidates_v4_direct/01-direct-natural.wav' not in profile['prompt_wav']
         and '/candidates_v4_direct/02-direct-natural.wav' not in profile['prompt_wav']
@@ -376,7 +389,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'STYLE_LIMITS = {"scene": 16, "emotion": 16, "tone": 20, "prosody": 32}'
     ) == 1
     assert manager_client_source.count(
-        'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet")'
+        'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet", "alyx_service")'
     ) == 1
     assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx_old_natural")' in manager_client_source
     assert '"profile": args.profile' in manager_client_source
@@ -395,13 +408,13 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末微降`') == 1
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
-    assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
+    assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_service>' in manager_voice_skill_source
     assert 'Use the default `alyx_old_natural` profile' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
-        'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'
+        'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_service`'
     ) == 1
     assert '`alyx_old_natural` remains the default' in manager_agent_contract
     assert 'with the fixed `alyx` profile' not in manager_agent_contract
