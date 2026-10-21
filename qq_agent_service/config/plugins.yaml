@@ -269,8 +269,8 @@ plugins:
     - qq_agent_service/state/plugins/cosyvoice_tts/generated
     profiles:
       alyx:
-        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
-        prompt_text: You are a helpful assistant.<|endofprompt|>我一想到一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。我下播之后，就忍不住轻哼起来。
+        prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v4_direct/02-direct-natural.wav
+        prompt_text: You are a helpful assistant.<|endofprompt|>主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？
         speed: 1.0
       alyx_gentle:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v3/01-gentle-realvoice.wav

@@ -301,8 +301,12 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     allowed_profiles = {'alyx', 'alyx_gentle', 'alyx_coquettish', 'alyx_sweet'}
     assert set(voice_config['profiles']) == allowed_profiles
     selected = voice_config['profiles']['alyx']
-    assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
-    assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
+    assert selected['prompt_wav'].endswith('/candidates_v4_direct/02-direct-natural.wav')
+    assert '/human_samples/reference_20261020/' not in selected['prompt_wav']
+    assert selected['prompt_text'] == (
+        'You are a helpful assistant.<|endofprompt|>'
+        '主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？'
+    )
     assert selected['speed'] == 1.0
     assert 'instruction' not in selected
     alternate_sources = {
