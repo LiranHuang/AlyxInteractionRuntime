@@ -13,7 +13,11 @@ from pathlib import Path
 
 import yaml
 
-from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError, CosyVoiceTTSService
+from plugins.cosyvoice_tts.plugin import (
+    PARAGRAPH_PAUSE_SECONDS,
+    CosyVoiceTTSError,
+    CosyVoiceTTSService,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,28 +103,40 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 },
             })
             assert service.probe()['ready'] is True
-            spoken_source = '主人，测试完成，语音要连贯。\n\nKeep, it smooth. 数字1,000不拆开。'
+            speech_segments = (
+                '主人，测试完成，语音要连贯。',
+                'Keep, it smooth.',
+                '数字1,000不拆开。',
+            )
+            spoken_source = f'{speech_segments[0]}\n{speech_segments[1]}\r\n\r\n{speech_segments[2]}'
+            request_count = len(CosyHandler.requests)
             result = service.generate({'contract': 'multimodal_companion', 'text': spoken_source})
             target = Path(result['audio_path'])
             assert target.is_file()
+            paragraph_pause = b'\x00\x00' * round(24000 * PARAGRAPH_PAUSE_SECONDS)
+            expected_pcm = paragraph_pause.join(PCM_BYTES for _ in speech_segments)
             with wave.open(str(target), 'rb') as audio:
                 assert audio.getframerate() == 24000
                 assert audio.getnchannels() == 1
                 assert audio.getsampwidth() == 2
-                assert audio.readframes(audio.getnframes()) == PCM_BYTES
-            request_body = CosyHandler.requests[-1]
-            assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
-            assert b'name="tts_text"' in request_body
-            assert spoken_source.encode() in request_body
-            assert '主人，测试完成，语音要连贯。Keep'.encode() not in request_body
-            assert '主人 测试完成'.encode() not in request_body
-            assert b'Keep it smooth' not in request_body
-            assert '数字1000'.encode() not in request_body
-            assert b'name="speed"' in request_body
-            assert b'\r\n\r\n1.0\r\n' in request_body
-            assert b'name="instruct_text"' not in request_body
-            assert b'name="prompt_text"' in request_body
-            assert '正式参考文本'.encode() in request_body
+                assert audio.readframes(audio.getnframes()) == expected_pcm
+            request_bodies = CosyHandler.requests[request_count:]
+            assert len(request_bodies) == len(speech_segments)
+            assert CosyHandler.request_paths[-len(speech_segments):] == [
+                '/inference_zero_shot'
+            ] * len(speech_segments)
+            for speech_segment, request_body in zip(speech_segments, request_bodies, strict=True):
+                assert b'name="tts_text"' in request_body
+                assert speech_segment.encode() in request_body
+                assert spoken_source.encode() not in request_body
+                assert b'name="speed"' in request_body
+                assert b'\r\n\r\n1.0\r\n' in request_body
+                assert b'name="instruct_text"' not in request_body
+                assert b'name="prompt_text"' in request_body
+                assert '正式参考文本'.encode() in request_body
+            assert '主人 测试完成'.encode() not in request_bodies[0]
+            assert b'Keep it smooth' not in request_bodies[1]
+            assert '数字1000'.encode() not in request_bodies[2]
 
             alternate_result = service.generate({
                 'contract': 'qqma_alyx_voice',
@@ -305,6 +321,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
     assert plugin_source.count("DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}") == 1
+    assert plugin_source.count('PARAGRAPH_PAUSE_SECONDS = 0.7') == 1
+    assert plugin_source.count('speech_segments = [') == 1
     assert plugin_source.count("endpoint = '/inference_zero_shot'") == 1
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
     assert 'inference_instruct2' not in plugin_source
