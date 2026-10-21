@@ -17,7 +17,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
-DYNAMIC_STYLE_LIMITS = {'scene': 16, 'emotion': 16, 'tone': 20, 'prosody': 32}
+INSTRUCT_STYLE_LIMITS = {'emotion': 16, 'tone': 20, 'intonation': 24}
 PARAGRAPH_PAUSE_SECONDS = 0.7
 
 
@@ -140,17 +140,23 @@ class CosyVoiceTTSService:
         ]
         profile_name, profile = self._profile(request)
         style_present = {
-            name: bool(str(request.get(name) or '').strip()) for name in DYNAMIC_STYLE_LIMITS
+            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_STYLE_LIMITS
         }
+        use_instruct2 = contract == 'qqma_alyx_voice'
+        if not use_instruct2 and any(style_present.values()):
+            raise CosyVoiceTTSError('cosyvoice_request_style_unsupported')
         dynamic_style: dict[str, str] = {}
-        if contract == 'qqma_alyx_voice' or any(style_present.values()):
-            for name, limit in DYNAMIC_STYLE_LIMITS.items():
+        if use_instruct2:
+            for legacy_name in ('scene', 'prosody'):
+                if str(request.get(legacy_name) or '').strip():
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{legacy_name}_unsupported')
+            for name, limit in INSTRUCT_STYLE_LIMITS.items():
                 value = ' '.join(str(request.get(name) or '').split())
                 if not value:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
                 if len(value) > limit:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_too_long')
-                if '<|' in value or '|>' in value or '\x00' in value:
+                if any(token in value for token in ('<|', '|>', '\x00', ':', '：', ';', '；')):
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_invalid')
                 dynamic_style[name] = value
         try:
@@ -173,9 +179,16 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
         if str(request.get('instruction') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
-        # Keep dynamic style as validated request metadata. Submit only the requested
-        # speech and selected profile reference so no instruction text can be spoken.
-        endpoint = '/inference_zero_shot'
+        if str(request.get('instruct_text') or '').strip():
+            raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
+        instruct_text = ''
+        if use_instruct2:
+            instruct_text = (
+                f"情绪：{dynamic_style['emotion']}；"
+                f"语气：{dynamic_style['tone']}；"
+                f"语调：{dynamic_style['intonation']}。<|endofprompt|>"
+            )
+        endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         paragraph_pause_pcm = b'\x00\x00' * round(sample_rate * PARAGRAPH_PAUSE_SECONDS)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
@@ -191,9 +204,12 @@ class CosyVoiceTTSService:
             for index, speech_segment in enumerate(speech_segments):
                 fields = {
                     'tts_text': speech_segment,
-                    'prompt_text': prompt_text,
                     'speed': str(speed),
                 }
+                if use_instruct2:
+                    fields['instruct_text'] = instruct_text
+                else:
+                    fields['prompt_text'] = prompt_text
                 payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
                 http_request = urllib.request.Request(
                     self._url(endpoint),
