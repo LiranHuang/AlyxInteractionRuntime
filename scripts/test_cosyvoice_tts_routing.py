@@ -88,18 +88,18 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                         'prompt_wav': str(prompt),
                         'prompt_text': '正式参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>',
+                        'instruction': 'You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>',
                     },
                     'alyx_gentle': {
                         'prompt_wav': str(prompt),
                         'prompt_text': '娇柔参考文本',
                         'speed': 1.0,
-                        'instruction': 'You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；陈述句末平收或微降，疑问句末才上扬。<|endofprompt|>',
+                        'instruction': 'You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬。<|endofprompt|>',
                     },
                 },
             })
             assert service.probe()['ready'] is True
-            spoken_source = '主人，测试完成，语音要连贯。Keep, it smooth. 数字1,000不拆开。'
+            spoken_source = '主人，测试完成，语音要连贯。\n\nKeep, it smooth. 数字1,000不拆开。'
             result = service.generate({'contract': 'multimodal_companion', 'text': spoken_source})
             target = Path(result['audio_path'])
             assert target.is_file()
@@ -111,6 +111,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             request_body = CosyHandler.requests[-1]
             assert b'name="tts_text"' in request_body
             assert spoken_source.encode() in request_body
+            assert '主人，测试完成，语音要连贯。Keep'.encode() not in request_body
             assert '主人 测试完成'.encode() not in request_body
             assert b'Keep it smooth' not in request_body
             assert '数字1000'.encode() not in request_body
@@ -118,6 +119,8 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'\r\n\r\n1.0\r\n' in request_body
             assert b'name="instruct_text"' in request_body
             assert '保留参考音色，妩媚柔和撩拨的年轻女声'.encode() in request_body
+            assert '整体语速舒缓偏慢'.encode() in request_body
+            assert '段落换行处明显自然停顿'.encode() in request_body
             assert '陈述句末平收或微降，疑问句末才上扬'.encode() in request_body
             assert b'name="prompt_text"' not in request_body
 
@@ -273,8 +276,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert selected['prompt_wav'].endswith('/human_samples/reference_20261020/alyx-authorized-reference.wav')
     assert selected['prompt_text'].startswith('You are a helpful assistant.<|endofprompt|>')
     assert selected['speed'] == 1.0
-    assert len(selected['instruction']) <= 100
+    assert len(selected['instruction']) <= 128
     assert '保留参考音色' in selected['instruction']
+    assert '整体语速舒缓偏慢' in selected['instruction']
+    assert '段落换行处明显自然停顿' in selected['instruction']
     assert '妩媚柔和撩拨的年轻女声' in selected['instruction']
     assert '陈述句末平收或微降' in selected['instruction']
     assert '疑问句末才上扬' in selected['instruction']
@@ -297,6 +302,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         assert profile['prompt_wav'].endswith(source_suffix)
         assert profile['speed'] == 1.0
         assert '保留参考音色' in profile['instruction']
+        assert '整体语速舒缓偏慢' in profile['instruction']
+        assert '段落换行处明显自然停顿' in profile['instruction']
         assert '陈述句末平收或微降' in profile['instruction']
         assert '疑问句末才上扬' in profile['instruction']
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
@@ -335,6 +342,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('`句末上扬`') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx|alyx_gentle|alyx_coquettish|alyx_sweet>' in manager_voice_skill_source
+    assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
+    assert 'Keep the numeric profile speed at `1.0`' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert manager_agent_contract.count(
         'profiles `alyx`, `alyx_gentle`, `alyx_coquettish`, or `alyx_sweet`'

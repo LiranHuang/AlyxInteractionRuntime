@@ -272,22 +272,22 @@ plugins:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/human_samples/reference_20261020/alyx-authorized-reference.wav
         prompt_text: You are a helpful assistant.<|endofprompt|>我一想到一些小男生在屏幕面前，费尽心思想出的黄段子，结果被我轻松化解。我下播之后，就忍不住轻哼起来。
         speed: 1.0
-        instruction: You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
+        instruction: You are a helpful assistant. 保留参考音色，妩媚柔和撩拨的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
       alyx_gentle:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v3/01-gentle-realvoice.wav
         prompt_text: You are a helpful assistant.<|endofprompt|>主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？
         speed: 1.0
-        instruction: You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
+        instruction: You are a helpful assistant. 保留参考音色，娇柔温和、轻声自然的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
       alyx_coquettish:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v3/02-coquettish-realvoice.wav
         prompt_text: You are a helpful assistant.<|endofprompt|>主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？
         speed: 1.0
-        instruction: You are a helpful assistant. 保留参考音色，软糯娇气、自然略夹的年轻女声；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
+        instruction: You are a helpful assistant. 保留参考音色，软糯娇气、自然略夹的年轻女声；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
       alyx_sweet:
         prompt_wav: qq_agent_service/state/plugins/cosyvoice_tts/candidates_v3/03-sweet-clipped-realvoice.wav
         prompt_text: You are a helpful assistant.<|endofprompt|>主人，别总是一个人逞强嘛。有我陪着你，今天也要好好休息，好不好？
         speed: 1.0
-        instruction: You are a helpful assistant. 保留参考音色，甜软亲昵、明显但自然的夹子音；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
+        instruction: You are a helpful assistant. 保留参考音色，甜软亲昵、明显但自然的夹子音；整体语速舒缓偏慢；段落换行处明显自然停顿；陈述句末平收或微降，疑问句末才上扬；“哼”短促轻盈略上扬，仅生气时带怒意。<|endofprompt|>
 - name: weekly_legion_report
   module: plugins.weekly_legion_report.plugin
   factory: create_plugin
