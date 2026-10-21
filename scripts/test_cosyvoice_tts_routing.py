@@ -414,6 +414,9 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
     assert 'Use the default `alyx_mature` profile' in manager_voice_skill_source
+    assert manager_voice_skill_source.count('requested stories, anecdotes, fictional scenes, and light roleplay') == 1
+    assert manager_voice_skill_source.count('condense any longer draft into one complete spoken version of at most 300 characters') == 1
+    assert 'an unconstrained story being capable of greater length is never a text-only reason' in manager_voice_skill_source
     assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
     manager_agent_contract = (ROOT.parent / 'QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
@@ -421,6 +424,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
     assert '`alyx_mature` remains the default' in manager_agent_contract
+    assert manager_agent_contract.count('Requested stories and fictional scenes are voice-default turns') == 1
+    assert manager_agent_contract.count('condense it into one complete spoken version of at most 300 characters') == 1
+    assert 'A normal “讲个故事” request never qualifies for that long-reply exception' in manager_agent_contract
+    assert 'name the unshortenable user requirement in the internal `reason`' in manager_agent_contract
     assert 'with the fixed `alyx` profile' not in manager_agent_contract
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
