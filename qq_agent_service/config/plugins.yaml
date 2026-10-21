@@ -257,7 +257,7 @@ plugins:
   state_dir: qq_agent_service/state/plugins/cosyvoice_tts
   config:
     base_url: http://127.0.0.1:50000
-    default_profile: alyx_natural
+    default_profile: alyx_old_natural
     sample_rate: 24000
     max_chars: 300
     max_response_bytes: 52428800

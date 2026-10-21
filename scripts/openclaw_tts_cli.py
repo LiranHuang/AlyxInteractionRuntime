@@ -11,7 +11,7 @@ from pathlib import Path
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='OpenClaw local TTS client for QQA CosyVoice')
     parser.add_argument('--url', default='http://127.0.0.1:18910/internal/cosyvoice-tts-generate')
-    parser.add_argument('--profile', default='alyx_natural')
+    parser.add_argument('--profile', default='alyx_old_natural')
     parser.add_argument('--contract', default='openclaw_tts')
     parser.add_argument('--timeout-seconds', type=float, default=210)
     parser.add_argument('--output', required=True)
