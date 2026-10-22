@@ -2,20 +2,20 @@
 Description=QQAgent CosyVoice3 Local TTS Runtime
 After=network.target
 Before=qqagent.service
-ConditionPathExists=%h/.local/share/qqagent/cosyvoice/model/cosyvoice3.yaml
+ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/model/cosyvoice3.yaml
 ConditionPathExists=%h/.local/share/qqagent/cosyvoice/venv/bin/python
 
 [Service]
 Type=simple
 WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
-Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent:%h/.local/share/qqagent/cosyvoice/repo:%h/.local/share/qqagent/cosyvoice/repo/third_party/Matcha-TTS
-Environment=MODELSCOPE_CACHE=%h/.local/share/qqagent/cosyvoice/modelscope
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent:/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/repo:/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/repo/third_party/Matcha-TTS
+Environment=MODELSCOPE_CACHE=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/modelscope
 Environment=OMP_NUM_THREADS=4
 Environment=MKL_NUM_THREADS=4
 Environment=TOKENIZERS_PARALLELISM=false
 Environment=MALLOC_ARENA_MAX=2
 Environment=PYTHONUNBUFFERED=1
-ExecStart=%h/.local/share/qqagent/cosyvoice/venv/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/cosyvoice_server.py --host 127.0.0.1 --port 50000 --model-dir %h/.local/share/qqagent/cosyvoice/model
+ExecStart=%h/.local/share/qqagent/cosyvoice/venv/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/cosyvoice_server.py --host 127.0.0.1 --port 50000 --model-dir /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/model
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=300

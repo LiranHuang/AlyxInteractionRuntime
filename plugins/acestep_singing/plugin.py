@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import copy
+import json
+import mimetypes
+import re
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/acestep_singing/generated'
+ALLOWED_LANGUAGES = {'zh', 'en', 'ja'}
+SYSTEMD_SERVICE_PATTERN = re.compile(r'^[A-Za-z0-9_.@-]+$')
+
+
+class AceStepSingingError(RuntimeError):
+    """Caller-safe failure from the sole QQA-owned ACE-Step service."""
+
+
+def _path(value: Any, fallback: Path) -> Path:
+    text = str(value or '').strip()
+    if not text:
+        return fallback
+    candidate = Path(text).expanduser()
+    return candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
+
+
+class AceStepSingingService:
+    """Bounded synchronous client for one local ACE-Step asynchronous API."""
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        self.config = copy.deepcopy(config or {})
+        self._generation_lock = threading.Lock()
+
+    def _url(self, path: str) -> str:
+        base = str(self.config.get('base_url') or 'http://127.0.0.1:8001').rstrip('/')
+        return f'{base}/{path.lstrip("/")}'
+
+    def _json_request(self, path: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        request = urllib.request.Request(
+            self._url(path),
+            data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+            headers={'Accept': 'application/json', 'Content-Type': 'application/json'},
+            method='POST',
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode('utf-8'))
+        if not isinstance(result, dict) or int(result.get('code', 0)) != 200:
+            raise AceStepSingingError('acestep_invalid_response')
+        return result
+
+    def _allowed_output_root(self, target: Path) -> Path:
+        raw = self.config.get('allowed_output_roots')
+        roots = [_path(value, DEFAULT_OUTPUT_ROOT).resolve() for value in raw] if isinstance(raw, list) else []
+        if not roots:
+            roots = [DEFAULT_OUTPUT_ROOT.resolve()]
+        resolved = target.resolve()
+        if not any(resolved == root or root in resolved.parents for root in roots):
+            raise AceStepSingingError('acestep_output_directory_not_allowed')
+        return resolved
+
+    def probe(self) -> dict[str, Any]:
+        request = urllib.request.Request(self._url('/health'), headers={'Accept': 'application/json'})
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=float(self.config.get('probe_timeout_seconds') or 3)) as response:
+                body = json.loads(response.read().decode('utf-8'))
+            data = body.get('data') if isinstance(body, dict) else None
+            ready = bool(
+                isinstance(data, dict)
+                and data.get('status') == 'ok'
+                and data.get('models_initialized')
+            )
+            return {
+                'provider': 'acestep_singing', 'ready': ready, 'endpoint_ready': True,
+                'models_initialized': bool(data.get('models_initialized')) if isinstance(data, dict) else False,
+                'loaded_model': str(data.get('loaded_model') or '') if isinstance(data, dict) else '',
+                'loaded_lm_model': str(data.get('loaded_lm_model') or '') if isinstance(data, dict) else '',
+            }
+        except Exception as exc:
+            return {
+                'provider': 'acestep_singing', 'ready': False, 'endpoint_ready': False,
+                'models_initialized': False, 'loaded_model': '', 'loaded_lm_model': '',
+                'error_type': exc.__class__.__name__,
+            }
+
+    def _service_name(self, key: str, fallback: str) -> str:
+        name = str(self.config.get(key) or fallback).strip()
+        if not SYSTEMD_SERVICE_PATTERN.fullmatch(name):
+            raise AceStepSingingError(f'acestep_systemd_service_invalid:{key}')
+        return name
+
+    def _systemctl(self, action: str, service: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                ['systemctl', '--user', action, service],
+                check=check,
+                capture_output=True,
+                text=True,
+                timeout=float(self.config.get('systemctl_timeout_seconds') or 120),
+            )
+        except Exception as exc:
+            raise AceStepSingingError(f'acestep_systemd_{action}_failed:{exc.__class__.__name__}') from exc
+
+    def _service_active(self, service: str) -> bool:
+        return self._systemctl('is-active', service, check=False).returncode == 0
+
+    def _wait_for_ace_ready(self) -> None:
+        deadline = time.monotonic() + float(self.config.get('runtime_startup_timeout_seconds') or 900)
+        while time.monotonic() < deadline:
+            if self.probe().get('ready'):
+                return
+            time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
+        raise AceStepSingingError('acestep_runtime_startup_timeout')
+
+    def _prepare_runtime(self) -> tuple[bool, bool]:
+        if not bool(self.config.get('manage_gpu_services', False)):
+            return False, False
+        ace_service = self._service_name('acestep_systemd_service', 'qqagent-acestep.service')
+        cosy_service = self._service_name('cosyvoice_systemd_service', 'qqagent-cosyvoice.service')
+        ace_active = self._service_active(ace_service)
+        cosy_active = self._service_active(cosy_service)
+        if ace_active and cosy_active:
+            raise AceStepSingingError('acestep_gpu_runtime_conflict')
+        if not ace_active:
+            if cosy_active:
+                self._systemctl('stop', cosy_service)
+            try:
+                self._systemctl('start', ace_service)
+                self._wait_for_ace_ready()
+            except Exception:
+                self._systemctl('stop', ace_service, check=False)
+                if cosy_active:
+                    self._systemctl('start', cosy_service, check=False)
+                raise
+        else:
+            self._wait_for_ace_ready()
+        return not ace_active, cosy_active
+
+    def _restore_runtime(self, started_ace: bool, restore_cosy: bool) -> None:
+        if not bool(self.config.get('manage_gpu_services', False)) or not started_ace:
+            return
+        ace_service = self._service_name('acestep_systemd_service', 'qqagent-acestep.service')
+        cosy_service = self._service_name('cosyvoice_systemd_service', 'qqagent-cosyvoice.service')
+        try:
+            self._systemctl('stop', ace_service, check=False)
+        finally:
+            if restore_cosy:
+                self._systemctl('start', cosy_service)
+
+    def generate(self, request: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(request, dict):
+            raise AceStepSingingError('acestep_request_must_be_object')
+        allowed = {
+            'contract', 'lyrics', 'style', 'duration_seconds', 'language', 'seed',
+            'output_dir', 'filename_prefix',
+        }
+        unknown = sorted(set(request) - allowed)
+        if unknown:
+            raise AceStepSingingError(f'acestep_request_field_unsupported:{unknown[0]}')
+        contract = str(request.get('contract') or '').strip()
+        if contract != 'qqma_alyx_singing':
+            raise AceStepSingingError('acestep_request_contract_unsupported')
+        lyrics = str(request.get('lyrics') or '').strip()
+        style = str(request.get('style') or '').strip()
+        if not lyrics:
+            raise AceStepSingingError('acestep_request_lyrics_required')
+        if not style:
+            raise AceStepSingingError('acestep_request_style_required')
+        if len(lyrics) > int(self.config.get('max_lyrics_chars') or 1200):
+            raise AceStepSingingError('acestep_request_lyrics_too_long')
+        if len(style) > int(self.config.get('max_style_chars') or 500):
+            raise AceStepSingingError('acestep_request_style_too_long')
+        try:
+            duration = float(request.get('duration_seconds'))
+        except (TypeError, ValueError) as exc:
+            raise AceStepSingingError('acestep_request_duration_invalid') from exc
+        if not float(self.config.get('min_duration_seconds') or 10) <= duration <= float(self.config.get('max_duration_seconds') or 45):
+            raise AceStepSingingError('acestep_request_duration_invalid')
+        language = str(request.get('language') or 'zh').strip().lower()
+        if language not in ALLOWED_LANGUAGES:
+            raise AceStepSingingError('acestep_request_language_unsupported')
+        try:
+            seed = int(request.get('seed', -1))
+        except (TypeError, ValueError) as exc:
+            raise AceStepSingingError('acestep_request_seed_invalid') from exc
+        output_dir = self._allowed_output_root(
+            _path(request.get('output_dir'), _path(self.config.get('output_dir'), DEFAULT_OUTPUT_ROOT))
+        )
+        prefix = str(request.get('filename_prefix') or 'qqa_qqma_alyx_singing').strip()
+        if not prefix or any(char in prefix for char in '/\\'):
+            raise AceStepSingingError('acestep_filename_prefix_invalid')
+        acquired = self._generation_lock.acquire(timeout=max(0.1, float(self.config.get('queue_timeout_seconds') or 10)))
+        if not acquired:
+            raise AceStepSingingError('acestep_generation_busy')
+        started_ace = False
+        restore_cosy = False
+        try:
+            started_ace, restore_cosy = self._prepare_runtime()
+            payload = {
+                'prompt': style, 'lyrics': lyrics, 'thinking': True, 'vocal_language': language,
+                'audio_duration': duration, 'audio_format': 'wav', 'inference_steps': 8, 'batch_size': 1,
+                'model': str(self.config.get('model') or 'acestep-v15-turbo'),
+                'lm_model_path': str(self.config.get('lm_model') or 'acestep-5Hz-lm-0.6B'),
+                'lm_backend': str(self.config.get('lm_backend') or 'pt'),
+                'use_random_seed': seed < 0, 'seed': seed,
+            }
+            try:
+                submitted = self._json_request('/release_task', payload, float(self.config.get('submit_timeout_seconds') or 30))
+                data = submitted.get('data')
+                task_id = str(data.get('task_id') or '') if isinstance(data, dict) else ''
+                if not task_id:
+                    raise AceStepSingingError('acestep_task_id_missing')
+                deadline = time.monotonic() + float(self.config.get('generation_timeout_seconds') or 900)
+                interval = max(0.25, float(self.config.get('poll_interval_seconds') or 2))
+                result_item: dict[str, Any] | None = None
+                while time.monotonic() < deadline:
+                    queried = self._json_request('/query_result', {'task_id_list': [task_id]}, 15)
+                    rows = queried.get('data')
+                    row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+                    status = int(row.get('status', 0)) if row else 0
+                    if status == 1:
+                        raw_result = row.get('result')
+                        parsed = json.loads(raw_result) if isinstance(raw_result, str) else raw_result
+                        result_item = parsed[0] if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict) else None
+                        break
+                    if status == 2:
+                        raise AceStepSingingError('acestep_generation_failed')
+                    time.sleep(interval)
+                if result_item is None:
+                    raise AceStepSingingError('acestep_generation_timeout')
+                file_url = str(result_item.get('file') or '').strip()
+                if not file_url.startswith('/v1/audio?'):
+                    raise AceStepSingingError('acestep_audio_url_invalid')
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(
+                    urllib.request.Request(self._url(file_url), headers={'Accept': 'audio/wav'}),
+                    timeout=float(self.config.get('download_timeout_seconds') or 120),
+                ) as response:
+                    limit = int(self.config.get('max_response_bytes') or 200 * 1024 * 1024)
+                    audio = response.read(limit + 1)
+                if not audio:
+                    raise AceStepSingingError('acestep_audio_empty')
+                if len(audio) > limit:
+                    raise AceStepSingingError('acestep_audio_too_large')
+            except AceStepSingingError:
+                raise
+            except Exception as exc:
+                raise AceStepSingingError(f'acestep_request_failed:{exc.__class__.__name__}') from exc
+        finally:
+            try:
+                self._restore_runtime(started_ace, restore_cosy)
+            finally:
+                self._generation_lock.release()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target = output_dir / f'{prefix}-{uuid.uuid4().hex}.wav'
+        temporary = target.with_suffix('.wav.tmp')
+        temporary.write_bytes(audio)
+        temporary.replace(target)
+        return {
+            'ok': True, 'contract': contract, 'task_id': task_id, 'audio_path': str(target),
+            'mime_type': mimetypes.guess_type(str(target))[0] or 'audio/wav',
+            'duration_seconds': duration, 'language': language, 'seed': seed,
+        }
+
+
+class AceStepSingingPlugin:
+    name = 'acestep_singing'
+    priority = 45
+
+    def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
+        self.services = services or PluginServices()
+        self.service = AceStepSingingService(config)
+
+    def setup(self, services: PluginServices) -> None:
+        self.services = services
+
+    def on_message(self, context: PluginContext) -> PluginResult:
+        return PluginResult.pass_(plugin=self.name, reason='service_only')
+
+    def on_command(self, context: PluginContext) -> PluginResult:
+        return self.on_message(context)
+
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        return PluginResult.pass_(plugin=self.name)
+
+    def on_tick(self) -> None:
+        return None
+
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if action != 'probe':
+            raise ValueError('unknown_action')
+        return self.service.probe()
+
+    def admin_schema(self) -> dict[str, Any]:
+        return {
+            'name': self.name, 'title': 'ACE-Step Singing',
+            'description': 'Sole QQA-owned local full-song generation service.',
+            'settings': [], 'actions': [{'key': 'probe', 'label': 'Probe ACE-Step', 'danger': False}],
+            'status': self.service.probe(),
+        }
+
+
+def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> AceStepSingingPlugin:
+    return AceStepSingingPlugin(config=config, services=services)

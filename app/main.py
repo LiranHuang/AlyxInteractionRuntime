@@ -64,6 +64,7 @@ from plugins.join_workflows import review as join_request_review, card_rename as
 from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
 from plugins.comfyui_wai.plugin import ComfyUIWAIError
 from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
+from plugins.acestep_singing.plugin import AceStepSingingError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
@@ -174,6 +175,40 @@ async def internal_cosyvoice_tts_generate(request: Request):
         'internal_cosyvoice_tts_finished',
         contract=str(result.get('contract') or '')[:80],
         profile=str(result.get('profile') or '')[:80],
+        audio_path=str(result.get('audio_path') or '')[:300],
+    )
+    return result
+
+
+@app.post('/internal/singing-generate')
+async def internal_singing_generate(request: Request):
+    """QQMA's narrow bridge to the sole QQA-owned ACE-Step singing service."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        service = _plugin_route_service('acestep_singing')
+        if service is None:
+            raise RuntimeError('acestep_singing_plugin_unavailable')
+        result = service.generate(body)
+    except (ValueError, AceStepSingingError) as exc:
+        unified_audit('internal_acestep_singing_rejected', error_type=exc.__class__.__name__)
+        raise HTTPException(status_code=400, detail=str(exc)[:200])
+    except Exception as exc:
+        unified_audit(
+            'internal_acestep_singing_failed',
+            contract=str(body.get('contract') or '')[:80],
+            error_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=502, detail='acestep_singing_generation_failed')
+    unified_audit(
+        'internal_acestep_singing_finished',
+        contract=str(result.get('contract') or '')[:80],
+        task_id=str(result.get('task_id') or '')[:120],
         audio_path=str(result.get('audio_path') or '')[:300],
     )
     return result

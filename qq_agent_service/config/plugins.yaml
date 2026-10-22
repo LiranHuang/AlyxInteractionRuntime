@@ -246,6 +246,40 @@ plugins:
         identity_prompt: 1girl, solo, adult woman, 18-year-old adult woman, young adult woman, anime catgirl, British shorthair silver shaded catgirl, petite slim adult body, natural medium breasts, proportional C-cup bust, very pale white-silver short airy rounded bob hair, cheek-to-chin length, soft layered ends, light tousled volume, feathery piecey bangs, delicate face-framing strands no longer than chin, a few gentle outward flips, uniform white-silver hair from roots to tips, white-silver hair, white-silver cat ears, fluffy white-silver tail, red collar with small golden bell, natural green eyes, dark green irises, dark pupils, soft white eye highlights, gentle eyes, neutral white balance, natural skin tones, human girl face, human body, human hands
         positive_suffix: masterpiece, best quality, detailed, anatomically correct adult body, anatomically correct adult female external genital anatomy
         negative_prompt: bad quality, worst quality, worst detail, sketch, censor, watermark, text, signature, child, teen, loli, underage, minor-looking, chibi, furry, animal face, animal snout, paw hands, fox ears, fox tail, huge fluffy tail, flat chest, very small breasts, large breasts, huge breasts, gigantic breasts, oversized breasts, disproportionate breasts, blue hair, grey hair, gray hair, dark gray hair, green hair, black hair, dark hair tips, black streaks, two-tone hair, long hair, shoulder-length hair, hime cut, sleek blunt bob, helmet hair, flat hair, perfectly straight blunt ends, green skin, green tint, green color cast, green ambient lighting, green shadows, red eyes, red pupils, glowing eyes, sharp eyes, piercing gaze, detached bell, missing collar, multiple girls, duplicate body, disembodied hand, extra hand, extra arm, featureless crotch, smooth crotch, missing vulva, censored genitals, mosaic
+- name: acestep_singing
+  module: plugins.acestep_singing.plugin
+  factory: create_plugin
+  priority: 45
+  enabled: true
+  permissions:
+  - acestep_singing.generate
+  - acestep_singing.probe
+  state_dir: qq_agent_service/state/plugins/acestep_singing
+  config:
+    base_url: http://127.0.0.1:8001
+    model: acestep-v15-turbo
+    lm_model: acestep-5Hz-lm-0.6B
+    lm_backend: pt
+    min_duration_seconds: 10
+    max_duration_seconds: 45
+    max_lyrics_chars: 1200
+    max_style_chars: 500
+    max_response_bytes: 209715200
+    probe_timeout_seconds: 3
+    submit_timeout_seconds: 30
+    generation_timeout_seconds: 900
+    download_timeout_seconds: 120
+    poll_interval_seconds: 2
+    queue_timeout_seconds: 10
+    manage_gpu_services: true
+    acestep_systemd_service: qqagent-acestep.service
+    cosyvoice_systemd_service: qqagent-cosyvoice.service
+    systemctl_timeout_seconds: 120
+    runtime_startup_timeout_seconds: 900
+    runtime_probe_interval_seconds: 2
+    output_dir: qq_agent_service/state/plugins/acestep_singing/generated
+    allowed_output_roots:
+    - qq_agent_service/state/plugins/acestep_singing/generated
 - name: cosyvoice_tts
   module: plugins.cosyvoice_tts.plugin
   factory: create_plugin

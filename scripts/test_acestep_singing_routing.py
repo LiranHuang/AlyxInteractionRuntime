@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import ast
+import json
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import yaml
+
+from plugins.acestep_singing.plugin import AceStepSingingError, AceStepSingingService
+
+ROOT = Path(__file__).resolve().parents[1]
+WAV = b'RIFF' + (b'\x00' * 4092)
+
+
+class Handler(BaseHTTPRequestHandler):
+    submitted: list[dict] = []
+
+    def log_message(self, _format, *_args):
+        return None
+
+    def _json(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == '/health':
+            self._json({'data': {'status': 'ok', 'models_initialized': True, 'loaded_model': 'acestep-v15-turbo', 'loaded_lm_model': 'acestep-5Hz-lm-0.6B'}, 'code': 200})
+        elif self.path.startswith('/v1/audio?'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Content-Length', str(len(WAV)))
+            self.end_headers()
+            self.wfile.write(WAV)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        size = int(self.headers.get('Content-Length') or 0)
+        body = json.loads(self.rfile.read(size).decode())
+        if self.path == '/release_task':
+            Handler.submitted.append(body)
+            self._json({'data': {'task_id': 'task-1', 'status': 'queued'}, 'code': 200})
+        elif self.path == '/query_result':
+            assert body == {'task_id_list': ['task-1']}
+            result = json.dumps([{'file': '/v1/audio?path=result.wav'}])
+            self._json({'data': [{'task_id': 'task-1', 'status': 1, 'result': result}], 'code': 200})
+        else:
+            self.send_error(404)
+
+
+def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            service = AceStepSingingService({
+                'base_url': f'http://127.0.0.1:{server.server_port}',
+                'output_dir': td,
+                'allowed_output_roots': [td],
+                'poll_interval_seconds': 0.01,
+            })
+            assert service.probe()['ready'] is True
+            result = service.generate({
+                'contract': 'qqma_alyx_singing',
+                'lyrics': '[Verse]\n月光落下来',
+                'style': 'Chinese dream pop, female vocal',
+                'duration_seconds': 20,
+                'language': 'zh',
+                'seed': 42,
+            })
+            target = Path(result['audio_path'])
+            assert target.read_bytes() == WAV
+            sent = Handler.submitted[-1]
+            assert sent['thinking'] is True
+            assert sent['batch_size'] == 1
+            assert sent['audio_format'] == 'wav'
+            assert sent['model'] == 'acestep-v15-turbo'
+            assert sent['lm_model_path'] == 'acestep-5Hz-lm-0.6B'
+            assert sent['lm_backend'] == 'pt'
+            assert sent['use_random_seed'] is False
+            assert sent['seed'] == 42
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_service_rejects_unbounded_or_ambiguous_requests() -> None:
+    service = AceStepSingingService()
+    cases = [
+        ({}, 'acestep_request_contract_unsupported'),
+        ({'contract': 'wrong'}, 'acestep_request_contract_unsupported'),
+        ({'contract': 'qqma_alyx_singing', 'lyrics': 'x', 'style': 'y', 'duration_seconds': 46}, 'acestep_request_duration_invalid'),
+        ({'contract': 'qqma_alyx_singing', 'lyrics': 'x', 'style': 'y', 'duration_seconds': 20, 'batch_size': 2}, 'acestep_request_field_unsupported:batch_size'),
+    ]
+    for request, expected in cases:
+        try:
+            service.generate(request)
+            raise AssertionError('request should be rejected')
+        except AceStepSingingError as exc:
+            assert str(exc) == expected
+
+
+def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
+    class ManagedService(AceStepSingingService):
+        def __init__(self) -> None:
+            super().__init__({'manage_gpu_services': True})
+            self.active = {'qqagent-acestep.service': False, 'qqagent-cosyvoice.service': True}
+            self.actions: list[tuple[str, str]] = []
+
+        def _service_active(self, service: str) -> bool:
+            return self.active[service]
+
+        def _systemctl(self, action: str, service: str, *, check: bool = True):
+            self.actions.append((action, service))
+            if action == 'start':
+                self.active[service] = True
+            elif action == 'stop':
+                self.active[service] = False
+            return None
+
+        def _wait_for_ace_ready(self) -> None:
+            assert self.active['qqagent-acestep.service'] is True
+            assert self.active['qqagent-cosyvoice.service'] is False
+
+    service = ManagedService()
+    started_ace, restore_cosy = service._prepare_runtime()
+    assert (started_ace, restore_cosy) == (True, True)
+    assert service.actions == [
+        ('stop', 'qqagent-cosyvoice.service'),
+        ('start', 'qqagent-acestep.service'),
+    ]
+    service._restore_runtime(started_ace, restore_cosy)
+    assert service.actions[-2:] == [
+        ('stop', 'qqagent-acestep.service'),
+        ('start', 'qqagent-cosyvoice.service'),
+    ]
+    assert service.active == {
+        'qqagent-acestep.service': False,
+        'qqagent-cosyvoice.service': True,
+    }
+
+
+def test_one_plugin_and_one_internal_route_owner() -> None:
+    config = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text())
+    owners = [item for item in config['plugins'] if item.get('name') == 'acestep_singing']
+    assert len(owners) == 1
+    assert owners[0]['config']['lm_backend'] == 'pt'
+    assert owners[0]['config']['max_duration_seconds'] == 45
+    assert owners[0]['config']['manage_gpu_services'] is True
+    assert owners[0]['config']['acestep_systemd_service'] == 'qqagent-acestep.service'
+    assert owners[0]['config']['cosyvoice_systemd_service'] == 'qqagent-cosyvoice.service'
+    source = (ROOT / 'app/main.py').read_text()
+    tree = ast.parse(source)
+    routes = [
+        node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'internal_singing_generate'
+    ]
+    assert len(routes) == 1
+    assert source.count("_plugin_route_service('acestep_singing')") == 1
+
+
+def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
+    cosy = (ROOT / 'deploy/systemd/qqagent-cosyvoice.service').read_text()
+    ace = (ROOT / 'deploy/systemd/qqagent-acestep.service').read_text()
+    assert '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/model' in cosy
+    assert '--model-dir %h/.local/share/qqagent/cosyvoice/model' not in cosy
+    assert '%h/.local/share/qqagent/cosyvoice/venv/bin/python' in cosy
+    assert '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/checkpoints' in ace
+    assert '%h/.venvs/acestep-1.5/bin/acestep-api' in ace
+    assert 'Conflicts=qqagent-cosyvoice.service' in ace
+    assert 'ACESTEP_BATCH_SIZE=1' in ace
+    assert 'ACESTEP_OFFLOAD_TO_CPU=true' in ace
