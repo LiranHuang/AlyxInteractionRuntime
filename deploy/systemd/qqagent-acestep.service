@@ -5,7 +5,8 @@ Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service
 ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/pyproject.toml
 ConditionPathIsSymbolicLink=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints
 ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints/acestep-v15-turbo/model.safetensors
-ConditionPathExists=%h/.venvs/acestep-1.5/bin/acestep-api
+ConditionPathExists=%h/.venvs/acestep-1.5/bin/python
+ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/scripts/acestep_api_server.py
 
 [Service]
 Type=simple
@@ -22,7 +23,7 @@ Environment=HF_HOME=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/mod
 Environment=MODELSCOPE_CACHE=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/modelscope
 Environment=TOKENIZERS_PARALLELISM=false
 Environment=PYTHONUNBUFFERED=1
-ExecStart=%h/.venvs/acestep-1.5/bin/acestep-api --host 127.0.0.1 --port 8001 --download-source huggingface --init-llm --lm-model-path acestep-5Hz-lm-0.6B
+ExecStart=%h/.venvs/acestep-1.5/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/acestep_api_server.py --host 127.0.0.1 --port 8001 --download-source huggingface --init-llm --lm-model-path acestep-5Hz-lm-0.6B
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=900

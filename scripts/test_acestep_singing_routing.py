@@ -219,7 +219,11 @@ def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
     assert '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/checkpoints' in ace
     assert 'ConditionPathIsSymbolicLink=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints' in ace
     assert 'repo/checkpoints/acestep-v15-turbo/model.safetensors' in ace
-    assert '%h/.venvs/acestep-1.5/bin/acestep-api' in ace
+    assert '%h/.venvs/acestep-1.5/bin/python' in ace
+    assert '/scripts/acestep_api_server.py' in ace
+    wrapper = (ROOT / 'scripts/acestep_api_server.py').read_text()
+    assert "UNUSED_BUNDLED_LM = 'acestep-5Hz-lm-1.7B'" in wrapper
+    assert 'model_downloader.MAIN_MODEL_COMPONENTS[:]' in wrapper
     assert 'Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service' in ace
     assert 'ACESTEP_BATCH_SIZE=1' in ace
     assert 'ACESTEP_OFFLOAD_TO_CPU=true' in ace
