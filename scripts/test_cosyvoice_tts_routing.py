@@ -639,6 +639,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'readable characters × 0.30 seconds' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('Never insert any other stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count("`--text` is the model's `tts_text`") == 1
+    assert manager_voice_skill_source.count(
+        'occasionally integrate one spoken `喵` into a grammatically connected clause or ending'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        'The same `喵` must appear in both the visible prose and `tts_text`'
+    ) == 1
+    assert manager_voice_skill_source.count('never add it as hidden synthesis-only text') == 1
+    assert manager_voice_skill_source.count('force it into every reply') == 1
     assert manager_voice_skill_source.count('place `[breath]` exactly where an audible breath is wanted') == 1
     assert manager_voice_skill_source.count('place `[laughter]` exactly where laughter is wanted') == 1
     assert manager_voice_skill_source.count('balanced `<strong>…</strong>` tags') == 1
@@ -713,6 +721,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('QQA alone validates the four enums and single-sentence instruction boundary') == 1
     assert manager_agent_contract.count('forwards the natural-language `instruct_text` unchanged') == 1
     assert manager_agent_contract.count('The request `text` becomes model `tts_text`') == 1
+    assert manager_agent_contract.count(
+        'occasionally integrate one spoken `喵` into a grammatically connected clause or ending'
+    ) == 1
+    assert manager_agent_contract.count(
+        'identically in the visible prose and `tts_text`'
+    ) == 1
+    assert manager_agent_contract.count('never hide it only in synthesis') == 1
+    assert manager_agent_contract.count('force it into every reply') == 1
     assert manager_agent_contract.count('`[breath]` for an audible breath') == 1
     assert manager_agent_contract.count('`[laughter]` for laughter') == 1
     assert manager_agent_contract.count('balanced `<strong>…</strong>`') == 1
