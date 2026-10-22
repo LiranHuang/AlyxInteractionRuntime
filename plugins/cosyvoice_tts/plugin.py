@@ -81,7 +81,11 @@ class CosyVoiceTTSService:
         return {str(name): dict(value) for name, value in raw.items() if isinstance(value, dict)}
 
     def _profile(self, request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        name = str(request.get('profile') or self.config.get('default_profile') or '').strip()
+        if str(request.get('profile') or '').strip():
+            raise CosyVoiceTTSError('cosyvoice_request_profile_unsupported')
+        name = str(
+            request.get('temporary_profile') or self.config.get('default_profile') or ''
+        ).strip()
         profile = self._profiles().get(name)
         if profile is None:
             raise CosyVoiceTTSError(f'unsupported_cosyvoice_profile:{name}')

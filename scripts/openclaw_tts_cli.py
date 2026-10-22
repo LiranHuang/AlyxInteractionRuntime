@@ -11,7 +11,7 @@ from pathlib import Path
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='OpenClaw local TTS client for QQA CosyVoice')
     parser.add_argument('--url', default='http://127.0.0.1:18910/internal/cosyvoice-tts-generate')
-    parser.add_argument('--profile', default='alyx_mature')
+    parser.add_argument('--temporary-profile')
     parser.add_argument('--contract', default='openclaw_tts')
     parser.add_argument('--timeout-seconds', type=float, default=210)
     parser.add_argument('--output', required=True)
@@ -21,13 +21,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _parser().parse_args()
+    body = {
+        'contract': args.contract,
+        'text': args.text,
+    }
+    if args.temporary_profile:
+        body['temporary_profile'] = args.temporary_profile
     request = urllib.request.Request(
         args.url,
-        data=json.dumps({
-            'contract': args.contract,
-            'profile': args.profile,
-            'text': args.text,
-        }, ensure_ascii=False).encode('utf-8'),
+        data=json.dumps(body, ensure_ascii=False).encode('utf-8'),
         headers={'Accept': 'application/json', 'Content-Type': 'application/json; charset=utf-8'},
         method='POST',
     )

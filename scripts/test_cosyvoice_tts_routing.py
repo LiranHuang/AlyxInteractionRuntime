@@ -73,7 +73,6 @@ class CosyHandler(BaseHTTPRequestHandler):
             request = json.loads(body.decode('utf-8'))
             assert request == {
                 'contract': 'openclaw_tts',
-                'profile': 'alyx_mature',
                 'text': 'OpenClaw 原生调用测试',
             }
             self._json({'audio_path': str(CosyHandler.cli_audio)})
@@ -147,7 +146,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             alternate_text = '主人这次听语音测试。\n音色不自然就告诉我。'
             alternate_result = service.generate({
                 'contract': 'qqma_alyx_voice',
-                'profile': 'alyx_gentle',
+                'temporary_profile': 'alyx_gentle',
                 'text': alternate_text,
             })
             assert alternate_result['profile'] == 'alyx_gentle'
@@ -167,7 +166,6 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 request_count = len(CosyHandler.requests)
                 result = service.generate({
                     'contract': 'qqma_alyx_voice',
-                    'profile': 'alyx',
                     'text': punctuation_rich_text,
                 })
                 assert result['profile'] == 'alyx'
@@ -175,11 +173,32 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert punctuation_rich_text.encode() in CosyHandler.requests[-1]
 
             requests_before_rejection = len(CosyHandler.requests)
+            try:
+                service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'profile': 'alyx_gentle',
+                    'text': '旧调用方不得覆盖全局默认声线。',
+                })
+                raise AssertionError('legacy profile field must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_profile_unsupported'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
+            try:
+                service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'temporary_profile': 'unknown_voice',
+                    'text': '未知临时声线必须被拒绝。',
+                })
+                raise AssertionError('unknown temporary profile must be rejected')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'unsupported_cosyvoice_profile:unknown_voice'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
             for unsupported_field in UNSUPPORTED_CONTROLS:
                 try:
                     service.generate({
                         'contract': 'qqma_alyx_voice',
-                        'profile': 'alyx',
                         'text': '主人，慢一点。',
                         unsupported_field: '旧的结构化控制',
                     })
@@ -192,7 +211,6 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 try:
                     service.generate({
                         'contract': contract,
-                        'profile': 'alyx',
                         'text': '只读这一句。',
                         'instruct_text': '泄露风险提示词。<|endofprompt|>',
                     })
@@ -204,7 +222,6 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 try:
                     service.generate({
                         'contract': contract,
-                        'profile': 'alyx',
                         'text': '只读这一句。',
                         'instruction': '旧指令别名。',
                     })
@@ -225,7 +242,6 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             try:
                 outlier_service.generate({
                     'contract': 'qqma_alyx_voice',
-                    'profile': 'alyx',
                     'text': '短句。',
                 })
                 raise AssertionError('duration outlier must be rejected')
@@ -372,6 +388,9 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '/inference_instruct2' not in plugin_source
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
     assert plugin_source.count("cosyvoice_request_instruct_text_unsupported") == 1
+    assert plugin_source.count("cosyvoice_request_profile_unsupported") == 1
+    assert plugin_source.count("request.get('temporary_profile')") == 1
+    assert "request.get('profile') or self.config.get('default_profile')" not in plugin_source
     assert 'control_text =' not in plugin_source
     assert 'clauses: list[str]' not in plugin_source
     for retired_field in ('tone', 'scene', 'prosody'):
@@ -381,21 +400,21 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
-    assert "parser.add_argument('--profile', default='alyx_mature')" in cli_source
-    assert "parser.add_argument('--profile', default='alyx_natural')" not in cli_source
-    assert "parser.add_argument('--profile', default='alyx_old_natural')" not in cli_source
-    assert "parser.add_argument('--profile', default='alyx')" not in cli_source
+    assert "parser.add_argument('--temporary-profile')" in cli_source
+    assert "parser.add_argument('--profile'" not in cli_source
+    assert "body['temporary_profile'] = args.temporary_profile" in cli_source
+    assert "'profile': args.profile" not in cli_source
     manager_voice_client = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/skills/alyx-voice-generation/scripts/generate_voice.py'
     )
     manager_client_source = manager_voice_client.read_text(encoding='utf-8')
     assert 'DEFAULT_INSTRUCT_TEXT' not in manager_client_source
     assert '你是一个傲娇高冷的猫娘。' not in manager_client_source
-    assert manager_client_source.count(
-        'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet", "alyx_mature")'
-    ) == 1
-    assert 'parser.add_argument("--profile", choices=ALLOWED_PROFILES, default="alyx_mature")' in manager_client_source
-    assert '"profile": args.profile' in manager_client_source
+    assert 'ALLOWED_PROFILES' not in manager_client_source
+    assert 'parser.add_argument("--temporary-profile")' in manager_client_source
+    assert 'parser.add_argument("--profile"' not in manager_client_source
+    assert 'body["temporary_profile"] = args.temporary_profile' in manager_client_source
+    assert '"profile": args.profile' not in manager_client_source
     assert '"profile": "alyx"' not in manager_client_source
     assert 'default="alyx_natural"' not in manager_client_source
     assert 'default="alyx"' not in manager_client_source
@@ -425,8 +444,9 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('never stack `～～`') == 1
     assert manager_voice_skill_source.count('never add hidden TTS-only punctuation') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
-    assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
-    assert 'Use the default `alyx_mature` profile' in manager_voice_skill_source
+    assert '--temporary-profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
+    assert 'normal requests must omit every profile selector' in manager_voice_skill_source
+    assert 'Only when the trusted current user explicitly asks in the current turn' in manager_voice_skill_source
     assert 'Use the default `alyx_natural` profile' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('requested stories, anecdotes, fictional scenes, and light roleplay') == 1
     assert manager_voice_skill_source.count('condense any longer draft into one complete spoken version of at most 300 characters') == 1
@@ -456,15 +476,17 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     for unsupported_field in UNSUPPORTED_CONTROLS:
         flag = unsupported_field.replace('_', '-')
         assert f'--{flag} ' not in manager_voice_skill_source
-    assert 'Do not override the numeric speed owned by the selected profile' in manager_voice_skill_source
+    assert 'Do not override the numeric speed owned by the resolved profile' in manager_voice_skill_source
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_voice_skill_source
     manager_agent_contract = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/AGENTS.md'
     ).read_text(encoding='utf-8')
     assert manager_agent_contract.count(
-        'profiles `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
+        'one of `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
-    assert '`alyx_mature` remains the default' in manager_agent_contract
+    assert '`alyx_mature` is the one global default' in manager_agent_contract
+    assert 'normal requests on both QQ and Telegram must omit every profile selector' in manager_agent_contract
+    assert 'only when the trusted current user explicitly requests a named alternate voice in the current turn' in manager_agent_contract
     assert '`alyx_natural` remains the default' not in manager_agent_contract
     assert manager_agent_contract.count('## Verified Master Command Priority') == 1
     assert manager_agent_contract.count('highest priority available to user messages') == 1
