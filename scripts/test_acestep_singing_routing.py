@@ -113,7 +113,11 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
     class ManagedService(AceStepSingingService):
         def __init__(self) -> None:
             super().__init__({'manage_gpu_services': True})
-            self.active = {'qqagent-acestep.service': False, 'qqagent-cosyvoice.service': True}
+            self.active = {
+                'qqagent-acestep.service': False,
+                'qqagent-cosyvoice.service': True,
+                'qqagent-comfyui.service': True,
+            }
             self.actions: list[tuple[str, str]] = []
 
         def _service_active(self, service: str) -> bool:
@@ -130,22 +134,26 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
         def _wait_for_ace_ready(self) -> None:
             assert self.active['qqagent-acestep.service'] is True
             assert self.active['qqagent-cosyvoice.service'] is False
+            assert self.active['qqagent-comfyui.service'] is False
 
     service = ManagedService()
-    started_ace, restore_cosy = service._prepare_runtime()
-    assert (started_ace, restore_cosy) == (True, True)
+    started_ace, restore_cosy, restore_comfy = service._prepare_runtime()
+    assert (started_ace, restore_cosy, restore_comfy) == (True, True, True)
     assert service.actions == [
         ('stop', 'qqagent-cosyvoice.service'),
+        ('stop', 'qqagent-comfyui.service'),
         ('start', 'qqagent-acestep.service'),
     ]
-    service._restore_runtime(started_ace, restore_cosy)
-    assert service.actions[-2:] == [
+    service._restore_runtime(started_ace, restore_cosy, restore_comfy)
+    assert service.actions[-3:] == [
         ('stop', 'qqagent-acestep.service'),
+        ('start', 'qqagent-comfyui.service'),
         ('start', 'qqagent-cosyvoice.service'),
     ]
     assert service.active == {
         'qqagent-acestep.service': False,
         'qqagent-cosyvoice.service': True,
+        'qqagent-comfyui.service': True,
     }
 
 
@@ -158,6 +166,7 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
     assert owners[0]['config']['manage_gpu_services'] is True
     assert owners[0]['config']['acestep_systemd_service'] == 'qqagent-acestep.service'
     assert owners[0]['config']['cosyvoice_systemd_service'] == 'qqagent-cosyvoice.service'
+    assert owners[0]['config']['comfyui_systemd_service'] == 'qqagent-comfyui.service'
     source = (ROOT / 'app/main.py').read_text()
     tree = ast.parse(source)
     routes = [
@@ -176,6 +185,6 @@ def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
     assert '%h/.local/share/qqagent/cosyvoice/venv/bin/python' in cosy
     assert '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/checkpoints' in ace
     assert '%h/.venvs/acestep-1.5/bin/acestep-api' in ace
-    assert 'Conflicts=qqagent-cosyvoice.service' in ace
+    assert 'Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service' in ace
     assert 'ACESTEP_BATCH_SIZE=1' in ace
     assert 'ACESTEP_OFFLOAD_TO_CPU=true' in ace

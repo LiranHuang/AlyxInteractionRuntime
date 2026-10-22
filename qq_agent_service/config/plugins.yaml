@@ -274,6 +274,7 @@ plugins:
     manage_gpu_services: true
     acestep_systemd_service: qqagent-acestep.service
     cosyvoice_systemd_service: qqagent-cosyvoice.service
+    comfyui_systemd_service: qqagent-comfyui.service
     systemctl_timeout_seconds: 120
     runtime_startup_timeout_seconds: 900
     runtime_probe_interval_seconds: 2
