@@ -113,10 +113,10 @@ class AceStepSingingService:
     def _service_active(self, service: str) -> bool:
         return self._systemctl('is-active', service, check=False).returncode == 0
 
-    def _wait_for_ace_ready(self) -> None:
+    def _wait_for_ace_endpoint(self) -> None:
         deadline = time.monotonic() + float(self.config.get('runtime_startup_timeout_seconds') or 900)
         while time.monotonic() < deadline:
-            if self.probe().get('ready'):
+            if self.probe().get('endpoint_ready'):
                 return
             time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
         raise AceStepSingingError('acestep_runtime_startup_timeout')
@@ -171,13 +171,13 @@ class AceStepSingingService:
                 if comfy_active:
                     self._systemctl('stop', comfy_service)
                 self._systemctl('start', ace_service)
-                self._wait_for_ace_ready()
+                self._wait_for_ace_endpoint()
             except Exception:
                 self._systemctl('stop', ace_service, check=False)
                 self._restore_gpu_services(cosy_active, comfy_active)
                 raise
         else:
-            self._wait_for_ace_ready()
+            self._wait_for_ace_endpoint()
         return not ace_active, cosy_active, comfy_active
 
     def _restore_runtime(self, started_ace: bool, restore_cosy: bool, restore_comfy: bool) -> None:

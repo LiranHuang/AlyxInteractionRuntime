@@ -109,6 +109,15 @@ def test_service_rejects_unbounded_or_ambiguous_requests() -> None:
             assert str(exc) == expected
 
 
+def test_lazy_init_endpoint_is_ready_before_models_initialize() -> None:
+    service = AceStepSingingService({
+        'runtime_startup_timeout_seconds': 0.1,
+        'runtime_probe_interval_seconds': 0.01,
+    })
+    service.probe = lambda: {'ready': False, 'endpoint_ready': True}  # type: ignore[method-assign]
+    service._wait_for_ace_endpoint()
+
+
 def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
     class ManagedService(AceStepSingingService):
         def __init__(self) -> None:
@@ -131,7 +140,7 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
                 self.active[service] = False
             return None
 
-        def _wait_for_ace_ready(self) -> None:
+        def _wait_for_ace_endpoint(self) -> None:
             assert self.active['qqagent-acestep.service'] is True
             assert self.active['qqagent-cosyvoice.service'] is False
             assert self.active['qqagent-comfyui.service'] is False
