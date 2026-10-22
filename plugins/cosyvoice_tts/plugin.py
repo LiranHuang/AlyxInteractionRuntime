@@ -24,8 +24,6 @@ UNSUPPORTED_STRUCTURED_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
-INSTRUCT_TEXT_MAX_CHARS = 500
-INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
 PARAGRAPH_PAUSE_SECONDS = 0.7
 
 
@@ -150,21 +148,9 @@ class CosyVoiceTTSService:
         for unsupported_name in UNSUPPORTED_STRUCTURED_CONTROL_FIELDS:
             if str(request.get(unsupported_name) or '').strip():
                 raise CosyVoiceTTSError(f'cosyvoice_request_{unsupported_name}_unsupported')
-        use_instruct2 = contract == 'qqma_alyx_voice'
-        instruct_text = str(request.get('instruct_text') or '').strip()
-        if use_instruct2:
-            if not instruct_text:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required')
-            if len(instruct_text) > INSTRUCT_TEXT_MAX_CHARS:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_too_long')
-            if '\x00' in instruct_text:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-            if (
-                instruct_text.count(INSTRUCT_TEXT_END_TOKEN) != 1
-                or not instruct_text.endswith(INSTRUCT_TEXT_END_TOKEN)
-            ):
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-        elif instruct_text:
+        if str(request.get('instruction') or '').strip():
+            raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
+        if str(request.get('instruct_text') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
         try:
             speed = float(profile.get('speed', 1.0))
@@ -184,9 +170,7 @@ class CosyVoiceTTSService:
         filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
-        if str(request.get('instruction') or '').strip():
-            raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
-        endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
+        endpoint = '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         paragraph_pause_pcm = b'\x00\x00' * round(sample_rate * PARAGRAPH_PAUSE_SECONDS)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
@@ -204,10 +188,7 @@ class CosyVoiceTTSService:
                     'tts_text': speech_segment,
                     'speed': str(speed),
                 }
-                if use_instruct2:
-                    fields['instruct_text'] = instruct_text
-                else:
-                    fields['prompt_text'] = prompt_text
+                fields['prompt_text'] = prompt_text
                 payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
                 http_request = urllib.request.Request(
                     self._url(endpoint),
