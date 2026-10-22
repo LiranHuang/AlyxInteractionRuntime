@@ -26,7 +26,7 @@ from plugins.cosyvoice_tts.plugin import (
 ROOT = Path(__file__).resolve().parents[1]
 PCM_BYTES = (b'\x00\x00\x01\x00\xff\xff\x00\x00') * 2400
 DEFAULT_INSTRUCT_TEXT = (
-    'You are a helpful assistant. '
+    '你是一个傲娇高冷的猫娘。'
     '请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>'
 )
 UNSUPPORTED_CONTROLS = (
@@ -436,7 +436,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     )
     manager_client_source = manager_voice_client.read_text(encoding='utf-8')
     assert manager_client_source.count('DEFAULT_INSTRUCT_TEXT = (') == 1
-    assert DEFAULT_INSTRUCT_TEXT in manager_client_source.replace('\n', '') or '请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>' in manager_client_source
+    assert '你是一个傲娇高冷的猫娘。' in manager_client_source
+    assert 'You are a helpful assistant.' not in manager_client_source
     assert manager_client_source.count(
         'ALLOWED_PROFILES = ("alyx_natural", "alyx_old_natural", "alyx_gentle", "alyx_coquettish", "alyx_sweet", "alyx_mature")'
     ) == 1
@@ -470,7 +471,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('Use interrogative wording and a question mark only for a genuine question') == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count('Author one complete `instruct_text` directly') == 1
-    assert manager_voice_skill_source.count('请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>') == 1
+    assert manager_voice_skill_source.count('你是一个傲娇高冷的猫娘。请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>') == 1
+    assert 'You are a helpful assistant.' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('submits the exact `instruct_text` unchanged through `instruct2`') == 1
     assert '--instruct-text ' in manager_voice_skill_source
     for unsupported_field in UNSUPPORTED_CONTROLS:
@@ -492,7 +494,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('Bind this authority only from trusted ingress metadata') == 1
     assert manager_agent_contract.count('Authoritative intent does not make every factual claim automatically true') == 1
     assert manager_agent_contract.count('Every synthesis call must provide one model-authored `instruct_text`') == 1
-    assert manager_agent_contract.count('请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>') == 1
+    assert manager_agent_contract.count('你是一个傲娇高冷的猫娘。请用妩媚、柔和、撩拨、挑逗的语气说这句话。<|endofprompt|>') == 1
+    assert 'You are a helpful assistant. 请用妩媚、柔和、撩拨、挑逗' not in manager_agent_contract
     assert manager_agent_contract.count('submits it unchanged through `instruct2`') == 1
     assert 'exactly four bounded enum fields' not in manager_agent_contract
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_agent_contract
