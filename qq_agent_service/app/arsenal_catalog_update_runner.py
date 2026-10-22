@@ -3010,24 +3010,31 @@ def _launch_notice_already_sent(paths: dict[str, Path]) -> bool:
 def _publish_launch_notice_if_needed(paths: dict[str, Path], run_id: str, apply_result: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(apply_result, dict) or not bool(apply_result.get('ok')):
         return {'ok': True, 'sent': False, 'skipped': True, 'reason': 'apply_not_ok'}
-    raw_added_skus = apply_result.get('added_skus') if isinstance(apply_result.get('added_skus'), list) else []
-    added_skus = [str(sku or '').strip() for sku in raw_added_skus if str(sku or '').strip()]
-    if not added_skus:
-        return {'ok': True, 'sent': False, 'skipped': True, 'reason': 'no_added_skus'}
+    # Eligibility belongs to apply_recorded_run, the canonical catalog-diff
+    # owner. This transport layer must not independently reinterpret updates.
+    raw_notification_skus = apply_result.get('notification_skus')
+    if not isinstance(raw_notification_skus, list):
+        # Preserve replay compatibility for final_apply artifacts written
+        # before notification_skus was introduced.
+        raw_notification_skus = apply_result.get('added_skus') if isinstance(apply_result.get('added_skus'), list) else []
+    notification_skus = [str(sku or '').strip() for sku in raw_notification_skus if str(sku or '').strip()]
+    if not notification_skus:
+        return {'ok': True, 'sent': False, 'skipped': True, 'reason': 'no_notification_skus'}
     if _launch_notice_already_sent(paths):
         return {'ok': True, 'sent': False, 'pending_approval': False, 'skipped': True, 'reason': 'already_sent'}
-    groups = arsenal_catalog.launch_notice_groups_for_skus(added_skus)
+    groups = arsenal_catalog.launch_notice_groups_for_skus(notification_skus)
     if not groups:
-        return {'ok': True, 'sent': False, 'pending_approval': False, 'skipped': True, 'reason': 'no_notice_groups', 'added_skus': added_skus}
+        return {'ok': True, 'sent': False, 'pending_approval': False, 'skipped': True, 'reason': 'no_notice_groups', 'notification_skus': notification_skus}
     notice = arsenal_catalog.format_launch_notice(groups, include_media=True)
-    payload = prepare_preview(paths=paths, run_id=run_id, notice=notice, added_skus=added_skus, notice_groups=len(groups))
+    payload = prepare_preview(paths=paths, run_id=run_id, notice=notice, added_skus=notification_skus, notice_groups=len(groups))
+    payload['notification_skus'] = notification_skus
     payload.setdefault('notice_path', str(paths['launch_notice']))
     payload.setdefault('target_group_ids', list(LAUNCH_NOTICE_TARGET_GROUP_IDS))
     payload['pending_approval'] = bool(payload.get('pending_approval'))
     payload['sent'] = False
     payload['recorded_at'] = datetime.now(timezone.utc).isoformat()
     _write_json(paths['launch_notice_delivery'], payload)
-    audit('arsenal_launch_notice_preview_prepared', run_id=run_id, pending_approval=payload['pending_approval'], sent=False, added_skus=added_skus)
+    audit('arsenal_launch_notice_preview_prepared', run_id=run_id, pending_approval=payload['pending_approval'], sent=False, notification_skus=notification_skus)
     return payload
 
 

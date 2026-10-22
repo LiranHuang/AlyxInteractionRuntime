@@ -915,6 +915,7 @@ def test_apply_recorded_run_clears_old_generated_placeholder_contents_but_preser
             })['ok'] is True
             result = recording.apply_recorded_run('run-existing-contents', scanned_categories=['hot', 'discount'])
             assert result['updated_skus'] == ['placeholder_existing', 'manual_existing']
+            assert result['notification_skus'] == []
             assert result['filtered_existing_skus'] == []
             assert result['filtered_existing_keys'] == []
             by_sku = {item['sku']: item for item in arsenal_catalog.shop_front_config()['products']}
@@ -927,15 +928,21 @@ def test_apply_refreshes_same_price_details_without_timer_but_keeps_observation_
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
         fresh = [
-            ('hot', '优选礼包', 2.99, ['“全收集！”集装箱 x1', '金币 250']),
-            ('hot', '独家特供', 1.99, ['Strv K集装箱 x3', '金币 500']),
-            ('hot', '必备礼包', 0.99, ['高级账号 1天', '银币 100000']),
+            ('hot', '优选礼包', 2.99, ['赛季坦克集装箱 x2', '万花筒集装箱 x2', '金币 800']),
+            ('hot', '独家特供', 1.99, ['I级黑箱子 x2', '重拳集装箱 x1']),
+            ('hot', '必备礼包', 0.99, ['“全收集！”集装箱 x2', '金币 200']),
             ('discount', '普通礼包', 7.99, ['金币 2200']),
+        ]
+        previous_contents = [
+            ['派对集装箱 x2', '超级惊喜集装箱 x1'],
+            ['高级账号 5天', '金币 1000', 'x5经验 x5', '普通银币强化器 x5'],
+            ['I级黑箱子 x2', '金币 200'],
+            ['金币 1000'],
         ]
         products = [
             {'sku': f'existing_{index}', 'name': title, 'category': category,
              'status': 'available', 'usd_price': price, 'base_price_cny': 20,
-             'contents': ['旧奖励'], 'image_paths': ['/existing-detail.png']}
+             'contents': previous_contents[index], 'image_paths': ['/existing-detail.png']}
             for index, (category, title, price, _) in enumerate(fresh)
         ]
         products.append({'sku': 'observed_only', 'name': '已知礼包', 'category': 'discount',
@@ -959,12 +966,80 @@ def test_apply_refreshes_same_price_details_without_timer_but_keeps_observation_
             )
             assert set(result['updated_skus']) == {f'existing_{index}' for index in range(4)}
             assert result['added_skus'] == result['removed_skus'] == result['filtered_existing_skus'] == []
+            assert set(result['relaunched_skus']) == {f'existing_{index}' for index in range(4)}
+            assert set(result['notification_skus']) == {f'existing_{index}' for index in range(4)}
             by_sku = {row['sku']: row for row in arsenal_catalog.shop_front_config()['products']}
             assert len(by_sku) == 5
             for index, (_, _, _, contents) in enumerate(fresh):
                 assert by_sku[f'existing_{index}']['contents'] == contents
                 assert by_sku[f'existing_{index}']['image_paths'] == ['/existing-detail.png']
             assert by_sku['observed_only']['contents'] == ['仅观察，不替换详情']
+
+
+def test_apply_does_not_notify_for_content_order_whitespace_or_metadata_only_refresh() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        shop_front = root / 'shop_front.json'
+        shop_front.write_text(json.dumps({
+            'version': 1,
+            'products': [{
+                'sku': 'existing_bundle', 'name': '优选礼包', 'category': 'hot',
+                'status': 'available', 'usd_price': 2.99, 'base_price_cny': 18,
+                'contents': ['金币 800', '赛季坦克集装箱 x2'],
+                'remaining_delist_time': '2天', 'image_paths': ['/old.png'],
+            }],
+            'entries': [],
+        }, ensure_ascii=False), encoding='utf-8')
+        with (
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+        ):
+            assert recording.record_product({
+                'run_id': 'run-metadata-only', 'product_title': '优选礼包',
+                'source_category': 'hot', 'price_text': '$2.99',
+                'contents': [' 赛季坦克集装箱   x2 ', '金币 800'],
+                'is_family_product': False, 'labels': ['剩余1'],
+                'remaining_delist_time': '1天',
+            })['ok'] is True
+
+            result = recording.apply_recorded_run('run-metadata-only', scanned_categories=['hot'])
+
+            assert result['updated_skus'] == ['existing_bundle']
+            assert result['relaunched_skus'] == []
+            assert result['notification_skus'] == []
+
+
+def test_launch_notice_transport_consumes_canonical_notification_skus() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        captured: dict[str, object] = {}
+
+        def fake_groups(skus: list[str]) -> list[dict[str, object]]:
+            captured['skus'] = skus
+            return [{'title': '优选礼包'}]
+
+        def fake_preview(**kwargs):
+            captured['preview'] = kwargs
+            return {'ok': True, 'sent': False, 'pending_approval': True}
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(arsenal_catalog, 'launch_notice_groups_for_skus', fake_groups),
+            patch.object(arsenal_catalog, 'format_launch_notice', lambda groups, include_media=True: 'NOTICE'),
+            patch.object(runner, 'prepare_preview', fake_preview),
+        ):
+            paths = runner.artifact_paths('run-content-rotation')
+            result = runner._publish_launch_notice_if_needed(paths, 'run-content-rotation', {
+                'ok': True,
+                'added_skus': [],
+                'updated_skus': ['existing_bundle', 'metadata_only'],
+                'relaunched_skus': ['existing_bundle'],
+                'notification_skus': ['existing_bundle'],
+            })
+
+            assert captured['skus'] == ['existing_bundle']
+            assert captured['preview']['added_skus'] == ['existing_bundle']
+            assert result['notification_skus'] == ['existing_bundle']
 
 
 def test_apply_recorded_run_copies_detail_screenshot_to_product_image_paths() -> None:

@@ -752,6 +752,34 @@ def _normalize_title(value: Any) -> str:
     return re.sub(r'\s+', ' ', str(value or '').strip()).casefold()
 
 
+def _material_contents_signature(value: Any) -> tuple[str, ...]:
+    """Return stable, real bundle contents for relaunch classification.
+
+    Order and whitespace are presentation details. Generated placeholders and
+    timer/label annotations are not merchandise, so they must never turn an
+    ordinary refresh into a launch notification.
+    """
+    contents = value if isinstance(value, list) else []
+    normalized = [
+        re.sub(r'\s+', ' ', str(item or '').strip()).casefold()
+        for item in contents
+        if str(item or '').strip()
+        and str(item or '').strip() not in {
+            'WoT Blitz 店内限时美元商品',
+            '同系列多档店内美元商品；具体档位和价格见系列菜单',
+        }
+        and not str(item or '').strip().startswith(('店内标签：', '下架倒计时：'))
+    ]
+    return tuple(sorted(normalized))
+
+
+def _is_material_content_rotation(existing: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    """Require two complete content observations before declaring a relaunch."""
+    before = _material_contents_signature(existing.get('contents'))
+    after = _material_contents_signature(incoming.get('contents'))
+    return bool(before and after and before != after)
+
+
 def _record_member_title(value: Any) -> str:
     text = str(value or '').strip()
     if not text:
@@ -1237,6 +1265,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             'removed_skus': [],
             'added_skus': [],
             'updated_skus': [],
+            'relaunched_skus': [],
+            'notification_skus': [],
             'product_count': len(arsenal_catalog.shop_front_config().get('products') or []),
         }
     now_iso = beijing_iso()
@@ -1298,6 +1328,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
+    relaunched_skus: list[str] = []
     seen_live_skus: set[str] = set(observed_existing)
     observed_existing_categories = {
         str(existing_by_sku[sku].get('category') or '').strip()
@@ -1327,6 +1358,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             continue
         if sku in recorded_products:
             incoming = recorded_products.pop(sku)
+            if sku and _is_material_content_rotation(product, incoming):
+                relaunched_skus.append(sku)
             # The merge owner returns the complete row; replacing avoids
             # resurrecting expired_at from the pre-merge destination.
             updated = _merge_existing_delist_timer(product, incoming)
@@ -1341,6 +1374,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         next_products.append(product)
     for sku, product in recorded_products.items():
         if sku in existing_by_sku:
+            if sku and _is_material_content_rotation(existing_by_sku[sku], product):
+                relaunched_skus.append(sku)
             updated = dict(existing_by_sku[sku])
             updated.update(product)
             next_products.append(updated)
@@ -1362,6 +1397,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
+    relaunched_skus = [sku for sku in dict.fromkeys(relaunched_skus) if sku not in set(deduped_skus)]
+    notification_skus = list(dict.fromkeys([*added_skus, *relaunched_skus]))
     # A single completed scan is a bounded observation, not proof that every
     # omitted card was delisted.  Keep the first absence pending review.  If a
     # different run on a later Beijing date scans the category and the product
@@ -1412,6 +1449,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
+        'relaunched_skus': relaunched_skus,
+        'notification_skus': notification_skus,
         'deduped_skus': deduped_skus,
         'reclassified_push_skus': reclassified_push_skus,
         'filtered_existing_skus': [],
@@ -1430,6 +1469,8 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
+        'relaunched_skus': relaunched_skus,
+        'notification_skus': notification_skus,
         'deduped_skus': deduped_skus,
         'reclassified_push_skus': reclassified_push_skus,
         'filtered_existing_skus': [],
