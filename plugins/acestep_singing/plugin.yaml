@@ -32,6 +32,7 @@ config:
   runtime_restore_timeout_seconds: 600
   runtime_probe_interval_seconds: 2
   cosyvoice_ready_url: http://127.0.0.1:50000/openapi.json
+  comfyui_ready_url: http://127.0.0.1:8188/system_stats
   output_dir: qq_agent_service/state/plugins/acestep_singing/generated
   allowed_output_roots:
     - qq_agent_service/state/plugins/acestep_singing/generated

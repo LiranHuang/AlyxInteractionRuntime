@@ -121,8 +121,8 @@ class AceStepSingingService:
             time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
         raise AceStepSingingError('acestep_runtime_startup_timeout')
 
-    def _wait_for_cosy_ready(self) -> None:
-        url = str(self.config.get('cosyvoice_ready_url') or 'http://127.0.0.1:50000/openapi.json')
+    def _wait_for_runtime_url(self, config_key: str, fallback: str, timeout_error: str) -> None:
+        url = str(self.config.get(config_key) or fallback)
         deadline = time.monotonic() + float(self.config.get('runtime_restore_timeout_seconds') or 600)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         while time.monotonic() < deadline:
@@ -136,7 +136,19 @@ class AceStepSingingService:
             except Exception:
                 pass
             time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
-        raise AceStepSingingError('cosyvoice_runtime_restore_timeout')
+        raise AceStepSingingError(timeout_error)
+
+    def _wait_for_cosy_ready(self) -> None:
+        self._wait_for_runtime_url(
+            'cosyvoice_ready_url', 'http://127.0.0.1:50000/openapi.json',
+            'cosyvoice_runtime_restore_timeout',
+        )
+
+    def _wait_for_comfy_ready(self) -> None:
+        self._wait_for_runtime_url(
+            'comfyui_ready_url', 'http://127.0.0.1:8188/system_stats',
+            'comfyui_runtime_restore_timeout',
+        )
 
     def _restore_gpu_services(self, restore_cosy: bool, restore_comfy: bool) -> None:
         cosy_service = self._service_name('cosyvoice_systemd_service', 'qqagent-cosyvoice.service')
@@ -150,6 +162,7 @@ class AceStepSingingService:
                 cosy_error = exc
         if restore_comfy:
             self._systemctl('start', comfy_service)
+            self._wait_for_comfy_ready()
         if cosy_error is not None:
             raise cosy_error
 
