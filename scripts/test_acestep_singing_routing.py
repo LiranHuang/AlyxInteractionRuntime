@@ -233,6 +233,8 @@ def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
     wrapper = (ROOT / 'scripts/acestep_api_server.py').read_text()
     assert "UNUSED_BUNDLED_LM = 'acestep-5Hz-lm-1.7B'" in wrapper
     assert 'model_downloader.MAIN_MODEL_COMPONENTS[:]' in wrapper
+    assert 'configure_request_parsing()' in wrapper
+    assert "request.dcw_enabled = parser.bool('dcw_enabled')" in wrapper
     assert 'Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service' in ace
     assert 'ACESTEP_BATCH_SIZE=1' in ace
     assert 'ACESTEP_OFFLOAD_TO_CPU=true' in ace

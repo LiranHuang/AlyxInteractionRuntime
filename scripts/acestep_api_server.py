@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from acestep import model_downloader
 
 UNUSED_BUNDLED_LM = 'acestep-5Hz-lm-1.7B'
@@ -20,8 +22,37 @@ def configure_model_components() -> None:
     ]
 
 
+def configure_request_parsing() -> None:
+    """Preserve explicit DCW controls omitted by the upstream API builder."""
+
+    from acestep.api.http import release_task_request_builder as request_builder
+
+    original = request_builder.build_generate_music_request
+    if getattr(original, '_qqa_dcw_aware', False):
+        return
+
+    def build_generate_music_request(*args: Any, **kwargs: Any) -> Any:
+        parser = kwargs.get('parser') if 'parser' in kwargs else args[0]
+        request = original(*args, **kwargs)
+        if parser.get('dcw_enabled') is not None:
+            request.dcw_enabled = parser.bool('dcw_enabled')
+        for name, parser_method in (
+            ('dcw_mode', parser.str),
+            ('dcw_scaler', parser.float),
+            ('dcw_high_scaler', parser.float),
+            ('dcw_wavelet', parser.str),
+        ):
+            if parser.get(name) is not None:
+                setattr(request, name, parser_method(name))
+        return request
+
+    build_generate_music_request._qqa_dcw_aware = True  # type: ignore[attr-defined]
+    request_builder.build_generate_music_request = build_generate_music_request
+
+
 def main() -> None:
     configure_model_components()
+    configure_request_parsing()
     from acestep.api_server import main as api_main
 
     api_main()
