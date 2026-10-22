@@ -616,13 +616,33 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     ) == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count('Derive exactly four bounded metadata fields') == 1
-    assert manager_voice_skill_source.count('author one complete detailed `instruct_text` directly') == 1
-    assert manager_voice_skill_source.count('instead of translating enums through a fixed phrase table') == 1
+    assert manager_voice_skill_source.count(
+        'Convert the chosen values with exactly this canonical concise label table'
+    ) == 1
+    for concise_mapping in (
+        '`emotion`: `neutral=平稳|calm=平静|happy=开心|sad=伤心|angry=生气|fearful=害怕|surprised=惊讶|disgusted=厌恶|excited=兴奋`',
+        '`delivery_style`: `neutral=自然|gentle=温柔|affectionate=亲昵|playful=俏皮|teasing=撩拨|alluring=妩媚|alluring_teasing=妩媚撩拨|comforting=安抚|serious=严肃|authoritative=坚定|storytelling=讲述|mysterious=神秘`',
+        '`speaking_rate`: `very_slow=极慢|slow=慢速|normal=正常语速|fast=快速|very_fast=极快`',
+        '`volume`: `very_soft=极轻声|soft=轻声|normal=正常音量|loud=响亮|very_loud=极响亮`',
+    ):
+        assert manager_voice_skill_source.count(concise_mapping) == 1
+    assert manager_voice_skill_source.count(
+        'Build `instruct_text` in exactly this form and order'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        '`You are a helpful assistant. <emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`'
+    ) == 1
+    assert 'author one complete detailed `instruct_text` directly' not in manager_voice_skill_source
+    assert 'freeform performance prose' in manager_voice_skill_source
     assert manager_voice_skill_source.count('the default is `alluring_teasing`') == 1
     assert '`speaking_rate`: `very_slow|slow|normal|fast|very_fast`; the default is `slow`' in manager_voice_skill_source
     assert 'Keep ordinary speech at `neutral`, `alluring_teasing`, `slow`, `normal`' in manager_voice_skill_source
-    assert 'Start it exactly with `You are a helpful assistant. `' in manager_voice_skill_source
-    assert 'end with exactly one `<|endofprompt|>`' in manager_voice_skill_source
+    assert manager_voice_skill_source.count(
+        'Include all four labels even when a value is `neutral` or `normal`'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        'Do not add explanations, clauses, intensifiers, scene context, or any freeform performance prose'
+    ) == 1
     assert '--instruct-text ' in manager_voice_skill_source
     for flag in ('--emotion ', '--delivery-style ', '--speaking-rate ', '--volume '):
         assert flag in manager_voice_skill_source
@@ -631,7 +651,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         assert f'--{flag} ' not in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the resolved profile' in manager_voice_skill_source
     assert 'QQA resolves the global default or the explicit one-request `temporary_profile`' in manager_voice_skill_source
-    assert 'submits the exact `--text` plus the directly authored `instruct_text` unchanged through `inference_instruct2`' in manager_voice_skill_source
+    assert 'submits the exact `--text` plus the canonical concise `instruct_text` unchanged through `inference_instruct2`' in manager_voice_skill_source
     assert 'QQA must not map, expand, summarize, or rewrite that instruction' in manager_voice_skill_source
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_voice_skill_source
     manager_agent_contract = Path(
@@ -652,10 +672,18 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('Every synthesis call must provide exactly four bounded metadata fields') == 1
     assert manager_agent_contract.count('`emotion`, `delivery_style`, `speaking_rate`, and `volume`') == 1
     assert manager_agent_contract.count('their ordinary defaults are `neutral`, `alluring_teasing`, `slow`, and `normal`') == 1
-    assert manager_agent_contract.count('Alyx must author one detailed `instruct_text` directly') == 1
-    assert manager_agent_contract.count('rather than translating the enums through a fixed phrase table') == 1
+    assert manager_agent_contract.count(
+        'Alyx must build `instruct_text` only from the canonical concise label table in the voice skill'
+    ) == 1
+    assert manager_agent_contract.count(
+        'select exactly one short Chinese label for each control in the fixed order'
+    ) == 1
+    assert 'Alyx must author one detailed `instruct_text` directly' not in manager_agent_contract
+    assert manager_agent_contract.count(
+        'Do not add explanations, clauses, intensifiers, scene context, or freeform performance prose'
+    ) == 1
     assert manager_agent_contract.count('QQA alone validates the four enums and instruction boundary') == 1
-    assert manager_agent_contract.count('forwards the detailed `instruct_text` unchanged') == 1
+    assert manager_agent_contract.count('forwards the concise `instruct_text` unchanged') == 1
     assert manager_agent_contract.count('it must not map, expand, summarize, or rewrite the instruction') == 1
     assert manager_agent_contract.count('generic callers remain on `inference_zero_shot`') == 1
     assert 'Never submit the raw `instruction` alias' in manager_agent_contract
