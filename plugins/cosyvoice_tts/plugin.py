@@ -40,9 +40,6 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
 INSTRUCT_TEXT_MAX_CHARS = 500
 INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
 INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
-PROSODY_MAX_SECONDS_PER_READABLE_UNIT = 0.30
-PROSODY_DURATION_ALLOWANCE_SECONDS = 2.0
-PROSODY_MIN_DURATION_LIMIT_SECONDS = 4.0
 
 
 class CosyVoiceTTSError(RuntimeError):
@@ -267,19 +264,6 @@ class CosyVoiceTTSService:
                 raise CosyVoiceTTSError('cosyvoice_pcm_length_invalid')
         finally:
             self._generation_lock.release()
-        duration_seconds = len(pcm) / 2 / sample_rate
-        if contract == 'qqma_alyx_voice':
-            max_duration_seconds = max(
-                PROSODY_MIN_DURATION_LIMIT_SECONDS,
-                readable_units * PROSODY_MAX_SECONDS_PER_READABLE_UNIT
-                + PROSODY_DURATION_ALLOWANCE_SECONDS,
-            )
-        else:
-            max_duration_seconds = max(8.0, readable_units * 0.5 + 6.0)
-        if duration_seconds > max_duration_seconds:
-            raise CosyVoiceTTSError(
-                f'cosyvoice_audio_duration_outlier:{duration_seconds:.2f}>{max_duration_seconds:.2f}'
-            )
         output_dir.mkdir(parents=True, exist_ok=True)
         target = output_dir / f'{filename_prefix}-{uuid.uuid4().hex}.wav'
         temporary = target.with_suffix('.wav.tmp')

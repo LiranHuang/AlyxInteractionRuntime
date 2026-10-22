@@ -18,9 +18,6 @@ from plugins.cosyvoice_tts.plugin import (
     INSTRUCT_TEXT_END_TOKEN,
     INSTRUCT_TEXT_MAX_CHARS,
     INSTRUCT_TEXT_PREFIX,
-    PROSODY_DURATION_ALLOWANCE_SECONDS,
-    PROSODY_MAX_SECONDS_PER_READABLE_UNIT,
-    PROSODY_MIN_DURATION_LIMIT_SECONDS,
     RETIRED_INSTRUCT_CONTROL_FIELDS,
     CosyVoiceTTSError,
     CosyVoiceTTSService,
@@ -350,26 +347,26 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     assert str(exc) == 'cosyvoice_request_instruction_unsupported'
                 assert len(CosyHandler.requests) == requests_before_rejection
 
-            outlier_root = root / 'outlier'
-            outlier_service = CosyVoiceTTSService({
+            long_duration_root = root / 'long-duration'
+            long_duration_service = CosyVoiceTTSService({
                 'base_url': f'http://127.0.0.1:{server.server_port}',
                 'default_profile': 'alyx',
-                'output_dir': str(outlier_root),
-                'allowed_output_roots': [str(outlier_root)],
+                'output_dir': str(long_duration_root),
+                'allowed_output_roots': [str(long_duration_root)],
                 'sample_rate': 1,
                 'profiles': service.config['profiles'],
             })
-            try:
-                outlier_service.generate({
-                    'contract': 'qqma_alyx_voice',
-                    'text': '短句。',
-                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
-                    **DEFAULT_CONTROLS,
-                })
-                raise AssertionError('duration outlier must be rejected')
-            except CosyVoiceTTSError as exc:
-                assert str(exc) == 'cosyvoice_audio_duration_outlier:9600.00>4.00'
-            assert not outlier_root.exists()
+            long_duration_result = long_duration_service.generate({
+                'contract': 'qqma_alyx_voice',
+                'text': '短句。',
+                'instruct_text': DEFAULT_INSTRUCT_TEXT,
+                **DEFAULT_CONTROLS,
+            })
+            long_duration_target = Path(long_duration_result['audio_path'])
+            assert long_duration_target.is_file()
+            with wave.open(str(long_duration_target), 'rb') as audio:
+                assert audio.getframerate() == 1
+                assert audio.getnframes() == len(PCM_BYTES) // 2
     finally:
         server.shutdown()
         server.server_close()
@@ -509,9 +506,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'speech_segments' not in plugin_source
     assert plugin_source.count("'tts_text': spoken_text") == 1
     assert 'PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY' not in plugin_source
-    assert PROSODY_MAX_SECONDS_PER_READABLE_UNIT == 0.30
-    assert PROSODY_DURATION_ALLOWANCE_SECONDS == 2.0
-    assert PROSODY_MIN_DURATION_LIMIT_SECONDS == 4.0
+    assert 'duration_seconds = len(pcm)' not in plugin_source
+    assert 'max_duration_seconds' not in plugin_source
     assert 'cosyvoice_text_punctuation_density_exceeded' not in plugin_source
     assert plugin_source.count("endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'") == 1
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
@@ -531,7 +527,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert plugin_source.count('RETIRED_INSTRUCT_CONTROL_FIELDS = (') == 1
     assert 'UNSUPPORTED_STRUCTURED_CONTROL_FIELDS' not in plugin_source
     assert 'dynamic_style' not in plugin_source
-    assert plugin_source.count('cosyvoice_audio_duration_outlier:') == 1
+    assert 'cosyvoice_audio_duration_outlier' not in plugin_source
     cli_source = (ROOT / 'scripts/openclaw_tts_cli.py').read_text(encoding='utf-8')
     assert "parser.add_argument('--timeout-seconds', type=float, default=210)" in cli_source
     assert "parser.add_argument('--temporary-profile')" in cli_source
@@ -612,8 +608,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'The visible prose and synthesis prose must use the same readable words, punctuation, and paragraph boundaries'
     ) == 1
     assert manager_voice_skill_source.count(
-        '`max(4.0 seconds, readable characters × 0.30 seconds + 2.0 seconds)`'
+        'Do not reject or truncate generated audio solely because its duration exceeds a text-derived estimate'
     ) == 1
+    assert 'cosyvoice_audio_duration_outlier' not in manager_voice_skill_source
+    assert 'readable characters × 0.30 seconds' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count('Derive exactly four bounded metadata fields') == 1
     assert manager_voice_skill_source.count(
@@ -684,6 +682,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     ) == 1
     assert manager_agent_contract.count('QQA alone validates the four enums and instruction boundary') == 1
     assert manager_agent_contract.count('forwards the concise `instruct_text` unchanged') == 1
+    assert manager_agent_contract.count(
+        'QQA must not reject or truncate generated audio solely because its duration exceeds a text-derived estimate'
+    ) == 1
+    assert 'implausibly long for the normalized text' not in manager_agent_contract
     assert manager_agent_contract.count('it must not map, expand, summarize, or rewrite the instruction') == 1
     assert manager_agent_contract.count('generic callers remain on `inference_zero_shot`') == 1
     assert 'Never submit the raw `instruction` alias' in manager_agent_contract
