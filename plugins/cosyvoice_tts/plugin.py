@@ -39,6 +39,8 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
 )
 INSTRUCT_TEXT_MAX_CHARS = 500
 INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
+TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX = '你是一只猫娘。'
+INSTRUCT_TEXT_PREFIXES = (INSTRUCT_TEXT_PREFIX, TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX)
 INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
 PROSODY_MAX_SECONDS_PER_READABLE_UNIT = 0.30
 PROSODY_DURATION_ALLOWANCE_SECONDS = 2.0
@@ -198,7 +200,7 @@ class CosyVoiceTTSService:
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_too_long')
             if '\x00' in instruct_text:
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-            if not instruct_text.startswith(INSTRUCT_TEXT_PREFIX):
+            if not instruct_text.startswith(INSTRUCT_TEXT_PREFIXES):
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
             if (
                 instruct_text.count(INSTRUCT_TEXT_END_TOKEN) != 1
