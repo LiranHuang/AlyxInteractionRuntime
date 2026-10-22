@@ -25,7 +25,6 @@ UNSUPPORTED_STRUCTURED_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
-PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY = 20
 PROSODY_MAX_SECONDS_PER_READABLE_UNIT = 0.30
 PROSODY_DURATION_ALLOWANCE_SECONDS = 2.0
 PROSODY_MIN_DURATION_LIMIT_SECONDS = 4.0
@@ -153,32 +152,6 @@ class CosyVoiceTTSService:
         )
         if not readable_units:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
-        if contract == 'qqma_alyx_voice':
-            density_text = re.sub(
-                r'(?<=\d)[,.](?=\d)', '',
-                spoken_text.replace('\r\n', '\n').replace('\r', '\n'),
-            )
-            boundary_runs = list(re.finditer(r'[，,。.!！？?；;：:～…\n]+', density_text))
-            final_boundary = bool(
-                boundary_runs
-                and not any(
-                    not char.isspace()
-                    and not unicodedata.category(char).startswith('P')
-                    and char not in {'～', '…'}
-                    for char in density_text[boundary_runs[-1].end():]
-                )
-            )
-            internal_boundaries = max(0, len(boundary_runs) - int(final_boundary))
-            boundary_budget = max(
-                1,
-                (readable_units + PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY - 1)
-                // PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY,
-            )
-            if internal_boundaries > boundary_budget:
-                raise CosyVoiceTTSError(
-                    'cosyvoice_text_punctuation_density_exceeded:'
-                    f'{internal_boundaries}>{boundary_budget}'
-                )
         profile_name, profile = self._profile(request)
         for unsupported_name in UNSUPPORTED_STRUCTURED_CONTROL_FIELDS:
             if str(request.get(unsupported_name) or '').strip():

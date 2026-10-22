@@ -14,7 +14,6 @@ from pathlib import Path
 import yaml
 
 from plugins.cosyvoice_tts.plugin import (
-    PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY,
     PROSODY_DURATION_ALLOWANCE_SECONDS,
     PROSODY_MAX_SECONDS_PER_READABLE_UNIT,
     PROSODY_MIN_DURATION_LIMIT_SECONDS,
@@ -160,24 +159,22 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert '娇柔参考文本'.encode() in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
+            punctuation_rich_texts = (
+                '主人，语音测试开始。你听听这次音色和停顿，正常的话就夸我一句，不自然我再调。',
+                '我是Alyx，主人的绿瞳银渐层猫娘。连我都认不出来，该罚你多摸一会儿我的头。',
+            )
+            for punctuation_rich_text in punctuation_rich_texts:
+                request_count = len(CosyHandler.requests)
+                result = service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'profile': 'alyx',
+                    'text': punctuation_rich_text,
+                })
+                assert result['profile'] == 'alyx'
+                assert len(CosyHandler.requests) == request_count + 1
+                assert punctuation_rich_text.encode() in CosyHandler.requests[-1]
+
             requests_before_rejection = len(CosyHandler.requests)
-            dense_texts = {
-                '主人，语音测试开始。你听听这次音色和停顿，正常的话就夸我一句，不自然我再调。': '4>2',
-                '我是Alyx，主人的绿瞳银渐层猫娘。连我都认不出来，该罚你多摸一会儿我的头。': '3>2',
-            }
-            for dense_text, expected_density in dense_texts.items():
-                try:
-                    service.generate({
-                        'contract': 'qqma_alyx_voice',
-                        'profile': 'alyx',
-                        'text': dense_text,
-                    })
-                    raise AssertionError('dense punctuation must be rejected before synthesis')
-                except CosyVoiceTTSError as exc:
-                    assert str(exc) == (
-                        'cosyvoice_text_punctuation_density_exceeded:' + expected_density
-                    )
-                assert len(CosyHandler.requests) == requests_before_rejection
             for unsupported_field in UNSUPPORTED_CONTROLS:
                 try:
                     service.generate({
@@ -366,11 +363,11 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'PARAGRAPH_PAUSE_SECONDS' not in plugin_source
     assert 'speech_segments' not in plugin_source
     assert plugin_source.count("'tts_text': spoken_text") == 1
-    assert PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY == 20
+    assert 'PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY' not in plugin_source
     assert PROSODY_MAX_SECONDS_PER_READABLE_UNIT == 0.30
     assert PROSODY_DURATION_ALLOWANCE_SECONDS == 2.0
     assert PROSODY_MIN_DURATION_LIMIT_SECONDS == 4.0
-    assert plugin_source.count('cosyvoice_text_punctuation_density_exceeded:') == 1
+    assert 'cosyvoice_text_punctuation_density_exceeded' not in plugin_source
     assert plugin_source.count("endpoint = '/inference_zero_shot'") == 1
     assert '/inference_instruct2' not in plugin_source
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
@@ -422,10 +419,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count(
         'Never isolate a word or short phrase as its own sentence or paragraph to manufacture emphasis'
     ) == 1
-    assert manager_voice_skill_source.count('punctuation boundary runs') == 1
-    assert manager_voice_skill_source.count(
-        '`max(1, ceil(readable characters / 20))` internal boundary runs'
-    ) == 1
+    assert 'punctuation boundary runs' not in manager_voice_skill_source
+    assert 'ceil(readable characters / 20)' not in manager_voice_skill_source
     assert manager_voice_skill_source.count('never stack forms such as `！！`') == 1
     assert manager_voice_skill_source.count('never stack `～～`') == 1
     assert manager_voice_skill_source.count('never add hidden TTS-only punctuation') == 1
