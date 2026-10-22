@@ -13,8 +13,12 @@ config:
   lm_model: acestep-5Hz-lm-0.6B
   lm_backend: pt
   inference_steps: 12
+  thinking: false
+  bpm: 78
+  key_scale: C major
+  time_signature: 4/4
   dcw_enabled: false
-  audio_cover_strength: 1.0
+  audio_cover_strength: 0.0
   min_duration_seconds: 10
   max_duration_seconds: 45
   max_lyrics_chars: 1200
