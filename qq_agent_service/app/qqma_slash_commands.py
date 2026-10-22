@@ -18,7 +18,7 @@ from qq_agent_service.app.openclaw_persistent_backend import (
     _log,
     _probe_worker_health,
     _read_json,
-    _reset_local_conversation,
+    _reset_current_conversation,
     _session_key_for_conversation,
     _write_json,
     build_conversation_id,
@@ -255,7 +255,9 @@ def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str
         'message_id': str(message_id or ''),
     })
     if cmd == '/reset':
-        _reset_local_conversation(conversation_id)
+        reset_state = _reset_current_conversation(conversation_id, group_id, user_id)
+        if not bool(reset_state.get('ok')):
+            return True, '重置失败，当前会话未改动喵。'
         return True, '已重置当前会话上下文喵。'
     if cmd == '/new':
         previous_key, new_key = _rotate_session(scene, user_id, group_id)

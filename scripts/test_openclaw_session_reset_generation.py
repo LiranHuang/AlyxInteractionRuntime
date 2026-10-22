@@ -18,11 +18,23 @@ def main() -> None:
         with patch.object(b, 'SESSION_MAP_PATH', session_map), patch.object(b, 'CONVERSATIONS_PATH', conversations), patch.object(b, 'LOG_PATH', log_path), patch.object(b, 'upsert_route', lambda **_: {}):
             conv = b.build_conversation_id('', '534612161')
             first = b._session_key_for_conversation(conv, '', '534612161')
-            reset = b._reset_local_conversation(conv)
+            conversations.write_text(json.dumps({conv: {'turns': ['old turn']}}), encoding='utf-8')
+            with patch.object(b, 'reset_session', return_value={'ok': True, 'key': first}) as remote_reset:
+                reset = b._reset_current_conversation(conv, '', '534612161')
             second = b._session_key_for_conversation(conv, '', '534612161')
-            assert reset['local_session_mapping_replaced'] is True
-            assert first != second, (first, second)
-            assert second.startswith(active_prefix)
+            assert reset['ok'] is True
+            assert reset['remote_session_reset'] is True
+            assert reset['local_conversation_deleted'] is True
+            assert first == second, (first, second)
+            remote_reset.assert_called_once_with(first, agent_id=active_agent_id)
+            assert conv not in json.loads(conversations.read_text(encoding='utf-8'))
+
+            conversations.write_text(json.dumps({conv: {'turns': ['must remain on reset failure']}}), encoding='utf-8')
+            with patch.object(b, 'reset_session', side_effect=RuntimeError('gateway unavailable')):
+                failed = b._reset_current_conversation(conv, '', '534612161')
+            assert failed['ok'] is False
+            assert b._session_key_for_conversation(conv, '', '534612161') == first
+            assert conv in json.loads(conversations.read_text(encoding='utf-8'))
             stale = b.build_conversation_id('1072756612', '')
             session_map.write_text(
                 json.dumps({
@@ -74,7 +86,7 @@ def main() -> None:
         assert target['providerOverride'] == 'openai'
         assert f'{active_prefix}other' not in session_store
         assert f'{active_prefix}recharge' not in session_store
-    print('OK: OpenClaw session reset creates a fresh session key')
+    print('OK: OpenClaw session reset preserves the current session key')
 
 
 if __name__ == '__main__':

@@ -53,6 +53,44 @@ def test_non_master_command_is_consumed_without_execution() -> None:
     stop.assert_not_called()
 
 
+def test_reset_resets_the_current_session_without_rotation() -> None:
+    with (
+        patch.object(slash, 'is_system_master', return_value=True),
+        patch.object(slash, '_reset_current_conversation', return_value={'ok': True, 'remote_session_reset': True}) as reset,
+        patch.object(slash, '_rotate_session') as rotate,
+    ):
+        handled, reply = slash.maybe_handle_slash_command(
+            scene='group',
+            user_id='534612161',
+            group_id='group-1',
+            content='/reset@qqbot',
+            message_id='m-reset',
+        )
+    assert handled is True
+    assert '已重置' in reply
+    reset.assert_called_once_with('group:group-1', 'group-1', '534612161')
+    rotate.assert_not_called()
+
+
+def test_new_keeps_the_session_rotation_semantics() -> None:
+    with (
+        patch.object(slash, 'is_system_master', return_value=True),
+        patch.object(slash, '_rotate_session', return_value=('old-session', 'new-session')) as rotate,
+        patch.object(slash, '_reset_current_conversation') as reset,
+    ):
+        handled, reply = slash.maybe_handle_slash_command(
+            scene='private',
+            user_id='534612161',
+            group_id='',
+            content='/new',
+            message_id='m-new',
+        )
+    assert handled is True
+    assert '新: new-session' in reply
+    rotate.assert_called_once_with('private', '534612161', '')
+    reset.assert_not_called()
+
+
 def test_models_command_lists_configured_candidates() -> None:
     with (
         patch.object(slash, 'is_system_master', return_value=True),
@@ -166,6 +204,8 @@ def test_non_at_and_abort_seams_are_registered() -> None:
 def main() -> None:
     test_registered_commands_and_stop_alias()
     test_non_master_command_is_consumed_without_execution()
+    test_reset_resets_the_current_session_without_rotation()
+    test_new_keeps_the_session_rotation_semantics()
     test_models_command_lists_configured_candidates()
     test_status_command_uses_current_session_status()
     test_status_prefers_realtime_gateway_model_over_local_pin()
@@ -173,7 +213,7 @@ def main() -> None:
     test_pending_model_selection_updates_agent_default()
     test_router_dispatches_before_normal_agent_route()
     test_non_at_and_abort_seams_are_registered()
-    print('qqma slash command tests: 9/9 passed')
+    print('qqma slash command tests: 11/11 passed')
 
 
 if __name__ == '__main__':

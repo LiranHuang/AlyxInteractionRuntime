@@ -28,6 +28,7 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
 from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import get_wardrobe_state
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session
 
 BASE = Path(__file__).resolve().parents[1]
 LOG_PATH = BASE / 'logs/qqagent.log'
@@ -1044,27 +1045,42 @@ def _pin_configured_group_session_model(
     return True
 
 
-def _reset_local_conversation(conversation_id: str) -> dict[str, bool]:
+def _reset_current_conversation(
+    conversation_id: str,
+    group_id: str | None,
+    user_id: str | None,
+    lane: str = '',
+) -> dict[str, Any]:
+    """Reset the current Gateway session without changing its conversation key."""
+    session_key = _session_key_for_conversation(conversation_id, group_id, user_id, lane)
+    try:
+        reset_session(session_key, agent_id=get_active_chat_agent_id())
+    except Exception as exc:
+        _log('conversation_reset_failed', {
+            'conversation_id': conversation_id,
+            'session_key': session_key,
+            'error_type': exc.__class__.__name__,
+            'error': str(exc)[:300],
+        })
+        return {
+            'ok': False,
+            'local_conversation_deleted': False,
+            'remote_session_reset': False,
+            'session_key': session_key,
+            'error_type': exc.__class__.__name__,
+        }
+
     deleted_conversation = False
-    replaced_session_mapping = False
     conv = _read_json(CONVERSATIONS_PATH)
     if conversation_id in conv:
         del conv[conversation_id]
         _write_json(CONVERSATIONS_PATH, conv)
         deleted_conversation = True
-    mapping = _read_json(SESSION_MAP_PATH)
-    previous = mapping.get(conversation_id) if isinstance(mapping.get(conversation_id), dict) else {}
-    reset_generation = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + f'-{int(time.time() * 1000) % 1000000:06d}'
-    mapping[conversation_id] = {
-        'reset_generation': reset_generation,
-        'previous_session_key': str(previous.get('session_key') or ''),
-        'reset_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-    }
-    _write_json(SESSION_MAP_PATH, mapping)
-    replaced_session_mapping = True
     return {
+        'ok': True,
         'local_conversation_deleted': deleted_conversation,
-        'local_session_mapping_replaced': replaced_session_mapping,
+        'remote_session_reset': True,
+        'session_key': session_key,
     }
 
 
@@ -1076,12 +1092,16 @@ def maybe_handle_reset_command(content: str, group_id: str | None, user_id: str 
         return True, '这个重置指令暂时只给主人开放喵。'
     conversation_id = build_conversation_id(group_id if text == '重置本群上下文' else '', user_id)
     _log('conversation_reset_requested', {'conversation_id': conversation_id, 'command': text})
-    reset_state = _reset_local_conversation(conversation_id)
+    reset_state = _reset_current_conversation(
+        conversation_id,
+        group_id if text == '重置本群上下文' else '',
+        user_id,
+    )
+    if not bool(reset_state.get('ok')):
+        return True, '重置失败，当前会话未改动喵。'
     _log('conversation_reset_done', {
         'conversation_id': conversation_id,
         **reset_state,
-        'remote_session_reset': 'new_session_key_on_next_turn',
-        'boundary_note': 'old_remote_session_left_unused',
     })
     return True, '这个上下文我先帮你清掉了喵。'
 
