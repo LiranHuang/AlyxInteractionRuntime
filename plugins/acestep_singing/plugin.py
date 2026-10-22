@@ -17,7 +17,9 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/acestep_singing/generated'
+DEFAULT_REFERENCE_ROOT = SERVICE_ROOT / 'state/plugins/acestep_singing/references'
 ALLOWED_LANGUAGES = {'zh', 'en', 'ja'}
+ALLOWED_REFERENCE_SUFFIXES = {'.aac', '.flac', '.m4a', '.mp3', '.ogg', '.opus', '.wav'}
 SYSTEMD_SERVICE_PATTERN = re.compile(r'^[A-Za-z0-9_.@-]+$')
 
 
@@ -66,6 +68,37 @@ class AceStepSingingService:
         resolved = target.resolve()
         if not any(resolved == root or root in resolved.parents for root in roots):
             raise AceStepSingingError('acestep_output_directory_not_allowed')
+        return resolved
+
+    def _reference_audio_path(self, value: Any) -> Path | None:
+        text = str(value or '').strip()
+        if not text:
+            return None
+        raw_roots = self.config.get('allowed_reference_audio_roots')
+        roots = (
+            [_path(item, DEFAULT_REFERENCE_ROOT).resolve() for item in raw_roots]
+            if isinstance(raw_roots, list) else []
+        )
+        if not roots:
+            roots = [DEFAULT_REFERENCE_ROOT.resolve()]
+        try:
+            resolved = _path(text, DEFAULT_REFERENCE_ROOT).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise AceStepSingingError('acestep_reference_audio_path_invalid') from exc
+        if not any(resolved == root or root in resolved.parents for root in roots):
+            raise AceStepSingingError('acestep_reference_audio_path_not_allowed')
+        if resolved.suffix.lower() not in ALLOWED_REFERENCE_SUFFIXES:
+            raise AceStepSingingError('acestep_reference_audio_format_unsupported')
+        if not resolved.is_file():
+            raise AceStepSingingError('acestep_reference_audio_missing')
+        try:
+            size = resolved.stat().st_size
+        except OSError as exc:
+            raise AceStepSingingError('acestep_reference_audio_unreadable') from exc
+        if size <= 0:
+            raise AceStepSingingError('acestep_reference_audio_empty')
+        if size > int(self.config.get('max_reference_audio_bytes') or 100 * 1024 * 1024):
+            raise AceStepSingingError('acestep_reference_audio_too_large')
         return resolved
 
     def _source_audio_path(self, file_url: str) -> Path:
@@ -224,7 +257,7 @@ class AceStepSingingService:
             raise AceStepSingingError('acestep_request_must_be_object')
         allowed = {
             'contract', 'lyrics', 'style', 'duration_seconds', 'language', 'seed',
-            'output_dir', 'filename_prefix',
+            'reference_audio_path', 'output_dir', 'filename_prefix',
         }
         unknown = sorted(set(request) - allowed)
         if unknown:
@@ -255,6 +288,7 @@ class AceStepSingingService:
             seed = int(request.get('seed', -1))
         except (TypeError, ValueError) as exc:
             raise AceStepSingingError('acestep_request_seed_invalid') from exc
+        reference_audio = self._reference_audio_path(request.get('reference_audio_path'))
         output_dir = self._allowed_output_root(
             _path(request.get('output_dir'), _path(self.config.get('output_dir'), DEFAULT_OUTPUT_ROOT))
         )
@@ -281,6 +315,8 @@ class AceStepSingingService:
                 'lm_backend': str(self.config.get('lm_backend') or 'pt'),
                 'use_random_seed': seed < 0, 'seed': seed,
             }
+            if reference_audio is not None:
+                payload['reference_audio_path'] = str(reference_audio)
             try:
                 submitted = self._json_request('/release_task', payload, float(self.config.get('submit_timeout_seconds') or 30))
                 data = submitted.get('data')
@@ -342,6 +378,7 @@ class AceStepSingingService:
             'ok': True, 'contract': contract, 'task_id': task_id, 'audio_path': str(target),
             'mime_type': mimetypes.guess_type(str(target))[0] or 'audio/wav',
             'duration_seconds': duration, 'language': language, 'seed': seed,
+            'reference_audio_used': reference_audio is not None,
         }
 
 

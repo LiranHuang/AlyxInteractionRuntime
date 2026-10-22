@@ -266,6 +266,7 @@ plugins:
     max_duration_seconds: 45
     max_lyrics_chars: 1200
     max_style_chars: 500
+    max_reference_audio_bytes: 104857600
     max_response_bytes: 209715200
     probe_timeout_seconds: 3
     submit_timeout_seconds: 30
@@ -287,6 +288,9 @@ plugins:
     output_dir: qq_agent_service/state/plugins/acestep_singing/generated
     allowed_output_roots:
     - qq_agent_service/state/plugins/acestep_singing/generated
+    allowed_reference_audio_roots:
+    - qq_agent_service/state/plugins/acestep_singing/references
+    - qq_agent_service/state/plugins/cosyvoice_tts
 - name: cosyvoice_tts
   module: plugins.cosyvoice_tts.plugin
   factory: create_plugin

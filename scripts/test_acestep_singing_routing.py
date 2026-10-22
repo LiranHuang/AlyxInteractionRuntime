@@ -67,11 +67,16 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
             source_root.mkdir()
             source = source_root / 'result.wav'
             source.write_bytes(WAV)
+            reference_root = Path(td) / 'references'
+            reference_root.mkdir()
+            reference = reference_root / 'voice.wav'
+            reference.write_bytes(WAV)
             Handler.result_file = str(source)
             service = AceStepSingingService({
                 'base_url': f'http://127.0.0.1:{server.server_port}',
                 'output_dir': td,
                 'allowed_output_roots': [td],
+                'allowed_reference_audio_roots': [str(reference_root)],
                 'api_audio_temp_root': str(source_root),
                 'poll_interval_seconds': 0.01,
             })
@@ -83,9 +88,11 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
                 'duration_seconds': 20,
                 'language': 'zh',
                 'seed': 42,
+                'reference_audio_path': str(reference),
             })
             target = Path(result['audio_path'])
             assert target.read_bytes() == WAV
+            assert result['reference_audio_used'] is True
             assert not source.exists()
             sent = Handler.submitted[-1]
             assert sent['thinking'] is True
@@ -103,6 +110,7 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
             assert sent['lm_backend'] == 'pt'
             assert sent['use_random_seed'] is False
             assert sent['seed'] == 42
+            assert sent['reference_audio_path'] == str(reference.resolve())
     finally:
         server.shutdown()
         server.server_close()
@@ -122,6 +130,44 @@ def test_service_rejects_unbounded_or_ambiguous_requests() -> None:
             raise AssertionError('request should be rejected')
         except AceStepSingingError as exc:
             assert str(exc) == expected
+
+
+def test_reference_audio_is_optional_and_path_bounded() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / 'references'
+        root.mkdir()
+        service = AceStepSingingService({
+            'allowed_reference_audio_roots': [str(root)],
+            'max_reference_audio_bytes': len(WAV),
+        })
+        assert service._reference_audio_path(None) is None
+        valid = root / 'voice.wav'
+        valid.write_bytes(WAV)
+        assert service._reference_audio_path(str(valid)) == valid.resolve()
+        outside = Path(td) / 'outside.wav'
+        outside.write_bytes(WAV)
+        escaped_link = root / 'escaped.wav'
+        escaped_link.symlink_to(outside)
+        unsupported = root / 'voice.txt'
+        unsupported.write_bytes(WAV)
+        empty = root / 'empty.wav'
+        empty.write_bytes(b'')
+        too_large = root / 'large.wav'
+        too_large.write_bytes(WAV + b'x')
+        invalid_cases = [
+            (outside, 'acestep_reference_audio_path_not_allowed'),
+            (escaped_link, 'acestep_reference_audio_path_not_allowed'),
+            (unsupported, 'acestep_reference_audio_format_unsupported'),
+            (root / 'missing.wav', 'acestep_reference_audio_missing'),
+            (empty, 'acestep_reference_audio_empty'),
+            (too_large, 'acestep_reference_audio_too_large'),
+        ]
+        for path, expected in invalid_cases:
+            try:
+                service._reference_audio_path(str(path))
+                raise AssertionError('reference audio path should be rejected')
+            except AceStepSingingError as exc:
+                assert str(exc) == expected
 
 
 def test_lazy_init_endpoint_is_ready_before_models_initialize() -> None:
@@ -213,6 +259,14 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
     assert owners[0]['config']['cosyvoice_ready_url'] == 'http://127.0.0.1:50000/openapi.json'
     assert owners[0]['config']['comfyui_ready_url'] == 'http://127.0.0.1:8188/system_stats'
     assert owners[0]['config']['api_audio_temp_root'].endswith('/repo/.cache/acestep/tmp/api_audio')
+    assert owners[0]['config']['max_reference_audio_bytes'] == 104857600
+    assert owners[0]['config']['allowed_reference_audio_roots'] == [
+        'qq_agent_service/state/plugins/acestep_singing/references',
+        'qq_agent_service/state/plugins/cosyvoice_tts',
+    ]
+    manifest_config = yaml.safe_load((ROOT / 'plugins/acestep_singing/plugin.yaml').read_text())['config']
+    assert manifest_config['max_reference_audio_bytes'] == owners[0]['config']['max_reference_audio_bytes']
+    assert manifest_config['allowed_reference_audio_roots'] == owners[0]['config']['allowed_reference_audio_roots']
     source = (ROOT / 'app/main.py').read_text()
     tree = ast.parse(source)
     routes = [
