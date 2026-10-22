@@ -40,6 +40,8 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
 INSTRUCT_TEXT_MAX_CHARS = 500
 INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
 INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
+INSTRUCT_TEXT_BODY_TERMINATORS = ('。', '.')
+TTS_TEXT_FINE_GRAINED_MARKERS = ('[breath]', '[laughter]', '<strong>', '</strong>')
 
 
 class CosyVoiceTTSError(RuntimeError):
@@ -200,6 +202,21 @@ class CosyVoiceTTSService:
             if (
                 instruct_text.count(INSTRUCT_TEXT_END_TOKEN) != 1
                 or not instruct_text.endswith(INSTRUCT_TEXT_END_TOKEN)
+            ):
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+            instruction_body = instruct_text[
+                len(INSTRUCT_TEXT_PREFIX):-len(INSTRUCT_TEXT_END_TOKEN)
+            ]
+            terminal_count = sum(
+                instruction_body.count(mark)
+                for mark in (*INSTRUCT_TEXT_BODY_TERMINATORS, '！', '？', '!', '?')
+            )
+            if (
+                not instruction_body
+                or '\n' in instruction_body
+                or '\r' in instruction_body
+                or not instruction_body.endswith(INSTRUCT_TEXT_BODY_TERMINATORS)
+                or terminal_count != 1
             ):
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
         elif instruct_text:
