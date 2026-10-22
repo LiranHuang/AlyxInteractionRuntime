@@ -88,18 +88,16 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
             assert target.read_bytes() == WAV
             assert not source.exists()
             sent = Handler.submitted[-1]
-            assert sent['thinking'] is False
-            assert sent['bpm'] == 78
-            assert sent['key_scale'] == 'C major'
-            assert sent['time_signature'] == '4/4'
+            assert sent['thinking'] is True
             assert sent['batch_size'] == 1
             assert sent['audio_format'] == 'wav'
             assert sent['task_type'] == 'text2music'
-            assert sent['inference_steps'] == 12
-            assert sent['guidance_scale'] == 1.0
-            assert sent['dcw_enabled'] is False
-            assert sent['audio_cover_strength'] == 0.0
-            assert sent['cover_noise_strength'] == 0.0
+            assert sent['inference_steps'] == 8
+            for nonstandard_override in (
+                'bpm', 'key_scale', 'time_signature', 'guidance_scale',
+                'dcw_enabled', 'audio_cover_strength', 'cover_noise_strength',
+            ):
+                assert nonstandard_override not in sent
             assert sent['model'] == 'acestep-v15-turbo'
             assert sent['lm_model_path'] == 'acestep-5Hz-lm-0.6B'
             assert sent['lm_backend'] == 'pt'
@@ -200,13 +198,12 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
     owners = [item for item in config['plugins'] if item.get('name') == 'acestep_singing']
     assert len(owners) == 1
     assert owners[0]['config']['lm_backend'] == 'pt'
-    assert owners[0]['config']['inference_steps'] == 12
-    assert owners[0]['config']['thinking'] is False
-    assert owners[0]['config']['bpm'] == 78
-    assert owners[0]['config']['key_scale'] == 'C major'
-    assert owners[0]['config']['time_signature'] == '4/4'
-    assert owners[0]['config']['dcw_enabled'] is False
-    assert owners[0]['config']['audio_cover_strength'] == 0.0
+    assert owners[0]['config']['inference_steps'] == 8
+    assert owners[0]['config']['thinking'] is True
+    for nonstandard_override in (
+        'bpm', 'key_scale', 'time_signature', 'dcw_enabled', 'audio_cover_strength',
+    ):
+        assert nonstandard_override not in owners[0]['config']
     assert owners[0]['config']['max_duration_seconds'] == 45
     assert owners[0]['config']['manage_gpu_services'] is True
     assert owners[0]['config']['acestep_systemd_service'] == 'qqagent-acestep.service'
@@ -240,8 +237,8 @@ def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
     wrapper = (ROOT / 'scripts/acestep_api_server.py').read_text()
     assert "UNUSED_BUNDLED_LM = 'acestep-5Hz-lm-1.7B'" in wrapper
     assert 'model_downloader.MAIN_MODEL_COMPONENTS[:]' in wrapper
-    assert 'configure_request_parsing()' in wrapper
-    assert "request.dcw_enabled = parser.bool('dcw_enabled')" in wrapper
+    assert 'configure_request_parsing' not in wrapper
+    assert 'dcw_enabled' not in wrapper
     assert 'Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service' in ace
     assert 'ACESTEP_BATCH_SIZE=1' in ace
     assert 'ACESTEP_OFFLOAD_TO_CPU=true' in ace
