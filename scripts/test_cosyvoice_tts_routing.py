@@ -421,7 +421,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
     assert len(owners) == 1
     voice_config = owners[0]['config']
-    assert voice_config['default_profile'] == 'alyx_natural'
+    assert voice_config['default_profile'] == 'alyx_mature'
     assert voice_config['request_timeout_seconds'] == 180
     assert 'dynamic_instruction' not in voice_config
     allowed_profiles = {
@@ -433,7 +433,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     natural = voice_config['profiles']['alyx_natural']
     mature = voice_config['profiles']['alyx_mature']
     selected = voice_config['profiles'][voice_config['default_profile']]
-    assert selected == natural
+    assert selected == mature
     assert natural['prompt_wav'].endswith(
         '/human_samples/reference_20261021_natural_replacement/alyx-natural-reference.wav'
     )
@@ -484,7 +484,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     ) == 1
     manifest = yaml.safe_load((ROOT / 'plugins/cosyvoice_tts/plugin.yaml').read_text(encoding='utf-8'))
     assert manifest['config']['request_timeout_seconds'] == voice_config['request_timeout_seconds']
-    assert manifest['config']['default_profile'] == voice_config['default_profile'] == 'alyx_natural'
+    assert manifest['config']['default_profile'] == voice_config['default_profile'] == 'alyx_mature'
     assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
@@ -662,10 +662,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count(
         'one of `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
     ) == 1
-    assert '`alyx_natural` is the one global default' in manager_agent_contract
+    assert '`alyx_mature` is the one global default' in manager_agent_contract
     assert 'normal requests on both QQ and Telegram must omit every profile selector' in manager_agent_contract
     assert 'only when the trusted current user explicitly requests a named alternate voice in the current turn' in manager_agent_contract
-    assert '`alyx_natural` remains the default' not in manager_agent_contract
+    assert '`alyx_natural` is the one global default' not in manager_agent_contract
     assert manager_agent_contract.count('## Verified Master Command Priority') == 1
     assert manager_agent_contract.count('highest priority available to user messages') == 1
     assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
