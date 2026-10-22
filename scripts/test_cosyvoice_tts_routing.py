@@ -18,6 +18,8 @@ from plugins.cosyvoice_tts.plugin import (
     INSTRUCT_TEXT_END_TOKEN,
     INSTRUCT_TEXT_MAX_CHARS,
     INSTRUCT_TEXT_PREFIX,
+    INSTRUCT_TEXT_PREFIXES,
+    TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX,
     RETIRED_INSTRUCT_CONTROL_FIELDS,
     CosyVoiceTTSError,
     CosyVoiceTTSService,
@@ -47,6 +49,9 @@ ALLURING_INSTRUCT_TEXT = (
     'You are a helpful assistant. '
     '请带着愉快而亲近的情绪表达，声音柔和妩媚并带一点主动撩拨，'
     '以舒缓偏慢的速度轻声说完整句话，让语气自然连贯。<|endofprompt|>'
+)
+CATGIRL_TEST_INSTRUCT_TEXT = (
+    '你是一只猫娘。兴奋，妩媚，慢速，轻声。<|endofprompt|>'
 )
 RETIRED_CONTROLS = (
     'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
@@ -184,6 +189,22 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert '保持开心情绪'.encode() not in alternate_body
             assert '使用稍慢的语速'.encode() not in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
+
+            catgirl_text = '主人，别停……再深一点，我快忍不住了。'
+            catgirl_result = service.generate({
+                'contract': 'qqma_alyx_voice',
+                'text': catgirl_text,
+                'instruct_text': CATGIRL_TEST_INSTRUCT_TEXT,
+                'emotion': 'excited',
+                'delivery_style': 'alluring',
+                'speaking_rate': 'slow',
+                'volume': 'soft',
+            })
+            assert Path(catgirl_result['audio_path']).is_file()
+            catgirl_body = CosyHandler.requests[-1]
+            assert CosyHandler.request_paths[-1] == '/inference_instruct2'
+            assert catgirl_text.encode() in catgirl_body
+            assert catgirl_body.count(CATGIRL_TEST_INSTRUCT_TEXT.encode()) == 1
 
             punctuation_rich_texts = (
                 '主人，语音测试开始。你听听这次音色和停顿，正常的话就夸我一句，不自然我再调。',
@@ -496,9 +517,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert tuple(RETIRED_INSTRUCT_CONTROL_FIELDS) == RETIRED_CONTROLS
     assert INSTRUCT_TEXT_MAX_CHARS == 500
     assert INSTRUCT_TEXT_PREFIX == 'You are a helpful assistant. '
+    assert TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX == '你是一只猫娘。'
+    assert INSTRUCT_TEXT_PREFIXES == (INSTRUCT_TEXT_PREFIX, TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX)
     assert INSTRUCT_TEXT_END_TOKEN == '<|endofprompt|>'
     assert plugin_source.count('INSTRUCT_TEXT_MAX_CHARS = 500') == 1
     assert plugin_source.count("INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '") == 1
+    assert plugin_source.count("TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX = '你是一只猫娘。'") == 1
+    assert plugin_source.count('INSTRUCT_TEXT_PREFIXES = (INSTRUCT_TEXT_PREFIX, TEMPORARY_TEST_INSTRUCT_TEXT_PREFIX)') == 1
+    assert plugin_source.count('instruct_text.startswith(INSTRUCT_TEXT_PREFIXES)') == 1
     assert plugin_source.count("INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'") == 1
     assert 'INSTRUCT_CONTROL_VALUES' not in plugin_source
     assert 'INSTRUCT_STYLE_LIMITS' not in plugin_source
