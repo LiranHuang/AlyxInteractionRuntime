@@ -3,6 +3,8 @@ Description=QQAgent ACE-Step 1.5 Local Singing Runtime
 After=network.target
 Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service
 ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/pyproject.toml
+ConditionPathIsSymbolicLink=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints
+ConditionPathExists=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints/acestep-v15-turbo/model.safetensors
 ConditionPathExists=%h/.venvs/acestep-1.5/bin/acestep-api
 
 [Service]

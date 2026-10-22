@@ -201,6 +201,8 @@ def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
     assert '--model-dir %h/.local/share/qqagent/cosyvoice/model' not in cosy
     assert '%h/.local/share/qqagent/cosyvoice/venv/bin/python' in cosy
     assert '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/checkpoints' in ace
+    assert 'ConditionPathIsSymbolicLink=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/acestep/repo/checkpoints' in ace
+    assert 'repo/checkpoints/acestep-v15-turbo/model.safetensors' in ace
     assert '%h/.venvs/acestep-1.5/bin/acestep-api' in ace
     assert 'Conflicts=qqagent-cosyvoice.service qqagent-comfyui.service' in ace
     assert 'ACESTEP_BATCH_SIZE=1' in ace
