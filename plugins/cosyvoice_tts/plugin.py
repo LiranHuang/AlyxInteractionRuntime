@@ -24,9 +24,6 @@ UNSUPPORTED_STRUCTURED_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
-PARAGRAPH_PAUSE_SECONDS = 0.7
-
-
 class CosyVoiceTTSError(RuntimeError):
     """Caller-safe failure from the one QQA-owned CosyVoice submission service."""
 
@@ -141,9 +138,6 @@ class CosyVoiceTTSService:
         spoken_text = text
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
-        speech_segments = [
-            segment.strip() for segment in re.split(r'(?:\r?\n)+', spoken_text) if segment.strip()
-        ]
         profile_name, profile = self._profile(request)
         for unsupported_name in UNSUPPORTED_STRUCTURED_CONTROL_FIELDS:
             if str(request.get(unsupported_name) or '').strip():
@@ -172,61 +166,46 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
         endpoint = '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
-        paragraph_pause_pcm = b'\x00\x00' * round(sample_rate * PARAGRAPH_PAUSE_SECONDS)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
         acquired = self._generation_lock.acquire(
             timeout=max(0.1, float(self.config.get('queue_timeout_seconds') or 10))
         )
         if not acquired:
             raise CosyVoiceTTSError('cosyvoice_generation_busy')
-        pcm_parts: list[bytes] = []
-        pcm_size = 0
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            for index, speech_segment in enumerate(speech_segments):
-                fields = {
-                    'tts_text': speech_segment,
-                    'speed': str(speed),
-                }
-                fields['prompt_text'] = prompt_text
-                payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
-                http_request = urllib.request.Request(
-                    self._url(endpoint),
-                    data=payload,
-                    headers={'Accept': 'application/octet-stream', 'Content-Type': content_type},
-                    method='POST',
-                )
-                try:
-                    with opener.open(
-                        http_request, timeout=float(self.config.get('request_timeout_seconds') or 180)
-                    ) as response:
-                        segment_pcm = response.read(limit + 1)
-                except Exception as exc:
-                    raise CosyVoiceTTSError(
-                        f'cosyvoice_request_failed:{exc.__class__.__name__}'
-                    ) from exc
-                if not segment_pcm:
-                    raise CosyVoiceTTSError('cosyvoice_audio_empty')
-                if len(segment_pcm) > limit:
-                    raise CosyVoiceTTSError('cosyvoice_audio_too_large')
-                if len(segment_pcm) % 2:
-                    raise CosyVoiceTTSError('cosyvoice_pcm_length_invalid')
-                if index:
-                    pcm_size += len(paragraph_pause_pcm)
-                    if pcm_size > limit:
-                        raise CosyVoiceTTSError('cosyvoice_audio_too_large')
-                    pcm_parts.append(paragraph_pause_pcm)
-                pcm_size += len(segment_pcm)
-                if pcm_size > limit:
-                    raise CosyVoiceTTSError('cosyvoice_audio_too_large')
-                pcm_parts.append(segment_pcm)
+            fields = {
+                'tts_text': spoken_text,
+                'speed': str(speed),
+                'prompt_text': prompt_text,
+            }
+            payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
+            http_request = urllib.request.Request(
+                self._url(endpoint),
+                data=payload,
+                headers={'Accept': 'application/octet-stream', 'Content-Type': content_type},
+                method='POST',
+            )
+            try:
+                with opener.open(
+                    http_request, timeout=float(self.config.get('request_timeout_seconds') or 180)
+                ) as response:
+                    pcm = response.read(limit + 1)
+            except Exception as exc:
+                raise CosyVoiceTTSError(
+                    f'cosyvoice_request_failed:{exc.__class__.__name__}'
+                ) from exc
+            if not pcm:
+                raise CosyVoiceTTSError('cosyvoice_audio_empty')
+            if len(pcm) > limit:
+                raise CosyVoiceTTSError('cosyvoice_audio_too_large')
+            if len(pcm) % 2:
+                raise CosyVoiceTTSError('cosyvoice_pcm_length_invalid')
         finally:
             self._generation_lock.release()
-        pcm = b''.join(pcm_parts)
         duration_seconds = len(pcm) / 2 / sample_rate
         spoken_units = len(re.sub(r'\s+', '', spoken_text))
-        inserted_pause_seconds = PARAGRAPH_PAUSE_SECONDS * (len(speech_segments) - 1)
-        max_duration_seconds = max(8.0, spoken_units * 0.5 + 6.0 + inserted_pause_seconds)
+        max_duration_seconds = max(8.0, spoken_units * 0.5 + 6.0)
         if duration_seconds > max_duration_seconds:
             raise CosyVoiceTTSError(
                 f'cosyvoice_audio_duration_outlier:{duration_seconds:.2f}>{max_duration_seconds:.2f}'
