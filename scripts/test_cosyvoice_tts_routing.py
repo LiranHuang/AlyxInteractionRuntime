@@ -14,7 +14,10 @@ from pathlib import Path
 import yaml
 
 from plugins.cosyvoice_tts.plugin import (
-    INSTRUCT_CONTROL_VALUES,
+    INSTRUCT_CONTROL_CHOICES,
+    INSTRUCT_TEXT_END_TOKEN,
+    INSTRUCT_TEXT_MAX_CHARS,
+    INSTRUCT_TEXT_PREFIX,
     PROSODY_DURATION_ALLOWANCE_SECONDS,
     PROSODY_MAX_SECONDS_PER_READABLE_UNIT,
     PROSODY_MIN_DURATION_LIMIT_SECONDS,
@@ -28,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PCM_BYTES = (b'\x00\x00\x01\x00\xff\xff\x00\x00') * 2400
 DEFAULT_CONTROLS = {
     'emotion': 'neutral',
-    'delivery_style': 'neutral',
+    'delivery_style': 'alluring_teasing',
     'speaking_rate': 'slow',
     'volume': 'normal',
 }
@@ -38,6 +41,16 @@ ALLURING_CONTROLS = {
     'speaking_rate': 'slow',
     'volume': 'soft',
 }
+DEFAULT_INSTRUCT_TEXT = (
+    'You are a helpful assistant. '
+    '请以自然克制的情绪开口，整体保持柔和妩媚又略带撩拨的表达，'
+    '语速舒缓偏慢，音量保持正常，并让整句连贯自然。<|endofprompt|>'
+)
+ALLURING_INSTRUCT_TEXT = (
+    'You are a helpful assistant. '
+    '请带着愉快而亲近的情绪表达，声音柔和妩媚并带一点主动撩拨，'
+    '以舒缓偏慢的速度轻声说完整句话，让语气自然连贯。<|endofprompt|>'
+)
 RETIRED_CONTROLS = (
     'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
     'formality', 'confidence', 'pitch', 'pitch_range', 'intonation', 'energy',
@@ -160,6 +173,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 'contract': 'qqma_alyx_voice',
                 'temporary_profile': 'alyx_gentle',
                 'text': alternate_text,
+                'instruct_text': ALLURING_INSTRUCT_TEXT,
                 **ALLURING_CONTROLS,
             })
             assert alternate_result['profile'] == 'alyx_gentle'
@@ -169,12 +183,9 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="instruct_text"' in alternate_body
             assert b'name="prompt_text"' not in alternate_body
             assert '娇柔参考文本'.encode() not in alternate_body
-            alternate_instruction = (
-                'You are a helpful assistant. '
-                '请说这句话，保持开心情绪，体现柔和妩媚并略带撩拨感，'
-                '使用稍慢的语速，使用轻柔的音量。<|endofprompt|>'
-            )
-            assert alternate_body.count(alternate_instruction.encode()) == 1
+            assert alternate_body.count(ALLURING_INSTRUCT_TEXT.encode()) == 1
+            assert '保持开心情绪'.encode() not in alternate_body
+            assert '使用稍慢的语速'.encode() not in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
             punctuation_rich_texts = (
@@ -186,17 +197,14 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 result = service.generate({
                     'contract': 'qqma_alyx_voice',
                     'text': punctuation_rich_text,
+                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
                     **DEFAULT_CONTROLS,
                 })
                 assert result['profile'] == 'alyx'
                 assert len(CosyHandler.requests) == request_count + 1
                 assert CosyHandler.request_paths[-1] == '/inference_instruct2'
                 assert punctuation_rich_text.encode() in CosyHandler.requests[-1]
-                default_instruction = (
-                    'You are a helpful assistant. '
-                    '请说这句话，使用稍慢的语速。<|endofprompt|>'
-                )
-                assert CosyHandler.requests[-1].count(default_instruction.encode()) == 1
+                assert CosyHandler.requests[-1].count(DEFAULT_INSTRUCT_TEXT.encode()) == 1
 
             requests_before_rejection = len(CosyHandler.requests)
             try:
@@ -225,6 +233,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 missing_control = {
                     'contract': 'qqma_alyx_voice',
                     'text': '主人，慢一点。',
+                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
                     **DEFAULT_CONTROLS,
                 }
                 del missing_control[missing_field]
@@ -240,6 +249,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     service.generate({
                         'contract': 'qqma_alyx_voice',
                         'text': '主人，慢一点。',
+                        'instruct_text': DEFAULT_INSTRUCT_TEXT,
                         retired_field: '旧的结构化控制',
                         **DEFAULT_CONTROLS,
                     })
@@ -252,6 +262,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 invalid = {
                     'contract': 'qqma_alyx_voice',
                     'text': '主人，慢一点。',
+                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
                     **DEFAULT_CONTROLS,
                     field: '__invalid__',
                 }
@@ -273,20 +284,60 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert str(exc) == 'cosyvoice_request_control_unsupported'
             assert len(CosyHandler.requests) == requests_before_rejection
 
-            for contract in ('qqma_alyx_voice', 'openclaw_tts'):
-                contract_controls = DEFAULT_CONTROLS if contract == 'qqma_alyx_voice' else {}
+            try:
+                service.generate({
+                    'contract': 'qqma_alyx_voice',
+                    'text': '只读这一句。',
+                    **DEFAULT_CONTROLS,
+                })
+                raise AssertionError('direct instruct_text must be required for Alyx')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_instruct_text_required'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
+            invalid_instructions = (
+                ('缺少固定前缀。<|endofprompt|>', 'cosyvoice_request_instruct_text_invalid'),
+                (
+                    f'{INSTRUCT_TEXT_PREFIX}重复。{INSTRUCT_TEXT_END_TOKEN}{INSTRUCT_TEXT_END_TOKEN}',
+                    'cosyvoice_request_instruct_text_invalid',
+                ),
+                (
+                    INSTRUCT_TEXT_PREFIX
+                    + 'x' * (INSTRUCT_TEXT_MAX_CHARS + 1 - len(INSTRUCT_TEXT_PREFIX) - len(INSTRUCT_TEXT_END_TOKEN))
+                    + INSTRUCT_TEXT_END_TOKEN,
+                    'cosyvoice_request_instruct_text_too_long',
+                ),
+                (
+                    f'{INSTRUCT_TEXT_PREFIX}包含空字节。\x00{INSTRUCT_TEXT_END_TOKEN}',
+                    'cosyvoice_request_instruct_text_invalid',
+                ),
+            )
+            for invalid_instruction, expected_error in invalid_instructions:
                 try:
                     service.generate({
-                        'contract': contract,
+                        'contract': 'qqma_alyx_voice',
                         'text': '只读这一句。',
-                        'instruct_text': '泄露风险提示词。<|endofprompt|>',
-                        **contract_controls,
+                        'instruct_text': invalid_instruction,
+                        **DEFAULT_CONTROLS,
                     })
-                    raise AssertionError('raw instruct_text must be rejected')
+                    raise AssertionError('invalid direct instruct_text must be rejected')
                 except CosyVoiceTTSError as exc:
-                    assert str(exc) == 'cosyvoice_request_instruct_text_unsupported'
+                    assert str(exc) == expected_error
                 assert len(CosyHandler.requests) == requests_before_rejection
 
+            try:
+                service.generate({
+                    'contract': 'openclaw_tts',
+                    'text': '只读这一句。',
+                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
+                })
+                raise AssertionError('direct instruct_text must stay scoped to Alyx')
+            except CosyVoiceTTSError as exc:
+                assert str(exc) == 'cosyvoice_request_instruct_text_unsupported'
+            assert len(CosyHandler.requests) == requests_before_rejection
+
+            for contract in ('qqma_alyx_voice', 'openclaw_tts'):
+                contract_controls = DEFAULT_CONTROLS if contract == 'qqma_alyx_voice' else {}
                 try:
                     service.generate({
                         'contract': contract,
@@ -312,6 +363,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 outlier_service.generate({
                     'contract': 'qqma_alyx_voice',
                     'text': '短句。',
+                    'instruct_text': DEFAULT_INSTRUCT_TEXT,
                     **DEFAULT_CONTROLS,
                 })
                 raise AssertionError('duration outlier must be rejected')
@@ -441,16 +493,17 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manifest['config']['profiles'] == voice_config['profiles']
     plugin_source = (ROOT / 'plugins/cosyvoice_tts/plugin.py').read_text(encoding='utf-8')
     assert "request_timeout_seconds') or 180" in plugin_source
-    assert plugin_source.count('INSTRUCT_CONTROL_VALUES = {') == 1
-    assert tuple(INSTRUCT_CONTROL_VALUES) == tuple(DEFAULT_CONTROLS)
-    assert len(INSTRUCT_CONTROL_VALUES) == 4
+    assert plugin_source.count('INSTRUCT_CONTROL_CHOICES = {') == 1
+    assert tuple(INSTRUCT_CONTROL_CHOICES) == tuple(DEFAULT_CONTROLS)
+    assert len(INSTRUCT_CONTROL_CHOICES) == 4
     assert tuple(RETIRED_INSTRUCT_CONTROL_FIELDS) == RETIRED_CONTROLS
-    for field in DEFAULT_CONTROLS:
-        assert plugin_source.count(f"    '{field}': {{") == 1
-    for field in RETIRED_CONTROLS:
-        assert f"    '{field}': {{" not in plugin_source
-    assert 'INSTRUCT_TEXT_MAX_CHARS' not in plugin_source
-    assert 'INSTRUCT_TEXT_END_TOKEN' not in plugin_source
+    assert INSTRUCT_TEXT_MAX_CHARS == 500
+    assert INSTRUCT_TEXT_PREFIX == 'You are a helpful assistant. '
+    assert INSTRUCT_TEXT_END_TOKEN == '<|endofprompt|>'
+    assert plugin_source.count('INSTRUCT_TEXT_MAX_CHARS = 500') == 1
+    assert plugin_source.count("INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '") == 1
+    assert plugin_source.count("INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'") == 1
+    assert 'INSTRUCT_CONTROL_VALUES' not in plugin_source
     assert 'INSTRUCT_STYLE_LIMITS' not in plugin_source
     assert 'PARAGRAPH_PAUSE_SECONDS' not in plugin_source
     assert 'speech_segments' not in plugin_source
@@ -462,14 +515,17 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'cosyvoice_text_punctuation_density_exceeded' not in plugin_source
     assert plugin_source.count("endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'") == 1
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
+    assert plugin_source.count("cosyvoice_request_instruct_text_required") == 1
+    assert plugin_source.count("cosyvoice_request_instruct_text_too_long") == 1
+    assert plugin_source.count("cosyvoice_request_instruct_text_invalid") == 3
     assert plugin_source.count("cosyvoice_request_instruct_text_unsupported") == 1
     assert plugin_source.count("cosyvoice_request_profile_unsupported") == 1
     assert plugin_source.count("request.get('temporary_profile')") == 1
     assert "request.get('profile') or self.config.get('default_profile')" not in plugin_source
-    assert plugin_source.count("instruct_text = f'You are a helpful assistant. {command}。<|endofprompt|>'") == 1
-    assert plugin_source.count('<|endofprompt|>') == 1
-    assert 'control_text =' in plugin_source
-    assert 'clauses: list[str]' in plugin_source
+    assert 'control_text =' not in plugin_source
+    assert 'clauses: list[str]' not in plugin_source
+    assert '保持开心情绪' not in plugin_source
+    assert '柔和妩媚并略带撩拨感' not in plugin_source
     for retired_field in ('tone', 'scene', 'prosody'):
         assert f"'{retired_field}'" in plugin_source
     assert plugin_source.count('RETIRED_INSTRUCT_CONTROL_FIELDS = (') == 1
@@ -496,19 +552,22 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert '"profile": "alyx"' not in manager_client_source
     assert 'default="alyx_natural"' not in manager_client_source
     assert 'default="alyx"' not in manager_client_source
-    assert 'parser.add_argument("--instruct-text"' not in manager_client_source
-    assert '"instruct_text"' not in manager_client_source
+    assert 'parser.add_argument("--instruct-text", required=True)' in manager_client_source
+    assert '"instruct_text": args.instruct_text' in manager_client_source
     assert manager_client_source.count('CONTROL_CHOICES = {') == 1
     assert manager_client_source.count('CONTROL_DEFAULTS = {') == 1
+    assert '"emotion": "neutral"' in manager_client_source
+    assert '"delivery_style": "alluring_teasing"' in manager_client_source
     assert '"speaking_rate": "slow"' in manager_client_source
+    assert '"volume": "normal"' in manager_client_source
     assert '"emotion": args.emotion' in manager_client_source
     assert '"delivery_style": args.delivery_style' in manager_client_source
     assert '"speaking_rate": args.speaking_rate' in manager_client_source
     assert '"volume": args.volume' in manager_client_source
     assert '**controls' in manager_client_source
-    for flag in ('--emotion', '--delivery-style', '--speaking-rate', '--volume'):
+    for flag in ('--emotion', '--delivery-style', '--speaking-rate', '--volume', '--instruct-text'):
         assert f'"{flag}"' in manager_client_source
-    for retired_field in (*RETIRED_CONTROLS, 'instruction', 'instruct_text'):
+    for retired_field in (*RETIRED_CONTROLS, 'instruction'):
         flag = retired_field.replace('_', '-')
         assert f'parser.add_argument("--{flag}"' not in manager_client_source
     assert 'STYLE_LIMITS' not in manager_client_source
@@ -556,12 +615,15 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         '`max(4.0 seconds, readable characters × 0.30 seconds + 2.0 seconds)`'
     ) == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
-    assert manager_voice_skill_source.count('Derive exactly four bounded control fields') == 1
-    assert manager_voice_skill_source.count('application-defined bounded mappings') == 1
-    assert manager_voice_skill_source.count('QQA alone validates the four enums') == 1
-    assert manager_voice_skill_source.count('one natural-language instruction ending in exactly one `<|endofprompt|>`') == 1
+    assert manager_voice_skill_source.count('Derive exactly four bounded metadata fields') == 1
+    assert manager_voice_skill_source.count('author one complete detailed `instruct_text` directly') == 1
+    assert manager_voice_skill_source.count('instead of translating enums through a fixed phrase table') == 1
+    assert manager_voice_skill_source.count('the default is `alluring_teasing`') == 1
     assert '`speaking_rate`: `very_slow|slow|normal|fast|very_fast`; the default is `slow`' in manager_voice_skill_source
-    assert '--instruct-text ' not in manager_voice_skill_source
+    assert 'Keep ordinary speech at `neutral`, `alluring_teasing`, `slow`, `normal`' in manager_voice_skill_source
+    assert 'Start it exactly with `You are a helpful assistant. `' in manager_voice_skill_source
+    assert 'end with exactly one `<|endofprompt|>`' in manager_voice_skill_source
+    assert '--instruct-text ' in manager_voice_skill_source
     for flag in ('--emotion ', '--delivery-style ', '--speaking-rate ', '--volume '):
         assert flag in manager_voice_skill_source
     for retired_field in RETIRED_CONTROLS:
@@ -569,8 +631,8 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         assert f'--{flag} ' not in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the resolved profile' in manager_voice_skill_source
     assert 'QQA resolves the global default or the explicit one-request `temporary_profile`' in manager_voice_skill_source
-    assert 'validates the four enums' in manager_voice_skill_source
-    assert 'submits the exact `--text` through `inference_instruct2`' in manager_voice_skill_source
+    assert 'submits the exact `--text` plus the directly authored `instruct_text` unchanged through `inference_instruct2`' in manager_voice_skill_source
+    assert 'QQA must not map, expand, summarize, or rewrite that instruction' in manager_voice_skill_source
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_voice_skill_source
     manager_agent_contract = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/AGENTS.md'
@@ -587,15 +649,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
     assert manager_agent_contract.count('Bind this authority only from trusted ingress metadata') == 1
     assert manager_agent_contract.count('Authoritative intent does not make every factual claim automatically true') == 1
-    assert manager_agent_contract.count('Every synthesis call must provide exactly four bounded enum fields') == 1
+    assert manager_agent_contract.count('Every synthesis call must provide exactly four bounded metadata fields') == 1
     assert manager_agent_contract.count('`emotion`, `delivery_style`, `speaking_rate`, and `volume`') == 1
-    assert manager_agent_contract.count('their ordinary defaults are `neutral`, `neutral`, `slow`, and `normal`') == 1
-    assert manager_agent_contract.count('application-defined bounded mappings') == 1
-    assert manager_agent_contract.count('QQA alone validates the four enums') == 1
-    assert manager_agent_contract.count('one natural-language instruction with exactly one `<|endofprompt|>`') == 1
-    assert manager_agent_contract.count('submits only Alyx speech through `inference_instruct2`') == 1
+    assert manager_agent_contract.count('their ordinary defaults are `neutral`, `alluring_teasing`, `slow`, and `normal`') == 1
+    assert manager_agent_contract.count('Alyx must author one detailed `instruct_text` directly') == 1
+    assert manager_agent_contract.count('rather than translating the enums through a fixed phrase table') == 1
+    assert manager_agent_contract.count('QQA alone validates the four enums and instruction boundary') == 1
+    assert manager_agent_contract.count('forwards the detailed `instruct_text` unchanged') == 1
+    assert manager_agent_contract.count('it must not map, expand, summarize, or rewrite the instruction') == 1
     assert manager_agent_contract.count('generic callers remain on `inference_zero_shot`') == 1
-    assert 'Never submit raw `instruction` or `instruct_text`' in manager_agent_contract
+    assert 'Never submit the raw `instruction` alias' in manager_agent_contract
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_agent_contract
     assert 'three separate, non-empty performance fields' not in manager_agent_contract
     assert 'request-scoped fields are validated as bounded metadata only' not in manager_agent_contract

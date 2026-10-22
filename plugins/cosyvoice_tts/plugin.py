@@ -18,46 +18,18 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
-INSTRUCT_CONTROL_VALUES = {
-    'emotion': {
-        'neutral': '',
-        'calm': '平静',
-        'happy': '开心',
-        'sad': '伤心',
-        'angry': '生气',
-        'fearful': '害怕',
-        'surprised': '惊讶',
-        'disgusted': '厌恶',
-        'excited': '兴奋',
-    },
-    'delivery_style': {
-        'neutral': '',
-        'gentle': '柔和自然的感觉',
-        'affectionate': '亲昵温暖的感觉',
-        'playful': '俏皮灵动的感觉',
-        'teasing': '带笑意和轻微撩拨感',
-        'alluring': '妩媚含蓄的感觉',
-        'alluring_teasing': '柔和妩媚并略带撩拨感',
-        'comforting': '安抚温和的感觉',
-        'serious': '严肃克制的感觉',
-        'authoritative': '坚定有权威感的感觉',
-        'storytelling': '自然讲述故事的感觉',
-        'mysterious': '神秘含蓄的感觉',
-    },
-    'speaking_rate': {
-        'very_slow': '尽可能慢',
-        'slow': '稍慢',
-        'normal': '',
-        'fast': '稍快',
-        'very_fast': '尽可能快',
-    },
-    'volume': {
-        'very_soft': '非常轻柔',
-        'soft': '轻柔',
-        'normal': '',
-        'loud': '响亮',
-        'very_loud': '尽可能响亮',
-    },
+INSTRUCT_CONTROL_CHOICES = {
+    'emotion': (
+        'neutral', 'calm', 'happy', 'sad', 'angry', 'fearful', 'surprised',
+        'disgusted', 'excited',
+    ),
+    'delivery_style': (
+        'neutral', 'gentle', 'affectionate', 'playful', 'teasing', 'alluring',
+        'alluring_teasing', 'comforting', 'serious', 'authoritative',
+        'storytelling', 'mysterious',
+    ),
+    'speaking_rate': ('very_slow', 'slow', 'normal', 'fast', 'very_fast'),
+    'volume': ('very_soft', 'soft', 'normal', 'loud', 'very_loud'),
 }
 RETIRED_INSTRUCT_CONTROL_FIELDS = (
     'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
@@ -65,6 +37,9 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
+INSTRUCT_TEXT_MAX_CHARS = 500
+INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
+INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
 PROSODY_MAX_SECONDS_PER_READABLE_UNIT = 0.30
 PROSODY_DURATION_ALLOWANCE_SECONDS = 2.0
 PROSODY_MIN_DURATION_LIMIT_SECONDS = 4.0
@@ -201,23 +176,36 @@ class CosyVoiceTTSService:
             if str(request.get(retired_name) or '').strip():
                 raise CosyVoiceTTSError(f'cosyvoice_request_{retired_name}_unsupported')
         control_present = {
-            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_CONTROL_VALUES
+            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_CONTROL_CHOICES
         }
         use_instruct2 = contract == 'qqma_alyx_voice'
         if not use_instruct2 and any(control_present.values()):
             raise CosyVoiceTTSError('cosyvoice_request_control_unsupported')
-        instruct_controls: dict[str, str] = {}
         if use_instruct2:
-            for name, allowed_values in INSTRUCT_CONTROL_VALUES.items():
+            for name, allowed_values in INSTRUCT_CONTROL_CHOICES.items():
                 value = str(request.get(name) or '').strip()
                 if not value:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
                 if value not in allowed_values:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_unsupported')
-                instruct_controls[name] = value
         if str(request.get('instruction') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
-        if str(request.get('instruct_text') or '').strip():
+        instruct_text = str(request.get('instruct_text') or '').strip()
+        if use_instruct2:
+            if not instruct_text:
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required')
+            if len(instruct_text) > INSTRUCT_TEXT_MAX_CHARS:
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_too_long')
+            if '\x00' in instruct_text:
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+            if not instruct_text.startswith(INSTRUCT_TEXT_PREFIX):
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+            if (
+                instruct_text.count(INSTRUCT_TEXT_END_TOKEN) != 1
+                or not instruct_text.endswith(INSTRUCT_TEXT_END_TOKEN)
+            ):
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+        elif instruct_text:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
         try:
             speed = float(profile.get('speed', 1.0))
@@ -237,27 +225,6 @@ class CosyVoiceTTSService:
         filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
-        instruct_text = ''
-        if use_instruct2:
-            control_text = {
-                name: INSTRUCT_CONTROL_VALUES[name][value]
-                for name, value in instruct_controls.items()
-            }
-            clauses: list[str] = []
-            if control_text['emotion']:
-                clauses.append(f"保持{control_text['emotion']}情绪")
-            if control_text['delivery_style']:
-                clauses.append(f"体现{control_text['delivery_style']}")
-            if control_text['speaking_rate']:
-                clauses.append(f"使用{control_text['speaking_rate']}的语速")
-            if control_text['volume']:
-                clauses.append(f"使用{control_text['volume']}的音量")
-            command = '请说这句话'
-            if clauses:
-                command = f'{command}，' + '，'.join(clauses)
-            else:
-                command = '请自然地说这句话'
-            instruct_text = f'You are a helpful assistant. {command}。<|endofprompt|>'
         endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
