@@ -389,8 +389,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     manager_voice_skill_source = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/skills/alyx-voice-generation/SKILL.md'
     ).read_text(encoding='utf-8')
-    assert manager_voice_skill_source.count('Phrase declaratives as complete settled statements') == 1
-    assert manager_voice_skill_source.count('question mark only for a genuine question') == 1
+    assert manager_voice_skill_source.count('Use `，` for a short intra-sentence pause') == 1
+    assert manager_voice_skill_source.count('Use `……` for one longer withheld pause') == 1
+    assert manager_voice_skill_source.count('Use `。` to close a settled declarative') == 1
+    assert manager_voice_skill_source.count('Use `？` only after genuinely interrogative wording') == 1
+    assert manager_voice_skill_source.count('Use `！` only for real excitement') == 1
+    assert manager_voice_skill_source.count('Use one full-width `～` only') == 1
+    assert manager_voice_skill_source.count('one short standalone sentence or paragraph') == 1
+    assert manager_voice_skill_source.count('never stack forms such as `！！`') == 1
+    assert manager_voice_skill_source.count('never stack `～～`') == 1
+    assert manager_voice_skill_source.count('never add hidden TTS-only punctuation') == 1
     assert '陈述句末上扬' not in manager_voice_skill_source
     assert '--profile <alyx_natural|alyx_old_natural|alyx_gentle|alyx_coquettish|alyx_sweet|alyx_mature>' in manager_voice_skill_source
     assert 'Use the default `alyx_mature` profile' in manager_voice_skill_source
@@ -398,10 +406,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('requested stories, anecdotes, fictional scenes, and light roleplay') == 1
     assert manager_voice_skill_source.count('condense any longer draft into one complete spoken version of at most 300 characters') == 1
     assert 'an unconstrained story being capable of greater length is never a text-only reason' in manager_voice_skill_source
-    assert 'preserve the same paragraph breaks in the exact synthesis text' in manager_voice_skill_source
-    assert manager_voice_skill_source.count('wording and punctuation own phrasing, emotion, and timing') == 1
+    assert 'Preserve visible paragraph breaks exactly' in manager_voice_skill_source
+    assert manager_voice_skill_source.count(
+        'wording and punctuation own phrasing, emotion, timing, and local emphasis'
+    ) == 1
     assert manager_voice_skill_source.count('Prefer two or three short, naturally speakable clauses') == 1
-    assert manager_voice_skill_source.count('Use interrogative wording and a question mark only for a genuine question') == 1
+    assert manager_voice_skill_source.count(
+        'The visible prose and synthesis prose must use the same readable words, punctuation, and paragraph boundaries'
+    ) == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count('Instruct mode is globally disabled') == 1
     assert manager_voice_skill_source.count('submits Alyx speech only through `inference_zero_shot`') == 1
