@@ -18,10 +18,50 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
-UNSUPPORTED_STRUCTURED_CONTROL_FIELDS = (
-    'language', 'dialect', 'emotion', 'emotion_intensity', 'warmth',
-    'delivery_style', 'style_intensity', 'formality', 'confidence',
-    'speaking_rate', 'volume', 'pitch', 'pitch_range', 'intonation', 'energy',
+INSTRUCT_CONTROL_VALUES = {
+    'emotion': {
+        'neutral': '',
+        'calm': '平静',
+        'happy': '开心',
+        'sad': '伤心',
+        'angry': '生气',
+        'fearful': '害怕',
+        'surprised': '惊讶',
+        'disgusted': '厌恶',
+        'excited': '兴奋',
+    },
+    'delivery_style': {
+        'neutral': '',
+        'gentle': '柔和自然的感觉',
+        'affectionate': '亲昵温暖的感觉',
+        'playful': '俏皮灵动的感觉',
+        'teasing': '带笑意和轻微撩拨感',
+        'alluring': '妩媚含蓄的感觉',
+        'alluring_teasing': '柔和妩媚并略带撩拨感',
+        'comforting': '安抚温和的感觉',
+        'serious': '严肃克制的感觉',
+        'authoritative': '坚定有权威感的感觉',
+        'storytelling': '自然讲述故事的感觉',
+        'mysterious': '神秘含蓄的感觉',
+    },
+    'speaking_rate': {
+        'very_slow': '尽可能慢',
+        'slow': '稍慢',
+        'normal': '',
+        'fast': '稍快',
+        'very_fast': '尽可能快',
+    },
+    'volume': {
+        'very_soft': '非常轻柔',
+        'soft': '轻柔',
+        'normal': '',
+        'loud': '响亮',
+        'very_loud': '尽可能响亮',
+    },
+}
+RETIRED_INSTRUCT_CONTROL_FIELDS = (
+    'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
+    'formality', 'confidence', 'pitch', 'pitch_range', 'intonation', 'energy',
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
@@ -157,9 +197,24 @@ class CosyVoiceTTSService:
         if not readable_units:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
         profile_name, profile = self._profile(request)
-        for unsupported_name in UNSUPPORTED_STRUCTURED_CONTROL_FIELDS:
-            if str(request.get(unsupported_name) or '').strip():
-                raise CosyVoiceTTSError(f'cosyvoice_request_{unsupported_name}_unsupported')
+        for retired_name in RETIRED_INSTRUCT_CONTROL_FIELDS:
+            if str(request.get(retired_name) or '').strip():
+                raise CosyVoiceTTSError(f'cosyvoice_request_{retired_name}_unsupported')
+        control_present = {
+            name: bool(str(request.get(name) or '').strip()) for name in INSTRUCT_CONTROL_VALUES
+        }
+        use_instruct2 = contract == 'qqma_alyx_voice'
+        if not use_instruct2 and any(control_present.values()):
+            raise CosyVoiceTTSError('cosyvoice_request_control_unsupported')
+        instruct_controls: dict[str, str] = {}
+        if use_instruct2:
+            for name, allowed_values in INSTRUCT_CONTROL_VALUES.items():
+                value = str(request.get(name) or '').strip()
+                if not value:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_required')
+                if value not in allowed_values:
+                    raise CosyVoiceTTSError(f'cosyvoice_request_{name}_unsupported')
+                instruct_controls[name] = value
         if str(request.get('instruction') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
         if str(request.get('instruct_text') or '').strip():
@@ -182,7 +237,28 @@ class CosyVoiceTTSService:
         filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
-        endpoint = '/inference_zero_shot'
+        instruct_text = ''
+        if use_instruct2:
+            control_text = {
+                name: INSTRUCT_CONTROL_VALUES[name][value]
+                for name, value in instruct_controls.items()
+            }
+            clauses: list[str] = []
+            if control_text['emotion']:
+                clauses.append(f"保持{control_text['emotion']}情绪")
+            if control_text['delivery_style']:
+                clauses.append(f"体现{control_text['delivery_style']}")
+            if control_text['speaking_rate']:
+                clauses.append(f"使用{control_text['speaking_rate']}的语速")
+            if control_text['volume']:
+                clauses.append(f"使用{control_text['volume']}的音量")
+            command = '请说这句话'
+            if clauses:
+                command = f'{command}，' + '，'.join(clauses)
+            else:
+                command = '请自然地说这句话'
+            instruct_text = f'You are a helpful assistant. {command}。<|endofprompt|>'
+        endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
         sample_rate = int(self.config.get('sample_rate') or 24000)
         limit = max(1024, int(self.config.get('max_response_bytes') or 50 * 1024 * 1024))
         acquired = self._generation_lock.acquire(
@@ -195,8 +271,11 @@ class CosyVoiceTTSService:
             fields = {
                 'tts_text': spoken_text,
                 'speed': str(speed),
-                'prompt_text': prompt_text,
             }
+            if use_instruct2:
+                fields['instruct_text'] = instruct_text
+            else:
+                fields['prompt_text'] = prompt_text
             payload, content_type = _multipart(fields, 'prompt_wav', prompt_wav)
             http_request = urllib.request.Request(
                 self._url(endpoint),
