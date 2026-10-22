@@ -40,13 +40,11 @@ ALLURING_CONTROLS = {
 }
 DEFAULT_INSTRUCT_TEXT = (
     'You are a helpful assistant. '
-    '请以自然克制的情绪开口，整体保持柔和妩媚又略带撩拨的表达，'
-    '语速舒缓偏慢，音量保持正常，并让整句连贯自然。<|endofprompt|>'
+    '回应当前消息。平稳，妩媚撩拨，慢速，正常音量。<|endofprompt|>'
 )
 ALLURING_INSTRUCT_TEXT = (
     'You are a helpful assistant. '
-    '请带着愉快而亲近的情绪表达，声音柔和妩媚并带一点主动撩拨，'
-    '以舒缓偏慢的速度轻声说完整句话，让语气自然连贯。<|endofprompt|>'
+    '回应当前消息。开心，妩媚撩拨，慢速，轻声。<|endofprompt|>'
 )
 RETIRED_CONTROLS = (
     'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
@@ -628,18 +626,24 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         'Build `instruct_text` in exactly this form and order'
     ) == 1
     assert manager_voice_skill_source.count(
-        '`You are a helpful assistant. <emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`'
+        '`You are a helpful assistant. <task-summary>。<emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`'
     ) == 1
+    assert manager_voice_skill_source.count(
+        'Before the labels, write one short neutral Chinese task summary that names only the speech task'
+    ) == 1
+    for task_summary_example in ('`回应当前消息`', '`讲述一个故事`', '`朗读一段私密台词`'):
+        assert manager_voice_skill_source.count(task_summary_example) == 1
+    assert '`You are a helpful assistant. <emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`' not in manager_voice_skill_source
     assert 'author one complete detailed `instruct_text` directly' not in manager_voice_skill_source
     assert 'freeform performance prose' in manager_voice_skill_source
     assert manager_voice_skill_source.count('the default is `alluring_teasing`') == 1
     assert '`speaking_rate`: `very_slow|slow|normal|fast|very_fast`; the default is `slow`' in manager_voice_skill_source
     assert 'Keep ordinary speech at `neutral`, `alluring_teasing`, `slow`, `normal`' in manager_voice_skill_source
     assert manager_voice_skill_source.count(
-        'Include all four labels even when a value is `neutral` or `normal`'
+        'Include the task summary and all four labels even when a value is `neutral` or `normal`'
     ) == 1
     assert manager_voice_skill_source.count(
-        'Do not add explanations, clauses, intensifiers, scene context, or any freeform performance prose'
+        'Do not add explanations, extra clauses, intensifiers, scene context, or any freeform performance prose outside that one task summary'
     ) == 1
     assert '--instruct-text ' in manager_voice_skill_source
     for flag in ('--emotion ', '--delivery-style ', '--speaking-rate ', '--volume '):
@@ -671,14 +675,18 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_agent_contract.count('`emotion`, `delivery_style`, `speaking_rate`, and `volume`') == 1
     assert manager_agent_contract.count('their ordinary defaults are `neutral`, `alluring_teasing`, `slow`, and `normal`') == 1
     assert manager_agent_contract.count(
-        'Alyx must build `instruct_text` only from the canonical concise label table in the voice skill'
+        'Alyx must write one short neutral Chinese task summary that names only the speech task'
     ) == 1
     assert manager_agent_contract.count(
-        'select exactly one short Chinese label for each control in the fixed order'
+        "then select exactly one short Chinese label from the voice skill's canonical table for each control in the fixed order"
     ) == 1
+    assert manager_agent_contract.count(
+        '`You are a helpful assistant. <task-summary>。<emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`'
+    ) == 1
+    assert '`You are a helpful assistant. <emotion-label>，<style-label>，<rate-label>，<volume-label>。<|endofprompt|>`' not in manager_agent_contract
     assert 'Alyx must author one detailed `instruct_text` directly' not in manager_agent_contract
     assert manager_agent_contract.count(
-        'Do not add explanations, clauses, intensifiers, scene context, or freeform performance prose'
+        'Do not add explanations, extra clauses, intensifiers, scene context, or freeform performance prose outside that one task summary'
     ) == 1
     assert manager_agent_contract.count('QQA alone validates the four enums and instruction boundary') == 1
     assert manager_agent_contract.count('forwards the concise `instruct_text` unchanged') == 1
