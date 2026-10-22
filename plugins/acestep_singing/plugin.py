@@ -271,7 +271,12 @@ class AceStepSingingService:
             started_ace, restore_cosy, restore_comfy = self._prepare_runtime()
             payload = {
                 'prompt': style, 'lyrics': lyrics, 'thinking': True, 'vocal_language': language,
-                'audio_duration': duration, 'audio_format': 'wav', 'inference_steps': 8, 'batch_size': 1,
+                'audio_duration': duration, 'audio_format': 'wav',
+                'inference_steps': int(self.config.get('inference_steps') or 12),
+                'guidance_scale': 1.0, 'batch_size': 1,
+                'task_type': 'text2music', 'dcw_enabled': bool(self.config.get('dcw_enabled', False)),
+                'audio_cover_strength': float(self.config.get('audio_cover_strength', 1.0)),
+                'cover_noise_strength': 0.0,
                 'model': str(self.config.get('model') or 'acestep-v15-turbo'),
                 'lm_model_path': str(self.config.get('lm_model') or 'acestep-5Hz-lm-0.6B'),
                 'lm_backend': str(self.config.get('lm_backend') or 'pt'),
