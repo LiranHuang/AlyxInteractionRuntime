@@ -3376,12 +3376,33 @@ def test_catalog_submit_timeout_preserves_binding_for_late_gateway_acceptance() 
             patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(runner, '_capture_main_control_first_post_login_frame', lambda *_args: {'first_capture': {'screenshot_path': '/tmp/late.png'}}),
             patch.object(runner, '_save_catalog_capture'),
-            patch.object(runner, 'submit_catalog_session', return_value={'submitted': False, 'submission_state': 'unconfirmed', 'reason': 'persistent_unavailable'}),
+            patch.object(runner, 'submit_catalog_session', return_value={
+                'submitted': False,
+                'submission_state': 'unconfirmed',
+                'reason': 'persistent_unavailable',
+                'candidate_run_id': 'turn-late-submit',
+            }),
         ):
+            paths = runner.artifact_paths('late-submit')
+            paths['task_root'].mkdir(parents=True, exist_ok=True)
+            runner.arsenal_session_lifecycle.acquire_run(
+                'late-submit', artifact_root=paths['task_root'])
+            runner.arsenal_session_lifecycle.bind_session_identity('late-submit', {
+                'exists': True,
+                'key': runner.CATALOG_SESSION_KEY_PREFIX,
+                'agentId': 'qqmanageragent',
+                'sessionId': 'session-late',
+                'lifecycleRevision': 'revision-late',
+            })
             result = runner.run_login_and_submit(runner.build_dispatch(run_id='late-submit', email='a', password='b'))
             assert result['submitted'] is False
             assert result['session']['submission_state'] == 'unconfirmed'
             assert runner.active_run_id() == 'late-submit'
+            lifecycle_record = runner.arsenal_session_lifecycle.load_record('late-submit')
+            assert lifecycle_record['state'] == 'TURN_RUNNING'
+            assert lifecycle_record['openclaw_run_id'] == 'turn-late-submit'
+            assert lifecycle_record['turn']['submission_state'] == 'unconfirmed'
+            assert 'failure_reason' not in lifecycle_record
             status = json.loads(runner.artifact_paths('late-submit')['status'].read_text())
             assert not status.get('terminal')
             # A terminal action, not the missing acknowledgement, releases it.

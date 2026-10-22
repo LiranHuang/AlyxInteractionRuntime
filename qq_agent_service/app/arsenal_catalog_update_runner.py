@@ -916,11 +916,23 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
         write_runner_status(paths['status'], status)
         audit('arsenal_catalog_update_runner_submitted', run_id=run_id, submitted=status['submitted'], reason=str(submit.get('reason') or ''))
         if not status['submitted']:
-            arsenal_session_lifecycle.hold_run(
-                run_id,
-                reason=f'submission_unconfirmed:{str(submit.get("reason") or "unknown")}',
-                candidate_openclaw_run_id=str(submit.get('candidate_run_id') or ''),
-            )
+            candidate_run_id = str(submit.get('candidate_run_id') or '').strip()
+            if candidate_run_id:
+                # The deterministic idempotency handle can become the accepted
+                # Gateway turn after the local response deadline. Keep the one
+                # lifecycle lane running so its real tools and terminal facts
+                # can close normally; a later confirmed callback upgrades the
+                # acknowledgement on this same run identity.
+                arsenal_session_lifecycle.mark_turn_submitted(
+                    run_id,
+                    candidate_run_id,
+                    submission_confirmed=False,
+                )
+            else:
+                arsenal_session_lifecycle.hold_run(
+                    run_id,
+                    reason=f'submission_unconfirmed:{str(submit.get("reason") or "unknown")}',
+                )
         # A submit timeout can precede a late successful Gateway acceptance.
         # Keep the run binding until an explicit terminal action clears it;
         # otherwise the live turn's first tool call loses its run_id.

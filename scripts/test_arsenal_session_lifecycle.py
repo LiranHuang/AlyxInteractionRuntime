@@ -114,6 +114,31 @@ def test_gateway_failed_turn_does_not_close_unproven_or_foreign_failure(tmp_path
     assert lifecycle.load_record('run-1')['state'] == 'TURN_RUNNING'
 
 
+def test_unconfirmed_candidate_turn_stays_running_and_late_ack_upgrades_same_identity(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    lifecycle.acquire_run('run-1', artifact_root=tmp_path / 'artifacts' / 'run-1')
+    lifecycle.bind_session_identity('run-1', _snapshot())
+
+    unconfirmed = lifecycle.mark_turn_submitted(
+        'run-1', 'turn-1', submission_confirmed=False)
+
+    assert unconfirmed['state'] == 'TURN_RUNNING'
+    assert unconfirmed['turn']['submission_state'] == 'unconfirmed'
+    assert unconfirmed['turn']['submission_acknowledged_at'] is None
+
+    confirmed = lifecycle.mark_turn_submitted('run-1', 'turn-1')
+
+    assert confirmed['state'] == 'TURN_RUNNING'
+    assert confirmed['turn']['submission_state'] == 'confirmed'
+    assert confirmed['turn']['submission_acknowledged_at']
+
+
 def _write(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding='utf-8')
@@ -134,6 +159,68 @@ def _prepare_business_durable_turn(root: Path) -> None:
         'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
         notice_path=artifacts / 'missing-notice.json', notice_state='none', logout_evidence_path=status,
     )
+
+
+def test_late_business_terminal_recovers_only_legacy_unconfirmed_submission_hold(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(final_apply, {'ok': True})
+    _write(ledger, {'products': []})
+    _write(status, {'run_id': 'run-1', 'terminal': True})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.hold_run(
+        'run-1', reason='submission_unconfirmed:persistent_unavailable',
+        candidate_openclaw_run_id='turn-1')
+
+    recovered = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=artifacts / 'missing-notice.json', notice_state='none',
+        logout_evidence_path=status)
+
+    assert recovered['state'] == 'TURN_EXIT_WAIT'
+    assert recovered['business']['catalog_applied'] is True
+    assert recovered['business']['logout_verified'] is True
+    assert recovered['turn']['submission_state'] == 'confirmed_by_business_terminal'
+    assert recovered['late_submission_recovered_at']
+    assert 'failure_reason' not in recovered
+
+
+def test_business_terminal_does_not_recover_unrelated_cleanup_hold(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(final_apply, {'ok': True})
+    _write(ledger, {'products': []})
+    _write(status, {'run_id': 'run-1', 'terminal': True})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.hold_run(
+        'run-1', reason='gateway_sessions_delete_failed:permanent',
+        candidate_openclaw_run_id='turn-1')
+
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='business_durable_requires_running_turn'):
+        lifecycle.mark_business_durable(
+            'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+            notice_path=artifacts / 'missing-notice.json', notice_state='none',
+            logout_evidence_path=status)
 
 
 def test_gateway_terminal_receipt_unblocks_only_a_successful_tool_ending_turn() -> None:

@@ -214,6 +214,8 @@ def acquire_run(
                 'logout_evidence_path': str(root / 'runner_status.json'),
             },
             'turn': {
+                'submission_state': 'not_started',
+                'submission_acknowledged_at': None,
                 'final_delivery_status': 'pending',
                 'terminal_output_id': '',
                 'final_delivered_at': None,
@@ -282,7 +284,12 @@ def bind_session_identity(run_id: str, snapshot: dict[str, Any]) -> dict[str, An
         return record
 
 
-def mark_turn_submitted(run_id: str, openclaw_run_id: str) -> dict[str, Any]:
+def mark_turn_submitted(
+    run_id: str,
+    openclaw_run_id: str,
+    *,
+    submission_confirmed: bool = True,
+) -> dict[str, Any]:
     requested = str(run_id or '').strip()
     turn_id = str(openclaw_run_id or '').strip()
     if not turn_id:
@@ -291,12 +298,24 @@ def mark_turn_submitted(run_id: str, openclaw_run_id: str) -> dict[str, Any]:
         record = _owned_record(requested)
         existing = str(record.get('openclaw_run_id') or '').strip()
         if existing == turn_id and record.get('state') in {'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT'}:
+            if submission_confirmed:
+                turn = dict(record.get('turn') or {})
+                if turn.get('submission_state') != 'confirmed':
+                    turn['submission_state'] = 'confirmed'
+                    turn['submission_acknowledged_at'] = now_iso()
+                    record['turn'] = turn
+                    record['updated_at'] = now_iso()
+                    _write_json(_record_path(requested), record)
             return record
         if record.get('state') != 'LEASED' or not record.get('expected_session_id') or not record.get('expected_lifecycle_revision'):
             raise LifecycleInvariantError('turn_submit_requires_bound_identity')
         if existing and existing != turn_id:
             raise LifecycleConflict('openclaw_run_id_changed')
         record['openclaw_run_id'] = turn_id
+        turn = dict(record.get('turn') or {})
+        turn['submission_state'] = 'confirmed' if submission_confirmed else 'unconfirmed'
+        turn['submission_acknowledged_at'] = now_iso() if submission_confirmed else None
+        record['turn'] = turn
         record['state'] = 'TURN_RUNNING'
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
@@ -347,7 +366,13 @@ def mark_business_durable(
             raise LifecycleInvariantError('notice_run_id_mismatch')
     with _locked():
         record = _owned_record(requested)
-        if record.get('state') not in {'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT'}:
+        state = str(record.get('state') or '')
+        late_submission_terminal = (
+            state == 'CLEANUP_FAILED_HELD'
+            and str(record.get('failure_reason') or '').startswith('submission_unconfirmed:')
+            and bool(str(record.get('openclaw_run_id') or '').strip())
+        )
+        if state not in {'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT'} and not late_submission_terminal:
             raise LifecycleInvariantError(f'business_durable_requires_running_turn:{record.get("state")}')
         business = dict(record.get('business') or {})
         business.update({
@@ -365,6 +390,13 @@ def mark_business_durable(
             'logout_evidence_path': str(logout_evidence),
         })
         record['business'] = business
+        if late_submission_terminal:
+            turn = dict(record.get('turn') or {})
+            turn['submission_state'] = 'confirmed_by_business_terminal'
+            turn['submission_acknowledged_at'] = now_iso()
+            record['turn'] = turn
+            record['late_submission_recovered_at'] = now_iso()
+            record.pop('failure_reason', None)
         record['state'] = 'TURN_EXIT_WAIT'
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
