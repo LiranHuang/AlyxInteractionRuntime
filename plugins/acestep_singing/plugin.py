@@ -11,6 +11,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
@@ -65,6 +66,22 @@ class AceStepSingingService:
         resolved = target.resolve()
         if not any(resolved == root or root in resolved.parents for root in roots):
             raise AceStepSingingError('acestep_output_directory_not_allowed')
+        return resolved
+
+    def _source_audio_path(self, file_url: str) -> Path:
+        values = parse_qs(urlsplit(file_url).query).get('path', [])
+        if len(values) != 1:
+            raise AceStepSingingError('acestep_audio_source_path_invalid')
+        source = Path(values[0]).expanduser()
+        if not source.is_absolute() or source.suffix.lower() != '.wav':
+            raise AceStepSingingError('acestep_audio_source_path_invalid')
+        root = _path(
+            self.config.get('api_audio_temp_root'),
+            SERVICE_ROOT / 'state/models/acestep/repo/.cache/acestep/tmp/api_audio',
+        ).resolve()
+        resolved = source.resolve()
+        if root not in resolved.parents:
+            raise AceStepSingingError('acestep_audio_source_path_not_allowed')
         return resolved
 
     def probe(self) -> dict[str, Any]:
@@ -287,6 +304,7 @@ class AceStepSingingService:
                 file_url = str(result_item.get('file') or '').strip()
                 if not file_url.startswith('/v1/audio?'):
                     raise AceStepSingingError('acestep_audio_url_invalid')
+                source_audio = self._source_audio_path(file_url)
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 with opener.open(
                     urllib.request.Request(self._url(file_url), headers={'Accept': 'audio/wav'}),
@@ -298,6 +316,10 @@ class AceStepSingingService:
                     raise AceStepSingingError('acestep_audio_empty')
                 if len(audio) > limit:
                     raise AceStepSingingError('acestep_audio_too_large')
+                try:
+                    source_audio.unlink(missing_ok=True)
+                except OSError as exc:
+                    raise AceStepSingingError('acestep_audio_source_cleanup_failed') from exc
             except AceStepSingingError:
                 raise
             except Exception as exc:

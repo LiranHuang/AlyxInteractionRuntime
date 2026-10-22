@@ -18,6 +18,7 @@ WAV = b'RIFF' + (b'\x00' * 4092)
 
 class Handler(BaseHTTPRequestHandler):
     submitted: list[dict] = []
+    result_file = ''
 
     def log_message(self, _format, *_args):
         return None
@@ -50,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'data': {'task_id': 'task-1', 'status': 'queued'}, 'code': 200})
         elif self.path == '/query_result':
             assert body == {'task_id_list': ['task-1']}
-            result = json.dumps([{'file': '/v1/audio?path=result.wav'}])
+            result = json.dumps([{'file': f'/v1/audio?path={Handler.result_file}'}])
             self._json({'data': [{'task_id': 'task-1', 'status': 1, 'result': result}], 'code': 200})
         else:
             self.send_error(404)
@@ -62,10 +63,16 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
     thread.start()
     try:
         with tempfile.TemporaryDirectory() as td:
+            source_root = Path(td) / 'api_audio'
+            source_root.mkdir()
+            source = source_root / 'result.wav'
+            source.write_bytes(WAV)
+            Handler.result_file = str(source)
             service = AceStepSingingService({
                 'base_url': f'http://127.0.0.1:{server.server_port}',
                 'output_dir': td,
                 'allowed_output_roots': [td],
+                'api_audio_temp_root': str(source_root),
                 'poll_interval_seconds': 0.01,
             })
             assert service.probe()['ready'] is True
@@ -79,6 +86,7 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
             })
             target = Path(result['audio_path'])
             assert target.read_bytes() == WAV
+            assert not source.exists()
             sent = Handler.submitted[-1]
             assert sent['thinking'] is True
             assert sent['batch_size'] == 1
@@ -191,6 +199,7 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
     assert owners[0]['config']['runtime_restore_timeout_seconds'] == 600
     assert owners[0]['config']['cosyvoice_ready_url'] == 'http://127.0.0.1:50000/openapi.json'
     assert owners[0]['config']['comfyui_ready_url'] == 'http://127.0.0.1:8188/system_stats'
+    assert owners[0]['config']['api_audio_temp_root'].endswith('/repo/.cache/acestep/tmp/api_audio')
     source = (ROOT / 'app/main.py').read_text()
     tree = ast.parse(source)
     routes = [

@@ -281,6 +281,7 @@ plugins:
     runtime_probe_interval_seconds: 2
     cosyvoice_ready_url: http://127.0.0.1:50000/openapi.json
     comfyui_ready_url: http://127.0.0.1:8188/system_stats
+    api_audio_temp_root: qq_agent_service/state/models/acestep/repo/.cache/acestep/tmp/api_audio
     output_dir: qq_agent_service/state/plugins/acestep_singing/generated
     allowed_output_roots:
     - qq_agent_service/state/plugins/acestep_singing/generated
