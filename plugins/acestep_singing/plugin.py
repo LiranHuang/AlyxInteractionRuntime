@@ -121,6 +121,38 @@ class AceStepSingingService:
             time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
         raise AceStepSingingError('acestep_runtime_startup_timeout')
 
+    def _wait_for_cosy_ready(self) -> None:
+        url = str(self.config.get('cosyvoice_ready_url') or 'http://127.0.0.1:50000/openapi.json')
+        deadline = time.monotonic() + float(self.config.get('runtime_restore_timeout_seconds') or 600)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while time.monotonic() < deadline:
+            try:
+                with opener.open(
+                    urllib.request.Request(url, headers={'Accept': 'application/json'}),
+                    timeout=float(self.config.get('probe_timeout_seconds') or 3),
+                ) as response:
+                    if 200 <= int(response.status) < 300:
+                        return
+            except Exception:
+                pass
+            time.sleep(max(0.5, float(self.config.get('runtime_probe_interval_seconds') or 2)))
+        raise AceStepSingingError('cosyvoice_runtime_restore_timeout')
+
+    def _restore_gpu_services(self, restore_cosy: bool, restore_comfy: bool) -> None:
+        cosy_service = self._service_name('cosyvoice_systemd_service', 'qqagent-cosyvoice.service')
+        comfy_service = self._service_name('comfyui_systemd_service', 'qqagent-comfyui.service')
+        cosy_error: Exception | None = None
+        if restore_cosy:
+            try:
+                self._systemctl('start', cosy_service)
+                self._wait_for_cosy_ready()
+            except Exception as exc:
+                cosy_error = exc
+        if restore_comfy:
+            self._systemctl('start', comfy_service)
+        if cosy_error is not None:
+            raise cosy_error
+
     def _prepare_runtime(self) -> tuple[bool, bool, bool]:
         if not bool(self.config.get('manage_gpu_services', False)):
             return False, False, False
@@ -142,10 +174,7 @@ class AceStepSingingService:
                 self._wait_for_ace_ready()
             except Exception:
                 self._systemctl('stop', ace_service, check=False)
-                if comfy_active:
-                    self._systemctl('start', comfy_service, check=False)
-                if cosy_active:
-                    self._systemctl('start', cosy_service, check=False)
+                self._restore_gpu_services(cosy_active, comfy_active)
                 raise
         else:
             self._wait_for_ace_ready()
@@ -155,15 +184,10 @@ class AceStepSingingService:
         if not bool(self.config.get('manage_gpu_services', False)) or not started_ace:
             return
         ace_service = self._service_name('acestep_systemd_service', 'qqagent-acestep.service')
-        cosy_service = self._service_name('cosyvoice_systemd_service', 'qqagent-cosyvoice.service')
-        comfy_service = self._service_name('comfyui_systemd_service', 'qqagent-comfyui.service')
         try:
             self._systemctl('stop', ace_service, check=False)
         finally:
-            if restore_comfy:
-                self._systemctl('start', comfy_service)
-            if restore_cosy:
-                self._systemctl('start', cosy_service)
+            self._restore_gpu_services(restore_cosy, restore_comfy)
 
     def generate(self, request: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(request, dict):

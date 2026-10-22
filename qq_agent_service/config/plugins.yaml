@@ -277,7 +277,9 @@ plugins:
     comfyui_systemd_service: qqagent-comfyui.service
     systemctl_timeout_seconds: 120
     runtime_startup_timeout_seconds: 900
+    runtime_restore_timeout_seconds: 600
     runtime_probe_interval_seconds: 2
+    cosyvoice_ready_url: http://127.0.0.1:50000/openapi.json
     output_dir: qq_agent_service/state/plugins/acestep_singing/generated
     allowed_output_roots:
     - qq_agent_service/state/plugins/acestep_singing/generated

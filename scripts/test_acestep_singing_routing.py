@@ -136,6 +136,11 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
             assert self.active['qqagent-cosyvoice.service'] is False
             assert self.active['qqagent-comfyui.service'] is False
 
+        def _wait_for_cosy_ready(self) -> None:
+            assert self.active['qqagent-cosyvoice.service'] is True
+            assert self.active['qqagent-comfyui.service'] is False
+            self.actions.append(('ready', 'qqagent-cosyvoice.service'))
+
     service = ManagedService()
     started_ace, restore_cosy, restore_comfy = service._prepare_runtime()
     assert (started_ace, restore_cosy, restore_comfy) == (True, True, True)
@@ -145,10 +150,11 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
         ('start', 'qqagent-acestep.service'),
     ]
     service._restore_runtime(started_ace, restore_cosy, restore_comfy)
-    assert service.actions[-3:] == [
+    assert service.actions[-4:] == [
         ('stop', 'qqagent-acestep.service'),
-        ('start', 'qqagent-comfyui.service'),
         ('start', 'qqagent-cosyvoice.service'),
+        ('ready', 'qqagent-cosyvoice.service'),
+        ('start', 'qqagent-comfyui.service'),
     ]
     assert service.active == {
         'qqagent-acestep.service': False,
@@ -167,6 +173,8 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
     assert owners[0]['config']['acestep_systemd_service'] == 'qqagent-acestep.service'
     assert owners[0]['config']['cosyvoice_systemd_service'] == 'qqagent-cosyvoice.service'
     assert owners[0]['config']['comfyui_systemd_service'] == 'qqagent-comfyui.service'
+    assert owners[0]['config']['runtime_restore_timeout_seconds'] == 600
+    assert owners[0]['config']['cosyvoice_ready_url'] == 'http://127.0.0.1:50000/openapi.json'
     source = (ROOT / 'app/main.py').read_text()
     tree = ast.parse(source)
     routes = [
