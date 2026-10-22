@@ -6,6 +6,7 @@ import mimetypes
 import re
 import threading
 import time
+import unicodedata
 import urllib.request
 import uuid
 import wave
@@ -24,6 +25,12 @@ UNSUPPORTED_STRUCTURED_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
+PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY = 20
+PROSODY_MAX_SECONDS_PER_READABLE_UNIT = 0.30
+PROSODY_DURATION_ALLOWANCE_SECONDS = 2.0
+PROSODY_MIN_DURATION_LIMIT_SECONDS = 4.0
+
+
 class CosyVoiceTTSError(RuntimeError):
     """Caller-safe failure from the one QQA-owned CosyVoice submission service."""
 
@@ -138,6 +145,40 @@ class CosyVoiceTTSService:
         spoken_text = text
         if not spoken_text:
             raise CosyVoiceTTSError('cosyvoice_request_text_required')
+        readable_units = sum(
+            1 for char in spoken_text
+            if not char.isspace()
+            and not unicodedata.category(char).startswith('P')
+            and char not in {'～', '…'}
+        )
+        if not readable_units:
+            raise CosyVoiceTTSError('cosyvoice_request_text_required')
+        if contract == 'qqma_alyx_voice':
+            density_text = re.sub(
+                r'(?<=\d)[,.](?=\d)', '',
+                spoken_text.replace('\r\n', '\n').replace('\r', '\n'),
+            )
+            boundary_runs = list(re.finditer(r'[，,。.!！？?；;：:～…\n]+', density_text))
+            final_boundary = bool(
+                boundary_runs
+                and not any(
+                    not char.isspace()
+                    and not unicodedata.category(char).startswith('P')
+                    and char not in {'～', '…'}
+                    for char in density_text[boundary_runs[-1].end():]
+                )
+            )
+            internal_boundaries = max(0, len(boundary_runs) - int(final_boundary))
+            boundary_budget = max(
+                1,
+                (readable_units + PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY - 1)
+                // PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY,
+            )
+            if internal_boundaries > boundary_budget:
+                raise CosyVoiceTTSError(
+                    'cosyvoice_text_punctuation_density_exceeded:'
+                    f'{internal_boundaries}>{boundary_budget}'
+                )
         profile_name, profile = self._profile(request)
         for unsupported_name in UNSUPPORTED_STRUCTURED_CONTROL_FIELDS:
             if str(request.get(unsupported_name) or '').strip():
@@ -204,8 +245,14 @@ class CosyVoiceTTSService:
         finally:
             self._generation_lock.release()
         duration_seconds = len(pcm) / 2 / sample_rate
-        spoken_units = len(re.sub(r'\s+', '', spoken_text))
-        max_duration_seconds = max(8.0, spoken_units * 0.5 + 6.0)
+        if contract == 'qqma_alyx_voice':
+            max_duration_seconds = max(
+                PROSODY_MIN_DURATION_LIMIT_SECONDS,
+                readable_units * PROSODY_MAX_SECONDS_PER_READABLE_UNIT
+                + PROSODY_DURATION_ALLOWANCE_SECONDS,
+            )
+        else:
+            max_duration_seconds = max(8.0, readable_units * 0.5 + 6.0)
         if duration_seconds > max_duration_seconds:
             raise CosyVoiceTTSError(
                 f'cosyvoice_audio_duration_outlier:{duration_seconds:.2f}>{max_duration_seconds:.2f}'

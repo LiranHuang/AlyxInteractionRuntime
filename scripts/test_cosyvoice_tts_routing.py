@@ -14,6 +14,10 @@ from pathlib import Path
 import yaml
 
 from plugins.cosyvoice_tts.plugin import (
+    PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY,
+    PROSODY_DURATION_ALLOWANCE_SECONDS,
+    PROSODY_MAX_SECONDS_PER_READABLE_UNIT,
+    PROSODY_MIN_DURATION_LIMIT_SECONDS,
     UNSUPPORTED_STRUCTURED_CONTROL_FIELDS,
     CosyVoiceTTSError,
     CosyVoiceTTSService,
@@ -141,20 +145,39 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'Keep it smooth' not in request_body
             assert '数字1000'.encode() not in request_body
 
+            alternate_text = '主人这次听语音测试。\n音色不自然就告诉我。'
             alternate_result = service.generate({
                 'contract': 'qqma_alyx_voice',
                 'profile': 'alyx_gentle',
-                'text': '主人，零样本路径已经切好。',
+                'text': alternate_text,
             })
             assert alternate_result['profile'] == 'alyx_gentle'
             alternate_body = CosyHandler.requests[-1]
             assert CosyHandler.request_paths[-1] == '/inference_zero_shot'
+            assert alternate_text.encode() in alternate_body
             assert b'name="instruct_text"' not in alternate_body
             assert b'name="prompt_text"' in alternate_body
             assert '娇柔参考文本'.encode() in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
 
             requests_before_rejection = len(CosyHandler.requests)
+            dense_texts = {
+                '主人，语音测试开始。你听听这次音色和停顿，正常的话就夸我一句，不自然我再调。': '4>2',
+                '我是Alyx，主人的绿瞳银渐层猫娘。连我都认不出来，该罚你多摸一会儿我的头。': '3>2',
+            }
+            for dense_text, expected_density in dense_texts.items():
+                try:
+                    service.generate({
+                        'contract': 'qqma_alyx_voice',
+                        'profile': 'alyx',
+                        'text': dense_text,
+                    })
+                    raise AssertionError('dense punctuation must be rejected before synthesis')
+                except CosyVoiceTTSError as exc:
+                    assert str(exc) == (
+                        'cosyvoice_text_punctuation_density_exceeded:' + expected_density
+                    )
+                assert len(CosyHandler.requests) == requests_before_rejection
             for unsupported_field in UNSUPPORTED_CONTROLS:
                 try:
                     service.generate({
@@ -210,7 +233,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 })
                 raise AssertionError('duration outlier must be rejected')
             except CosyVoiceTTSError as exc:
-                assert str(exc).startswith('cosyvoice_audio_duration_outlier:')
+                assert str(exc) == 'cosyvoice_audio_duration_outlier:9600.00>4.00'
             assert not outlier_root.exists()
     finally:
         server.shutdown()
@@ -343,6 +366,11 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'PARAGRAPH_PAUSE_SECONDS' not in plugin_source
     assert 'speech_segments' not in plugin_source
     assert plugin_source.count("'tts_text': spoken_text") == 1
+    assert PUNCTUATION_UNITS_PER_INTERNAL_BOUNDARY == 20
+    assert PROSODY_MAX_SECONDS_PER_READABLE_UNIT == 0.30
+    assert PROSODY_DURATION_ALLOWANCE_SECONDS == 2.0
+    assert PROSODY_MIN_DURATION_LIMIT_SECONDS == 4.0
+    assert plugin_source.count('cosyvoice_text_punctuation_density_exceeded:') == 1
     assert plugin_source.count("endpoint = '/inference_zero_shot'") == 1
     assert '/inference_instruct2' not in plugin_source
     assert plugin_source.count("cosyvoice_request_instruction_unsupported") == 1
@@ -390,7 +418,14 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count('Use `？` only after genuinely interrogative wording') == 1
     assert manager_voice_skill_source.count('Use `！` only for real excitement') == 1
     assert manager_voice_skill_source.count('Use one full-width `～` only') == 1
-    assert manager_voice_skill_source.count('one short standalone sentence or paragraph') == 1
+    assert 'one short standalone sentence or paragraph' not in manager_voice_skill_source
+    assert manager_voice_skill_source.count(
+        'Never isolate a word or short phrase as its own sentence or paragraph to manufacture emphasis'
+    ) == 1
+    assert manager_voice_skill_source.count('punctuation boundary runs') == 1
+    assert manager_voice_skill_source.count(
+        '`max(1, ceil(readable characters / 20))` internal boundary runs'
+    ) == 1
     assert manager_voice_skill_source.count('never stack forms such as `！！`') == 1
     assert manager_voice_skill_source.count('never stack `～～`') == 1
     assert manager_voice_skill_source.count('never add hidden TTS-only punctuation') == 1
@@ -405,9 +440,18 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert manager_voice_skill_source.count(
         'wording and punctuation own phrasing, emotion, timing, and local emphasis'
     ) == 1
-    assert manager_voice_skill_source.count('Prefer two or three short, naturally speakable clauses') == 1
+    assert 'Prefer two or three short, naturally speakable clauses' not in manager_voice_skill_source
+    assert manager_voice_skill_source.count(
+        'Prefer two or three naturally connected, speakable clauses'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        'Use sentence punctuation and preserved paragraph breaks only at genuine grammatical or paragraph boundaries'
+    ) == 1
     assert manager_voice_skill_source.count(
         'The visible prose and synthesis prose must use the same readable words, punctuation, and paragraph boundaries'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        '`max(4.0 seconds, readable characters × 0.30 seconds + 2.0 seconds)`'
     ) == 1
     assert manager_voice_skill_source.count('Never insert stage directions, SSML, control labels') == 1
     assert manager_voice_skill_source.count('Instruct mode is globally disabled') == 1
