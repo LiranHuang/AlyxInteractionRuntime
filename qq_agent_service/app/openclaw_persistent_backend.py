@@ -359,7 +359,11 @@ def _dedupe_image_source_facts(items: list[Any]) -> list[dict[str, Any]]:
             continue
         seen.add(key)
         out.append(dict(raw))
-        if len(out) >= 4:
+        # This combines current-turn and recalled L1 image facts before the
+        # worker request is built.  It must share the regular image-tool
+        # source budget, otherwise a recalled image silently lowers a current
+        # QQ turn back to four readable images.
+        if len(out) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
             break
     return out
 
