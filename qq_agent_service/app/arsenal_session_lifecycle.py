@@ -453,7 +453,8 @@ def _has_completion_receipt(record: dict[str, Any]) -> bool:
     status = str(receipt.get('status') or '').strip()
     expected_terminal = (
         (state == 'TURN_EXIT_WAIT' and status == 'done' and receipt.get('aborted_last_run') is False)
-        or (state == 'BUSINESS_FAILED' and status == 'failed' and receipt.get('aborted_last_run') is False)
+        or (state == 'BUSINESS_FAILED' and status in {'done', 'failed'}
+            and receipt.get('aborted_last_run') is False)
     )
     return (
         expected_terminal
@@ -467,15 +468,22 @@ def _has_completion_receipt(record: dict[str, Any]) -> bool:
 
 
 def reconcile_gateway_terminal_receipt(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Persist Gateway completion facts when a successful tool-ending turn has no text."""
+    """Persist Gateway completion facts when a tool-ending turn has no text."""
     requested = str(run_id or '').strip()
     with _locked():
         record = _owned_record(requested)
-        if record.get('state') != 'TURN_EXIT_WAIT':
+        state = str(record.get('state') or '')
+        if state not in {'TURN_EXIT_WAIT', 'BUSINESS_FAILED'}:
             raise LifecycleInvariantError('gateway_terminal_receipt_requires_turn_exit_wait')
         business = record.get('business') if isinstance(record.get('business'), dict) else {}
-        if not all((business.get('catalog_applied'), business.get('logout_verified'))):
+        if state == 'TURN_EXIT_WAIT' and not all((business.get('catalog_applied'), business.get('logout_verified'))):
             raise LifecycleInvariantError('gateway_terminal_receipt_requires_business_durable')
+        if state == 'BUSINESS_FAILED':
+            status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+            status_payload = _read_json(status_path)
+            if (status_payload.get('terminal') is not True
+                    or str(status_payload.get('run_id') or '').strip() != requested):
+                raise LifecycleInvariantError('gateway_terminal_receipt_requires_business_terminal')
         turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
         if turn.get('final_delivery_status') == 'final_delivered':
             return record
@@ -500,7 +508,7 @@ def reconcile_gateway_terminal_receipt(run_id: str, snapshot: dict[str, Any]) ->
             return record
         if snapshot.get('abortedLastRun') is not False:
             raise LifecycleInvariantError('gateway_terminal_receipt_aborted')
-        blocker = _session_quiescence_blocker(record, snapshot)
+        blocker = _session_quiescence_blocker(record, snapshot, allow_failed=state == 'BUSINESS_FAILED')
         if blocker:
             raise LifecycleInvariantError(f'gateway_terminal_receipt_{blocker}')
         receipt = {
@@ -2212,7 +2220,6 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
             lease = record.get('lease') if isinstance(record.get('lease'), dict) else {}
             status = _read_json(Path(str(record.get('artifact_root') or '')) / 'runner_status.json')
             if (lease.get('released_at') or not record.get('openclaw_run_id')
-                    or not _has_completion_receipt(record)
                     or status.get('terminal') is not True
                     or str(status.get('run_id') or '').strip() != requested):
                 return record
@@ -2356,17 +2363,26 @@ def process_all_once() -> list[dict[str, Any]]:
             if last_probe and now - last_probe < GATEWAY_FAILURE_PROBE_INTERVAL_SECONDS:
                 continue
             GATEWAY_FAILURE_PROBE_LAST_AT[str(record.get('arsenal_run_id') or '')] = now
-        if state == 'BUSINESS_FAILED':
-            turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
-            if not _has_completion_receipt(record):
-                continue
         try:
             requested = str(record.get('arsenal_run_id') or '')
             result = process_run_once(requested)
+            if (state == 'BUSINESS_FAILED'
+                    and not _has_completion_receipt(result)
+                    and result == record):
+                # The read-only Gateway probe found no terminal receipt yet.
+                # Keep the durable failure unchanged and avoid presenting an
+                # unchanged poll as lifecycle progress.
+                continue
             results.append(result)
             if str(result.get('state') or '') != 'TURN_RUNNING':
                 GATEWAY_FAILURE_PROBE_LAST_AT.pop(requested, None)
         except Exception as exc:
+            if state == 'BUSINESS_FAILED' and not _has_completion_receipt(record):
+                # This path is only an identity-fenced read-side probe for an
+                # exact Gateway terminal.  If it cannot prove that terminal,
+                # preserve the original durable business failure unchanged;
+                # do not replace its evidence with a coordinator hold.
+                continue
             if isinstance(exc, (LifecycleConflict, LifecycleInvariantError)):
                 try:
                     results.append(hold_run(str(record.get('arsenal_run_id') or ''), reason=f'coordinator:{exc.__class__.__name__}:{str(exc)[:180]}'))

@@ -247,6 +247,33 @@ def test_gateway_terminal_receipt_unblocks_only_a_successful_tool_ending_turn() 
             assert lifecycle.load_record('run-1')['state'] == 'DELETE_READY'
 
 
+def test_gateway_done_receipt_unblocks_terminal_business_failure_without_final_text(
+        tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(status, {'terminal': True, 'run_id': 'run-1', 'status': 'aborted_by_qqma'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+    lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
+
+    reconciled = lifecycle.reconcile_gateway_terminal_receipt(
+        'run-1', _gateway_done_snapshot())
+
+    assert reconciled['state'] == 'BUSINESS_FAILED'
+    assert reconciled['turn']['final_delivery_status'] == 'pending'
+    assert reconciled['turn']['completion_receipt']['status'] == 'done'
+    assert reconciled['turn']['completion_receipt']['openclaw_run_id'] == 'turn-1'
+    assert lifecycle._has_completion_receipt(reconciled) is True
+
+
 @pytest.mark.parametrize('changes,error_type', [
     ({'lastRunId': 'foreign-turn'}, lifecycle.LifecycleInvariantError),
     ({'sessionId': 'replacement'}, lifecycle.LifecycleConflict),
@@ -1639,13 +1666,78 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
             'archived': [str(archive)],
         }) as delete,
     ):
-        cleaned = lifecycle.process_run_once('run-1')
+        cleaned = lifecycle.process_all_once()[0]
 
     assert cleaned['state'] == 'CLEANED'
     assert cleaned['business']['catalog_applied'] is False
     assert cleaned['failure_reason'] == 'model aborted scan'
     assert cleaned['verification']['failure_evidence_unchanged'] is True
     assert cleaned['verification']['passed'] is True
+    assert not active.exists()
+    delete.assert_called_once_with(
+        lifecycle.SESSION_KEY,
+        agent_id=lifecycle.AGENT_ID,
+        expected_session_id='session-1',
+        expected_lifecycle_revision='revision-1',
+        expected_session_updated_at=456,
+        delete_transcript=True,
+    )
+
+
+def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app import arsenal_catalog
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    archive = artifacts / 'session-1.jsonl.deleted.zst'
+    active = tmp_path / 'active.json'
+    catalog = tmp_path / 'catalog.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', catalog)
+    _write(status, {'terminal': True, 'run_id': 'run-1', 'status': 'aborted_by_qqma'})
+    _write(catalog, {'products': ['unchanged']})
+    _write(active, {'run_id': 'run-1'})
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.write_bytes(b'official archive')
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+    lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
+
+    rows = [
+        {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+        {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
+    ]
+    with (
+        patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
+            _gateway_done_snapshot(updatedAt=456),
+            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+        ]),
+        patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
+        patch.object(openclaw_cli, 'delete_session', return_value={
+            'ok': True,
+            'key': lifecycle.SESSION_KEY,
+            'deleted': True,
+            'archived': [str(archive)],
+        }) as delete,
+    ):
+        cleaned = lifecycle.process_all_once()[0]
+
+    assert cleaned['state'] == 'CLEANED'
+    assert cleaned['turn']['completion_receipt']['status'] == 'done'
+    assert cleaned['business']['catalog_applied'] is False
+    assert cleaned['failure_reason'] == 'model aborted scan'
+    assert cleaned['verification']['failure_evidence_unchanged'] is True
+    assert cleaned['verification']['passed'] is True
+    assert lifecycle.load_lease()['released_at'] is not None
     assert not active.exists()
     delete.assert_called_once_with(
         lifecycle.SESSION_KEY,
