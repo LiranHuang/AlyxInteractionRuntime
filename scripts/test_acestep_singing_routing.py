@@ -47,6 +47,11 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get('Content-Length') or 0)
         body = json.loads(self.rfile.read(size).decode())
         if self.path == '/release_task':
+            reference_path = str(body.get('reference_audio_path') or '')
+            if reference_path:
+                staged = Path(reference_path)
+                assert Path(tempfile.gettempdir()).resolve() in staged.resolve().parents
+                assert staged.read_bytes() == WAV
             Handler.submitted.append(body)
             self._json({'data': {'task_id': 'task-1', 'status': 'queued'}, 'code': 200})
         elif self.path == '/query_result':
@@ -110,7 +115,11 @@ def test_service_enforces_bounded_contract_and_downloads_one_wav() -> None:
             assert sent['lm_backend'] == 'pt'
             assert sent['use_random_seed'] is False
             assert sent['seed'] == 42
-            assert sent['reference_audio_path'] == str(reference.resolve())
+            staged_reference = Path(sent['reference_audio_path'])
+            assert staged_reference.name.startswith('qqa_acestep_reference_')
+            assert staged_reference.suffix == '.wav'
+            assert not staged_reference.exists()
+            assert reference.read_bytes() == WAV
     finally:
         server.shutdown()
         server.server_close()

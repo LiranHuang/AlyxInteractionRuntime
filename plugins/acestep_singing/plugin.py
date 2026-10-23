@@ -3,8 +3,10 @@ from __future__ import annotations
 import copy
 import json
 import mimetypes
+import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -100,6 +102,29 @@ class AceStepSingingService:
         if size > int(self.config.get('max_reference_audio_bytes') or 100 * 1024 * 1024):
             raise AceStepSingingError('acestep_reference_audio_too_large')
         return resolved
+
+    def _stage_reference_audio(self, source: Path) -> Path:
+        limit = int(self.config.get('max_reference_audio_bytes') or 100 * 1024 * 1024)
+        fd, name = tempfile.mkstemp(prefix='qqa_acestep_reference_', suffix=source.suffix.lower())
+        os.close(fd)
+        target = Path(name)
+        total = 0
+        try:
+            with source.open('rb') as source_file, target.open('wb') as target_file:
+                while True:
+                    chunk = source_file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise AceStepSingingError('acestep_reference_audio_too_large')
+                    target_file.write(chunk)
+            if total <= 0:
+                raise AceStepSingingError('acestep_reference_audio_empty')
+            return target
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
 
     def _source_audio_path(self, file_url: str) -> Path:
         values = parse_qs(urlsplit(file_url).query).get('path', [])
@@ -301,8 +326,11 @@ class AceStepSingingService:
         started_ace = False
         restore_cosy = False
         restore_comfy = False
+        staged_reference: Path | None = None
         try:
             started_ace, restore_cosy, restore_comfy = self._prepare_runtime()
+            if reference_audio is not None:
+                staged_reference = self._stage_reference_audio(reference_audio)
             payload = {
                 'prompt': style, 'lyrics': lyrics,
                 'thinking': bool(self.config.get('thinking', True)),
@@ -315,8 +343,8 @@ class AceStepSingingService:
                 'lm_backend': str(self.config.get('lm_backend') or 'pt'),
                 'use_random_seed': seed < 0, 'seed': seed,
             }
-            if reference_audio is not None:
-                payload['reference_audio_path'] = str(reference_audio)
+            if staged_reference is not None:
+                payload['reference_audio_path'] = str(staged_reference)
             try:
                 submitted = self._json_request('/release_task', payload, float(self.config.get('submit_timeout_seconds') or 30))
                 data = submitted.get('data')
@@ -366,9 +394,16 @@ class AceStepSingingService:
                 raise AceStepSingingError(f'acestep_request_failed:{exc.__class__.__name__}') from exc
         finally:
             try:
-                self._restore_runtime(started_ace, restore_cosy, restore_comfy)
+                if staged_reference is not None:
+                    try:
+                        staged_reference.unlink(missing_ok=True)
+                    except OSError as exc:
+                        raise AceStepSingingError('acestep_reference_audio_cleanup_failed') from exc
             finally:
-                self._generation_lock.release()
+                try:
+                    self._restore_runtime(started_ace, restore_cosy, restore_comfy)
+                finally:
+                    self._generation_lock.release()
         output_dir.mkdir(parents=True, exist_ok=True)
         target = output_dir / f'{prefix}-{uuid.uuid4().hex}.wav'
         temporary = target.with_suffix('.wav.tmp')
