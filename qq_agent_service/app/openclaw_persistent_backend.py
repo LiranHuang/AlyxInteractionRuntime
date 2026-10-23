@@ -40,6 +40,10 @@ OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
 QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = get_active_chat_agent_id()
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
+# Regular QQ image-tool sources may reach QQMA as local paths.  Direct model
+# attachments use a separate, deliberately smaller payload budget below.
+QQMA_IMAGE_TOOL_SOURCE_LIMIT = 10
+QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
 _CONFIG_LOCK = threading.RLock()
@@ -1278,7 +1282,7 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if fact_type and fact_type != 'qq_chat_image_path':
             continue
         facts.append(item)
-        if not catalog_dispatch and len(facts) >= 4:
+        if not catalog_dispatch and len(facts) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
             break
     if catalog_dispatch:
         # The runner owns the visual contract: exactly its newest grid overlay
@@ -1307,7 +1311,7 @@ def _mime_for_image_path(path: str) -> str:
 
 def _attachments_for_model_direct(image_facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     attachments: list[dict[str, Any]] = []
-    for item in image_facts[:4]:
+    for item in image_facts[:QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT]:
         path = Path(str(item.get('path') or '').strip())
         mime_type = str(item.get('mimeType') or item.get('mime_type') or _mime_for_image_path(path.name))
         try:

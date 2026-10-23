@@ -31,7 +31,7 @@ from qq_agent_service.app.snowluma_account_runtime import active_snowluma_accoun
 from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.openclaw_persistent_backend import maybe_handle_reset_command
+from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command
 from qq_agent_service.app.outbound_service import send_private_reply
 from plugins.moderation.actions import apply_qqma_moderation_actions, QQMA_GROUP_MODERATION_CAPABILITY
@@ -109,7 +109,9 @@ OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Pa
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
-FORWARD_RECORD_IMAGE_SOURCE_LIMIT = 4
+# One backend-owned cap governs every regular QQ image-tool source sent to
+# QQMA.  The separate direct-model attachment limit remains in that owner.
+FORWARD_RECORD_IMAGE_SOURCE_LIMIT = QQMA_IMAGE_TOOL_SOURCE_LIMIT
 OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
 OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
 HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS = 60
@@ -1070,7 +1072,7 @@ def _submit_observed_non_at_to_qqma(
         events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(quoted_attachments) + len(forward_attachments), 'items': (attachment_audit + quoted_attachment_audit + forward_attachment_audit)[:4], 'route': 'observed_non_at'}})
     if text_file_audit:
         events.append({'event_type': 'text_file_source_collected', 'payload': {'text_file_source_count': len(text_file_sources), 'items': text_file_audit[:4], 'route': 'observed_non_at'}})
-    image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
+    image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:QQMA_IMAGE_TOOL_SOURCE_LIMIT]
     payload = _attach_image_tool_sources_to_payload(payload, current_text=forwarded_text, image_tool_sources=image_tool_sources)
     payload = _attach_text_file_sources_to_payload(payload, current_text=forwarded_text, text_file_sources=text_file_sources)
     observed_lane = _observed_subsession_lane(
@@ -2321,7 +2323,7 @@ def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict]
             audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'image_context': image_context, 'is_quoted_image': image_context == 'quoted_message', 'is_forward_record_image': image_context == 'forward_record_image'})
         else:
             audit.append({'source': source or 'unresolved', 'name': Path(raw_path or raw_url).name[:120], 'mime_type': '', 'file_id_present': bool(raw_file_id), 'note': note or ('file_id_only' if raw_file_id else 'no_usable_image_ref')})
-    return image_sources[:4], audit
+    return image_sources[:QQMA_IMAGE_TOOL_SOURCE_LIMIT], audit
 
 
 
@@ -3194,7 +3196,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'direct_memory_fact_found', 'payload': {'fact_preview': direct_fact[:120], 'current_text': current_text[:120]}})
             audit_events.append({'event_type': 'fuzzy_inference_suppressed_by_direct_fact', 'payload': {'current_text': current_text[:120]}})
             return direct_reply, audit_events
-        image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:4]
+        image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:QQMA_IMAGE_TOOL_SOURCE_LIMIT]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
         if bool(payload.get('image_tool_required')):
             extra_allowed, extra_reply = _charge_qqma_extra_usage_for_turn(

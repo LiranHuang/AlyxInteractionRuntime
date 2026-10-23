@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
@@ -61,6 +62,68 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     assert '请调用 image 工具读取这些本地图片路径' in payload['current_user_message']
     assert any(e.get('event_type') == 'image_tool_source_collected' for e in events)
     assert any(e.get('event_type') == 'persistent_direct_dispatch' and e.get('payload', {}).get('image_source_count') == 1 for e in events)
+
+
+def test_regular_chat_image_sources_forward_up_to_ten_paths() -> None:
+    original_download = router._download_inbound_image
+
+    with tempfile.TemporaryDirectory() as td:
+        image_paths = []
+        for index in range(11):
+            image = Path(td) / f'image-{index}.jpg'
+            image.write_bytes(f'image-{index}'.encode())
+            image_paths.append(image)
+        try:
+            router._download_inbound_image = lambda _url, _message_id, index: (str(image_paths[index]), image_paths[index].name)
+            image_sources, _audit = router._prepare_image_tool_sources(
+                {'images': [{'url': f'https://example.invalid/image-{index}.jpg'} for index in range(11)], 'audio': [], 'files': []},
+                [{'type': 'image', 'data': {'url': f'https://example.invalid/image-{index}.jpg'}} for index in range(11)],
+                'chat-image-tool-limit-test',
+            )
+        finally:
+            router._download_inbound_image = original_download
+
+    payload = router._attach_image_tool_sources_to_payload(
+        {'source_facts': []},
+        current_text='把这些图都看一下',
+        image_tool_sources=image_sources,
+    )
+    image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
+    assert len(image_facts) == router.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
+    assert [item['index'] for item in image_facts] == list(range(10))
+    assert 'current_image_9:' in payload['current_user_message']
+    assert 'current_image_10:' not in payload['current_user_message']
+
+
+def test_direct_model_image_attachment_selection_remains_limited_to_four() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        facts = []
+        for index in range(11):
+            image = Path(td) / f'direct-image-{index}.jpg'
+            image.write_bytes(f'direct-image-{index}'.encode())
+            facts.append({'type': 'qq_chat_image_path', 'path': str(image), 'mimeType': 'image/jpeg'})
+        selected = backend._image_facts_for_payload({'task_type': 'qqma_recharge_dispatch', 'source_facts': facts})
+        attachments = backend._attachments_for_model_direct(selected)
+
+    assert len(selected) == backend.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
+    assert len(attachments) == backend.QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT == 4
+    assert [item['fileName'] for item in attachments] == [f'direct-image-{index}.jpg' for index in range(4)]
+
+
+def test_regular_worker_request_forwards_ten_image_tool_sources() -> None:
+    facts = [{'type': 'qq_chat_image_path', 'path': f'/tmp/tool-image-{index}.jpg'} for index in range(11)]
+    request = backend._build_worker_request(
+        {'task_type': 'chat', 'current_user_message': '看图', 'source_facts': facts},
+        45,
+        'agent:qqmanageragent:test',
+        False,
+        'test',
+        {'timeout_seconds': 45},
+    )
+
+    assert request['image_input_mode'] == 'image_tool'
+    assert len(request['image_tool_sources']) == backend.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
+    assert [item['path'] for item in request['image_tool_sources']] == [f'/tmp/tool-image-{index}.jpg' for index in range(10)]
 
 
 def test_quoted_image_sources_are_marked_as_reference_images() -> None:
@@ -248,6 +311,9 @@ def test_observed_non_at_image_without_text_ignores_image_branch() -> None:
 
 if __name__ == '__main__':
     test_chat_image_sources_do_not_become_model_attachments()
+    test_regular_chat_image_sources_forward_up_to_ten_paths()
+    test_direct_model_image_attachment_selection_remains_limited_to_four()
+    test_regular_worker_request_forwards_ten_image_tool_sources()
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
