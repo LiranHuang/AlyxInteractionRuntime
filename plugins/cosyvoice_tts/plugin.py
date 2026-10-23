@@ -41,6 +41,7 @@ INSTRUCT_TEXT_MAX_CHARS = 500
 INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
 INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
 INSTRUCT_TEXT_BODY_TERMINATORS = ('。', '.')
+REQUIRED_ALYX_INSTRUCT_PHRASE = '妩媚性感挑逗撩拨娇柔'
 TTS_TEXT_FINE_GRAINED_MARKERS = ('[breath]', '[laughter]', '<strong>', '</strong>')
 
 
@@ -219,6 +220,8 @@ class CosyVoiceTTSService:
                 or terminal_count != 1
             ):
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+            if instruction_body.count(REQUIRED_ALYX_INSTRUCT_PHRASE) != 1:
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required_phrase')
         elif instruct_text:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
         try:
