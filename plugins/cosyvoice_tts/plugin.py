@@ -188,7 +188,9 @@ class CosyVoiceTTSService:
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
         if 'instruct_text' in request:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
-        instruct_text = FIXED_ALYX_INSTRUCT_TEXT if use_instruct2 else ''
+        instruct_text = (
+            f'{FIXED_ALYX_INSTRUCT_TEXT}<|endofprompt|>' if use_instruct2 else ''
+        )
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:

@@ -174,6 +174,10 @@ def test_service_wraps_one_model_response_as_wav() -> None:
             assert b'name="prompt_text"' not in alternate_body
             assert '娇柔参考文本'.encode() not in alternate_body
             assert alternate_body.count(FIXED_ALYX_INSTRUCT_TEXT.encode()) == 1
+            assert alternate_body.count(b'<|endofprompt|>') == 1
+            assert (
+                f'{FIXED_ALYX_INSTRUCT_TEXT}<|endofprompt|>'.encode() in alternate_body
+            )
             assert '保持开心情绪'.encode() not in alternate_body
             assert '使用稍慢的语速'.encode() not in alternate_body
             assert b'\r\n\r\n1.0\r\n' in alternate_body
@@ -194,6 +198,7 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                 assert CosyHandler.request_paths[-1] == '/inference_instruct2'
                 assert punctuation_rich_text.encode() in CosyHandler.requests[-1]
                 assert CosyHandler.requests[-1].count(FIXED_ALYX_INSTRUCT_TEXT.encode()) == 1
+                assert CosyHandler.requests[-1].count(b'<|endofprompt|>') == 1
 
             requests_before_rejection = len(CosyHandler.requests)
             try:
@@ -448,6 +453,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert FIXED_ALYX_INSTRUCT_TEXT == '妩媚性感挑逗撩拨娇柔'
     assert TTS_TEXT_FINE_GRAINED_MARKERS == ('[breath]', '[laughter]', '<strong>', '</strong>')
     assert plugin_source.count("FIXED_ALYX_INSTRUCT_TEXT = '妩媚性感挑逗撩拨娇柔'") == 1
+    assert plugin_source.count("f'{FIXED_ALYX_INSTRUCT_TEXT}<|endofprompt|>'") == 1
     assert 'INSTRUCT_TEXT_PREFIX' not in plugin_source
     assert 'INSTRUCT_TEXT_END_TOKEN' not in plugin_source
     assert 'INSTRUCT_TEXT_BODY_TERMINATORS' not in plugin_source
