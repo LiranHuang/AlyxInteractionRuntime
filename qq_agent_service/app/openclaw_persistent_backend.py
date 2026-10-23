@@ -1433,7 +1433,8 @@ def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
     group_id = _canonical_group_id(group_obj.get('group_id') or speaker.get('group_id') or '')
     is_topic_tick = task_type == 'group_proactive_topic'
     is_direct_group_mention = bool(group_id and reply_delivery.get('direct_bot_mention'))
-    if not (is_topic_tick or is_direct_group_mention):
+    is_private_direct = bool(str(speaker.get('user_id') or '').strip() and not group_id)
+    if not (is_topic_tick or is_direct_group_mention or is_private_direct):
         return []
 
     batch_id = str(payload.get('batch_id') or '').strip()

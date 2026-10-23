@@ -673,7 +673,7 @@ def main() -> None:
     print('OK: QQMA payload injection verified')
 
 
-def test_reply_strategy_roll_is_shared_by_mentions_and_ticks_but_independent_from_topic_roll() -> None:
+def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_independent_from_topic_roll() -> None:
     def render(payload: dict) -> str:
         with (
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]),
@@ -692,6 +692,30 @@ def test_reply_strategy_roll_is_shared_by_mentions_and_ticks_but_independent_fro
         'current_speaker': {'user_id': '1001', 'group_id': '987654321'},
     }
     assert '【本轮回复策略】' not in render(ordinary_group)
+
+    private_direct = {
+        'task_type': 'chat',
+        'current_user_message': '私聊直接回复分支',
+        'message_id': 'private-direct-0',
+        'current_speaker': {'user_id': '1001', 'group_id': ''},
+    }
+    private_direct_message = render(private_direct)
+    private_direct_strategy = dict(private_direct['_reply_strategy'])
+    assert private_direct_message.count('【本轮回复策略】') == 1
+    assert private_direct_strategy['roll_key_source'] == 'message_id'
+    assert private_direct_strategy['reply_mode'] in {'text', 'voice'}
+    render(private_direct)
+    assert private_direct['_reply_strategy'] == private_direct_strategy, 'the same private message must not redraw on retry'
+
+    private_menu = {
+        **private_direct,
+        'current_user_message': '私聊主菜单自动问候',
+        'message_id': 'private-menu-0',
+        'private_main_menu_auto_greeting': {'enabled': True},
+    }
+    private_menu_message = render(private_menu)
+    assert private_menu_message.count('【本轮回复策略】') == 1
+    assert private_menu['_reply_strategy']['roll_key_source'] == 'message_id'
 
     mentioned_text = {
         **ordinary_group,
