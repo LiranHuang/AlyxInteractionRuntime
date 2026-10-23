@@ -541,6 +541,12 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
     ]
     unavailable = [item for item in state.get('unavailable_categories') or [] if isinstance(item, dict)]
     progress = {'current_category': current_category, 'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category), 'completed_categories': completed, 'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed], 'unavailable_categories': unavailable, 'observed_existing_products': observed_existing[-12:], 'required_recovery_action': str(state.get('required_recovery_action') or ''), 'next_target_category': next_category, 'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category), 'last_action': str(last_action or ''), 'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '', 'last_completed_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_complete' else '', 'last_unavailable_category': source_key if str(last_action or '') == 'category_unavailable' else '', 'last_unavailable_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_unavailable' else ''}
+    required_hot_detail_progress = state.get('required_hot_detail_progress')
+    if isinstance(required_hot_detail_progress, dict):
+        progress['required_hot_detail_progress'] = {
+            key: [str(item) for item in required_hot_detail_progress.get(key, [])]
+            for key in ('required', 'recorded', 'missing')
+        }
     observations = state.get('backend_category_ledger') or []
     if observations:
         latest = observations[-1]
@@ -670,7 +676,18 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     if scan_progress.get('observed_existing_products'):
         guidance += (
             ' observed_existing_products lists catalog products already marked observed in this run, including cross-category same name/USD matches; '
-            'do not call product_card for the same name/USD again on the unchanged screen.'
+            'this is presence evidence only and never satisfies a required detail record. Do not call product_card for the same name/USD again on the unchanged screen.'
+        )
+    required_hot_detail_progress = scan_progress.get('required_hot_detail_progress') or {}
+    missing_hot_details = required_hot_detail_progress.get('missing') or []
+    if missing_hot_details:
+        guidance += (
+            ' Canonical hot-detail ledger: required='
+            + json.dumps(required_hot_detail_progress.get('required') or [], ensure_ascii=False)
+            + ', recorded=' + json.dumps(required_hot_detail_progress.get('recorded') or [], ensure_ascii=False)
+            + ', exact missing=' + json.dumps(missing_hot_details, ensure_ascii=False)
+            + '. Open and record ONLY the exact missing product(s). Do not reopen a product listed as recorded. '
+            'A product listed in observed_existing_products or known in the catalog is still missing until its detail record exists in this run.'
         )
     return guidance
 
@@ -2978,6 +2995,27 @@ def _completed_categories(paths: dict[str, Path]) -> set[str]:
     return {_category_key(str(item)) for item in state.get('completed_categories') or [] if str(item).strip()}
 
 
+def _required_hot_detail_progress(run_id: str) -> dict[str, list[str]]:
+    """Return the single canonical hot-detail completion view for one run."""
+    required = sorted(HOT_REQUIRED_DETAIL_PRODUCTS)
+    summaries = arsenal_catalog_update_recording.recorded_run_product_summaries(run_id)
+    recorded_hot_titles = {
+        re.sub(r'\s+', ' ', str(row.get('product_title') or '').strip()).casefold()
+        for row in summaries
+        if _category_key(str(row.get('source_category') or '')) == 'hot'
+    }
+    recorded = [
+        name for name in required
+        if re.sub(r'\s+', ' ', name.strip()).casefold() in recorded_hot_titles
+    ]
+    recorded_set = set(recorded)
+    return {
+        'required': required,
+        'recorded': recorded,
+        'missing': [name for name in required if name not in recorded_set],
+    }
+
+
 def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) -> str:
     state = _load_scan_state(paths)
     if state.get('family_traversal'):
@@ -2996,10 +3034,7 @@ def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) ->
     if not recorded and not observed:
         return 'no_recorded_products'
     if 'hot' in completed:
-        required_hot = HOT_REQUIRED_DETAIL_PRODUCTS
-        summaries = arsenal_catalog_update_recording.recorded_run_product_summaries(recording_run_id)
-        recorded_hot_names = {name for row in summaries for name in required_hot if name in str(row.get('product_title') or '')}
-        if recorded_hot_names != required_hot:
+        if _required_hot_detail_progress(recording_run_id)['missing']:
             return 'forced_hot_detail_unverified'
     return ''
 
@@ -3625,15 +3660,18 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             write_runner_status(paths['status'], result)
             return result
         if source_category == 'hot':
-            required = HOT_REQUIRED_DETAIL_PRODUCTS
-            summaries = arsenal_catalog_update_recording.recorded_run_product_summaries(run_id)
-            recorded = {name for row in summaries for name in required if name in str(row.get('product_title') or '')}
-            if recorded != required:
+            detail_progress = _required_hot_detail_progress(run_id)
+            if detail_progress['missing']:
+                bridge_state = dict(state)
+                bridge_state['required_hot_detail_progress'] = detail_progress
                 result = {'ok': False, 'status': 'forced_hot_detail_unverified', 'run_id': run_id, 'terminal': False,
                           'executed': False,
-                          'reason': 'all three hot detail products must be recorded before category_complete',
-                          'recovery_hint': 'Remain in the hot category. Locate the missing required bundles, open their details with open_product_detail and record them before completing the category; do not record from a shop card.',
-                          '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=state, last_action=action)}
+                          'reason': 'required hot detail products are missing from this run detail ledger',
+                          'required_hot_details': detail_progress['required'],
+                          'recorded_required_hot_details': detail_progress['recorded'],
+                          'missing_required_hot_details': detail_progress['missing'],
+                          'recovery_hint': 'Remain in the hot category. Open and record ONLY the exact products in missing_required_hot_details with open_product_detail; do not reopen recorded_required_hot_details. observed_existing_products and catalog-known matches are presence evidence, not detail completion. Do not record from a shop card.',
+                          '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=bridge_state, last_action=action, source_category=source_category)}
                 _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
                 write_runner_status(paths['status'], result)
                 return result

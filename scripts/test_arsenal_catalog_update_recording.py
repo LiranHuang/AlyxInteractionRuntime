@@ -4615,6 +4615,95 @@ def test_hot_completion_and_final_completion_require_three_detail_records() -> N
             assert runner._completion_blocker(paths, run_id='hot-completion') == ''
 
 
+@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+def test_hot_completion_rejection_names_only_missing_detail_and_ignores_observed_presence() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_id = 'hot-missing-detail'
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+        ):
+            paths = runner.artifact_paths(run_id)
+            runner._save_scan_state(paths, _verified_category_state(
+                'hot',
+                completed_categories=['activity_offer'],
+                observed_existing_products=[{
+                    'sku': 'known-required-hot',
+                    'category': 'hot',
+                    'name': '必备礼包',
+                    'usd_price': 0.99,
+                }],
+                category_last_scroll_delta={'hot': -1800},
+            ))
+            for title, price in [('优选礼包', '$2.99'), ('独家特供', '$1.99')]:
+                assert recording.record_product({
+                    'run_id': run_id,
+                    'product_title': title,
+                    'labels': [],
+                    'contents': [],
+                    'price_text': price,
+                    'is_family_product': False,
+                    'remaining_delist_time': '',
+                    'source_category': 'hot',
+                })['ok']
+
+            result = _run_catalog_action('category_complete', {
+                'run_id': run_id,
+                'source_category': 'hot',
+                'boundary_status': 'bottom',
+            })
+
+            assert runner._completion_blocker(paths, run_id=run_id) == 'scan_incomplete'
+            assert result['status'] == 'forced_hot_detail_unverified'
+            assert result['missing_required_hot_details'] == ['必备礼包']
+            assert set(result['recorded_required_hot_details']) == {'优选礼包', '独家特供'}
+            assert 'ONLY the exact products' in result['recovery_hint']
+            bridge = result['_openclaw_tool_result_bridge']['text_payload']['decision']
+            assert bridge['scan_progress']['required_hot_detail_progress']['missing'] == ['必备礼包']
+            assert 'exact missing=["必备礼包"]' in bridge['tool_guidance']
+            assert 'Do not reopen a product listed as recorded' in bridge['tool_guidance']
+
+
+def test_required_hot_detail_progress_rejects_substring_and_cross_category_records() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        run_id = 'hot-detail-identity'
+        with patch.object(recording, 'RUNS_ROOT', root / 'runs'):
+            for title, price, category in [
+                ('优选礼包', '$2.99', 'hot'),
+                ('独家特供', '$1.99', 'hot'),
+                ('必备礼包订阅', '$0.99', 'hot'),
+                ('必备礼包', '$0.99', 'discount'),
+            ]:
+                assert recording.record_product({
+                    'run_id': run_id,
+                    'product_title': title,
+                    'labels': [],
+                    'contents': [],
+                    'price_text': price,
+                    'is_family_product': False,
+                    'remaining_delist_time': '',
+                    'source_category': category,
+                })['ok']
+
+            progress = runner._required_hot_detail_progress(run_id)
+            assert progress['missing'] == ['必备礼包']
+            assert set(progress['recorded']) == {'优选礼包', '独家特供'}
+
+            assert recording.record_product({
+                'run_id': run_id,
+                'product_title': '  必备礼包  ',
+                'labels': [],
+                'contents': [],
+                'price_text': '$0.99',
+                'is_family_product': False,
+                'remaining_delist_time': '',
+                'source_category': 'hot',
+            })['ok']
+            assert runner._required_hot_detail_progress(run_id)['missing'] == []
+
+
 def test_bootstrap_failure_and_spawn_failure_write_terminal_status_and_clear_only_own_claim() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

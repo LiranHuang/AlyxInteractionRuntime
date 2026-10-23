@@ -677,6 +677,7 @@ def recorded_run_product_summaries(run_id: str) -> list[dict[str, str]]:
         {
             'product_title': str(item.get('product_title') or '').strip(),
             'price_text': str(item.get('price_text') or '').strip(),
+            'source_category': _source_category(item.get('source_category')),
         }
         for item in records
         if isinstance(item, dict) and str(item.get('product_title') or '').strip()
