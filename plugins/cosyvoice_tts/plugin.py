@@ -37,10 +37,7 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
-INSTRUCT_TEXT_MAX_CHARS = 500
-INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
-INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
-INSTRUCT_TEXT_BODY_TERMINATORS = ('。', '.')
+FIXED_ALYX_INSTRUCT_TEXT = '妩媚性感挑逗撩拨娇柔'
 TTS_TEXT_FINE_GRAINED_MARKERS = ('[breath]', '[laughter]', '<strong>', '</strong>')
 
 
@@ -189,38 +186,9 @@ class CosyVoiceTTSService:
                     raise CosyVoiceTTSError(f'cosyvoice_request_{name}_unsupported')
         if str(request.get('instruction') or '').strip():
             raise CosyVoiceTTSError('cosyvoice_request_instruction_unsupported')
-        instruct_text = str(request.get('instruct_text') or '').strip()
-        if use_instruct2:
-            if not instruct_text:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required')
-            if len(instruct_text) > INSTRUCT_TEXT_MAX_CHARS:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_too_long')
-            if '\x00' in instruct_text:
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-            if not instruct_text.startswith(INSTRUCT_TEXT_PREFIX):
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-            if (
-                instruct_text.count(INSTRUCT_TEXT_END_TOKEN) != 1
-                or not instruct_text.endswith(INSTRUCT_TEXT_END_TOKEN)
-            ):
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-            instruction_body = instruct_text[
-                len(INSTRUCT_TEXT_PREFIX):-len(INSTRUCT_TEXT_END_TOKEN)
-            ]
-            terminal_count = sum(
-                instruction_body.count(mark)
-                for mark in (*INSTRUCT_TEXT_BODY_TERMINATORS, '！', '？', '!', '?')
-            )
-            if (
-                not instruction_body
-                or '\n' in instruction_body
-                or '\r' in instruction_body
-                or not instruction_body.endswith(INSTRUCT_TEXT_BODY_TERMINATORS)
-                or terminal_count != 1
-            ):
-                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
-        elif instruct_text:
+        if 'instruct_text' in request:
             raise CosyVoiceTTSError('cosyvoice_request_instruct_text_unsupported')
+        instruct_text = FIXED_ALYX_INSTRUCT_TEXT if use_instruct2 else ''
         try:
             speed = float(profile.get('speed', 1.0))
         except (TypeError, ValueError) as exc:
