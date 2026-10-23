@@ -31,7 +31,7 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 
-PROACTIVE_TICK_WINDOW_SECONDS = 10 * 60
+PROACTIVE_TICK_WINDOW_SECONDS = 5 * 60
 TICK_SECONDS = 15
 POCKET_PALOU_WORK_TICK_SECONDS = 60
 FARM_CROP_REMINDER_TICK_SECONDS = 60
@@ -52,7 +52,7 @@ L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
 GROUP_TICK_BATCH_SIZE = 20
 GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = PROACTIVE_TICK_WINDOW_SECONDS
-GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_10m'
+GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_5m'
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
@@ -718,9 +718,9 @@ def _pending_window_metadata(group: dict[str, Any]) -> tuple[float, float]:
         started_at = _now()
     configured_deadline_at = started_at + GROUP_TICK_PARTIAL_TIMEOUT_SECONDS
     recorded_deadline_at = _recorded_at_seconds(group.get('pending_deadline_at'))
-    # Persisted windows created under the former 30-minute policy must adopt
-    # the current shorter deadline on restart instead of waiting out the stale
-    # value. Preserve an already-earlier deadline if one exists.
+    # Persisted windows created under a former longer policy must adopt the
+    # current deadline on restart instead of waiting out a stale value.
+    # Preserve an already-earlier deadline if one exists.
     deadline_at = min(recorded_deadline_at, configured_deadline_at) if recorded_deadline_at else configured_deadline_at
     group['pending_started_at'] = started_at
     group['pending_deadline_at'] = deadline_at

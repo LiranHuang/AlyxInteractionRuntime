@@ -73,10 +73,10 @@ def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     }
 
 
-def test_proactive_tick_uses_single_10_minute_window() -> None:
-    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 600
-    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 600
-    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_10m'
+def test_proactive_tick_uses_single_5_minute_window() -> None:
+    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 300
+    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 300
+    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_5m'
     assert scheduler.MEMORY_BUILD_DRAIN_STEP_SECONDS == 60
     assert scheduler.MEMORY_BUILD_WAKE_WINDOW_SECONDS == 300
     assert scheduler.L1_RECENT_INGRESS_TRIGGER_MESSAGES == 5
