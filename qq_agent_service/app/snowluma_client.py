@@ -17,6 +17,7 @@ SNOWLUMA_CFG_PATH = get_snowluma_adapter_config_path()
 DEFAULT_TIMEOUT_SECONDS = 12
 MEDIA_SEGMENT_TIMEOUT_SECONDS = 120
 MEDIA_SEGMENT_TYPES = {'image', 'record', 'file', 'video'}
+PACKET_SENDER_RECOVERY_DELAY_SECONDS = 12
 
 
 def _segments_timeout(segments: list[dict[str, Any]]) -> int:
@@ -180,7 +181,26 @@ class SnowlumaClientService:
 
     def send_group_segments(self, group_id: str | int, segments: list[dict[str, Any]], *, expected_generation: int | None = None) -> dict[str, Any]:
         items = list(segments or [])
-        return self.call_api('send_group_msg', {'group_id': int(group_id), 'message': items}, timeout=_segments_timeout(items), expected_generation=expected_generation)
+        payload = {'group_id': int(group_id), 'message': items}
+        timeout = _segments_timeout(items)
+        result = self.call_api('send_group_msg', payload, timeout=timeout, expected_generation=expected_generation)
+        has_audio = any(
+            isinstance(segment, dict)
+            and str(segment.get('type') or '').strip().lower() in {'record', 'voice', 'audio'}
+            for segment in items
+        )
+        body = result.get('body') if isinstance(result.get('body'), dict) else {}
+        detail = f"{body.get('message', '')} {body.get('wording', '')} {result.get('error', '')}".lower()
+        if bool(result.get('ok')) or not has_audio or 'no packet sender attached' not in detail:
+            return result
+        audit(
+            'snowluma_group_audio_packet_sender_retry',
+            group_id=safe_group_id(group_id),
+            delay_seconds=PACKET_SENDER_RECOVERY_DELAY_SECONDS,
+            expected_generation=expected_generation,
+        )
+        time.sleep(PACKET_SENDER_RECOVERY_DELAY_SECONDS)
+        return self.call_api('send_group_msg', payload, timeout=timeout, expected_generation=expected_generation)
 
     def send_private_segments(self, user_id: str | int, segments: list[dict[str, Any]], *, expected_generation: int | None = None) -> dict[str, Any]:
         items = list(segments or [])

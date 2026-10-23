@@ -15,11 +15,13 @@ from scripts import reconcile_snowluma_account
 
 
 class FakeResponse:
-    status_code = 200
-    text = '{"status":"ok"}'
+    def __init__(self, body: dict | None = None, status_code: int = 200) -> None:
+        self.status_code = status_code
+        self._body = body or {'status': 'ok', 'retcode': 0}
+        self.text = json.dumps(self._body)
 
     def json(self) -> dict:
-        return {'status': 'ok', 'retcode': 0}
+        return self._body
 
 
 def main() -> int:
@@ -72,6 +74,30 @@ def main() -> int:
                 assert any(url.rstrip('/').endswith('/set_group_ban') for url, _ in calls)
                 assert all('get_login_info' not in url for url, _ in calls)
                 assert all(kwargs.get('trust_env') is False for _, kwargs in calls)
+
+                packet_sender_responses = [
+                    FakeResponse({'status': 'failed', 'retcode': 100, 'wording': 'send group message failed: no packet sender attached'}),
+                    FakeResponse({'status': 'ok', 'retcode': 0, 'data': {'message_id': 'voice-recovered'}}),
+                ]
+                packet_sender_calls: list[tuple[str, dict]] = []
+                retry_delays: list[int] = []
+
+                def fake_packet_sender_post(url, **kwargs):
+                    packet_sender_calls.append((str(url), dict(kwargs)))
+                    return packet_sender_responses.pop(0)
+
+                with patch('qq_agent_service.app.snowluma_client.httpx.post', side_effect=fake_packet_sender_post), \
+                     patch('qq_agent_service.app.snowluma_client.time.sleep', side_effect=retry_delays.append):
+                    recovered = client.send_group_segments(
+                        '1149589927',
+                        [{'type': 'record', 'data': {'file': 'file:///tmp/voice.wav'}}],
+                        expected_generation=7,
+                    )
+                assert recovered['ok'] is True
+                assert retry_delays == [12]
+                assert len(packet_sender_calls) == 2
+                assert all(url.rstrip('/').endswith('/send_group_msg') for url, _ in packet_sender_calls)
+                assert all(call[1]['json']['group_id'] == 1149589927 for call in packet_sender_calls)
 
     with tempfile.TemporaryDirectory() as raw_tmp:
         config_path = Path(raw_tmp) / 'snowluma.yaml'
