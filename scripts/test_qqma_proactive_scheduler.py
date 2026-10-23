@@ -481,10 +481,11 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     assert active_topic['decision_mode'] == 'sealed_batch_pseudorandom_topic_gate'
     assert 0.5 < active_topic['topic_reply_roll'] <= 1.0
     assert active_topic['topic_reply_mode'] == 'active_topic_reply'
-    assert active_topic['topic_reply_preferred_modality'] == 'voice'
+    assert active_topic['topic_reply_modality_owner'] == 'independent_reply_strategy'
     assert active_topic['topic_reply_roll'] == active_again['group_proactive_topic']['topic_reply_roll']
     assert '必须选择话题动作并实际回复' in active['current_user_message']
-    assert '优先调用 Alyx 语音技能生成语音' in active['current_user_message']
+    assert '遵循独立的【本轮回复策略】通用回复方式随机数' in active['current_user_message']
+    assert '主动话题回复优先调用 Alyx 语音技能' not in active['current_user_message']
     assert '优先静默只观察群动态' not in active['current_user_message']
     assert 'action_weights' not in active_topic
 

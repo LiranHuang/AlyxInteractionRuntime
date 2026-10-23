@@ -673,6 +673,73 @@ def main() -> None:
     print('OK: QQMA payload injection verified')
 
 
+def test_reply_strategy_roll_is_shared_by_mentions_and_ticks_but_independent_from_topic_roll() -> None:
+    def render(payload: dict) -> str:
+        with (
+            patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]),
+            patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', return_value=[]),
+            patch('qq_agent_service.app.openclaw_persistent_backend._alyx_presence_prompt_lines', return_value=[]),
+            patch('qq_agent_service.app.openclaw_persistent_backend._user_profile_and_affinity_prompt_lines', return_value=[]),
+            patch('qq_agent_service.app.openclaw_persistent_backend._memory_build_evidence_contract_lines', return_value=[]),
+        ):
+            return _message_text_for_payload(payload)
+
+    ordinary_group = {
+        'task_type': 'chat',
+        'current_user_message': '普通群观察',
+        'message_id': 'ordinary-0',
+        'group': {'group_id': '987654321'},
+        'current_speaker': {'user_id': '1001', 'group_id': '987654321'},
+    }
+    assert '【本轮回复策略】' not in render(ordinary_group)
+
+    mentioned_text = {
+        **ordinary_group,
+        'current_user_message': '@Alyx 文本分支',
+        'message_id': 'mention-0',
+        'reply_delivery': {'direct_bot_mention': True},
+    }
+    mentioned_text_message = render(mentioned_text)
+    mentioned_text_strategy = dict(mentioned_text['_reply_strategy'])
+    assert mentioned_text_message.count('【本轮回复策略】') == 1
+    assert mentioned_text_strategy['general_reply_mode_roll'] > 0.2
+    assert mentioned_text_strategy['reply_mode'] == 'text'
+    assert mentioned_text_strategy['roll_key_source'] == 'message_id'
+    assert '＞0.2则使用文本回复，≤0.2则使用 Alyx 语音技能生成语音回复。' in mentioned_text_message
+    render(mentioned_text)
+    assert mentioned_text['_reply_strategy'] == mentioned_text_strategy, 'the same direct mention must not redraw on retry'
+
+    mentioned_voice = {
+        **ordinary_group,
+        'current_user_message': '@Alyx 语音分支',
+        'message_id': 'mention-6',
+        'reply_delivery': {'direct_bot_mention': True},
+    }
+    mentioned_voice_message = render(mentioned_voice)
+    assert mentioned_voice_message.count('【本轮回复策略】') == 1
+    assert mentioned_voice['_reply_strategy']['general_reply_mode_roll'] <= 0.2
+    assert mentioned_voice['_reply_strategy']['reply_mode'] == 'voice'
+
+    tick = {
+        'task_type': 'group_proactive_topic',
+        'current_user_message': '唯一Tick任务-5129 topic_reply_roll=0.822194',
+        'message_id': 'proactive-topic-batch-5',
+        'batch_id': 'batch-5',
+        'batch_message_ids': ['9001', '9002'],
+        'group': {'group_id': '987654321'},
+        'group_recent_context': {'group_id': '987654321', 'entries': []},
+        'group_proactive_topic': {'topic_reply_roll': 0.822194, 'topic_reply_mode': 'active_topic_reply'},
+    }
+    tick_message = render(tick)
+    assert tick_message.count('【本轮回复策略】') == 1
+    assert tick['_reply_strategy']['general_reply_mode_roll'] <= 0.2
+    assert tick['_reply_strategy']['reply_mode'] == 'voice'
+    assert tick['_reply_strategy']['roll_key_source'] == 'batch_id'
+    assert tick['_reply_strategy']['general_reply_mode_roll'] != tick['group_proactive_topic']['topic_reply_roll']
+    assert tick['_reply_strategy']['independent_from_topic_reply_roll'] is True
+    assert tick_message.count('topic_reply_roll=0.822194') == 1
+
+
 def test_prompt_plan_scene_contracts() -> None:
     memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
 

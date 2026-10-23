@@ -615,7 +615,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     topic_reply_mode = 'active_topic_reply' if active_topic_reply else 'observe'
     topic_reply_rule = (
         '本轮随机数大于 0.5：必须选择话题动作并实际回复；有可接续的有效旧话题时优先接旧话题，否则开新话题。'
-        '主动话题回复优先调用 Alyx 语音技能生成语音；语音不可用时再使用文本。'
+        '实际回复采用文本还是语音，遵循独立的【本轮回复策略】通用回复方式随机数。'
         if active_topic_reply else
         '本轮随机数小于或等于 0.5：观察群动态，不因随机机制主动发起或接续话题；'
         '只有确有必要时才回复或 POKE，否则 reply 必须精确写 NO_REPLY。'
@@ -658,7 +658,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'topic_reply_roll': round(topic_reply_roll, 6),
             'topic_reply_threshold': PROACTIVE_TOPIC_REPLY_THRESHOLD,
             'topic_reply_mode': topic_reply_mode,
-            'topic_reply_preferred_modality': 'voice',
+            'topic_reply_modality_owner': 'independent_reply_strategy',
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
