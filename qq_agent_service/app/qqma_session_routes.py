@@ -533,6 +533,51 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
         return dict(current)
 
 
+def ensure_bound_group_session_observed(*, group_id: str, session_id: str, lane: str = '') -> dict[str, Any]:
+    """Keep a validated long-lived group session eligible for delayed output delivery.
+
+    A Gateway submit acknowledgement is not proof that the agent's eventual output
+    has been observed.  Group sessions therefore retain their validated route even
+    when the submitting RPC times out or its per-run delivery deadline elapses.
+    Per-run deadlines still govern pending-run bookkeeping; they do not close the
+    group-session subscription.
+    """
+    gid = str(group_id or '').strip()
+    sid = str(session_id or '').strip()
+    if not gid or not sid:
+        raise ValueError('group_id_and_session_id_required')
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route_key, current = _upsert_route_in_data(
+            data,
+            scene='group',
+            group_id=gid,
+            user_id='',
+            session_id=sid,
+            lane=lane,
+        )
+        active_run_ids = [
+            str(value).strip()
+            for value in (current.get('active_run_ids') if isinstance(current.get('active_run_ids'), list) else [])
+            if str(value).strip()
+        ]
+        has_pending_runs = bool(active_run_ids) and str(current.get('qqma_poll_state') or '').strip() == 'pending'
+        current.update({
+            'qqma_poll_active': True,
+            'qqma_poll_state': 'pending' if has_pending_runs else 'observing',
+            'qqma_poll_until_ms': int(current.get('qqma_poll_until_ms') or 0) if has_pending_runs else 0,
+            'qqma_typing_until_ms': int(current.get('qqma_typing_until_ms') or 0) if has_pending_runs else 0,
+            'qqma_response_session_id': sid,
+            'qqma_response_group_id': gid,
+            'qqma_response_user_id': '',
+            'active_run_ids': active_run_ids[-20:],
+            'updated_at': now_iso(),
+        })
+        data[route_key] = current
+        _write_json(ROUTES_PATH, data)
+        return dict(current)
+
+
 def route_has_pending_run(*, scene: str, group_id: str | None = None, user_id: str | None = None, lane: str = '') -> bool:
     route_key = route_key_for(scene, group_id, user_id, lane)
     now_ms = int(time.time() * 1000)
@@ -658,6 +703,23 @@ def active_routes() -> list[dict[str, Any]]:
             has_live_run_window = bool(route.get('active_run_ids')) and poll_until > now_ms
             if is_observed:
                 keep = active and (has_live_run_window or (state == 'pending' and poll_until > now_ms) or (state == 'observing' and observe_until > now_ms))
+            elif str(route.get('group_id') or '').strip() and _response_window_binding_matches(route):
+                # A group route is a durable subscription to its exact bound
+                # session.  It must survive a missing/late Gateway submission
+                # receipt and an elapsed per-run deadline, while the session and
+                # group binding remain valid.
+                keep = True
+                desired_state = 'pending' if bool(route.get('active_run_ids')) and poll_until > now_ms else 'observing'
+                if not active or state != desired_state or (desired_state == 'observing' and poll_until):
+                    raw['qqma_poll_active'] = True
+                    raw['qqma_poll_state'] = desired_state
+                    if desired_state == 'observing':
+                        raw['qqma_poll_until_ms'] = 0
+                        raw['qqma_typing_until_ms'] = 0
+                    raw['updated_at'] = now_iso()
+                    data[raw_key] = raw
+                    changed = True
+                    route = dict(raw)
             else:
                 keep = active and poll_until > now_ms and _response_window_binding_matches(route)
             if keep:
@@ -736,9 +798,17 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
                 raw['qqma_poll_active'] = True
                 raw['qqma_poll_state'] = 'pending'
             else:
-                expired.append(route)
-                raw['qqma_poll_active'] = False
-                raw['qqma_poll_state'] = 'idle'
+                is_bound_group = bool(str(route.get('group_id') or '').strip()) and _response_window_binding_matches(route)
+                if is_bound_group:
+                    # A delivery deadline describes this run's bookkeeping, not
+                    # the lifetime of its owning group session.  Continue to
+                    # scan the bound session so a late real output is delivered.
+                    raw['qqma_poll_active'] = True
+                    raw['qqma_poll_state'] = 'observing'
+                else:
+                    expired.append(route)
+                    raw['qqma_poll_active'] = False
+                    raw['qqma_poll_state'] = 'idle'
                 raw['qqma_poll_until_ms'] = 0
                 raw['qqma_observe_until_ms'] = 0
                 raw['qqma_typing_until_ms'] = 0

@@ -20,7 +20,7 @@ import yaml
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, record_turn, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, session_key_for_route, upsert_route
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
@@ -1813,6 +1813,21 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     retry_on_transient = bool(cfg.get('retry_on_transient_error', True))
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
+    if str(group_id or '').strip() and not bool(payload.get('disable_route_polling', False)):
+        # Start durable observation before asking Gateway for a submit receipt.
+        # A submit RPC timeout is ambiguous: the run can still complete in the
+        # bound QQMA session, and must then be forwarded by the mirror.
+        ensure_bound_group_session_observed(
+            group_id=str(group_id),
+            session_id=session_key,
+            lane=lane,
+        )
+        _log('group_session_observation_armed_before_submit', {
+            'conversation_id': conversation_id,
+            'session_key': session_key,
+            'group_id': str(group_id),
+            'lane': lane,
+        })
     req = _build_worker_request(payload, timeout_seconds, session_key, system_presence_enabled, system_presence_reason, cfg)
     req['submit_only'] = bool(payload.get('persistent_submit_only', True))
     req['inbound_message_id'] = inbound_message_id

@@ -244,6 +244,72 @@ def test_per_run_deadline_expiry_keeps_newer_pending_run_active():
             routes.ROUTES_PATH = old_routes_path
 
 
+def test_bound_group_route_keeps_observing_after_its_last_run_deadline():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            group_session = routes.session_key_for_route('group:123')
+            routes.activate_route_polling(
+                scene='group',
+                group_id='123',
+                user_id='456',
+                session_id=group_session,
+                run_id='run-delayed',
+                timeout_ms=60_000,
+            )
+            data = routes._read_json(routes.ROUTES_PATH)
+            data['group:123']['qqma_poll_until_ms'] = 1
+            data['group:123']['qqma_final_delivery_by_run']['run-delayed']['deadline_ms'] = 1
+            routes._write_json(routes.ROUTES_PATH, data)
+
+            assert routes.expire_pending_routes_without_final(now_ms=2) == []
+            retained = routes._read_json(routes.ROUTES_PATH)['group:123']
+            assert retained['active_run_ids'] == []
+            assert retained['qqma_poll_active'] is True
+            assert retained['qqma_poll_state'] == 'observing'
+            assert retained['qqma_final_delivery_by_run']['run-delayed']['status'] == 'expired_without_final'
+            assert routes.active_routes()[0]['route_key'] == 'group:123'
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
+def test_group_submit_failure_arms_bound_session_for_late_output_recovery():
+    old_routes_path = routes.ROUTES_PATH
+    old_cfg = backend._cfg
+    old_run_worker = backend._run_subprocess_worker
+    old_pin = backend._pin_configured_group_session_model
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            group_session = routes.session_key_for_route('group:123')
+            backend._cfg = lambda: {'worker_mode': 'subprocess', 'retry_on_transient_error': False}
+            backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg: None
+            backend._run_subprocess_worker = lambda request_payload: (_ for _ in ()).throw(RuntimeError('gateway request timeout for agent'))
+            try:
+                backend.generate_reply_via_persistent_session({
+                    'persistent_session_key': group_session,
+                    'persistent_submit_only': True,
+                    'group': {'group_id': '123'},
+                    'user': {'user_id': '456'},
+                    'content': 'delivery recovery probe',
+                }, 75)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('the simulated Gateway submit failure must propagate')
+
+            active = routes.active_routes()
+            assert [route['route_key'] for route in active] == ['group:123']
+            assert active[0]['qqma_poll_state'] == 'observing'
+            assert active[0]['active_run_ids'] == []
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+            backend._cfg = old_cfg
+            backend._run_subprocess_worker = old_run_worker
+            backend._pin_configured_group_session_model = old_pin
+
+
 def test_short_overlapping_run_does_not_shorten_existing_long_delivery_window():
     old_routes_path = routes.ROUTES_PATH
     with tempfile.TemporaryDirectory() as td:
@@ -644,6 +710,50 @@ def test_mirror_suppresses_expired_active_run_final_output():
     assert complete_calls == [(('private:1', ['run-old']), {})]
 
 
+def test_mirror_delivers_late_output_from_observing_bound_group_session():
+    old_post = mirror._post_json
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    send_calls = []
+    cursor_calls = []
+    route = {
+        'route_key': 'group:123',
+        'session_id': 'sess-group',
+        'scene': 'group',
+        'group_id': '123',
+        'qqma_poll_active': True,
+        'qqma_poll_state': 'observing',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        # The run deadline already elapsed and was retired.  A later genuine
+        # session output must still be forwarded for a bound group session.
+        'active_run_ids': [],
+        'qqma_final_delivery_by_run': {
+            'run-delayed': {'required': True, 'status': 'expired_without_final', 'deadline_ms': 1},
+        },
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {'outputs': [{
+            'id': 'out-late',
+            'timestamp_ms': 200,
+            'run_id': 'run-delayed',
+            'text': '{"user_id":"456","reply":"延迟完成的真实回复","safety":"ok"}',
+        }]}
+        mirror.send_group_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        mirror.extend_route_observe_window = lambda *a, **k: None
+        assert mirror._scan_route(route, worker_url='http://worker') == 1
+    finally:
+        mirror._post_json = old_post
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+    assert send_calls[0][0][:2] == ('123', '延迟完成的真实回复')
+    assert cursor_calls == [(('group:123',), {'output_id': 'out-late', 'timestamp_ms': 200})]
+
+
 def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_fails():
     old_post = mirror._post_json
     old_send = mirror.send_group_reply
@@ -987,6 +1097,8 @@ if __name__ == '__main__':
     test_submit_only_tool_request_survives_turn_correlation_write_failure()
     test_expired_private_pending_route_is_claimed_for_failure_notice()
     test_per_run_deadline_expiry_keeps_newer_pending_run_active()
+    test_bound_group_route_keeps_observing_after_its_last_run_deadline()
+    test_group_submit_failure_arms_bound_session_for_late_output_recovery()
     test_main_route_requires_bound_session_and_group_window()
     test_observed_route_keeps_existing_active_window_semantics()
     test_mirror_polls_multiple_routes_with_worker_limit()
@@ -998,6 +1110,7 @@ if __name__ == '__main__':
     test_mirror_advances_cursor_through_seen_backlog_outputs()
     test_mirror_suppresses_nonactive_run_backlog_final_output()
     test_mirror_suppresses_expired_active_run_final_output()
+    test_mirror_delivers_late_output_from_observing_bound_group_session()
     test_private_duplicate_signature_suppresses_before_affinity_and_send()
     test_mirror_tool_activity_refreshes_without_sending_or_advancing_timestamp()
     test_mirror_passes_active_run_contexts_to_worker()
