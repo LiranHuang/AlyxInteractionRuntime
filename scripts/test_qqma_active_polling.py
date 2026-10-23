@@ -2,6 +2,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from qq_agent_service.app import qqma_session_mirror as mirror
 from qq_agent_service.app import qqma_session_routes as routes
@@ -239,6 +240,48 @@ def test_per_run_deadline_expiry_keeps_newer_pending_run_active():
             assert cleaned['active_run_ids'] == ['run-new']
             assert cleaned['qqma_final_delivery_by_run']['run-old']['status'] == 'expired_without_final'
             assert cleaned['qqma_final_delivery_by_run']['run-new']['status'] == 'pending'
+        finally:
+            routes.ROUTES_PATH = old_routes_path
+
+
+def test_short_overlapping_run_does_not_shorten_existing_long_delivery_window():
+    old_routes_path = routes.ROUTES_PATH
+    with tempfile.TemporaryDirectory() as td:
+        routes.ROUTES_PATH = Path(td) / 'routes.json'
+        try:
+            with patch.object(routes.time, 'time', return_value=1_000.0):
+                long_route = routes.activate_route_polling(
+                    scene='group',
+                    group_id='123',
+                    user_id='456',
+                    session_id='sess-group',
+                    run_id='run-long',
+                    timeout_ms=3_600_000,
+                )
+            long_deadline = long_route['qqma_final_delivery_by_run']['run-long']['deadline_ms']
+
+            with patch.object(routes.time, 'time', return_value=1_100.0):
+                overlapping = routes.activate_route_polling(
+                    scene='group',
+                    group_id='123',
+                    user_id='',
+                    session_id='sess-group',
+                    run_id='run-short',
+                    timeout_ms=75_000,
+                )
+
+            short_deadline = overlapping['qqma_final_delivery_by_run']['run-short']['deadline_ms']
+            assert short_deadline < long_deadline
+            assert overlapping['qqma_poll_until_ms'] == long_deadline
+            assert overlapping['active_run_ids'] == ['run-long', 'run-short']
+
+            assert routes.expire_pending_routes_without_final(now_ms=short_deadline + 1) == []
+            preserved = routes._read_json(routes.ROUTES_PATH)['group:123']
+            assert preserved['qqma_poll_active'] is True
+            assert preserved['qqma_poll_state'] == 'pending'
+            assert preserved['active_run_ids'] == ['run-long']
+            assert preserved['qqma_final_delivery_by_run']['run-short']['status'] == 'expired_without_final'
+            assert preserved['qqma_final_delivery_by_run']['run-long']['status'] == 'pending'
         finally:
             routes.ROUTES_PATH = old_routes_path
 

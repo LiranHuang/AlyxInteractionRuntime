@@ -496,18 +496,28 @@ def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | N
         if rid and rid not in run_ids:
             run_ids.append(rid)
         final_by_run = _final_delivery_by_run(current)
+        requested_deadline_ms = now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS))
         if rid and bool(final_delivery_required):
             final_by_run[rid] = {
                 'required': True,
                 'status': 'pending',
                 'submitted_at': now_iso(),
                 'submitted_at_ms': now_ms,
-                'deadline_ms': now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS)),
+                'deadline_ms': requested_deadline_ms,
             }
+        pending_deadlines = [
+            int(entry.get('deadline_ms') or 0)
+            for active_rid in run_ids
+            for entry in [final_by_run.get(active_rid)]
+            if isinstance(entry, dict)
+            and str(entry.get('status') or '').strip() in FINAL_DELIVERY_PENDING_STATUSES
+            and int(entry.get('deadline_ms') or 0) > now_ms
+        ]
+        route_deadline_ms = max([requested_deadline_ms, *pending_deadlines])
         current.update({
             'qqma_poll_active': True,
             'qqma_poll_state': 'pending',
-            'qqma_poll_until_ms': now_ms + max(1_000, int(timeout_ms or DEFAULT_PENDING_TIMEOUT_MS)),
+            'qqma_poll_until_ms': route_deadline_ms,
             'qqma_observe_until_ms': max(int(current.get('qqma_observe_until_ms') or 0), 0),
             'qqma_last_submit_ms': now_ms,
             'qqma_typing_until_ms': now_ms + 30_000,
