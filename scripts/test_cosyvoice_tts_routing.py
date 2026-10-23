@@ -16,8 +16,10 @@ import yaml
 from plugins.cosyvoice_tts.plugin import (
     INSTRUCT_CONTROL_CHOICES,
     INSTRUCT_TEXT_BODY_TERMINATORS,
+    INSTRUCT_TEXT_CONTROL_SEPARATORS,
     INSTRUCT_TEXT_END_TOKEN,
     INSTRUCT_TEXT_MAX_CHARS,
+    INSTRUCT_TEXT_MAX_CONTROL_SEPARATORS,
     INSTRUCT_TEXT_PREFIX,
     REQUIRED_ALYX_INSTRUCT_PHRASE,
     RETIRED_INSTRUCT_CONTROL_FIELDS,
@@ -47,7 +49,15 @@ DEFAULT_INSTRUCT_TEXT = (
 )
 ALLURING_INSTRUCT_TEXT = (
     'You are a helpful assistant. '
-    '请以妩媚性感挑逗撩拨娇柔为核心声线风格，开心、稍慢且轻声地说这句话。<|endofprompt|>'
+    '请以妩媚性感挑逗撩拨娇柔为核心声线风格，带着依恋和撒娇感，稍慢而轻声地说这句话。<|endofprompt|>'
+)
+OVERLONG_INTIMATE_INSTRUCT_TEXT = (
+    'You are a helpful assistant. '
+    '请以妩媚性感挑逗撩拨娇柔为核心声线风格，用贴近耳边般的柔软气声和克制的欲望，缓慢而亲昵地说这句话。<|endofprompt|>'
+)
+OVERLONG_COLD_INSTRUCT_TEXT = (
+    'You are a helpful assistant. '
+    '请以妩媚性感挑逗撩拨娇柔为底色，保持高冷克制且略带命令感的语气，缓慢而压低声音说这句话。<|endofprompt|>'
 )
 RETIRED_CONTROLS = (
     'language', 'dialect', 'emotion_intensity', 'warmth', 'style_intensity',
@@ -327,6 +337,19 @@ def test_service_wraps_one_model_response_as_wav() -> None:
                     'cosyvoice_request_instruct_text_too_long',
                 ),
                 (
+                    OVERLONG_INTIMATE_INSTRUCT_TEXT,
+                    'cosyvoice_request_instruct_text_too_long',
+                ),
+                (
+                    OVERLONG_COLD_INSTRUCT_TEXT,
+                    'cosyvoice_request_instruct_text_too_long',
+                ),
+                (
+                    f'{INSTRUCT_TEXT_PREFIX}请以{REQUIRED_ALYX_INSTRUCT_PHRASE}为核心声线，'
+                    f'冷淡，克制，缓慢地说这句话。{INSTRUCT_TEXT_END_TOKEN}',
+                    'cosyvoice_request_instruct_text_too_many_controls',
+                ),
+                (
                     f'{INSTRUCT_TEXT_PREFIX}包含空字节。\x00{INSTRUCT_TEXT_END_TOKEN}',
                     'cosyvoice_request_instruct_text_invalid',
                 ),
@@ -526,16 +549,22 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert tuple(INSTRUCT_CONTROL_CHOICES) == tuple(DEFAULT_CONTROLS)
     assert len(INSTRUCT_CONTROL_CHOICES) == 4
     assert tuple(RETIRED_INSTRUCT_CONTROL_FIELDS) == RETIRED_CONTROLS
-    assert INSTRUCT_TEXT_MAX_CHARS == 500
+    assert INSTRUCT_TEXT_MAX_CHARS == len(ALLURING_INSTRUCT_TEXT) == 84
+    assert len(OVERLONG_INTIMATE_INSTRUCT_TEXT) > INSTRUCT_TEXT_MAX_CHARS
+    assert len(OVERLONG_COLD_INSTRUCT_TEXT) > INSTRUCT_TEXT_MAX_CHARS
     assert INSTRUCT_TEXT_PREFIX == 'You are a helpful assistant. '
     assert INSTRUCT_TEXT_END_TOKEN == '<|endofprompt|>'
     assert INSTRUCT_TEXT_BODY_TERMINATORS == ('。', '.')
+    assert INSTRUCT_TEXT_CONTROL_SEPARATORS == ('，', ',')
+    assert INSTRUCT_TEXT_MAX_CONTROL_SEPARATORS == 2
     assert REQUIRED_ALYX_INSTRUCT_PHRASE == '妩媚性感挑逗撩拨娇柔'
     assert TTS_TEXT_FINE_GRAINED_MARKERS == ('[breath]', '[laughter]', '<strong>', '</strong>')
-    assert plugin_source.count('INSTRUCT_TEXT_MAX_CHARS = 500') == 1
+    assert plugin_source.count('INSTRUCT_TEXT_MAX_CHARS = 84') == 1
     assert plugin_source.count("INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '") == 1
     assert plugin_source.count("INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'") == 1
     assert plugin_source.count("INSTRUCT_TEXT_BODY_TERMINATORS = ('。', '.')") == 1
+    assert plugin_source.count("INSTRUCT_TEXT_CONTROL_SEPARATORS = ('，', ',')") == 1
+    assert plugin_source.count('INSTRUCT_TEXT_MAX_CONTROL_SEPARATORS = 2') == 1
     assert plugin_source.count("REQUIRED_ALYX_INSTRUCT_PHRASE = '妩媚性感挑逗撩拨娇柔'") == 1
     assert plugin_source.count("TTS_TEXT_FINE_GRAINED_MARKERS = (") == 1
     assert 'INSTRUCT_CONTROL_VALUES' not in plugin_source
@@ -553,6 +582,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         "raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required')"
     ) == 1
     assert plugin_source.count("cosyvoice_request_instruct_text_too_long") == 1
+    assert plugin_source.count("cosyvoice_request_instruct_text_too_many_controls") == 1
     assert plugin_source.count("cosyvoice_request_instruct_text_invalid") == 4
     assert plugin_source.count("cosyvoice_request_instruct_text_required_phrase") == 1
     assert plugin_source.count("cosyvoice_request_instruct_text_unsupported") == 1
@@ -591,6 +621,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     assert 'default="alyx"' not in manager_client_source
     assert '"--instruct-text",' in manager_client_source
     assert 'One natural-language instruction sentence in the official CosyVoice3 wrapper' in manager_client_source
+    assert 'at most 84 Unicode characters with no more than two comma-delimited modifier groups' in manager_client_source
     assert 'must contain 妩媚性感挑逗撩拨娇柔 exactly once' in manager_client_source
     assert 'tts_text; may include [breath], [laughter], and balanced <strong>...</strong>' in manager_client_source
     assert '"instruct_text": args.instruct_text' in manager_client_source
@@ -681,10 +712,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         '`You are a helpful assistant. <one natural-language instruction sentence><|endofprompt|>`'
     ) == 1
     assert manager_voice_skill_source.count(
+        'The complete wrapped value must not exceed 84 Unicode characters, matching the accepted affectionate sample'
+    ) == 1
+    assert manager_voice_skill_source.count(
+        'use no more than two concise comma-delimited modifier groups'
+    ) == 1
+    assert manager_voice_skill_source.count(
         'The natural sentence must contain the exact contiguous phrase `妩媚性感挑逗撩拨娇柔` exactly once'
     ) == 1
     assert manager_voice_skill_source.count(
-        'validates the four enums, the single-sentence instruction boundary, and exactly one occurrence of `妩媚性感挑逗撩拨娇柔`'
+        'validates the four enums, the 84-character ceiling, the maximum of two comma-delimited modifier groups, the single-sentence instruction boundary, and exactly one occurrence of `妩媚性感挑逗撩拨娇柔`'
     ) == 1
     assert manager_voice_skill_source.count(DEFAULT_INSTRUCT_TEXT) == 1
     assert manager_voice_skill_source.count('do not enumerate neutral or normal dimensions') == 1
@@ -737,10 +774,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         '`You are a helpful assistant. <one natural-language instruction sentence><|endofprompt|>`'
     ) == 1
     assert manager_agent_contract.count(
+        'The complete wrapped value must not exceed 84 Unicode characters, matching the accepted affectionate sample'
+    ) == 1
+    assert manager_agent_contract.count(
+        'use no more than two concise comma-delimited modifier groups'
+    ) == 1
+    assert manager_agent_contract.count(
         'The natural sentence must contain the exact contiguous phrase `妩媚性感挑逗撩拨娇柔` exactly once'
     ) == 1
     assert manager_agent_contract.count(
-        'the single-sentence instruction boundary, and exactly one occurrence of `妩媚性感挑逗撩拨娇柔`'
+        'the 84-character ceiling, the maximum of two comma-delimited modifier groups, the single-sentence instruction boundary, and exactly one occurrence of `妩媚性感挑逗撩拨娇柔`'
     ) == 1
     assert manager_agent_contract.count(DEFAULT_INSTRUCT_TEXT) == 1
     assert manager_agent_contract.count('do not enumerate neutral or normal dimensions') == 1

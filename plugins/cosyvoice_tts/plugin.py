@@ -37,10 +37,12 @@ RETIRED_INSTRUCT_CONTROL_FIELDS = (
     'vocal_texture', 'articulation', 'rhythm', 'pause_style', 'emphasis',
     'scene', 'prosody', 'tone',
 )
-INSTRUCT_TEXT_MAX_CHARS = 500
+INSTRUCT_TEXT_MAX_CHARS = 84
 INSTRUCT_TEXT_PREFIX = 'You are a helpful assistant. '
 INSTRUCT_TEXT_END_TOKEN = '<|endofprompt|>'
 INSTRUCT_TEXT_BODY_TERMINATORS = ('。', '.')
+INSTRUCT_TEXT_CONTROL_SEPARATORS = ('，', ',')
+INSTRUCT_TEXT_MAX_CONTROL_SEPARATORS = 2
 REQUIRED_ALYX_INSTRUCT_PHRASE = '妩媚性感挑逗撩拨娇柔'
 TTS_TEXT_FINE_GRAINED_MARKERS = ('[breath]', '[laughter]', '<strong>', '</strong>')
 
@@ -220,6 +222,11 @@ class CosyVoiceTTSService:
                 or terminal_count != 1
             ):
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_invalid')
+            control_separator_count = sum(
+                instruction_body.count(mark) for mark in INSTRUCT_TEXT_CONTROL_SEPARATORS
+            )
+            if control_separator_count > INSTRUCT_TEXT_MAX_CONTROL_SEPARATORS:
+                raise CosyVoiceTTSError('cosyvoice_request_instruct_text_too_many_controls')
             if instruction_body.count(REQUIRED_ALYX_INSTRUCT_PHRASE) != 1:
                 raise CosyVoiceTTSError('cosyvoice_request_instruct_text_required_phrase')
         elif instruct_text:
