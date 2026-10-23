@@ -73,7 +73,7 @@ def test_gateway_failed_turn_without_output_becomes_durable_failed_terminal(tmp_
     lifecycle.bind_session_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
 
-    reconciled = lifecycle.reconcile_gateway_failed_turn('run-1', _gateway_failed_snapshot())
+    reconciled = lifecycle.reconcile_gateway_nonterminal_turn_end('run-1', _gateway_failed_snapshot())
 
     assert reconciled['state'] == 'BUSINESS_FAILED'
     assert reconciled['failure_reason'] == 'openclaw_gateway_turn_failed_without_terminal_output'
@@ -108,10 +108,43 @@ def test_gateway_failed_turn_does_not_close_unproven_or_foreign_failure(tmp_path
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
 
     try:
-        lifecycle.reconcile_gateway_failed_turn('run-1', _gateway_failed_snapshot(**changes))
+        lifecycle.reconcile_gateway_nonterminal_turn_end('run-1', _gateway_failed_snapshot(**changes))
     except (lifecycle.LifecycleConflict, lifecycle.LifecycleInvariantError):
         pass
     assert lifecycle.load_record('run-1')['state'] == 'TURN_RUNNING'
+
+
+def test_gateway_done_without_business_terminal_becomes_durable_failed_terminal(
+        tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(status, {
+        'run_id': 'run-1', 'terminal': False,
+        'status': 'store_page_action_executed',
+    })
+    lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+
+    reconciled = lifecycle.reconcile_gateway_nonterminal_turn_end(
+        'run-1', _gateway_done_snapshot())
+
+    assert reconciled['state'] == 'BUSINESS_FAILED'
+    assert reconciled['failure_reason'] == (
+        'openclaw_gateway_turn_stopped_without_business_terminal')
+    assert reconciled['turn']['completion_receipt']['status'] == 'done'
+    assert lifecycle._has_completion_receipt(reconciled) is True
+    terminal = json.loads(status.read_text(encoding='utf-8'))
+    assert terminal['terminal'] is True
+    assert terminal['ok'] is False
+    assert terminal['status'] == 'gateway_turn_stopped_nonterminal'
 
 
 def test_unconfirmed_candidate_turn_stays_running_and_late_ack_upgrades_same_identity(tmp_path, monkeypatch) -> None:

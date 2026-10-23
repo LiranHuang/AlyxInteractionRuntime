@@ -88,21 +88,22 @@ mock execution and must not perform a purchase.
 
 ## Sync Flow
 
-The admitted runtime for this deployment path is official OpenClaw `2026.9.8`.
+The admitted runtime for this deployment path is official OpenClaw `2026.10.5`.
 Integrity proof admission, same-process lease handling, and uncheckpointed-close
 retention are upstream-owned. The sync script must not install the former
 `ensure_openclaw_agent_validation_handoff.py` or generic
 `ensure_openclaw_plugin_replay_safety.py` modifications. Both desktop tools
 declare `replaySafe: false`: a service restart must not replay interrupted input.
 
-Two bounded QQAgent adapters remain, with exact-version/signature guards:
+One bounded QQAgent adapter remains, with exact-version/signature guards:
 
-- `ensure_openclaw_session_identity_snapshot.py` exposes the authorized
-  `sessions.describe` identity and activity fields needed for conditional cleanup.
-  Remove it when the official response provides the same tested CAS projection.
 - `ensure_openclaw_managed_flow_context_compaction.py` retains the newest actionable
   grid while removing superseded same-turn tool results from model context.
   Remove it when an official managed-context hook provides equivalent behavior.
+
+OpenClaw `2026.10.5` natively exposes the authorized `sessions.describe`
+identity and activity fields used by conditional cleanup, so the former
+`ensure_openclaw_session_identity_snapshot.py` installation step is retired.
 
 Neither adapter changes database integrity or deletes session history. A future
 OpenClaw version requires explicit compatibility review before deployment.

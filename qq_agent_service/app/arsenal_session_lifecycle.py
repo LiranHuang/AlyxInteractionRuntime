@@ -533,13 +533,14 @@ def reconcile_gateway_terminal_receipt(run_id: str, snapshot: dict[str, Any]) ->
         return record
 
 
-def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Turn an exact, quiescent Gateway failure into durable business failure.
+def reconcile_gateway_nonterminal_turn_end(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Turn an exact, quiescent nonterminal Gateway end into business failure.
 
-    A provider/runtime failure can end a tool-driving turn without emitting an
-    assistant output. The mirror then has nothing to deliver. Gateway's
-    identity-fenced terminal session snapshot is the canonical fallback receipt;
-    it closes the run but never resumes it or fabricates business success.
+    A provider/runtime boundary can report either ``done`` or ``failed`` after
+    ending a tool-driving turn without reaching the catalog terminal action.
+    The mirror then has no valid business terminal to deliver. Gateway's
+    identity-fenced terminal session snapshot closes that exact run, but never
+    resumes it or fabricates business success.
     """
     requested = str(run_id or '').strip()
     with _locked():
@@ -554,8 +555,9 @@ def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict
             or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
         ):
             raise LifecycleConflict('gateway_failed_turn_identity_mismatch')
+        gateway_status = str(snapshot.get('status') or '').strip()
         if (
-            str(snapshot.get('status') or '').strip() != 'failed'
+            gateway_status not in {'done', 'failed'}
             or snapshot.get('hasActiveRun') is not False
             or snapshot.get('activeRunIds') != []
             or snapshot.get('abortedLastRun') is not False
@@ -567,14 +569,21 @@ def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict
         ended_at = snapshot.get('endedAt')
         if not isinstance(ended_at, int) or isinstance(ended_at, bool) or ended_at <= 0:
             return record
-        if _session_quiescence_blocker(record, snapshot, allow_failed=True):
+        if _session_quiescence_blocker(
+            record, snapshot, allow_failed=gateway_status == 'failed'):
             return record
+        failed = gateway_status == 'failed'
+        failure_reason = (
+            'openclaw_gateway_turn_failed_without_terminal_output'
+            if failed else
+            'openclaw_gateway_turn_stopped_without_business_terminal'
+        )
         receipt = {
             'source': 'gateway_terminal',
             'openclaw_run_id': openclaw_run_id,
             'session_id': str(record.get('expected_session_id') or '').strip(),
             'lifecycle_revision': str(record.get('expected_lifecycle_revision') or '').strip(),
-            'status': 'failed',
+            'status': gateway_status,
             'ended_at': ended_at,
             'aborted_last_run': snapshot.get('abortedLastRun'),
             'observed_at': now_iso(),
@@ -587,8 +596,8 @@ def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict
             'ok': False,
             'terminal': True,
             'submitted': True,
-            'status': 'gateway_turn_failed',
-            'reason': 'openclaw_gateway_turn_failed_without_terminal_output',
+            'status': 'gateway_turn_failed' if failed else 'gateway_turn_stopped_nonterminal',
+            'reason': failure_reason,
             'openclaw_run_id': openclaw_run_id,
             'gateway_terminal': receipt,
             'updated_at': now_iso(),
@@ -596,14 +605,14 @@ def reconcile_gateway_failed_turn(run_id: str, snapshot: dict[str, Any]) -> dict
         _write_json(status_path, runner_status)
         turn = dict(record.get('turn') or {})
         turn.update({
-            'gateway_status': 'failed',
+            'gateway_status': gateway_status,
             'active_run_ids': [],
             'no_inflight_tools_observed_at': now_iso(),
             'completion_receipt': receipt,
         })
         record['turn'] = turn
         record['state'] = 'BUSINESS_FAILED'
-        record['failure_reason'] = 'openclaw_gateway_turn_failed_without_terminal_output'
+        record['failure_reason'] = failure_reason
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
         return record
@@ -2209,7 +2218,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
         state = 'DELETE_RETRYABLE'
     if state == 'TURN_RUNNING':
         snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
-        record = reconcile_gateway_failed_turn(requested, snapshot)
+        record = reconcile_gateway_nonterminal_turn_end(requested, snapshot)
         state = str(record.get('state') or '')
         if state == 'TURN_RUNNING':
             return record

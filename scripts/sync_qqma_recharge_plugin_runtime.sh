@@ -48,16 +48,15 @@ if [[ ! -x "${OPENCLAW_CLI}" || ! -x "${NPM_CLI}" ]]; then
 fi
 export PATH="${OPENCLAW_BIN_DIR}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-# 2026.9.8 owns integrity proof admission/retention. Do not replay the retired
-# 9.6 validation handoff or generic tool-replay classifier patches here.
+# 2026.10.5 owns integrity proof admission/retention and exposes the session
+# identity snapshot fields natively. Keep only the managed-flow context adapter
+# until OpenClaw provides an equivalent scoped transform.
 OPENCLAW_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "${OPENCLAW_PACKAGE_DIR}/package.json")"
-if [[ "${OPENCLAW_VERSION}" != "2026.9.8" ]]; then
-  echo "Deploy with the reviewed official OpenClaw 2026.9.8 runtime" >&2
+if [[ "${OPENCLAW_VERSION}" != "2026.10.5" ]]; then
+  echo "Deploy with the reviewed official OpenClaw 2026.10.5 runtime" >&2
   exit 1
 fi
 python3 "${ROOT}/scripts/ensure_openclaw_managed_flow_context_compaction.py" \
-  --package-dir "${OPENCLAW_PACKAGE_DIR}"
-python3 "${ROOT}/scripts/ensure_openclaw_session_identity_snapshot.py" \
   --package-dir "${OPENCLAW_PACKAGE_DIR}"
 
 cd "${PLUGIN_DIR}"

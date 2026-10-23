@@ -10,8 +10,12 @@ from pathlib import Path
 
 
 SUPPORTED_VERSION = '2026.9.6'
-SUPPORTED_VERSIONS = {SUPPORTED_VERSION, '2026.9.8'}
-TARGET_GLOB = 'builtin-openclaw-*.mjs'
+SUPPORTED_VERSIONS = {SUPPORTED_VERSION, '2026.9.8', '2026.10.5'}
+TARGET_GLOBS_BY_VERSION = {
+    SUPPORTED_VERSION: ('builtin-openclaw-*.mjs',),
+    '2026.9.8': ('builtin-openclaw-*.mjs',),
+    '2026.10.5': ('attempt-system-prompt-prepare-*.mjs',),
+}
 
 ANCHOR = '''function installEmbeddedAttemptContextGuards(input) {
 '''
@@ -94,6 +98,25 @@ FIXED_TRANSFORM = '''\tconst previousComputerFrameTransform = activeSession.agen
 \t\tconst modelContext = compactQqmaManagedFlowContext(rawModelContext, attempt.sessionKey);
 '''
 
+OLD_TRANSFORM_2026105 = '''\tconst previousComputerFrameTransform = activeSession.agent.transformContext;
+\tactiveSession.agent.transformContext = async (messages, signal) => {
+\t\tconst modelContext = previousComputerFrameTransform ? await previousComputerFrameTransform.call(activeSession.agent, messages, signal) : messages;
+\t\tinvalidateComputerFrameIfMissing({
+'''
+
+FIXED_TRANSFORM_2026105 = '''\tconst previousComputerFrameTransform = activeSession.agent.transformContext;
+\tactiveSession.agent.transformContext = async (messages, signal) => {
+\t\tconst rawModelContext = previousComputerFrameTransform ? await previousComputerFrameTransform.call(activeSession.agent, messages, signal) : messages;
+\t\tconst modelContext = compactQqmaManagedFlowContext(rawModelContext, attempt.sessionKey);
+\t\tinvalidateComputerFrameIfMissing({
+'''
+
+TRANSFORMS_BY_VERSION = {
+    SUPPORTED_VERSION: (OLD_TRANSFORM, FIXED_TRANSFORM),
+    '2026.9.8': (OLD_TRANSFORM, FIXED_TRANSFORM),
+    '2026.10.5': (OLD_TRANSFORM_2026105, FIXED_TRANSFORM_2026105),
+}
+
 
 def ensure_managed_flow_context_compaction(package_dir: Path) -> dict[str, str | bool]:
     package_dir = package_dir.resolve()
@@ -101,18 +124,21 @@ def ensure_managed_flow_context_compaction(package_dir: Path) -> dict[str, str |
     version = str(package.get('version') or '')
     if version not in SUPPORTED_VERSIONS:
         raise RuntimeError(f'unsupported_openclaw_managed_flow_context_version_{version}')
-    candidates = [
-        path for path in sorted((package_dir / 'dist').glob(TARGET_GLOB))
-        if ANCHOR in path.read_text(encoding='utf-8') or COMPACTOR in path.read_text(encoding='utf-8')
-    ]
+    old_transform, fixed_transform = TRANSFORMS_BY_VERSION[version]
+    candidates = []
+    for target_glob in TARGET_GLOBS_BY_VERSION[version]:
+        candidates.extend(
+            path for path in sorted((package_dir / 'dist').glob(target_glob))
+            if ANCHOR in path.read_text(encoding='utf-8') or COMPACTOR in path.read_text(encoding='utf-8')
+        )
     if len(candidates) != 1:
         raise RuntimeError(f'expected_one_openclaw_builtin_harness_found_{len(candidates)}')
     target = candidates[0]
     source = target.read_text(encoding='utf-8')
-    already_compacted = COMPACTOR in source and FIXED_TRANSFORM in source
+    already_compacted = COMPACTOR in source and fixed_transform in source
     if already_compacted:
         return {'ok': True, 'changed': False, 'version': version, 'path': str(target)}
-    if LEGACY_COMPACTOR in source and FIXED_TRANSFORM in source:
+    if LEGACY_COMPACTOR in source and fixed_transform in source:
         patched = source.replace(LEGACY_COMPACTOR, COMPACTOR, 1)
         fd, temporary_name = tempfile.mkstemp(prefix=f'.{target.name}.', suffix='.tmp', dir=target.parent)
         try:
@@ -125,11 +151,11 @@ def ensure_managed_flow_context_compaction(package_dir: Path) -> dict[str, str |
             except FileNotFoundError:
                 pass
         return {'ok': True, 'changed': True, 'version': version, 'path': str(target)}
-    if COMPACTOR in source or FIXED_TRANSFORM in source:
+    if COMPACTOR in source or fixed_transform in source:
         raise RuntimeError('openclaw_managed_flow_context_partial_patch_detected')
-    if source.count(ANCHOR) != 1 or source.count(OLD_TRANSFORM) != 1:
+    if source.count(ANCHOR) != 1 or source.count(old_transform) != 1:
         raise RuntimeError('openclaw_managed_flow_context_signature_changed')
-    patched = source.replace(ANCHOR, COMPACTOR, 1).replace(OLD_TRANSFORM, FIXED_TRANSFORM, 1)
+    patched = source.replace(ANCHOR, COMPACTOR, 1).replace(old_transform, fixed_transform, 1)
     backup = target.with_name(f'{target.name}.qqma-managed-flow-context.backup')
     if not backup.exists():
         shutil.copy2(target, backup)
