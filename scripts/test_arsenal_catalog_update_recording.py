@@ -1987,6 +1987,52 @@ def test_catalog_action_rejects_actions_after_terminal_history() -> None:
             assert len(list(paths['command_history'].glob('*.json'))) == 1
 
 
+def test_rejected_category_completion_cannot_be_promoted_to_terminal_abort() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner.arsenal_session_lifecycle, 'hold_run') as hold_run,
+            patch.object(runner, 'source_facts_for_capture', return_value=([], {'ok': True})),
+        ):
+            paths = runner.artifact_paths('recoverable-category-rejection')
+            _prime_current_grid(paths)
+            screenshot = runner._current_capture_path(paths)
+            runner._save_scan_state(paths, _verified_category_state(
+                'hot',
+                backend_usd_ledger=[],
+                ledger_current_shop_frame={
+                    'screenshot_path': screenshot,
+                    'source_category': 'hot',
+                    'viewport_generation': 2,
+                },
+                ledger_viewport_generation=2,
+            ))
+            runner._append_command_history(
+                paths,
+                {'action': 'category_complete', 'agent_decision': {
+                    'source_category': 'hot', 'boundary_status': 'next_category_visible',
+                }},
+                {
+                    'ok': False, 'status': 'backend_ledger_unresolved',
+                    'source_category': 'hot', 'terminal': False, 'executed': False,
+                },
+            )
+
+            result = _run_catalog_action('abort_scan', {
+                'run_id': 'recoverable-category-rejection',
+                'reason': 'the earlier backend refusal left no safe action',
+            })
+
+    assert result['status'] == 'recoverable_rejection_requires_continuation'
+    assert result['terminal'] is False and result['executed'] is False
+    assert result['prior_rejection_status'] == 'backend_ledger_unresolved'
+    assert result['current_backend_ledger_status'] == ''
+    assert result['required_action'] == 'category_complete_or_continue_scan'
+    assert 'retry category_complete' in result['recovery_hint']
+    hold_run.assert_not_called()
+
+
 def test_inflight_action_cannot_revive_abort_terminal_or_apply_after_return() -> None:
     """An abort may arrive while the prior Windows action is still returning."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5133,6 +5179,19 @@ def test_price_fragments_remain_unresolved_but_do_not_create_product_obligations
     rows[0]['ocr_title_candidates'] = ['另一个同价商品']
     status, unresolved = runner._backend_ledger_gate(state, 'hot')
     assert status == 'backend_ledger_unresolved' and unresolved == [rows[0]]
+
+
+def test_numeric_currency_ocr_debris_cannot_become_a_product_title() -> None:
+    assert runner._ledger_product_title_candidate('1063 750 ≥') is False
+    assert runner._ledger_product_title_candidate('750') is False
+    assert runner._ledger_product_title_candidate('Concept 1B') is True
+    assert runner._ledger_product_title_candidate('最美好的时刻') is True
+    group, = runner._ledger_price_groups({'image_size': [1298, 1007], 'words': [
+        {'text': '1063 750 ≥', 'left': 280, 'top': 610, 'width': 155, 'height': 30},
+        {'text': '$16.75 $1.99', 'left': 282, 'top': 762, 'width': 153, 'height': 25},
+    ]})
+    assert group['price_text'] == '$1.99'
+    assert group['ocr_title_candidates'] == []
 
 
 def test_category_end_requires_executed_forward_not_reverse_or_missing_scroll() -> None:

@@ -1216,7 +1216,14 @@ _LEDGER_NON_PRODUCT_TITLE_KEYS = {
 def _ledger_product_title_candidate(value: Any) -> bool:
     """Reject UI/body labels that cannot establish a product identity."""
     key = _catalog_title_key(value)
-    return bool(key) and key not in _LEDGER_NON_PRODUCT_TITLE_KEYS
+    # Prices, gold amounts and icon debris can be OCR'd as strings such as
+    # ``1063 750 ≥``.  They are useful raw frame evidence, but they cannot
+    # name a product or bind a neighbouring USD price to a card.  Require at
+    # least one real letter (Unicode-aware, including Chinese) before a token
+    # may participate in the private title-to-price association.
+    return bool(key) and key not in _LEDGER_NON_PRODUCT_TITLE_KEYS and any(
+        character.isalpha() for character in key
+    )
 
 
 def _product_identity_key(product_title: str, price_text: str) -> str:
@@ -3771,6 +3778,87 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return result
 
     if action == 'abort_scan':
+        active_category = _category_key(str(state.get('current_category') or ''))
+        completed_categories = {
+            _category_key(str(item)) for item in state.get('completed_categories') or []
+        }
+        rejected_completion: dict[str, Any] | None = None
+        if active_category in TARGET_CATEGORIES and active_category not in completed_categories:
+            history_dir = paths.get('command_history')
+            for history_path in sorted(history_dir.glob('*.json')) if history_dir and history_dir.exists() else []:
+                try:
+                    history_item = json.loads(history_path.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                if not isinstance(history_item, dict):
+                    continue
+                history_command = history_item.get('command')
+                history_result = history_item.get('result')
+                if not isinstance(history_command, dict) or not isinstance(history_result, dict):
+                    continue
+                history_decision = (
+                    history_command.get('agent_decision')
+                    if isinstance(history_command.get('agent_decision'), dict) else {}
+                )
+                rejected_source = _category_key(str(
+                    history_result.get('source_category')
+                    or history_decision.get('source_category')
+                    or ''
+                ))
+                if (history_command.get('action') == 'category_complete'
+                        and history_result.get('terminal') is False
+                        and str(history_result.get('status') or '') != 'category_completed'
+                        and rejected_source == active_category):
+                    rejected_completion = history_result
+        if rejected_completion is not None:
+            # Re-evaluate the newest frame before choosing recovery guidance.
+            # This is still the backend's private advisory ledger; it never
+            # supplies category identity or replaces the model's image facts.
+            _update_backend_shop_ledger(paths, state, run_id, active_category)
+            current_blocker, unresolved = _backend_ledger_gate(state, active_category)
+            required_action = (
+                'open_product_detail_or_scroll_store'
+                if current_blocker == 'backend_ledger_unresolved'
+                else ('waiting' if current_blocker else 'category_complete_or_continue_scan')
+            )
+            result = {
+                'ok': False,
+                'status': 'recoverable_rejection_requires_continuation',
+                'run_id': run_id,
+                'terminal': False,
+                'applied': False,
+                'executed': False,
+                'rejected_action': 'abort_scan',
+                'source_category': active_category,
+                'prior_rejection_status': str(rejected_completion.get('status') or ''),
+                'current_backend_ledger_status': current_blocker,
+                'unresolved_backend_usd_ledger': [
+                    {
+                        'product_title': str(item.get('product_title') or ''),
+                        'price_text': str(item.get('price_text') or ''),
+                        'ocr_title_candidates': list(item.get('ocr_title_candidates') or []),
+                        'purchase_count_text': str(item.get('purchase_count_text') or ''),
+                        'requires_detail_reason': str(item.get('requires_detail_reason') or ''),
+                    }
+                    for item in unresolved
+                ],
+                'required_action': required_action,
+                'reason': 'a rejected category completion is recoverable and cannot be promoted into a terminal scan abort',
+                'recovery_hint': (
+                    'The run remains active. Re-read the newest grid image and use another safe strategy. '
+                    'If the category boundary is still visible and the current ledger is clear, retry '
+                    'category_complete; otherwise resolve the returned current-frame card, adjust the '
+                    'viewport, or use waiting for a fresh frame. A backend rejection is not a terminal result.'
+                ),
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    _load_current_page_fact(paths), state=state,
+                    last_action='recoverable_rejection_requires_continuation',
+                    source_category=active_category,
+                ),
+            }
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
         command = _command_for_action(action, payload)
         state.pop('family_traversal', None)
         state.pop('existing_detail_refresh_skus', None)
