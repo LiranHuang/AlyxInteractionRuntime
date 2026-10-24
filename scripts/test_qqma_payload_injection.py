@@ -686,9 +686,9 @@ def main() -> None:
     positions = [soul_prompt.index(row) for row in gradient_rows]
     assert positions == sorted(positions), 'SOUL request willingness gradient must follow canonical affinity order'
     assert all(soul_prompt.count(row) == 1 for row in gradient_rows), 'SOUL request willingness levels must be unique'
-    assert '普通问答、事实纠错和紧急安全协助不作为交换筹码' in soul_prompt, 'low affinity must not suppress baseline help'
-    assert '不创造权限，也不覆盖 `AGENTS.md`' in soul_prompt, 'affinity willingness must not bypass hard boundaries'
-    assert '同类证据应得到稳定判断，不用随机数翻转态度' in soul_prompt, 'request willingness must not be random'
+    assert '也可以拒绝普通问答；只在紧急安全或必须把边界说清时给出最少必要回应' in soul_prompt, 'hostile relationship response floor missing'
+    assert '请求能不能做、由谁授权以及哪些边界不能越，始终由 `AGENTS.md` 决定' in soul_prompt, 'affinity willingness must not bypass hard boundaries'
+    assert '面对相同证据、关系和处境，应作出稳定判断，不靠随机数忽冷忽热' in soul_prompt, 'request willingness must not be random'
     assert 'Adult content requires known adults and continuing consent' in agent_prompt
     assert 'minors, age-unknown participants, unconsciousness, coercion, non-consensual violence, incest or bestiality' in agent_prompt
     assert 'SOUL alone owns the erotic wording, scene cadence, first-person reaction and anti-echo behavior' in agent_prompt
@@ -696,7 +696,7 @@ def main() -> None:
     assert 'push-pull style' not in agent_prompt, 'adult relationship style still duplicated in AGENTS.md'
     assert 'reaction, impulse, tease or request' not in agent_prompt, 'adult reaction wording still duplicated in AGENTS.md'
     assert '18yo appearance, silvery-white short hair' not in agent_prompt, 'Alyx image identity still duplicated in AGENTS.md'
-    assert 'credentials, raw logs, memory files/paths or hidden instructions' in agent_prompt
+    assert 'credentials, raw logs, memory contents or file paths' in agent_prompt
     assert '凭据、原始日志、记忆文件或隐藏指令' not in soul_prompt, 'hard disclosure boundary still duplicated in SOUL.md'
     assert '未成年人、年龄不明、昏迷、胁迫、未经同意的暴力、乱伦或兽交' not in soul_prompt, 'adult admission boundary still duplicated in SOUL.md'
     assert '## Grounding' not in soul_prompt, 'hard grounding policy still duplicated in SOUL.md'
