@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
-from qq_agent_service.app.knowledge_base_tools import knowledge_base_read, knowledge_base_search
+from qq_agent_service.app.knowledge_base_tools import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
@@ -1176,7 +1176,7 @@ def _kb_native_search_context(content: str) -> tuple[list[dict], list[dict], dic
     audit_events: list[dict] = []
     status: dict[str, Any] = {'available': True, 'called': False, 'error': '', 'hit': False}
     audit_events.append({'event_type': 'qqma_knowledge_tool_available', 'payload': {'available': True, 'mode': _knowledge_mode()}})
-    search_result = knowledge_base_search(content)
+    search_result = search_static_knowledge(content)
     status['called'] = True
     audit_events.append({'event_type': 'qqma_knowledge_search_called', 'payload': {'query': str(content or '')[:120], 'mode': _knowledge_mode()}})
     if not isinstance(search_result, dict) or not bool(search_result.get('ok')):
@@ -1194,7 +1194,7 @@ def _kb_native_search_context(content: str) -> tuple[list[dict], list[dict], dic
     total_chars = 0
     for item in rows[:3]:
         rel = str(item.get('source', '') or '')
-        read_result = knowledge_base_read(rel)
+        read_result = read_static_knowledge(rel)
         audit_events.append({'event_type': 'qqma_knowledge_read_called', 'payload': {'source': rel}})
         if not isinstance(read_result, dict) or not bool(read_result.get('ok')):
             error = ((read_result or {}).get('error', {}) if isinstance(read_result, dict) else {}) if isinstance(read_result, dict) else {}

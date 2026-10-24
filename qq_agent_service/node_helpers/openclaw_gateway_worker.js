@@ -799,13 +799,11 @@ function parseEmbeddedJsonString(value) {
   return parseJson(trimmed);
 }
 
-function extractManagerToolObservation(obj) {
+export function extractManagerToolObservation(obj) {
   const observation = {
     memory_search_called: null,
     memory_get_called: null,
     memory_hit: null,
-    knowledge_base_search_called: null,
-    knowledge_base_read_called: null,
     knowledge_hit: null,
     tool_names: [],
     tool_call_count: 0,
@@ -817,6 +815,7 @@ function extractManagerToolObservation(obj) {
     observation_unavailable: false,
   };
   const seenTools = new Set();
+  const calledTools = new Set();
   const seenSources = new Set();
   let memoryHitCandidate = false;
 
@@ -827,12 +826,11 @@ function extractManagerToolObservation(obj) {
       seenTools.add(tool);
       observation.tool_names.push(tool);
     }
+    if (called) calledTools.add(tool);
     const low = tool.toLowerCase();
     if (called) {
       if (low === 'memory_search') observation.memory_search_called = true;
       if (low === 'memory_get') observation.memory_get_called = true;
-      if (low === 'knowledge_base_search') observation.knowledge_base_search_called = true;
-      if (low === 'knowledge_base_read') observation.knowledge_base_read_called = true;
     }
   }
 
@@ -893,11 +891,11 @@ function extractManagerToolObservation(obj) {
     const systemPromptReport = meta && typeof meta.systemPromptReport === 'object' ? meta.systemPromptReport : (node.systemPromptReport && typeof node.systemPromptReport === 'object' ? node.systemPromptReport : null);
     const systemEntries = Array.isArray(systemPromptReport?.tools?.entries) ? systemPromptReport.tools.entries : [];
     if (systemEntries.length) {
-      observation.system_tools_visible = systemEntries.some((entry) => {
+      observation.system_tools_visible = true;
+      for (const entry of systemEntries) {
         const name = String(entry?.name || '').trim();
         if (name) addTool(name, false);
-        return name === 'knowledge_base_search' || name === 'knowledge_base_read';
-      });
+      }
     }
 
     const payloads = Array.isArray(result?.payloads) ? result.payloads : (Array.isArray(node.payloads) ? node.payloads : []);
@@ -916,8 +914,6 @@ function extractManagerToolObservation(obj) {
       const s = node;
       if (/memory_search/i.test(s)) observation.memory_search_called = true;
       if (/memory_get/i.test(s)) observation.memory_get_called = true;
-      if (/knowledge_base_search/i.test(s)) observation.knowledge_base_search_called = true;
-      if (/knowledge_base_read/i.test(s)) observation.knowledge_base_read_called = true;
       if (/executiontrace|execution_trace|tool_call|tool_result/i.test(s)) observation.execution_trace_present = true;
       addSource(s);
       const parsed = parseEmbeddedJsonString(s);
@@ -934,13 +930,13 @@ function extractManagerToolObservation(obj) {
     const toolName = node.toolName || node.tool_name || node.name || node.method || node.type;
     if (typeof toolName === 'string') {
       const low = toolName.toLowerCase();
-      if (/(memory_search|memory_get|knowledge_base_search|knowledge_base_read|tool_call|tool_result|web_search|web_fetch)/.test(low)) addTool(toolName, true);
+      if (/(memory_search|memory_get|tool_call|tool_result|web_search|web_fetch)/.test(low)) addTool(toolName, true);
       if (low.includes('executiontrace') || low.includes('tool_call') || low.includes('tool_result')) observation.execution_trace_present = true;
       addToolArgs(toolName, node.arguments || node.args || node.input || node.params);
     }
     if (typeof toolName === 'string') {
       const low = toolName.toLowerCase();
-      if (/(memory_search|memory_get|knowledge_base_search|knowledge_base_read|tool_call|tool_result|web_search|web_fetch)/.test(low)) addTool(toolName, true);
+      if (/(memory_search|memory_get|tool_call|tool_result|web_search|web_fetch)/.test(low)) addTool(toolName, true);
       if (low.includes('executiontrace') || low.includes('tool_call') || low.includes('tool_result')) observation.execution_trace_present = true;
     }
 
@@ -949,8 +945,6 @@ function extractManagerToolObservation(obj) {
       if (lowerKey.includes('executiontrace') || lowerKey.includes('execution_trace')) observation.execution_trace_present = true;
       if (lowerKey.includes('memory_search')) observation.memory_search_called = true;
       if (lowerKey.includes('memory_get')) observation.memory_get_called = true;
-      if (lowerKey.includes('knowledge_base_search')) observation.knowledge_base_search_called = true;
-      if (lowerKey.includes('knowledge_base_read')) observation.knowledge_base_read_called = true;
       if (['source', 'path', 'relative_path', 'file'].includes(lowerKey) && typeof value === 'string') {
         addSource(value);
       }
@@ -965,17 +959,13 @@ function extractManagerToolObservation(obj) {
 
   parseStructuredResults(obj);
   visit(obj);
-  if (!observation.tool_call_count) observation.tool_call_count = observation.tool_names.filter((name) => ['memory_search', 'memory_get', 'knowledge_base_search', 'knowledge_base_read'].includes(String(name || '').toLowerCase())).length;
+  if (!observation.tool_call_count) observation.tool_call_count = calledTools.size;
   if (observation.memory_search_called === null) observation.memory_search_called = false;
   if (observation.memory_get_called === null) observation.memory_get_called = false;
-  if (observation.knowledge_base_search_called === null) observation.knowledge_base_search_called = false;
-  if (observation.knowledge_base_read_called === null) observation.knowledge_base_read_called = false;
   if (observation.memory_hit === null) {
     observation.memory_hit = observation.knowledge_sources.length > 0 || memoryHitCandidate ? true : (observation.memory_search_called ? false : null);
   }
-  if (observation.knowledge_hit === null) {
-    observation.knowledge_hit = observation.knowledge_sources.length > 0 || memoryHitCandidate ? true : (observation.knowledge_base_search_called ? false : null);
-  }
+  if (observation.knowledge_hit === null) observation.knowledge_hit = observation.knowledge_sources.length > 0 || memoryHitCandidate ? true : null;
   observation.observation_unavailable = !observation.tool_summary_present && !observation.execution_trace_present && observation.tool_names.length === 0;
   observation.tool_arguments = observation.tool_arguments.slice(0, 10);
   observation.knowledge_sources = observation.knowledge_sources.slice(0, 10);

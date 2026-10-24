@@ -79,7 +79,7 @@ def _safe_read(path: Path) -> str:
     return resolved.read_text(encoding='utf-8', errors='ignore')[:MAX_FILE_CHARS]
 
 
-def knowledge_base_read(relative_path: str) -> dict[str, Any]:
+def read_static_knowledge(relative_path: str) -> dict[str, Any]:
     try:
         path = _safe_relative_path(relative_path)
         text = _safe_read(path)
@@ -193,7 +193,7 @@ def _score_doc(doc: dict[str, Any], query: str, aliases: dict[str, Any]) -> tupl
     return score, path
 
 
-def knowledge_base_search(query: str) -> dict[str, Any]:
+def search_static_knowledge(query: str) -> dict[str, Any]:
     try:
         q = str(query or '').strip()
         if not q:

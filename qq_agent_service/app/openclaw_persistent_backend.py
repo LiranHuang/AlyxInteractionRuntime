@@ -1181,8 +1181,6 @@ def _sanitize_manager_tool_observation(raw: dict[str, Any] | None) -> dict[str, 
         'memory_search_called': _bool_or_none(data.get('memory_search_called')),
         'memory_get_called': _bool_or_none(data.get('memory_get_called')),
         'memory_hit': _bool_or_none(data.get('memory_hit')),
-        'knowledge_base_search_called': _bool_or_none(data.get('knowledge_base_search_called')),
-        'knowledge_base_read_called': _bool_or_none(data.get('knowledge_base_read_called')),
         'knowledge_hit': _bool_or_none(data.get('knowledge_hit')),
         'tool_names': tool_names,
         'tool_call_count': int(data.get('tool_call_count', 0) or 0),
@@ -1233,10 +1231,6 @@ def _log_manager_tool_observation(observation: dict[str, Any], conversation_id: 
         _log('manager_memory_search_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('memory_search_called')})
     if observation.get('memory_hit') is not None:
         _log('manager_memory_hit', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('memory_hit')})
-    if observation.get('knowledge_base_search_called') is not None:
-        _log('manager_knowledge_base_search_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_base_search_called')})
-    if observation.get('knowledge_base_read_called') is not None:
-        _log('manager_knowledge_base_read_called', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_base_read_called')})
     if observation.get('knowledge_hit') is not None:
         _log('manager_knowledge_hit', {'conversation_id': conversation_id, 'session_key': session_key, 'value': observation.get('knowledge_hit')})
     if observation.get('knowledge_sources'):
