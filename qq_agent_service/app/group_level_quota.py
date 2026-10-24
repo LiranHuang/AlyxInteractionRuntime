@@ -10,11 +10,12 @@ import httpx
 import yaml
 
 from qq_agent_service.app.acl import load_acl
-from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, load_runtime_config
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
 
 BASE = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = BASE.parent
 SNOWLUMA_CONFIG_PATH = get_snowluma_adapter_config_path()
+PLUGIN_CONFIG_PATH = BASE / 'config/plugins.yaml'
 STATE_DIR = BASE / 'state/group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
 CACHE_PATH = STATE_DIR / 'member_level_cache.json'
@@ -46,9 +47,22 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _quota_cfg() -> dict[str, Any]:
-    runtime = load_runtime_config().get('group_level_quota', {}) or {}
-    return runtime if isinstance(runtime, dict) else {}
+def _quota_cfg(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    if isinstance(config, dict):
+        return config
+    plugins = _load_yaml(PLUGIN_CONFIG_PATH).get('plugins', [])
+    for item in plugins if isinstance(plugins, list) else []:
+        if not isinstance(item, dict) or str(item.get('name') or '') != 'economy':
+            continue
+        plugin_config = item.get('config') if isinstance(item.get('config'), dict) else {}
+        qqma_access = plugin_config.get('qqma_access') if isinstance(plugin_config.get('qqma_access'), dict) else {}
+        policy = qqma_access.get('group_level_quota')
+        return policy if isinstance(policy, dict) else {}
+    return {}
+
+
+def _policy_cfg(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    return config if isinstance(config, dict) else _quota_cfg()
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -71,16 +85,16 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _quota_tz() -> ZoneInfo:
-    name = str((_quota_cfg().get('reset_timezone') or DEFAULT_TZ)).strip() or DEFAULT_TZ
+def _quota_tz(config: dict[str, Any] | None = None) -> ZoneInfo:
+    name = str((_policy_cfg(config).get('reset_timezone') or DEFAULT_TZ)).strip() or DEFAULT_TZ
     try:
         return ZoneInfo(name)
     except Exception:
         return ZoneInfo(DEFAULT_TZ)
 
 
-def current_quota_day() -> str:
-    return datetime.now(_quota_tz()).date().isoformat()
+def current_quota_day(config: dict[str, Any] | None = None) -> str:
+    return datetime.now(_quota_tz(config) if config is not None else _quota_tz()).date().isoformat()
 
 
 def _usage_key(group_id: str | None, user_id: str | None) -> str:
@@ -102,9 +116,9 @@ def _parse_level_value(value: Any) -> int | None:
         return None
 
 
-def _default_quota() -> int:
+def _default_quota(config: dict[str, Any] | None = None) -> int:
     try:
-        return int((_quota_cfg().get('default_daily_quota') or 5))
+        return int((_policy_cfg(config).get('default_daily_quota') or 5))
     except Exception:
         return 5
 
@@ -117,8 +131,8 @@ def _is_master_user(user_id: str | None) -> bool:
     return uid == MASTER_USER_ID or uid == str(acl.get('master') or '')
 
 
-def _vip_role_quota(role: str | None) -> int | None:
-    vip = _quota_cfg().get('vip_roles', {}) or {}
+def _vip_role_quota(role: str | None, config: dict[str, Any] | None = None) -> int | None:
+    vip = _policy_cfg(config).get('vip_roles', {}) or {}
     if not isinstance(vip, dict):
         return None
     key = str(role or '').strip().lower()
@@ -130,11 +144,11 @@ def _vip_role_quota(role: str | None) -> int | None:
     return None
 
 
-def quota_for_member(level: int | None, role: str | None) -> int:
-    vip_quota = _vip_role_quota(role)
+def quota_for_member(level: int | None, role: str | None, config: dict[str, Any] | None = None) -> int:
+    vip_quota = _vip_role_quota(role, config)
     if vip_quota is not None:
         return vip_quota
-    rules = _quota_cfg().get('level_rules', {}) or {}
+    rules = _policy_cfg(config).get('level_rules', {}) or {}
     if isinstance(rules, dict) and level is not None:
         for band, quota in rules.items():
             text = str(band or '').strip()
@@ -148,7 +162,7 @@ def quota_for_member(level: int | None, role: str | None) -> int:
                     return int(quota)
             except Exception:
                 continue
-    return _default_quota()
+    return _default_quota(config)
 
 
 def _snowluma_cfg() -> dict[str, Any]:
@@ -226,7 +240,7 @@ def get_member_level_info(group_id: str | None, user_id: str | None, *, refresh:
     return {'ok': True, 'data': item, 'source': 'live'}
 
 
-def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refresh_level: bool = False) -> dict[str, Any]:
+def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refresh_level: bool = False, config: dict[str, Any] | None = None) -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     level_info = get_member_level_info(gid, uid, refresh=refresh_level)
@@ -235,8 +249,8 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     level = level_data.get('level') if isinstance(level_data, dict) else None
     level_available = bool(level_info.get('ok')) and level is not None
     is_master = _is_master_user(uid)
-    quota = UNLIMITED_QUOTA if is_master else quota_for_member(level if isinstance(level, int) else None, role)
-    day = current_quota_day()
+    quota = UNLIMITED_QUOTA if is_master else quota_for_member(level if isinstance(level, int) else None, role, config)
+    day = current_quota_day(config) if config is not None else current_quota_day()
     usage = _load_json(USAGE_PATH, {})
     day_bucket = usage.get(day, {}) if isinstance(usage, dict) else {}
     item = day_bucket.get(_usage_key(gid, uid), {}) if isinstance(day_bucket, dict) else {}
@@ -261,11 +275,11 @@ def get_member_quota_snapshot(group_id: str | None, user_id: str | None, *, refr
     }
 
 
-def check_group_level_quota(group_id: str | None, user_id: str | None) -> dict[str, Any]:
-    cfg = _quota_cfg()
+def check_group_level_quota(group_id: str | None, user_id: str | None, *, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = _policy_cfg(config)
     if not bool(cfg.get('enabled', False)):
         return {'allowed': True, 'enabled': False}
-    snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
+    snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False, config=cfg)
     _log('group_quota_checked', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'level': snap.get('level'), 'role': snap.get('role')})
     if int(snap.get('quota', 0)) >= 0 and int(snap.get('used', 0)) >= int(snap.get('quota', 0)):
         _log('group_quota_exceeded', {'group_id': snap.get('group_id'), 'user_id': snap.get('user_id'), 'quota': snap.get('quota'), 'used': snap.get('used'), 'level': snap.get('level'), 'role': snap.get('role')})
@@ -274,13 +288,13 @@ def check_group_level_quota(group_id: str | None, user_id: str | None) -> dict[s
     return {'allowed': True, **snap, 'enabled': True}
 
 
-def increment_group_level_usage(group_id: str | None, user_id: str | None) -> dict[str, Any]:
-    snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
+def increment_group_level_usage(group_id: str | None, user_id: str | None, *, config: dict[str, Any] | None = None) -> dict[str, Any]:
+    snap = get_member_quota_snapshot(group_id, user_id, refresh_level=False, config=config)
     if int(snap.get('quota', 0)) < 0:
         _log('group_quota_usage_skipped_unlimited', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': snap.get('quota')})
         return snap
     usage = _load_json(USAGE_PATH, {})
-    day = str(snap.get('date') or current_quota_day())
+    day = str(snap.get('date') or (current_quota_day(config) if config is not None else current_quota_day()))
     key = _usage_key(group_id, user_id)
     usage.setdefault(day, {})
     usage[day][key] = {
@@ -291,7 +305,7 @@ def increment_group_level_usage(group_id: str | None, user_id: str | None) -> di
         'updated_at': _now_utc().isoformat(),
     }
     _save_json(USAGE_PATH, usage)
-    updated = get_member_quota_snapshot(group_id, user_id, refresh_level=False)
+    updated = get_member_quota_snapshot(group_id, user_id, refresh_level=False, config=config)
     _log('group_quota_usage_incremented', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'quota': updated.get('quota'), 'used': updated.get('used'), 'remaining': updated.get('remaining')})
     return updated
 

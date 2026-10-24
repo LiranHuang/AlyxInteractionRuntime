@@ -12,9 +12,26 @@ permissions:
 state_dir: qq_agent_service/state/plugins/economy
 config:
   scope:
-    default: enabled
+    default: disabled
     enabled_groups: []
     disabled_groups: []
+  qqma_access:
+    group_level_quota:
+      enabled: true
+      default_daily_quota: 5
+      level_rules:
+        0-9: 5
+        10-29: 10
+        30-59: 15
+        60-100: 20
+      vip_roles:
+        deputy: 25
+        leader: 30
+      reset_timezone: Asia/Shanghai
+    private_daily_free_accesses: 10
+    extra_usage:
+      image_recognition_cost: 0
+      image_generation_cost: 1
   wallet:
     ledger_mode: legacy
   catalog:

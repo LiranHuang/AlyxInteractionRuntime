@@ -272,18 +272,6 @@ roles:
   labels:
     leader: 团长
     deputy: 副团长
-group_level_quota:
-  enabled: true
-  default_daily_quota: 5
-  level_rules:
-    0-9: 5
-    10-29: 10
-    30-59: 15
-    60-100: 20
-  vip_roles:
-    deputy: 25
-    leader: 30
-  reset_timezone: Asia/Shanghai
 group_card_audit:
   enabled: true
   allowed_groups:
