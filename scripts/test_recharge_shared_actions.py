@@ -508,3 +508,39 @@ def test_desktop_executor_rejection_survives_backend_and_model_projection(tmp_pa
     assert compact['decision']['blockers'] == ['window geometry drift']
     assert compact['execution']['reason'] == 'window geometry drift'
     assert compact['execution']['executed'] is False
+
+
+def test_purchase_completion_uses_approved_copy_and_random_thanks_family(tmp_path):
+    dispatch = {
+        'source_order_id': 'ARM20261024210537239A',
+        'target_product_name': 'Ambassador高级集装箱 x5',
+        'expected_usd_price': '14.99',
+        'operator_user_id': '534612161',
+    }
+    command = {
+        'action': 'finalize_purchase_success',
+        'purchase_success_evidence': {'summary': '奖励页与售罄证据'},
+    }
+    completed_order = {'status': 'completed', 'user_id': '1844718750'}
+
+    with (
+        patch.object(worker, '_logout_completed', return_value=True),
+        patch.object(worker, '_skip_click_terminal_ready', return_value=False),
+        patch.object(worker, '_payment_authorization_completed', return_value=True),
+        patch.object(worker.arsenal_orders, 'complete_order', return_value=completed_order),
+        patch.object(worker, '_notify_masters', return_value=[]) as notify_masters,
+        patch.object(worker, '_notify_order_user', return_value={'success': True}) as notify_user,
+        patch.object(worker.qqma_recharge_queue, 'dispatch_next_queued_order', return_value=None),
+    ):
+        result = worker._execute_command(dispatch, {'command': tmp_path / 'command.json'}, command)
+
+    assert result['status'] == 'purchase_completed'
+    notify_masters.assert_called_once()
+    notify_user.assert_called_once_with(
+        completed_order,
+        '你的铁血军火库订单已完成：ARM20261024210537239A\n'
+        '已安全登出，邮箱凭据也清除干净啦。\n\n'
+        '感谢车长的光临喵～Alyx 很开心，期待下次继续为你服务！\n'
+        '[[sticker:thanks]]',
+        source='qqma_recharge_user_purchase_completed',
+    )

@@ -5,6 +5,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 from qq_agent_service.app import sticker_service
 
@@ -103,6 +104,29 @@ def test_happy_routes_to_every_intended_alyx_expression() -> None:
     assert expected_files <= resolved
 
 
+def test_thanks_is_a_random_multi_child_alyx_family() -> None:
+    data = _manifest()
+    expected = {
+        'alyx_cute_happy_enjoy',
+        'alyx_cheerful_wave',
+        'alyx_happy_heart_clasp',
+        'alyx_happy_sparkle_smile',
+    }
+    assert set(data['categories']['thanks']) == expected
+    assert all(data['stickers'][sid]['identity'] == 'alyx_self' for sid in expected)
+    assert all('thanks' in data['stickers'][sid]['tags'] for sid in expected)
+
+    sticker_service._RECENT_STICKERS.clear()
+    try:
+        with patch.object(sticker_service.random, 'choice', side_effect=lambda pool: pool[-1]) as choose:
+            resolved = sticker_service.resolve_sticker_path('thanks', affinity_level='neutral')
+        candidates = choose.call_args.args[0]
+        assert len({sid for sid, _file in candidates}) == len(expected)
+        assert resolved and resolved.is_file()
+    finally:
+        sticker_service._RECENT_STICKERS.clear()
+
+
 def test_manifest_items_and_legacy_tokens_resolve() -> None:
     data = _manifest()
     for sid, item in data['stickers'].items():
@@ -126,5 +150,6 @@ if __name__ == '__main__':
     test_categories_are_valid_and_nonexclusive()
     test_visual_consolidations_and_splits_are_canonical()
     test_happy_routes_to_every_intended_alyx_expression()
+    test_thanks_is_a_random_multi_child_alyx_family()
     test_manifest_items_and_legacy_tokens_resolve()
     print('OK: Alyx multifamily sticker manifest verified')

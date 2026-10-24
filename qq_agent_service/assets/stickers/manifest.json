@@ -204,7 +204,10 @@
       "meme_angry"
     ],
     "thanks": [
-      "alyx_happy_heart_clasp"
+      "alyx_cute_happy_enjoy",
+      "alyx_cheerful_wave",
+      "alyx_happy_heart_clasp",
+      "alyx_happy_sparkle_smile"
     ],
     "greeting": [
       "alyx_cheerful_wave",
@@ -361,6 +364,7 @@
       "description": "Alyx 露齿笑着挥手。",
       "tags": [
         "happy",
+        "thanks",
         "joyful",
         "greeting",
         "wave",
@@ -403,6 +407,7 @@
       "description": "Alyx 闭眼大笑，享受又开心。",
       "tags": [
         "happy",
+        "thanks",
         "cute",
         "laugh",
         "joyful",
@@ -592,6 +597,7 @@
       "description": "Alyx 带星光温柔微笑。",
       "tags": [
         "happy",
+        "thanks",
         "smile",
         "sparkle",
         "cute",

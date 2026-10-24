@@ -2731,7 +2731,12 @@ def _execute_command(
             f'目标 USD：{dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}\n'
             f'证据：{evidence.get("summary") or evidence.get("screen_text") or "purchase_success"}'
         )
-        user_text = f'你的铁血军火库订单已完成：{order_id}\n已登出，邮箱凭据已清除。'
+        user_text = (
+            f'你的铁血军火库订单已完成：{order_id}\n'
+            '已安全登出，邮箱凭据也清除干净啦。\n\n'
+            '感谢车长的光临喵～Alyx 很开心，期待下次继续为你服务！\n'
+            '[[sticker:thanks]]'
+        )
         return {
             'status': TERMINAL_PURCHASE_COMPLETED_STATUS,
             'action': action,
