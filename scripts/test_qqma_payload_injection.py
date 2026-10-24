@@ -666,6 +666,21 @@ def main() -> None:
     assert 'SOUL.md` is the sole owner of everyday personality' in agent_prompt
     assert 'Apply it inside every permitted `reply`' in agent_prompt
     assert 'never replace SOUL with a neutral service, announcement or reviewer voice' in agent_prompt
+    assert 'Hard eligibility is not automatic acceptance' in agent_prompt, 'AGENTS must distinguish permission from SOUL-owned willingness'
+    assert 'low affinity or limited history alone never makes a good-faith request ineligible' not in agent_prompt, 'retired automatic good-faith acceptance rule remains'
+    assert agent_prompt.count("`SOUL.md` alone decides Alyx's discretionary willingness") == 1, 'discretionary willingness interface must have one AGENTS owner'
+    assert soul_prompt.count('## 好感度与请求意愿') == 1, 'SOUL affinity willingness table must have one owner'
+    gradient_rows = (
+        '`hostile`（0–19）', '`distant`（20–39）', '`neutral`（40–59）',
+        '`friendly`（60–79）', '`close`（80–89）', '`best_friend`（90–100）',
+        '`soulmate`（>100）',
+    )
+    positions = [soul_prompt.index(row) for row in gradient_rows]
+    assert positions == sorted(positions), 'SOUL request willingness gradient must follow canonical affinity order'
+    assert all(soul_prompt.count(row) == 1 for row in gradient_rows), 'SOUL request willingness levels must be unique'
+    assert '普通问答、事实纠错和紧急安全协助不作为交换筹码' in soul_prompt, 'low affinity must not suppress baseline help'
+    assert '不创造权限，也不覆盖 `AGENTS.md`' in soul_prompt, 'affinity willingness must not bypass hard boundaries'
+    assert '同类证据应得到稳定判断，不用随机数翻转态度' in soul_prompt, 'request willingness must not be random'
     assert 'Adult content requires known adults and continuing consent' in agent_prompt
     assert 'minors, age-unknown participants, unconsciousness, coercion, non-consensual violence, incest or bestiality' in agent_prompt
     assert 'SOUL alone owns the erotic wording, scene cadence, first-person reaction and anti-echo behavior' in agent_prompt
