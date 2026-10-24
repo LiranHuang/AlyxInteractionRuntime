@@ -61,6 +61,9 @@ MANUAL_QUALITY_RETIREMENT_VERSION = 'l2_manual_quality_retirement_v1'
 AUDITED_RESTORE_VERSION = 'l2_audited_memory_restore_v1'
 AUDITED_RESTORE_REVIEW_REFERENCE = 'l2manual_dc01bc93a94e23bd'
 AUDITED_RESTORE_L2_FACT_ID = 'l2_1e86d85c877540395d4b5025'
+AUDITED_RESTORE_L2_SNAPSHOT_SHA256 = '9009bb8911012bd9e9e35b7e9382d4893423b9ab9756072baa69c11bcc8fb1af'
+AUDITED_RESTORE_JOBS_SHA256 = '2f34f39f6e48f2e100fbf5a5feb18b4150c9ea7fe8e33f59498b5ff2288e4cba'
+AUDITED_RESTORE_SOURCE_CONTEXT_SHA256 = '40bd54ff927c3faff70907720bddf1bd3721e69934b2b11e8afd3457b01f8e32'
 AUDITED_RESTORE_RAW_MESSAGE_IDS = frozenset({'184821742', '1748311898', '30186835'})
 AUDITED_RESTORE_GROUP_ID = '111840729'
 AUDITED_RESTORE_SENDER_ID = '1990236739'
@@ -2174,6 +2177,11 @@ _L3_JOB_RESTORE_FIELDS = _L3_JOB_KEY_FIELDS + (
 )
 
 
+def _canonical_restore_digest(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _restore_snapshot_matches(row: sqlite3.Row, snapshot: dict[str, Any], fields: tuple[str, ...]) -> bool:
     return isinstance(snapshot, dict) and all(
         field in snapshot and row[field] == snapshot[field]
@@ -2226,6 +2234,10 @@ def restore_l2_item_with_audit(
     raw_ids = list(dict.fromkeys(str(value).strip() for value in raw_ids))
     if set(raw_ids) != AUDITED_RESTORE_RAW_MESSAGE_IDS:
         return {'ok': False, 'error': 'raw_message_evidence_mismatch'}
+    if _canonical_restore_digest(evidence.get('source_context')) != AUDITED_RESTORE_SOURCE_CONTEXT_SHA256:
+        return {'ok': False, 'error': 'source_context_evidence_mismatch'}
+    if _canonical_restore_digest(restore_snapshot) != AUDITED_RESTORE_L2_SNAPSHOT_SHA256:
+        return {'ok': False, 'error': 'frozen_l2_snapshot_mismatch'}
     if (
         current_snapshot.get('group_id') != AUDITED_RESTORE_GROUP_ID
         or current_snapshot.get('subject_user_id') != AUDITED_RESTORE_SENDER_ID
@@ -2285,6 +2297,25 @@ def restore_l2_item_with_audit(
         if set(actual_by_key) != evidence_keys:
             con.rollback()
             return {'ok': False, 'error': 'job_set_mismatch'}
+        restore_jobs = sorted(
+            (entry['restore'] for entry in jobs if entry.get('restore') is not None),
+            key=_restore_job_key,
+        )
+        if _canonical_restore_digest(restore_jobs) != AUDITED_RESTORE_JOBS_SHA256:
+            con.rollback()
+            return {'ok': False, 'error': 'frozen_job_snapshot_mismatch'}
+        review = con.execute(
+            'SELECT l2_fact_id, review_version, decision FROM l2_quality_reviews WHERE run_id = ?',
+            (reference,),
+        ).fetchone()
+        if (
+            review is None
+            or review['l2_fact_id'] != fact_id
+            or review['review_version'] != MANUAL_QUALITY_RETIREMENT_VERSION
+            or review['decision'] != 'retired_quality'
+        ):
+            con.rollback()
+            return {'ok': False, 'error': 'retirement_audit_reference_mismatch'}
 
         assignments = ', '.join(f'{field} = ?' for field in _L2_RESTORE_FIELDS)
         con.execute(

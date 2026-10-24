@@ -21,12 +21,14 @@ from qq_agent_service.app.user_profile_storage import (
     read_json_object,
 )
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+    AUDITED_RESTORE_SOURCE_CONTEXT_SHA256,
     L3_GRAPH_CONSUMER,
     L3_PROFILE_CONSUMER,
     L3_CONSUMER_PROCESSOR_VERSIONS,
     OPENCLAW_QQMA_SESSIONS_PATH,
     SUMMARIZER_MODEL,
     SUMMARIZER_MODEL_PROVIDER,
+    _canonical_restore_digest,
     _extract_openclaw_agent_text,
     _parse_json_object,
     connect_l2,
@@ -51,6 +53,7 @@ AUDITED_RESTORE_USER_ID = '1990236739'
 AUDITED_RESTORE_GROUP_ID = '111840729'
 AUDITED_RESTORE_L2_FACT_ID = 'l2_1e86d85c877540395d4b5025'
 AUDITED_RESTORE_L3_ITEM_ID = 'l3_47004e92660e877ed5fa049d'
+AUDITED_RESTORE_L3_ITEM_SHA256 = 'e3a70701bd7572baadc2fe39227bb6c4e5b799b84802c7b087e433d226478dd6'
 AUDITED_RESTORE_L3_ITEM = {
     'id': AUDITED_RESTORE_L3_ITEM_ID,
     'type': 'preferences',
@@ -3472,6 +3475,10 @@ def restore_l3_profile_item_tombstone(
         or set(_string_list(tombstone.get('evidence_l2_ids'))) != {AUDITED_RESTORE_L2_FACT_ID}
     ):
         return {'ok': False, 'error': 'restore_item_identity_mismatch'}
+    if _canonical_restore_digest(restore_item) != AUDITED_RESTORE_L3_ITEM_SHA256:
+        return {'ok': False, 'error': 'frozen_l3_item_mismatch'}
+    if _canonical_restore_digest(evidence.get('source_context')) != AUDITED_RESTORE_SOURCE_CONTEXT_SHA256:
+        return {'ok': False, 'error': 'source_context_evidence_mismatch'}
     if tombstone.get('restored_at') or tombstone.get('restore_audit_id') or tombstone.get('restore_reference'):
         return {'ok': False, 'error': 'tombstone_already_restored'}
 
@@ -3545,12 +3552,15 @@ def restore_l3_profile_item_tombstone(
         profile_written = True
         if kg_con is not None:
             kg_con.commit()
-    except Exception:
+    except Exception as exc:
         if kg_con is not None:
             kg_con.rollback()
         if profile_written:
-            _write_user_profile_atomic(path, original_profile)
-        raise
+            try:
+                _write_user_profile_atomic(path, original_profile)
+            except Exception as rollback_exc:
+                raise RuntimeError('l3_restore_profile_rollback_failed') from rollback_exc
+        raise exc
     finally:
         if kg_con is not None:
             kg_con.close()

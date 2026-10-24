@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -20,6 +21,24 @@ GROUP_ID = '111840729'
 SENDER_ID = '1990236739'
 FACT_ID = 'l2_1e86d85c877540395d4b5025'
 REFERENCE = 'l2manual_dc01bc93a94e23bd'
+SOURCE_CONTEXT = [
+    {'observed_at': '2026-09-24T18:27:27+02:00', 'user_id': '343282863', 'group_id': GROUP_ID, 'message_id': '545389114', 'text': '@1990236739 自闭了'},
+    {'observed_at': '2026-09-24T18:28:10+02:00', 'user_id': '343282863', 'group_id': GROUP_ID, 'message_id': '583429643', 'text': '起重机这车给我一种要伤害没人头要人头没伤害的感觉'},
+    {'observed_at': '2026-09-24T18:28:34+02:00', 'user_id': SENDER_ID, 'group_id': GROUP_ID, 'message_id': '184821742', 'text': '人头大于协助等于伤害'},
+    {'observed_at': '2026-09-24T18:28:47+02:00', 'user_id': SENDER_ID, 'group_id': GROUP_ID, 'message_id': '1748311898', 'text': '抢人头最重要'},
+    {'observed_at': '2026-09-24T18:29:00+02:00', 'user_id': SENDER_ID, 'group_id': GROUP_ID, 'message_id': '30186835', 'text': '可以不攒弹也得抢人头'},
+    {'observed_at': '2026-09-24T18:36:23+02:00', 'user_id': '343282863', 'group_id': GROUP_ID, 'message_id': '-1799936793', 'text': '受不了'},
+    {'observed_at': '2026-09-24T18:36:29+02:00', 'user_id': '343282863', 'group_id': GROUP_ID, 'message_id': '-425825196', 'text': '一群傻逼'},
+    {'observed_at': '2026-09-24T18:36:32+02:00', 'user_id': '343282863', 'group_id': GROUP_ID, 'message_id': '-777138000', 'text': '下了下了'},
+]
+
+
+def _evidence_root() -> Path:
+    value = os.environ.get('QQMA_SHADOW_RECOVERY_ROOT')
+    assert value, 'QQMA_SHADOW_RECOVERY_ROOT is required'
+    root = Path(value).expanduser()
+    assert root.is_dir(), root
+    return root
 
 
 def _item() -> l2.L2Item:
@@ -49,6 +68,7 @@ def _l2_evidence(con, before, current, restore_jobs, current_jobs):
         'corrective_audit_id': 'restore_test_audit',
         'review_reference': REFERENCE,
         'raw_message_ids': RAW_IDS,
+        'source_context': SOURCE_CONTEXT,
         'l2_item': {
             'id': FACT_ID,
             'current': _snap(current, l2._L2_RESTORE_FIELDS),
@@ -67,23 +87,21 @@ def _l2_evidence(con, before, current, restore_jobs, current_jobs):
 def test_l2_restore_is_evidence_gated_and_preserves_source_ids() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / 'l2.sqlite3'
+        shutil.copy2(_evidence_root() / 'qqma_memory_v2_l2.sqlite3', db)
         con = l2.connect_l2(db)
-        l2._upsert_items(con, [_item()])
         before = con.execute('SELECT * FROM l2_items WHERE id = ?', (FACT_ID,)).fetchone()
-        con.execute(
-            "UPDATE l3_consumer_jobs SET status = 'processed', attempts = 1, processed_at = ?, output_refs_json = ? WHERE l2_fact_id = ?",
-            ('2026-10-20T01:00:00+02:00', '["frozen-output-ref"]', FACT_ID),
-        )
-        con.commit()
-        jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ?', (FACT_ID,)).fetchall()
-        assert len(jobs) == 2
+        jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ? ORDER BY consumer, l2_revision, processor_version', (FACT_ID,)).fetchall()
+        assert len(jobs) == 3
         assert l2.retire_l2_items_with_audit(
             reasons_by_id={FACT_ID: 'mistaken review target'},
             db_path=db,
             refresh_indexes=False,
         )['ok']
+        generated_reference = con.execute('SELECT run_id FROM l2_quality_reviews WHERE l2_fact_id = ? ORDER BY created_at DESC LIMIT 1', (FACT_ID,)).fetchone()['run_id']
+        con.execute('UPDATE l2_quality_reviews SET run_id = ? WHERE run_id = ?', (REFERENCE, generated_reference))
+        con.commit()
         current = con.execute('SELECT * FROM l2_items WHERE id = ?', (FACT_ID,)).fetchone()
-        current_jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ?', (FACT_ID,)).fetchall()
+        current_jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ? ORDER BY consumer, l2_revision, processor_version', (FACT_ID,)).fetchall()
         evidence = _l2_evidence(con, before, current, jobs, current_jobs)
         before_ids = con.execute('SELECT message_id FROM l2_evidence WHERE l2_fact_id = ? ORDER BY message_id', (FACT_ID,)).fetchall()
 
@@ -162,6 +180,7 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
             'corrective_audit_id': 'restore_l3_test_audit',
             'review_reference': REFERENCE,
             'raw_message_ids': RAW_IDS,
+            'source_context': SOURCE_CONTEXT,
             'user_id': uid,
             'item_id': deleted_item['id'],
             'section': 'preferences',
@@ -204,12 +223,57 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
 
 
 
+def test_l3_kg_commit_failure_restores_profile(monkeypatch=None) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / 'profiles'
+        root.mkdir()
+        deleted_item = dict(l3.AUDITED_RESTORE_L3_ITEM)
+        tombstone = {
+            'item_id': deleted_item['id'],
+            'section': 'preferences',
+            'text_fingerprint': l3._profile_item_fingerprint(section='preferences', text=deleted_item['text']),
+            'evidence_l2_ids': [FACT_ID],
+            'deleted_at': '2026-10-24T00:00:00+02:00',
+            'restored_at': '', 'restore_audit_id': '', 'restore_reference': '',
+        }
+        profile = {
+            'schema_version': l3.SCHEMA_VERSION, 'user_id': SENDER_ID, 'status': 'active',
+            'confidence': 0.91, 'generated_at': '2026-10-20T00:00:00+02:00',
+            'updated_at': '2026-10-24T00:00:00+02:00', 'source': {},
+            'identity': [], 'preferences': [], 'boundaries': [], 'relationships': [],
+            'stable_facts': [], 'conflicts': [], l3.PROFILE_ITEM_DELETIONS_KEY: [tombstone],
+        }
+        path = l3.user_profile_path(SENDER_ID, root=root)
+        path.write_text(json.dumps(profile, ensure_ascii=False), encoding='utf-8')
+        original_profile = json.loads(path.read_text(encoding='utf-8'))
+        evidence = {
+            'corrective_audit_id': 'restore_l3_commit_failure', 'review_reference': REFERENCE,
+            'raw_message_ids': RAW_IDS, 'source_context': SOURCE_CONTEXT,
+            'user_id': SENDER_ID, 'item_id': deleted_item['id'], 'section': 'preferences',
+            'current_tombstone': tombstone, 'restore_item': deleted_item, 'restore_index': 0,
+        }
+        real_connect = l3.connect_l3_kg
+        class FailingCommit:
+            def __init__(self, inner): self.inner = inner
+            def __getattr__(self, name): return getattr(self.inner, name)
+            def commit(self): raise RuntimeError('forced_kg_commit_failure')
+        l3.connect_l3_kg = lambda path=None: FailingCommit(real_connect(path))
+        try:
+            try:
+                l3.restore_l3_profile_item_tombstone(evidence=evidence, profile_root=root, kg_path=Path(tmp) / 'l3.sqlite3')
+            except RuntimeError as exc:
+                assert str(exc) == 'forced_kg_commit_failure'
+            else:
+                raise AssertionError('expected forced KG commit failure')
+        finally:
+            l3.connect_l3_kg = real_connect
+        assert json.loads(path.read_text(encoding='utf-8')) == original_profile
+
+
+
 def test_supplied_frozen_snapshot_guard() -> None:
     """Validate the externally supplied snapshot without assuming a production path."""
-    evidence_root = os.environ.get('QQMA_SHADOW_RECOVERY_ROOT')
-    if not evidence_root:
-        return
-    root = Path(evidence_root).expanduser()
+    root = _evidence_root()
     db_path = root / 'qqma_memory_v2_l2.sqlite3'
     profile_path = root / 'user_profile_v2' / f'{SENDER_ID}.json'
     assert db_path.is_file(), db_path
@@ -277,6 +341,7 @@ def test_supplied_frozen_snapshot_guard() -> None:
 def main() -> None:
     test_l2_restore_is_evidence_gated_and_preserves_source_ids()
     test_l3_restore_preserves_tombstone_audit_and_non_target_items()
+    test_l3_kg_commit_failure_restores_profile()
     test_supplied_frozen_snapshot_guard()
     print(json.dumps({'ok': True}))
 
