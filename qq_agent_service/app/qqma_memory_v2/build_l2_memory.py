@@ -58,6 +58,11 @@ SUMMARIZER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-summarizer-
 QUALITY_REVIEW_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-quality-review-gpt-5-4-mini')
 HISTORICAL_QUALITY_REVIEW_VERSION = 'l2_historical_quality_review_gpt54mini_v2'
 MANUAL_QUALITY_RETIREMENT_VERSION = 'l2_manual_quality_retirement_v1'
+AUDITED_RESTORE_VERSION = 'l2_audited_memory_restore_v1'
+AUDITED_RESTORE_REVIEW_REFERENCE = 'l2manual_dc01bc93a94e23bd'
+AUDITED_RESTORE_RAW_MESSAGE_IDS = frozenset({'184821742', '1748311898', '30186835'})
+AUDITED_RESTORE_GROUP_ID = '111840729'
+AUDITED_RESTORE_SENDER_ID = '1990236739'
 OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
 L1_SEGMENTATION_VERSION = 'l1_segmented_summarization_v1'
 QUALITY_GATE_VERSION = 'l2_structural_quality_gate_v4_explicit_fact'
@@ -2150,6 +2155,185 @@ def _apply_l2_maintenance_actions(
         updated += 1
     return {'updated': updated, 'retired': retired, 'rejected': rejected}
 
+
+
+_L2_RESTORE_FIELDS = (
+    'content', 'subject_user_id', 'group_id', 'scope', 'confidence',
+    'source_type', 'source_ids_json', 'metadata_json', 'created_at',
+    'last_seen_at', 'quality_flags_json', 'embedding_json', 'source_hash',
+    'status', 'l3_kg_status', 'l3_kg_processed_at', 'l3_kg_attempts',
+    'l3_kg_last_error', 'revision', 'semantic_fingerprint', 'first_seen_at',
+    'seen_count', 'superseded_by', 'retired_at', 'retirement_reason',
+    'quality_status', 'quality_reason', 'quality_version', 'stability',
+    'reviewed_at', 'reviewed_by',
+)
+_L3_JOB_KEY_FIELDS = ('consumer', 'l2_fact_id', 'l2_revision', 'processor_version')
+_L3_JOB_RESTORE_FIELDS = _L3_JOB_KEY_FIELDS + (
+    'status', 'attempts', 'created_at', 'processed_at', 'last_error', 'output_refs_json',
+)
+
+
+def _restore_snapshot_matches(row: sqlite3.Row, snapshot: dict[str, Any], fields: tuple[str, ...]) -> bool:
+    return isinstance(snapshot, dict) and all(
+        field in snapshot and row[field] == snapshot[field]
+        for field in fields
+    )
+
+
+def _restore_snapshot_complete(snapshot: Any, fields: tuple[str, ...]) -> bool:
+    return isinstance(snapshot, dict) and set(snapshot) == set(fields)
+
+
+def _restore_job_key(row: dict[str, Any]) -> tuple[str, str, int, str]:
+    return (
+        str(row.get('consumer') or ''),
+        str(row.get('l2_fact_id') or ''),
+        int(row.get('l2_revision') or 0),
+        str(row.get('processor_version') or ''),
+    )
+
+
+def restore_l2_item_with_audit(
+    *,
+    evidence: dict[str, Any],
+    db_path: Path | None = None,
+    refresh_indexes: bool = True,
+) -> dict[str, Any]:
+    """Restore one L2 row and its exact consumer jobs from frozen evidence.
+
+    The caller must supply complete before/after snapshots.  This writer never
+    reconstructs content, provenance, timestamps, revisions, or job state from
+    source messages; absent or mismatched evidence fails closed.
+    """
+    if not isinstance(evidence, dict):
+        return {'ok': False, 'error': 'frozen_restore_evidence_required'}
+    audit_id = str(evidence.get('corrective_audit_id') or '').strip()
+    reference = str(evidence.get('review_reference') or '').strip()
+    if not audit_id or reference != AUDITED_RESTORE_REVIEW_REFERENCE:
+        return {'ok': False, 'error': 'corrective_audit_reference_required'}
+    target = evidence.get('l2_item')
+    if not isinstance(target, dict):
+        return {'ok': False, 'error': 'l2_item_evidence_required'}
+    fact_id = str(target.get('id') or '').strip()
+    current_snapshot = target.get('current')
+    restore_snapshot = target.get('restore')
+    if not fact_id or not _restore_snapshot_complete(current_snapshot, _L2_RESTORE_FIELDS) or not _restore_snapshot_complete(restore_snapshot, _L2_RESTORE_FIELDS):
+        return {'ok': False, 'error': 'complete_l2_snapshots_required'}
+    raw_ids = evidence.get('raw_message_ids')
+    if not isinstance(raw_ids, list) or not raw_ids or any(not str(value).strip() for value in raw_ids):
+        return {'ok': False, 'error': 'raw_message_evidence_required'}
+    raw_ids = list(dict.fromkeys(str(value).strip() for value in raw_ids))
+    if set(raw_ids) != AUDITED_RESTORE_RAW_MESSAGE_IDS:
+        return {'ok': False, 'error': 'raw_message_evidence_mismatch'}
+    if current_snapshot.get('group_id') != AUDITED_RESTORE_GROUP_ID or current_snapshot.get('subject_user_id') != AUDITED_RESTORE_SENDER_ID:
+        return {'ok': False, 'error': 'restore_target_identity_mismatch'}
+    jobs = evidence.get('jobs')
+    if not isinstance(jobs, list):
+        return {'ok': False, 'error': 'complete_job_evidence_required'}
+
+    target_db_path = db_path or l2_db_path()
+    con = connect_l2(target_db_path)
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        row = con.execute('SELECT * FROM l2_items WHERE id = ?', (fact_id,)).fetchone()
+        if row is None or not _restore_snapshot_matches(row, current_snapshot, _L2_RESTORE_FIELDS):
+            con.rollback()
+            return {'ok': False, 'error': 'l2_current_state_mismatch', 'l2_fact_id': fact_id}
+        if con.execute('SELECT 1 FROM l2_quality_reviews WHERE run_id = ?', (audit_id,)).fetchone() is not None:
+            con.rollback()
+            return {'ok': False, 'error': 'corrective_audit_id_already_used', 'audit_id': audit_id}
+
+        target_jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ?', (fact_id,)).fetchall()
+        actual_by_key = {_restore_job_key(dict(job)): job for job in target_jobs}
+        evidence_keys: set[tuple[str, str, int, str]] = set()
+        for entry in jobs:
+            if not isinstance(entry, dict):
+                con.rollback()
+                return {'ok': False, 'error': 'invalid_job_evidence'}
+            current_job = entry.get('current')
+            restore_job = entry.get('restore')
+            if current_job is not None and not _restore_snapshot_complete(current_job, _L3_JOB_RESTORE_FIELDS):
+                con.rollback()
+                return {'ok': False, 'error': 'complete_current_job_snapshot_required'}
+            if restore_job is not None and not _restore_snapshot_complete(restore_job, _L3_JOB_RESTORE_FIELDS):
+                con.rollback()
+                return {'ok': False, 'error': 'complete_restore_job_snapshot_required'}
+            source = current_job if current_job is not None else restore_job
+            if source is None:
+                con.rollback()
+                return {'ok': False, 'error': 'job_key_required'}
+            key = _restore_job_key(source)
+            if key in evidence_keys or key[1] != fact_id:
+                con.rollback()
+                return {'ok': False, 'error': 'duplicate_or_foreign_job_evidence'}
+            evidence_keys.add(key)
+            actual = actual_by_key.get(key)
+            if current_job is None:
+                if actual is not None:
+                    con.rollback()
+                    return {'ok': False, 'error': 'unexpected_current_job'}
+            elif actual is None or not _restore_snapshot_matches(actual, current_job, _L3_JOB_RESTORE_FIELDS):
+                con.rollback()
+                return {'ok': False, 'error': 'job_current_state_mismatch', 'job_key': key}
+        if set(actual_by_key) != evidence_keys:
+            con.rollback()
+            return {'ok': False, 'error': 'job_set_mismatch'}
+
+        assignments = ', '.join(f'{field} = ?' for field in _L2_RESTORE_FIELDS)
+        con.execute(
+            f'UPDATE l2_items SET {assignments} WHERE id = ?',
+            tuple(restore_snapshot[field] for field in _L2_RESTORE_FIELDS) + (fact_id,),
+        )
+        for entry in jobs:
+            current_job = entry.get('current')
+            restore_job = entry.get('restore')
+            source = current_job if current_job is not None else restore_job
+            key = _restore_job_key(source)
+            if restore_job is None:
+                con.execute(
+                    'DELETE FROM l3_consumer_jobs WHERE consumer = ? AND l2_fact_id = ? AND l2_revision = ? AND processor_version = ?',
+                    key,
+                )
+            elif current_job is None:
+                columns = ', '.join(_L3_JOB_RESTORE_FIELDS)
+                placeholders = ', '.join('?' for _ in _L3_JOB_RESTORE_FIELDS)
+                con.execute(
+                    f'INSERT INTO l3_consumer_jobs ({columns}) VALUES ({placeholders})',
+                    tuple(restore_job[field] for field in _L3_JOB_RESTORE_FIELDS),
+                )
+            else:
+                assignments = ', '.join(f'{field} = ?' for field in _L3_JOB_RESTORE_FIELDS if field not in _L3_JOB_KEY_FIELDS)
+                mutable = tuple(restore_job[field] for field in _L3_JOB_RESTORE_FIELDS if field not in _L3_JOB_KEY_FIELDS)
+                con.execute(
+                    f'UPDATE l3_consumer_jobs SET {assignments} WHERE consumer = ? AND l2_fact_id = ? AND l2_revision = ? AND processor_version = ?',
+                    mutable + key,
+                )
+        now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+        reason = f'corrective restore of {fact_id}; supersedes {reference}; raw evidence={",".join(raw_ids)}'
+        con.execute(
+            '''INSERT INTO l2_quality_reviews
+               (run_id, l2_fact_id, review_version, decision, reason, confidence,
+                replacement_fact, created_at, applied_at)
+               VALUES (?, ?, ?, 'corrective_restore', ?, 1.0, '', ?, ?)''',
+            (audit_id, fact_id, AUDITED_RESTORE_VERSION, reason[:500], now, now),
+        )
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    index_result = _refresh_l2_derived_indexes(db_path=target_db_path) if refresh_indexes else {'skipped': True}
+    return {
+        'ok': True,
+        'version': AUDITED_RESTORE_VERSION,
+        'corrective_audit_id': audit_id,
+        'review_reference': reference,
+        'l2_fact_id': fact_id,
+        'raw_message_ids': raw_ids,
+        'restored_jobs': len(jobs),
+        'l2_vector_index': index_result.get('l2_vector_index', index_result),
+    }
 
 def _semantic_fingerprint(content: str) -> str:
     normalized = ''.join(_norm(content).split())

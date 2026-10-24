@@ -43,6 +43,10 @@ PROFILE_DIR_NAME = 'user_profile_v2'
 GROUP_PROFILE_DIR_NAME = 'group_profile_v2'
 L3_KG_DB_NAME = 'qqma_memory_v2_l3_kg.sqlite3'
 PROFILE_ITEM_DELETIONS_KEY = 'profile_item_deletions'
+PROFILE_ITEM_LIFECYCLE_AUDIT_KEY = 'profile_item_lifecycle_audit'
+AUDITED_RESTORE_VERSION = 'l2_audited_memory_restore_v1'
+AUDITED_RESTORE_REVIEW_REFERENCE = 'l2manual_dc01bc93a94e23bd'
+AUDITED_RESTORE_RAW_MESSAGE_IDS = frozenset({'184821742', '1748311898', '30186835'})
 L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-6-luna')
 L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna')
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
@@ -3328,6 +3332,9 @@ def _profile_item_deletion_records(profile: dict[str, Any]) -> list[dict[str, An
             'text_fingerprint': fingerprint,
             'evidence_l2_ids': evidence_l2_ids,
             'deleted_at': str(raw.get('deleted_at') or ''),
+            'restored_at': str(raw.get('restored_at') or ''),
+            'restore_audit_id': _safe_id(raw.get('restore_audit_id')),
+            'restore_reference': str(raw.get('restore_reference') or ''),
         })
     return records
 
@@ -3338,6 +3345,8 @@ def _profile_item_is_deleted(item: dict[str, Any], deletion_records: list[dict[s
     evidence_ids = set(_string_list(item.get('evidence_l2_ids')))
     for record in deletion_records:
         if record['section'] != section:
+            continue
+        if record.get('restored_at'):
             continue
         if record['text_fingerprint'] == fingerprint:
             return True
@@ -3404,6 +3413,116 @@ def delete_l3_profile_item(
         'kg': kg_result,
     }
 
+
+
+def _exact_profile_item(profile: dict[str, Any], *, section: str, item_id: str) -> dict[str, Any] | None:
+    for item in profile.get(section, []) if isinstance(profile.get(section), list) else []:
+        if isinstance(item, dict) and _safe_id(item.get('id')) == item_id:
+            return item
+    return None
+
+
+def restore_l3_profile_item_tombstone(
+    *,
+    evidence: dict[str, Any],
+    profile_root: Path | None = None,
+    kg_path: Path | None = None,
+    rebuild_derived: bool = True,
+) -> dict[str, Any]:
+    """Restore one deleted profile item without erasing its deletion audit."""
+    if not isinstance(evidence, dict):
+        return {'ok': False, 'error': 'frozen_restore_evidence_required'}
+    audit_id = str(evidence.get('corrective_audit_id') or '').strip()
+    reference = str(evidence.get('review_reference') or '').strip()
+    if not audit_id or reference != AUDITED_RESTORE_REVIEW_REFERENCE:
+        return {'ok': False, 'error': 'corrective_audit_reference_required'}
+    uid = _safe_id(evidence.get('user_id'))
+    section = str(evidence.get('section') or '').strip()
+    item_id = _safe_id(evidence.get('item_id'))
+    tombstone = evidence.get('current_tombstone')
+    restore_item = evidence.get('restore_item')
+    restore_index = evidence.get('restore_index')
+    if not uid or section not in SECTIONS or not item_id or not isinstance(tombstone, dict) or not isinstance(restore_item, dict):
+        return {'ok': False, 'error': 'complete_l3_restore_evidence_required'}
+    if not isinstance(restore_index, int) or restore_index < 0:
+        return {'ok': False, 'error': 'restore_index_required'}
+    if _safe_id(restore_item.get('id')) != item_id or str(restore_item.get('type') or section) != section:
+        return {'ok': False, 'error': 'restore_item_identity_mismatch'}
+    if tombstone.get('restored_at') or tombstone.get('restore_audit_id') or tombstone.get('restore_reference'):
+        return {'ok': False, 'error': 'tombstone_already_restored'}
+
+    path = user_profile_path(uid, root=profile_root or user_profile_root())
+    profile = _read_profile(path, user_id=uid)
+    if _exact_profile_item(profile, section=section, item_id=item_id) is not None:
+        return {'ok': False, 'error': 'l3_current_item_mismatch'}
+    records = _profile_item_deletion_records(profile)
+    matching = [record for record in records if record == tombstone and record.get('item_id') == item_id and record.get('section') == section]
+    if len(matching) != 1:
+        return {'ok': False, 'error': 'l3_tombstone_mismatch'}
+    if audit_id in [str(row.get('audit_id') or '') for row in profile.get(PROFILE_ITEM_LIFECYCLE_AUDIT_KEY, []) if isinstance(row, dict)]:
+        return {'ok': False, 'error': 'corrective_audit_id_already_used'}
+    items = profile.get(section) if isinstance(profile.get(section), list) else []
+    if restore_index > len(items):
+        return {'ok': False, 'error': 'restore_index_out_of_range'}
+
+    restored_tombstone = dict(tombstone)
+    restored_tombstone.update({
+        'restored_at': datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
+        'restore_audit_id': audit_id,
+        'restore_reference': reference,
+    })
+    profile[PROFILE_ITEM_DELETIONS_KEY] = [
+        restored_tombstone if record == tombstone else record
+        for record in records
+    ]
+    profile[section] = [*items[:restore_index], dict(restore_item), *items[restore_index:]]
+    audit = {
+        'audit_id': audit_id,
+        'version': AUDITED_RESTORE_VERSION,
+        'operation': 'corrective_restore',
+        'review_reference': reference,
+        'user_id': uid,
+        'item_id': item_id,
+        'section': section,
+        'raw_message_ids': [str(value).strip() for value in evidence.get('raw_message_ids', []) if str(value).strip()],
+        'created_at': datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds'),
+    }
+    if not audit['raw_message_ids']:
+        return {'ok': False, 'error': 'raw_message_evidence_required'}
+    if set(audit['raw_message_ids']) != AUDITED_RESTORE_RAW_MESSAGE_IDS:
+        return {'ok': False, 'error': 'raw_message_evidence_mismatch'}
+    lifecycle_audits = profile.get(PROFILE_ITEM_LIFECYCLE_AUDIT_KEY)
+    if not isinstance(lifecycle_audits, list):
+        lifecycle_audits = []
+    profile[PROFILE_ITEM_LIFECYCLE_AUDIT_KEY] = [*lifecycle_audits, audit]
+    profile['confidence'] = _profile_confidence(profile)
+    profile['updated_at'] = audit['created_at']
+    _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
+    _write_user_profile_atomic(path, profile)
+
+    derived: dict[str, Any] = {'skipped': True}
+    if rebuild_derived:
+        index_result = rebuild_l3_entity_indexes(user_id=uid, profile_root=profile_root or user_profile_root())
+        group_root = (profile_root or user_profile_root()).parent / GROUP_PROFILE_DIR_NAME
+        kg_result = rebuild_l3_kg(
+            kg_path=kg_path,
+            user_root=profile_root or user_profile_root(),
+            group_root=group_root,
+            max_user_profiles=1,
+            max_group_profiles=1,
+            include_knowledge=False,
+        )
+        derived = {'entity_index': index_result, 'kg': kg_result}
+    return {
+        'ok': True,
+        'version': AUDITED_RESTORE_VERSION,
+        'corrective_audit_id': audit_id,
+        'review_reference': reference,
+        'user_id': uid,
+        'item_id': item_id,
+        'profile_path': str(path),
+        'derived': derived,
+    }
 
 def _normalize_group_profile_item(
     item: dict[str, Any],
