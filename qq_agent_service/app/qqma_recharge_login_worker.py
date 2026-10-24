@@ -2513,9 +2513,10 @@ def _write_payment_authorization_marker(
         image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or capture.get('screenshot_path') or '')
         local_image_path = _local_artifact_path(image_path)
         current_image_available = bool(local_image_path and local_image_path.exists())
+        fresh_capture_available = bool(current_image_available and not metadata.get('stale_frame_detected'))
         current_text = re.sub(r'\s+', '', str(metadata.get('ocr_text') or '')).casefold()
         purchase_success_visible = bool(
-            current_image_available
+            fresh_capture_available
             and (
                 ('已购买物品' in current_text and '发送至您的账号' in current_text)
                 or ('itempurchased' in current_text and 'youraccount' in current_text)
@@ -2523,20 +2524,18 @@ def _write_payment_authorization_marker(
         )
         authorization_button_still_visible = (
             _steam_authorize_button_visible(metadata)
-            if page_type == 'payment_page' and current_image_available
+            if fresh_capture_available
             else False
         )
         transitioned_from_payment_page = bool(page_type and page_type not in {'unknown', 'payment_page'})
-        button_disappeared_on_payment_page = bool(
-            page_type == 'payment_page'
-            and current_image_available
-            and not authorization_button_still_visible
-        )
+        button_disappeared_after_authorize = bool(fresh_capture_available and not authorization_button_still_visible)
         postcondition = {
-            'verified': transitioned_from_payment_page or button_disappeared_on_payment_page or purchase_success_visible,
+            'verified': transitioned_from_payment_page or button_disappeared_after_authorize or purchase_success_visible,
             'page_type': page_type or 'unknown',
             'authorization_button_visible': authorization_button_still_visible,
             'current_image_available': current_image_available,
+            'fresh_capture_available': fresh_capture_available,
+            'authorization_button_disappeared': button_disappeared_after_authorize,
             'purchase_success_visible': purchase_success_visible,
             'purchase_success_evidence_source': 'fresh_post_authorize_capture' if purchase_success_visible else '',
             'screenshot_path': str(
