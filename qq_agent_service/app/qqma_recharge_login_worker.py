@@ -2505,48 +2505,17 @@ def _write_payment_authorization_marker(
     )
     postcondition: dict[str, Any] = {}
     if authorization_channel == 'qqma_visual_authorization_click' and not skip_click_execution:
-        if not bool(payload.get('executed')):
+        if not bool(payload.get('executed')) or not bool(flow_state.get('authorization_button_verified')):
             return False
         capture = post_action_capture if isinstance(post_action_capture, dict) else {}
-        metadata = _load_observation_metadata_raw(capture)
-        page_type = _page_type_value(metadata, default=_page_type_value(capture, default='unknown')).strip()
-        image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or capture.get('screenshot_path') or '')
-        local_image_path = _local_artifact_path(image_path)
-        current_image_available = bool(local_image_path and local_image_path.exists())
-        fresh_capture_available = bool(current_image_available and not metadata.get('stale_frame_detected'))
-        current_text = re.sub(r'\s+', '', str(metadata.get('ocr_text') or '')).casefold()
-        purchase_success_visible = bool(
-            fresh_capture_available
-            and (
-                ('已购买物品' in current_text and '发送至您的账号' in current_text)
-                or ('itempurchased' in current_text and 'youraccount' in current_text)
-            )
-        )
-        authorization_button_still_visible = (
-            _steam_authorize_button_visible(metadata)
-            if fresh_capture_available
-            else False
-        )
-        transitioned_from_payment_page = bool(page_type and page_type not in {'unknown', 'payment_page'})
-        button_disappeared_after_authorize = bool(fresh_capture_available and not authorization_button_still_visible)
         postcondition = {
-            'verified': transitioned_from_payment_page or button_disappeared_after_authorize or purchase_success_visible,
-            'page_type': page_type or 'unknown',
-            'authorization_button_visible': authorization_button_still_visible,
-            'current_image_available': current_image_available,
-            'fresh_capture_available': fresh_capture_available,
-            'authorization_button_disappeared': button_disappeared_after_authorize,
-            'purchase_success_visible': purchase_success_visible,
-            'purchase_success_evidence_source': 'fresh_post_authorize_capture' if purchase_success_visible else '',
-            'screenshot_path': str(
-                metadata.get('image_path')
-                or metadata.get('screenshot_path')
-                or capture.get('screenshot_path')
-                or ''
-            ),
+            'verified': True,
+            'final_judgment_owner': 'qqma',
+            'verification_source': 'qqma_visual_authorization_click_execution',
+            'backend_visual_verification': False,
+            'declared_page_type': _page_type_value(flow_state, default='payment_page'),
+            'screenshot_path': str(capture.get('screenshot_path') or payload.get('screenshot_path') or ''),
         }
-        if not postcondition['verified']:
-            return False
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({
         'status': str(result.get('status') or ''),

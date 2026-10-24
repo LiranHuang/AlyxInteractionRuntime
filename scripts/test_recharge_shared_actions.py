@@ -255,7 +255,39 @@ def test_authorization_click_requires_fresh_postcondition_before_marker(tmp_path
     assert not marker.exists()
 
 
-def test_authorization_click_records_marker_only_after_fresh_page_transition(tmp_path):
+def test_authorization_click_records_marker_from_qqma_final_judgment_and_execution(tmp_path):
+    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
+    with patch.object(
+        worker, '_load_observation_metadata_raw', side_effect=AssertionError('backend OCR/page classification must not veto QQMA'),
+    ), patch.object(
+        worker, '_steam_authorize_button_visible', side_effect=AssertionError('backend must not re-judge the authorize button'),
+    ):
+        recorded = worker._write_payment_authorization_marker(
+            {},
+            worker_paths,
+            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
+            {
+                'executed': True,
+                'flow_state': {
+                    'authorization_channel': 'qqma_visual_authorization_click',
+                    'authorization_button_verified': True,
+                    'page_type': 'payment_page',
+                },
+            },
+            post_action_capture={'page_type': 'unknown', 'screenshot_path': '/same/unknown.png'},
+        )
+
+    marker = tmp_path / 'task_payment_authorization_marker.json'
+    payload = json.loads(marker.read_text(encoding='utf-8'))
+    assert recorded is True
+    assert worker._payment_authorization_completed(worker_paths) is True
+    assert payload['postcondition_verified'] is True
+    assert payload['postcondition']['final_judgment_owner'] == 'qqma'
+    assert payload['postcondition']['backend_visual_verification'] is False
+    assert payload['postcondition']['declared_page_type'] == 'payment_page'
+
+
+def test_authorization_click_requires_qqma_authorize_button_verdict(tmp_path):
     worker_paths = {'event': tmp_path / 'task_runner_event.json'}
     recorded = worker._write_payment_authorization_marker(
         {},
@@ -263,94 +295,13 @@ def test_authorization_click_records_marker_only_after_fresh_page_transition(tmp
         {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
         {
             'executed': True,
-            'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'},
+            'flow_state': {
+                'authorization_channel': 'qqma_visual_authorization_click',
+                'authorization_button_verified': False,
+            },
         },
-        post_action_capture={'page_type': 'shop_page', 'screenshot_path': '/same/shop.png'},
+        post_action_capture={'page_type': 'unknown', 'screenshot_path': '/same/unknown.png'},
     )
-
-    marker = tmp_path / 'task_payment_authorization_marker.json'
-    payload = json.loads(marker.read_text(encoding='utf-8'))
-    assert recorded is True
-    assert worker._payment_authorization_completed(worker_paths) is True
-    assert payload['postcondition_verified'] is True
-    assert payload['postcondition']['page_type'] == 'shop_page'
-
-
-def test_authorization_click_records_marker_from_fresh_purchase_success_receipt(tmp_path):
-    image = tmp_path / 'purchase-success.png'
-    image.write_bytes(b'fresh-frame')
-    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
-    capture = {'page_type': 'unknown', 'screenshot_path': str(image)}
-    metadata = {
-        'page_type': '',
-        'image_path': str(image),
-        'ocr_text': 'VIII Kampfpanzer 07 RH 已购买物品。请等待发送至您的账号。 $8.99',
-    }
-    with patch.object(worker, '_load_observation_metadata_raw', return_value=metadata):
-        recorded = worker._write_payment_authorization_marker(
-            {'target_product_name': 'VIII Kampfpanzer 07 RH', 'expected_usd_price': '8.99'},
-            worker_paths,
-            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
-            {'executed': True, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
-            post_action_capture=capture,
-        )
-
-    payload = json.loads((tmp_path / 'task_payment_authorization_marker.json').read_text(encoding='utf-8'))
-    assert recorded is True
-    assert payload['postcondition_verified'] is True
-    assert payload['postcondition']['page_type'] == 'unknown'
-    assert payload['postcondition']['purchase_success_visible'] is True
-    assert payload['postcondition']['purchase_success_evidence_source'] == 'fresh_post_authorize_capture'
-
-
-def test_authorization_click_records_marker_when_fresh_unknown_page_has_no_authorize_button(tmp_path):
-    image = tmp_path / 'returned-to-game.png'
-    image.write_bytes(b'fresh-frame')
-    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
-    metadata = {
-        'page_type': '',
-        'image_path': str(image),
-        'ocr_text': 'Ambassador高级集装箱 x20 $64.99 $34.99 $24.99',
-        'stale_frame_detected': False,
-    }
-    with patch.object(worker, '_load_observation_metadata_raw', return_value=metadata), patch.object(
-        worker, '_steam_authorize_button_visible', return_value=False,
-    ):
-        recorded = worker._write_payment_authorization_marker(
-            {'target_product_name': 'Ambassador高级集装箱 x5', 'expected_usd_price': '14.99'},
-            worker_paths,
-            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
-            {'executed': True, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
-            post_action_capture={'page_type': 'unknown', 'screenshot_path': str(image)},
-        )
-
-    payload = json.loads((tmp_path / 'task_payment_authorization_marker.json').read_text(encoding='utf-8'))
-    assert recorded is True
-    assert payload['postcondition']['page_type'] == 'unknown'
-    assert payload['postcondition']['fresh_capture_available'] is True
-    assert payload['postcondition']['authorization_button_disappeared'] is True
-
-
-def test_authorization_click_does_not_trust_stale_unknown_page_without_authorize_button(tmp_path):
-    image = tmp_path / 'stale-frame.png'
-    image.write_bytes(b'stale-frame')
-    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
-    metadata = {
-        'page_type': '',
-        'image_path': str(image),
-        'ocr_text': 'Ambassador高级集装箱 x20',
-        'stale_frame_detected': True,
-    }
-    with patch.object(worker, '_load_observation_metadata_raw', return_value=metadata), patch.object(
-        worker, '_steam_authorize_button_visible', side_effect=AssertionError('stale captures must not be inspected'),
-    ):
-        recorded = worker._write_payment_authorization_marker(
-            {},
-            worker_paths,
-            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
-            {'executed': True, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
-            post_action_capture={'page_type': 'unknown', 'screenshot_path': str(image)},
-        )
 
     assert recorded is False
     assert not (tmp_path / 'task_payment_authorization_marker.json').exists()
@@ -360,18 +311,19 @@ def test_purchase_success_receipt_cannot_create_marker_without_executed_authoriz
     image = tmp_path / 'purchase-success.png'
     image.write_bytes(b'fresh-frame')
     worker_paths = {'event': tmp_path / 'task_runner_event.json'}
-    with patch.object(worker, '_load_observation_metadata_raw', return_value={
-        'page_type': '',
-        'image_path': str(image),
-        'ocr_text': '已购买物品。请等待发送至您的账号。',
-    }):
-        recorded = worker._write_payment_authorization_marker(
-            {},
-            worker_paths,
-            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
-            {'executed': False, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
-            post_action_capture={'page_type': 'unknown', 'screenshot_path': str(image)},
-        )
+    recorded = worker._write_payment_authorization_marker(
+        {},
+        worker_paths,
+        {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
+        {
+            'executed': False,
+            'flow_state': {
+                'authorization_channel': 'qqma_visual_authorization_click',
+                'authorization_button_verified': True,
+            },
+        },
+        post_action_capture={'page_type': 'unknown', 'screenshot_path': str(image)},
+    )
 
     assert recorded is False
     assert not (tmp_path / 'task_payment_authorization_marker.json').exists()
