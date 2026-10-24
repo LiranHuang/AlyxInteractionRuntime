@@ -34,7 +34,7 @@ from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOU
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command
 from qq_agent_service.app.outbound_service import send_private_reply
 from plugins.moderation.actions import apply_qqma_moderation_actions, QQMA_GROUP_MODERATION_CAPABILITY
-from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text, is_qqma_access_blocked, qqma_access_blocked_reply
+from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
@@ -993,9 +993,6 @@ def _submit_observed_non_at_to_qqma(
     text = str(cleaned or '').strip()
     if scene != 'group' or not str(group_id or '').strip():
         return events
-    if is_qqma_access_blocked(user_id):
-        events.append({'event_type': 'qqma_access_blocked', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_non_at'}})
-        return events
     team_tool_context = {
         'enabled': True,
         'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_team_match_tool.py'),
@@ -1423,10 +1420,6 @@ def _submit_private_main_menu_proactive_qqma(
     uid = str(user_id or '').strip()
     if not uid:
         ret = {'submitted': False, 'reason': 'missing_user_id'}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
-        return ret
-    if is_qqma_access_blocked(uid):
-        ret = {'submitted': False, 'reason': 'qqma_access_blocked', 'user_id': uid}
         audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
         return ret
     user_text = str(originating_user_text or '').strip()
@@ -2660,9 +2653,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         has_forward_context = bool(has_forward_card or _forward_records_text or _forward_image_segments)
         newcomer_active = bool(active_newcomer_followup(group_id, user_id))
         if newcomer_active:
-            if is_qqma_access_blocked(user_id):
-                audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'observed_newcomer'}})
-                return '__NO_REPLY__', audit_events
             try:
                 result = submit_newcomer_non_at_message(
                     group_id=str(group_id or ''),
@@ -2956,10 +2946,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
-
-    if is_qqma_access_blocked(user_id):
-        audit_events.append({'event_type': 'qqma_access_blocked', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'route': 'direct_chat'}})
-        return qqma_access_blocked_reply(), audit_events
 
     arsenal_service = _plugin_service('arsenal')
     if scene == 'private' and arsenal_service is not None and not arsenal_service.is_passthrough_chat(user_id):

@@ -35,7 +35,6 @@ def _patch_quota_state(tmp: Path):
     return (
         Patch(quota_overage, 'STATE_PATH', tmp / 'qqma_daily_access.json'),
         Patch(quota_overage, 'LOCK_PATH', tmp / 'qqma_daily_access.lock'),
-        Patch(quota_overage, 'ACCESS_BLOCKLIST_PATH', tmp / 'qqma_access_blocklist.json'),
         Patch(quota_overage, 'current_quota_day', lambda: '2026-07-20'),
         Patch(quota_overage, 'get_daily_qqma_access_context', lambda user_id, group_id='', quota_info=None: {
             'user_id': str(user_id or ''),
@@ -62,7 +61,7 @@ def test_extra_usage_dedupes_and_does_not_pollute_daily_access_index():
 
     with tempfile.TemporaryDirectory() as td:
         patches = _patch_quota_state(Path(td))
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user):
+        with patches[0], patches[1], patches[2], patches[3], patches[4], Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user):
             first = quota_overage.charge_qqma_extra_usage('10001', 'g1', 'image_recognition', 'm1')
             duplicate = quota_overage.charge_qqma_extra_usage('10001', 'g1', 'image_recognition', 'm1')
             access = quota_overage.charge_daily_qqma_access('10001', 'g1', quota_info={'date': '2026-07-20'})

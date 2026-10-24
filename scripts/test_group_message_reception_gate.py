@@ -153,9 +153,53 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
 
+def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
+    main = _load_main()
+    logs: list[tuple[str, dict]] = []
+    old_load = main.load_runtime_config
+    old_audit = main.audit
+    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_handle_message = main.handle_message
+    try:
+        main.load_runtime_config = lambda: {
+            'acl': {
+                'allowed_groups': ['1072756612'],
+                'blocked_user_ids': ['2737433832'],
+            },
+        }
+        main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
+        main.handle_message = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('ACL-blacklisted user must not enter QQA routing'))
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        assert main._message_user_reception_gate('2737433832') == (False, 'user_blacklisted')
+        assert main._message_user_reception_gate('2737433833') == (True, '')
+        for message_type, group_id in (('group', '1072756612'), ('private', '')):
+            response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+                'post_type': 'message',
+                'message_type': message_type,
+                'self_id': str(main.BRIDGE_CFG.get('trigger', {}).get('self_id') or ''),
+                'group_id': group_id,
+                'user_id': '2737433832',
+                'message_id': f'unit-acl-blacklist-{message_type}',
+                'raw_message': '这条不应进入 QQA',
+                'message': [{'type': 'text', 'data': {'text': '这条不应进入 QQA'}}],
+            })
+            assert response.status_code == 200, response.text
+            assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'user_blacklisted'}
+        event_types = [event_type for event_type, _payload in logs]
+        assert event_types.count('inbound_message_user_reception_denied') == 2, event_types
+        assert 'inbound_snowluma_raw' not in event_types, event_types
+        assert 'inbound_snowluma_envelope' not in event_types, event_types
+    finally:
+        main.load_runtime_config = old_load
+        main.audit = old_audit
+        main.handle_message = old_handle_message
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+
+
 if __name__ == '__main__':
     test_group_message_access_uses_allowed_groups_as_single_ingress_egress_list()
     test_group_outbound_uses_the_same_allowed_groups_decision()
     test_proactive_topic_delivery_has_no_legacy_chat_gate_owner()
     test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_route()
+    test_webhook_denies_acl_blacklisted_user_before_any_qqa_route()
     print('OK: unified group message ingress/egress gate verified')

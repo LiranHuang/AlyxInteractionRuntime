@@ -78,8 +78,7 @@ def test_economy_commands_are_inert_in_a_group_outside_the_allowlist() -> None:
 def test_explicitly_enabled_group_retains_quota_increment() -> None:
     economy = _plugin(['g-paid'])
     calls: list[tuple] = []
-    with Patch(economy_module, 'is_qqma_access_blocked', lambda user_id: False), \
-         Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'quota': 5, 'used': 0, 'level': 20, 'role': 'member'}), \
+    with Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'quota': 5, 'used': 0, 'level': 20, 'role': 'member'}), \
          Patch(economy_module, 'increment_group_level_usage', lambda *args, **kwargs: calls.append(args) or {'used': 1}):
         decision = economy.qqma_group_access(group_id='g-paid', user_id='10001', content='hello', message_id='m-enabled')
     assert decision['allowed'] is True
@@ -90,8 +89,7 @@ def test_explicitly_enabled_group_retains_quota_increment() -> None:
 def test_private_daily_access_is_owned_by_the_economy_plugin() -> None:
     economy = _plugin([])
     calls: list[dict] = []
-    with Patch(economy_module, 'is_qqma_access_blocked', lambda user_id: False), \
-         Patch(economy_module, 'is_system_master', lambda user_id: False), \
+    with Patch(economy_module, 'is_system_master', lambda user_id: False), \
          Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: calls.append({'args': args, 'kwargs': kwargs}) or {'ok': True, 'amount': 0, 'already_unlocked': True, 'access_context': {'wallet_available': 9}}):
         decision = economy.qqma_private_access(user_id='10001', content='私聊问题', message_id='m-private')
     assert decision['allowed'] is True

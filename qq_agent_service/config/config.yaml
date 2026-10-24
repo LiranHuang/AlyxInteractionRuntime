@@ -33,6 +33,8 @@ rate_limit:
   window_seconds: 60
   max_requests: 6
 acl:
+  blocked_user_ids:
+  - '2737433832'
   allowed_groups:
   - '1072756612'
   - '766842021'

@@ -27,7 +27,6 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
         Patch(router, 'update_user_seen', lambda *a, **k: None),
-        Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),
@@ -240,44 +239,6 @@ def test_private_qqma_master_access_uses_lightweight_context():
     assert any((e.get('payload') or {}).get('access_context_source') == 'master_quota_lightweight' for e in audit_events)
 
 
-def test_global_qqma_access_blocklist_blocks_group_private_and_observed_routes():
-    with TemporaryDirectory() as tmp:
-        blocklist_path = Path(tmp) / 'qqma_access_blocklist.json'
-        blocklist_path.write_text('{"version":1,"blocked_user_ids":["u_block"]}\n', encoding='utf-8')
-        audit_events: list[dict] = []
-        with Patch(quota_overage, 'ACCESS_BLOCKLIST_PATH', blocklist_path), \
-             Patch(router, 'check_group_level_quota', lambda *a, **k: (_ for _ in ()).throw(AssertionError('blocked user must not reach quota'))), \
-             Patch(router, 'charge_daily_qqma_access', lambda *a, **k: (_ for _ in ()).throw(AssertionError('blocked user must not be charged'))):
-            group_allowed, group_reply, group_info = router._handle_group_quota_for_qqma('g1', 'u_block', '聊天', 'm1', audit_events)
-            private_allowed, private_reply, private_info = router._handle_private_qqma_access('u_block', '聊天', 'm2', audit_events)
-        assert group_allowed is False
-        assert private_allowed is False
-        assert group_info == {'access_blocked': True}
-        assert private_info == {'access_blocked': True}
-        assert group_reply == quota_overage.qqma_access_blocked_reply()
-        assert private_reply == quota_overage.qqma_access_blocked_reply()
-        assert group_reply == '__NO_REPLY__'
-        assert private_reply == '__NO_REPLY__'
-        assert [e.get('payload', {}).get('route') for e in audit_events if e.get('event_type') == 'qqma_access_blocked'] == ['group_quota', 'private_access']
-
-        with Patch(quota_overage, 'ACCESS_BLOCKLIST_PATH', blocklist_path), \
-             Patch(router, 'generate_model_reply', lambda *a, **k: (_ for _ in ()).throw(AssertionError('blocked observed route must not call QQMA'))):
-            observed_events = router._submit_observed_non_at_to_qqma(
-                content='看这个',
-                cleaned='看这个',
-                scene='group',
-                user_id='u_block',
-                group_id='g1',
-                message_id='m3',
-                display_name='blocked',
-                sender_card='blocked',
-                nickname='blocked',
-                current_speaker={'user_id': 'u_block'},
-                recent=[],
-            )
-        assert any(e.get('event_type') == 'qqma_access_blocked' and e.get('payload', {}).get('route') == 'observed_non_at' for e in observed_events)
-
-
 if __name__ == '__main__':
     test_paid_member_first_daily_chat_auto_charges_without_frontend_notice()
     test_frontend_billing_note_hides_daily_access_but_keeps_extra_usage()
@@ -290,5 +251,4 @@ if __name__ == '__main__':
     test_charge_daily_qqma_access_private_first_ten_free_then_every_five()
     test_private_qqma_access_handler_appends_billing_only_after_free_window()
     test_private_qqma_master_access_uses_lightweight_context()
-    test_global_qqma_access_blocklist_blocks_group_private_and_observed_routes()
     print('OK: QQMA daily access merit gate verified')

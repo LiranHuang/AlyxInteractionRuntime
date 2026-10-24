@@ -22,7 +22,6 @@ QQMA_DAILY_ACCESS_CHARGE_INTERVAL = 5
 QQMA_PRIVATE_DAILY_FREE_ACCESSES = 10
 STATE_PATH = MERIT_STATE_DIR / 'qqma_daily_access.json'
 LOCK_PATH = MERIT_STATE_DIR / 'qqma_daily_access.lock'
-ACCESS_BLOCKLIST_PATH = MERIT_STATE_DIR / 'qqma_access_blocklist.json'
 
 
 class OverageLock:
@@ -67,27 +66,6 @@ def _save_json(path: Path, data: dict[str, Any]) -> None:
 
 def _empty_state() -> dict[str, Any]:
     return {'version': 2, 'charges': []}
-
-
-def _empty_access_blocklist() -> dict[str, Any]:
-    return {'version': 1, 'blocked_user_ids': []}
-
-
-def blocked_qqma_access_user_ids() -> set[str]:
-    data = _load_json(ACCESS_BLOCKLIST_PATH, _empty_access_blocklist())
-    values = data.get('blocked_user_ids') if isinstance(data, dict) else []
-    if not isinstance(values, list):
-        return set()
-    return {str(value).strip() for value in values if str(value).strip()}
-
-
-def is_qqma_access_blocked(user_id: str | None) -> bool:
-    uid = str(user_id or '').strip()
-    return bool(uid and uid in blocked_qqma_access_user_ids())
-
-
-def qqma_access_blocked_reply() -> str:
-    return '__NO_REPLY__'
 
 
 def _day_key(day: str | None = None) -> str:

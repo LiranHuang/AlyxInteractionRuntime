@@ -11,8 +11,6 @@ from qq_agent_service.app.quota_overage import (
     daily_access_charge_text,
     daily_access_insufficient_text,
     get_daily_qqma_access_context,
-    is_qqma_access_blocked,
-    qqma_access_blocked_reply,
     qqma_extra_usage_insufficient_text,
 )
 from plugins.economy import runtime_item_usage as item_usage
@@ -113,16 +111,6 @@ class EconomyPlugin:
                 'audit_events': [{
                     'event_type': 'economy_qqma_group_scope_bypassed',
                     'payload': {'group_id': gid, 'user_id': uid, 'message_id': str(message_id or '')},
-                }],
-            }
-        if is_qqma_access_blocked(uid):
-            return {
-                'allowed': False,
-                'reply': qqma_access_blocked_reply(),
-                'quota_info': {'access_blocked': True},
-                'audit_events': [{
-                    'event_type': 'qqma_access_blocked',
-                    'payload': {'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'route': 'economy_group_access'},
                 }],
             }
         quota_policy = self._qqma_config().get('group_level_quota')
@@ -233,16 +221,6 @@ class EconomyPlugin:
     ) -> dict[str, Any]:
         """Own private QQMA daily admission, free window, and merit overage charging."""
         uid = str(user_id or '').strip()
-        if is_qqma_access_blocked(uid):
-            return {
-                'allowed': False,
-                'reply': qqma_access_blocked_reply(),
-                'quota_info': {'access_blocked': True},
-                'audit_events': [{
-                    'event_type': 'qqma_access_blocked',
-                    'payload': {'user_id': uid, 'message_id': str(message_id or ''), 'route': 'economy_private_access'},
-                }],
-            }
         if is_system_master(uid):
             access_context = self.qqma_private_access_context(user_id=uid)
             return {
