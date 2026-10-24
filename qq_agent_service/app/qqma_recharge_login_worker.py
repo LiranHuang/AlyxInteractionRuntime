@@ -2505,12 +2505,22 @@ def _write_payment_authorization_marker(
     )
     postcondition: dict[str, Any] = {}
     if authorization_channel == 'qqma_visual_authorization_click' and not skip_click_execution:
+        if not bool(payload.get('executed')):
+            return False
         capture = post_action_capture if isinstance(post_action_capture, dict) else {}
         metadata = _load_observation_metadata_raw(capture)
         page_type = _page_type_value(metadata, default=_page_type_value(capture, default='unknown')).strip()
         image_path = str(metadata.get('image_path') or metadata.get('screenshot_path') or capture.get('screenshot_path') or '')
         local_image_path = _local_artifact_path(image_path)
         current_image_available = bool(local_image_path and local_image_path.exists())
+        current_text = re.sub(r'\s+', '', str(metadata.get('ocr_text') or '')).casefold()
+        purchase_success_visible = bool(
+            current_image_available
+            and (
+                ('已购买物品' in current_text and '发送至您的账号' in current_text)
+                or ('itempurchased' in current_text and 'youraccount' in current_text)
+            )
+        )
         authorization_button_still_visible = (
             _steam_authorize_button_visible(metadata)
             if page_type == 'payment_page' and current_image_available
@@ -2523,10 +2533,12 @@ def _write_payment_authorization_marker(
             and not authorization_button_still_visible
         )
         postcondition = {
-            'verified': transitioned_from_payment_page or button_disappeared_on_payment_page,
+            'verified': transitioned_from_payment_page or button_disappeared_on_payment_page or purchase_success_visible,
             'page_type': page_type or 'unknown',
             'authorization_button_visible': authorization_button_still_visible,
             'current_image_available': current_image_available,
+            'purchase_success_visible': purchase_success_visible,
+            'purchase_success_evidence_source': 'fresh_post_authorize_capture' if purchase_success_visible else '',
             'screenshot_path': str(
                 metadata.get('image_path')
                 or metadata.get('screenshot_path')

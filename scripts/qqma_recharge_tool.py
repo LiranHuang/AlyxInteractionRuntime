@@ -2522,7 +2522,11 @@ def _shared_main_control_response(
             'recharge_flow_mode': str(dispatch.get('recharge_flow_mode') or ''),
         }, 'page': page,
         'decision': {'tool_guidance': guidance, 'blockers': list(result.get('blockers') or [])},
-        'execution': {key: result.get(key) for key in ('action', 'status', 'executed', 'reason')},
+        'execution': {
+            key: result.get(key)
+            for key in ('action', 'status', 'executed', 'reason', 'verified_logout', 'terminal_blocker')
+            if result.get(key) not in ('', None)
+        },
         'terminal': terminal,
     }
     response['execution']['terminal'] = terminal
@@ -2539,6 +2543,49 @@ def _run_shared_main_control_action(
     public = {key: payload[key] for key in (*PUBLIC_ACTION_FIELDS[tool], 'precise_scroll') if key in payload}
     try:
         validate_public_action(tool, public, payment_scroll=True)
+        if public.get('page_type') == 'login_page' and tool in {'coordinate_click', 'logout_account'}:
+            current_capture = desktop_runtime.load_current_capture(paths)
+            if worker._logout_capture_verified({'post_action_capture': current_capture}):
+                if tool == 'coordinate_click':
+                    return _shared_main_control_response(tool, {
+                        'ok': False,
+                        'action': tool,
+                        'status': 'verified_logout_page_click_rejected',
+                        'executed': False,
+                        'reason': 'The current account/password login page already proves logout; do not click its back arrow or any other control',
+                        'verified_logout': True,
+                        'decision_prompt': (
+                            'logout_terminal_gate=verified_login_page | the account/password login page already proves logout | '
+                            'do not use coordinate_click or move to an outer start page | call logout_account once to let the existing terminal hook close the order'
+                        ),
+                        'post_action_capture': current_capture,
+                    }, dispatch, paths)
+                result = {
+                    'ok': True,
+                    'action': tool,
+                    'status': 'store_page_logout_verified',
+                    'executed': False,
+                    'reason': 'Current account/password login page already proves logout; no further desktop input was executed',
+                    'verified_logout': True,
+                    'post_action_capture': current_capture,
+                }
+                worker._write_logout_marker(paths, result)
+                terminal_command = worker._auto_terminal_command_after_verified_logout(dispatch, paths)
+                if terminal_command:
+                    terminal_result = _execute_command(dispatch, paths, terminal_command)
+                    result['auto_terminal_result'] = terminal_result
+                    result['status'] = str(terminal_result.get('status') or result['status'])
+                else:
+                    result.update(
+                        status='store_page_logout_verified_terminal_blocked',
+                        terminal_blocker='payment_authorization_marker_missing',
+                        decision_prompt=(
+                            'logout_terminal_gate=verified_login_page | logout is complete and the login page is now frozen | '
+                            'the remaining blocker is missing payment authorization evidence, not logout depth | '
+                            'do not use coordinate_click or logout_account again; use abort_with_report for manual evidence review'
+                        ),
+                    )
+                return _shared_main_control_response(tool, result, dispatch, paths)
         # Only payment semantics need internal routing. Ordinary navigation never
         # passes through the old category planner or OCR-selected coordinates.
         routing = {}

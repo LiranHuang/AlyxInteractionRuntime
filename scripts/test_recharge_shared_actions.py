@@ -276,6 +276,129 @@ def test_authorization_click_records_marker_only_after_fresh_page_transition(tmp
     assert payload['postcondition']['page_type'] == 'shop_page'
 
 
+def test_authorization_click_records_marker_from_fresh_purchase_success_receipt(tmp_path):
+    image = tmp_path / 'purchase-success.png'
+    image.write_bytes(b'fresh-frame')
+    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
+    capture = {'page_type': 'unknown', 'screenshot_path': str(image)}
+    metadata = {
+        'page_type': '',
+        'image_path': str(image),
+        'ocr_text': 'VIII Kampfpanzer 07 RH 已购买物品。请等待发送至您的账号。 $8.99',
+    }
+    with patch.object(worker, '_load_observation_metadata_raw', return_value=metadata):
+        recorded = worker._write_payment_authorization_marker(
+            {'target_product_name': 'VIII Kampfpanzer 07 RH', 'expected_usd_price': '8.99'},
+            worker_paths,
+            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
+            {'executed': True, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
+            post_action_capture=capture,
+        )
+
+    payload = json.loads((tmp_path / 'task_payment_authorization_marker.json').read_text(encoding='utf-8'))
+    assert recorded is True
+    assert payload['postcondition_verified'] is True
+    assert payload['postcondition']['page_type'] == 'unknown'
+    assert payload['postcondition']['purchase_success_visible'] is True
+    assert payload['postcondition']['purchase_success_evidence_source'] == 'fresh_post_authorize_capture'
+
+
+def test_purchase_success_receipt_cannot_create_marker_without_executed_authorize_click(tmp_path):
+    image = tmp_path / 'purchase-success.png'
+    image.write_bytes(b'fresh-frame')
+    worker_paths = {'event': tmp_path / 'task_runner_event.json'}
+    with patch.object(worker, '_load_observation_metadata_raw', return_value={
+        'page_type': '',
+        'image_path': str(image),
+        'ocr_text': '已购买物品。请等待发送至您的账号。',
+    }):
+        recorded = worker._write_payment_authorization_marker(
+            {},
+            worker_paths,
+            {'status': 'store_page_action_executed', 'action': 'coordinate_click'},
+            {'executed': False, 'flow_state': {'authorization_channel': 'qqma_visual_authorization_click'}},
+            post_action_capture={'page_type': 'unknown', 'screenshot_path': str(image)},
+        )
+
+    assert recorded is False
+    assert not (tmp_path / 'task_payment_authorization_marker.json').exists()
+
+
+def test_verified_login_page_logout_is_idempotent_and_auto_finalizes_without_desktop_input(tmp_path):
+    dispatch = {'task_id': 'test-shared', 'source_order_id': 'test-shared', 'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    capture = {
+        'page_type': 'login_page',
+        'screenshot_path': '/same/login.png',
+        'visual_grid': {'ok': True, 'overlay_image': '/same/login-grid.png'},
+    }
+    paths = {'command_history': tmp_path / 'history'}
+    terminal_command = {'action': 'finalize_purchase_success'}
+    with patch.object(tool.desktop_runtime, 'load_current_capture', return_value=capture), patch.object(worker, '_logout_capture_verified', return_value=True), patch.object(worker, '_write_logout_marker') as write_logout, patch.object(worker, '_auto_terminal_command_after_verified_logout', return_value=terminal_command), patch.object(tool, '_execute_command', return_value={'status': 'purchase_completed', 'action': 'finalize_purchase_success'}) as finalize, patch.object(tool.desktop_runtime, 'prepare_command') as prepare, patch.object(tool.desktop_runtime, 'execute_step') as execute:
+        response = tool._run_shared_main_control_action(
+            'logout_account',
+            {'page_type': 'login_page', 'reason': 'credential form proves logout'},
+            dispatch,
+            paths,
+        )
+
+    assert response['terminal'] is True
+    assert response['status'] == 'purchase_completed'
+    assert response['execution']['verified_logout'] is True
+    assert response['execution']['executed'] is False
+    write_logout.assert_called_once()
+    finalize.assert_called_once_with(dispatch, paths, terminal_command)
+    prepare.assert_not_called()
+    execute.assert_not_called()
+
+
+def test_verified_login_page_rejects_back_arrow_click_before_desktop_input(tmp_path):
+    dispatch = {'task_id': 'test-shared', 'source_order_id': 'test-shared', 'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    capture = {
+        'page_type': 'login_page',
+        'screenshot_path': '/same/login.png',
+        'visual_grid': {'ok': True, 'overlay_image': '/same/login-grid.png'},
+    }
+    with patch.object(tool.desktop_runtime, 'load_current_capture', return_value=capture), patch.object(worker, '_logout_capture_verified', return_value=True), patch.object(tool.desktop_runtime, 'prepare_command') as prepare, patch.object(tool.desktop_runtime, 'execute_step') as execute:
+        response = tool._run_shared_main_control_action(
+            'coordinate_click',
+            {'page_type': 'login_page', 'grid_cell': 'R01C01', 'reason': 'click visible back arrow'},
+            dispatch,
+            {'command_history': tmp_path / 'history'},
+        )
+
+    assert response['ok'] is False
+    assert response['terminal'] is False
+    assert response['status'] == 'verified_logout_page_click_rejected'
+    assert response['execution']['verified_logout'] is True
+    assert 'do not use coordinate_click' in response['decision']['tool_guidance']
+    prepare.assert_not_called()
+    execute.assert_not_called()
+
+
+def test_verified_login_page_without_payment_marker_freezes_ui_and_names_blocker(tmp_path):
+    dispatch = {'task_id': 'test-shared', 'source_order_id': 'test-shared', 'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    capture = {
+        'page_type': 'login_page',
+        'screenshot_path': '/same/login.png',
+        'visual_grid': {'ok': True, 'overlay_image': '/same/login-grid.png'},
+    }
+    with patch.object(tool.desktop_runtime, 'load_current_capture', return_value=capture), patch.object(worker, '_logout_capture_verified', return_value=True), patch.object(worker, '_write_logout_marker'), patch.object(worker, '_auto_terminal_command_after_verified_logout', return_value=None), patch.object(tool.desktop_runtime, 'prepare_command') as prepare, patch.object(tool.desktop_runtime, 'execute_step') as execute:
+        response = tool._run_shared_main_control_action(
+            'logout_account',
+            {'page_type': 'login_page', 'reason': 'credential form proves logout'},
+            dispatch,
+            {'command_history': tmp_path / 'history'},
+        )
+
+    assert response['terminal'] is False
+    assert response['status'] == 'store_page_logout_verified_terminal_blocked'
+    assert response['execution']['verified_logout'] is True
+    assert response['execution']['terminal_blocker'] == 'payment_authorization_marker_missing'
+    assert 'do not use coordinate_click or logout_account again' in response['decision']['tool_guidance']
+    prepare.assert_not_called()
+    execute.assert_not_called()
+
+
 @pytest.mark.parametrize('page,reason', [('payment_page', '关闭授权窗口'), ('product_detail_page', '购买此商品')])
 def test_navigation_cannot_overwrite_authorization_evidence(tmp_path, page, reason):
     fields = {'page_type': page, 'grid_cell': 'R01C01', 'reason': reason}
