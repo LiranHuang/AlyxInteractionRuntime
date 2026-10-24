@@ -60,6 +60,7 @@ HISTORICAL_QUALITY_REVIEW_VERSION = 'l2_historical_quality_review_gpt54mini_v2'
 MANUAL_QUALITY_RETIREMENT_VERSION = 'l2_manual_quality_retirement_v1'
 AUDITED_RESTORE_VERSION = 'l2_audited_memory_restore_v1'
 AUDITED_RESTORE_REVIEW_REFERENCE = 'l2manual_dc01bc93a94e23bd'
+AUDITED_RESTORE_L2_FACT_ID = 'l2_1e86d85c877540395d4b5025'
 AUDITED_RESTORE_RAW_MESSAGE_IDS = frozenset({'184821742', '1748311898', '30186835'})
 AUDITED_RESTORE_GROUP_ID = '111840729'
 AUDITED_RESTORE_SENDER_ID = '1990236739'
@@ -2217,7 +2218,7 @@ def restore_l2_item_with_audit(
     fact_id = str(target.get('id') or '').strip()
     current_snapshot = target.get('current')
     restore_snapshot = target.get('restore')
-    if not fact_id or not _restore_snapshot_complete(current_snapshot, _L2_RESTORE_FIELDS) or not _restore_snapshot_complete(restore_snapshot, _L2_RESTORE_FIELDS):
+    if fact_id != AUDITED_RESTORE_L2_FACT_ID or not _restore_snapshot_complete(current_snapshot, _L2_RESTORE_FIELDS) or not _restore_snapshot_complete(restore_snapshot, _L2_RESTORE_FIELDS):
         return {'ok': False, 'error': 'complete_l2_snapshots_required'}
     raw_ids = evidence.get('raw_message_ids')
     if not isinstance(raw_ids, list) or not raw_ids or any(not str(value).strip() for value in raw_ids):
@@ -2225,7 +2226,13 @@ def restore_l2_item_with_audit(
     raw_ids = list(dict.fromkeys(str(value).strip() for value in raw_ids))
     if set(raw_ids) != AUDITED_RESTORE_RAW_MESSAGE_IDS:
         return {'ok': False, 'error': 'raw_message_evidence_mismatch'}
-    if current_snapshot.get('group_id') != AUDITED_RESTORE_GROUP_ID or current_snapshot.get('subject_user_id') != AUDITED_RESTORE_SENDER_ID:
+    if (
+        current_snapshot.get('group_id') != AUDITED_RESTORE_GROUP_ID
+        or current_snapshot.get('subject_user_id') != AUDITED_RESTORE_SENDER_ID
+        or restore_snapshot.get('group_id') != AUDITED_RESTORE_GROUP_ID
+        or restore_snapshot.get('subject_user_id') != AUDITED_RESTORE_SENDER_ID
+        or set(_json_list(restore_snapshot.get('source_ids_json'))) != AUDITED_RESTORE_RAW_MESSAGE_IDS
+    ):
         return {'ok': False, 'error': 'restore_target_identity_mismatch'}
     jobs = evidence.get('jobs')
     if not isinstance(jobs, list):

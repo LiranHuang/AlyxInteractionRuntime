@@ -47,6 +47,21 @@ PROFILE_ITEM_LIFECYCLE_AUDIT_KEY = 'profile_item_lifecycle_audit'
 AUDITED_RESTORE_VERSION = 'l2_audited_memory_restore_v1'
 AUDITED_RESTORE_REVIEW_REFERENCE = 'l2manual_dc01bc93a94e23bd'
 AUDITED_RESTORE_RAW_MESSAGE_IDS = frozenset({'184821742', '1748311898', '30186835'})
+AUDITED_RESTORE_USER_ID = '1990236739'
+AUDITED_RESTORE_GROUP_ID = '111840729'
+AUDITED_RESTORE_L2_FACT_ID = 'l2_1e86d85c877540395d4b5025'
+AUDITED_RESTORE_L3_ITEM_ID = 'l3_47004e92660e877ed5fa049d'
+AUDITED_RESTORE_L3_ITEM = {
+    'id': AUDITED_RESTORE_L3_ITEM_ID,
+    'type': 'preferences',
+    'text': '在游戏中重视击杀人头，认为击杀优先于协助或伤害数据。',
+    'confidence': 0.91,
+    'status': 'active',
+    'updated_at': '2026-09-24T18:58:32+02:00',
+    'evidence_l2_ids': [AUDITED_RESTORE_L2_FACT_ID],
+    'evidence_source_ids': ['1748311898', '184821742', '30186835'],
+    'group_ids': [AUDITED_RESTORE_GROUP_ID],
+}
 L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-6-luna')
 L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna')
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
@@ -3446,13 +3461,23 @@ def restore_l3_profile_item_tombstone(
         return {'ok': False, 'error': 'complete_l3_restore_evidence_required'}
     if not isinstance(restore_index, int) or restore_index < 0:
         return {'ok': False, 'error': 'restore_index_required'}
-    if _safe_id(restore_item.get('id')) != item_id or str(restore_item.get('type') or section) != section:
+    if (
+        uid != AUDITED_RESTORE_USER_ID
+        or section != 'preferences'
+        or item_id != AUDITED_RESTORE_L3_ITEM_ID
+        or restore_item != AUDITED_RESTORE_L3_ITEM
+        or tombstone.get('item_id') != item_id
+        or tombstone.get('section') != section
+        or tombstone.get('text_fingerprint') != _profile_item_fingerprint(section=section, text=str(restore_item.get('text') or ''))
+        or set(_string_list(tombstone.get('evidence_l2_ids'))) != {AUDITED_RESTORE_L2_FACT_ID}
+    ):
         return {'ok': False, 'error': 'restore_item_identity_mismatch'}
     if tombstone.get('restored_at') or tombstone.get('restore_audit_id') or tombstone.get('restore_reference'):
         return {'ok': False, 'error': 'tombstone_already_restored'}
 
     path = user_profile_path(uid, root=profile_root or user_profile_root())
     profile = _read_profile(path, user_id=uid)
+    original_profile = json.loads(json.dumps(profile, ensure_ascii=False))
     if _exact_profile_item(profile, section=section, item_id=item_id) is not None:
         return {'ok': False, 'error': 'l3_current_item_mismatch'}
     records = _profile_item_deletion_records(profile)
@@ -3498,21 +3523,37 @@ def restore_l3_profile_item_tombstone(
     profile['confidence'] = _profile_confidence(profile)
     profile['updated_at'] = audit['created_at']
     _attach_entity_index(profile, sections=SECTIONS, subject_type='user')
-    _write_user_profile_atomic(path, profile)
-
     derived: dict[str, Any] = {'skipped': True}
-    if rebuild_derived:
-        index_result = rebuild_l3_entity_indexes(user_id=uid, profile_root=profile_root or user_profile_root())
-        group_root = (profile_root or user_profile_root()).parent / GROUP_PROFILE_DIR_NAME
-        kg_result = rebuild_l3_kg(
-            kg_path=kg_path,
-            user_root=profile_root or user_profile_root(),
-            group_root=group_root,
-            max_user_profiles=1,
-            max_group_profiles=1,
-            include_knowledge=False,
-        )
-        derived = {'entity_index': index_result, 'kg': kg_result}
+    kg_con: sqlite3.Connection | None = None
+    profile_written = False
+    try:
+        if rebuild_derived:
+            kg_con = connect_l3_kg(kg_path)
+            kg_con.execute('BEGIN IMMEDIATE')
+            kg_result = _insert_profile_kg(
+                kg_con,
+                profile={'user_id': uid, section: [dict(restore_item)]},
+                profile_path=path,
+                sections=SECTIONS,
+                subject_type='user',
+            )
+            derived = {
+                'entity_index': {'ok': True, 'profiles_updated': 1, 'written_paths': [str(path)]},
+                'kg': {'ok': True, 'mode': 'targeted_upsert', **kg_result},
+            }
+        _write_user_profile_atomic(path, profile)
+        profile_written = True
+        if kg_con is not None:
+            kg_con.commit()
+    except Exception:
+        if kg_con is not None:
+            kg_con.rollback()
+        if profile_written:
+            _write_user_profile_atomic(path, original_profile)
+        raise
+    finally:
+        if kg_con is not None:
+            kg_con.close()
     return {
         'ok': True,
         'version': AUDITED_RESTORE_VERSION,

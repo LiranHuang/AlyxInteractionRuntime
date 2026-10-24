@@ -57,14 +57,7 @@ def _l2_evidence(con, before, current, restore_jobs, current_jobs):
         'jobs': [
             {
                 'current': _snap(current_job, l2._L3_JOB_RESTORE_FIELDS),
-                'restore': {
-                    **_snap(restore_job, l2._L3_JOB_RESTORE_FIELDS),
-                    'status': 'pending',
-                    'attempts': 0,
-                    'processed_at': '',
-                    'last_error': '',
-                    'output_refs_json': '[]',
-                },
+                'restore': _snap(restore_job, l2._L3_JOB_RESTORE_FIELDS),
             }
             for restore_job, current_job in zip(restore_jobs, current_jobs)
         ],
@@ -77,6 +70,11 @@ def test_l2_restore_is_evidence_gated_and_preserves_source_ids() -> None:
         con = l2.connect_l2(db)
         l2._upsert_items(con, [_item()])
         before = con.execute('SELECT * FROM l2_items WHERE id = ?', (FACT_ID,)).fetchone()
+        con.execute(
+            "UPDATE l3_consumer_jobs SET status = 'processed', attempts = 1, processed_at = ?, output_refs_json = ? WHERE l2_fact_id = ?",
+            ('2026-10-20T01:00:00+02:00', '["frozen-output-ref"]', FACT_ID),
+        )
+        con.commit()
         jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ?', (FACT_ID,)).fetchall()
         assert len(jobs) == 2
         assert l2.retire_l2_items_with_audit(
@@ -111,6 +109,9 @@ def test_l2_restore_is_evidence_gated_and_preserves_source_ids() -> None:
         assert json.loads(row['source_ids_json']) == RAW_IDS
         after_ids = con.execute('SELECT message_id FROM l2_evidence WHERE l2_fact_id = ? ORDER BY message_id', (FACT_ID,)).fetchall()
         assert [row['message_id'] for row in after_ids] == [row['message_id'] for row in before_ids]
+        restored_jobs = con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ? ORDER BY consumer, processor_version', (FACT_ID,)).fetchall()
+        expected_jobs = sorted((_snap(job, l2._L3_JOB_RESTORE_FIELDS) for job in jobs), key=lambda row: (row['consumer'], row['processor_version']))
+        assert [_snap(job, l2._L3_JOB_RESTORE_FIELDS) for job in restored_jobs] == expected_jobs
         audit = con.execute('SELECT review_version, decision, reason FROM l2_quality_reviews WHERE run_id = ?', ('restore_test_audit',)).fetchone()
         assert audit['review_version'] == l2.AUDITED_RESTORE_VERSION
         assert audit['decision'] == 'corrective_restore'
@@ -123,17 +124,7 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
         root = Path(tmp) / 'profiles'
         root.mkdir()
         uid = SENDER_ID
-        deleted_item = {
-            'id': 'l3_47004e92660e877ed5fa049d',
-            'type': 'identity',
-            'text': 'Snowluma restored identity fact.',
-            'confidence': 0.97,
-            'status': 'active',
-            'updated_at': '2026-10-20T00:00:00+02:00',
-            'evidence_l2_ids': [FACT_ID],
-            'evidence_source_ids': RAW_IDS,
-            'group_ids': [GROUP_ID],
-        }
+        deleted_item = dict(l3.AUDITED_RESTORE_L3_ITEM)
         other_item = {
             'id': 'l3_other',
             'type': 'preferences',
@@ -144,8 +135,8 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
         }
         tombstone = {
             'item_id': deleted_item['id'],
-            'section': 'identity',
-            'text_fingerprint': l3._profile_item_fingerprint(section='identity', text=deleted_item['text']),
+            'section': 'preferences',
+            'text_fingerprint': l3._profile_item_fingerprint(section='preferences', text=deleted_item['text']),
             'evidence_l2_ids': [FACT_ID],
             'deleted_at': '2026-10-24T00:00:00+02:00',
             'restored_at': '',
@@ -173,7 +164,7 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
             'raw_message_ids': RAW_IDS,
             'user_id': uid,
             'item_id': deleted_item['id'],
-            'section': 'identity',
+            'section': 'preferences',
             'current_tombstone': tombstone,
             'restore_item': deleted_item,
             'restore_index': 0,
@@ -184,28 +175,31 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
             rebuild_derived=False,
         )
         assert rejected['error'] == 'l3_tombstone_mismatch'
+        kg_path = Path(tmp) / 'l3.sqlite3'
+        assert l3.save_l3_kg_node(
+            node_id='unrelated-retained',
+            node_type='concept',
+            name='Unrelated retained node',
+            kg_path=kg_path,
+        )['ok']
         restored = l3.restore_l3_profile_item_tombstone(
             evidence=evidence,
             profile_root=root,
-            rebuild_derived=False,
+            kg_path=kg_path,
+            rebuild_derived=True,
         )
         assert restored['ok'] is True
         actual = json.loads(path.read_text(encoding='utf-8'))
-        assert actual['identity'] == [deleted_item]
-        assert actual['preferences'] == [other_item]
+        assert actual['preferences'] == [deleted_item, other_item]
         assert actual[l3.PROFILE_ITEM_DELETIONS_KEY][0]['deleted_at'] == tombstone['deleted_at']
         assert actual[l3.PROFILE_ITEM_DELETIONS_KEY][0]['restore_audit_id'] == 'restore_l3_test_audit'
         assert actual[l3.PROFILE_ITEM_LIFECYCLE_AUDIT_KEY][0]['review_reference'] == REFERENCE
-        rebuilt, accepted, rejected_count, returned = l3._build_profile_document(
-            user_id=uid,
-            items=[],
-            extracted={'identity': [], 'preferences': [], 'boundaries': [], 'relationships': [], 'stable_facts': [], 'conflicts': []},
-            mode='deterministic_debug',
-            source_db=Path(tmp) / 'missing-l2.sqlite3',
-            max_profile_items_per_section=8,
-            existing_profile=actual,
-        )
-        assert rebuilt['identity'] == [] or rebuilt['identity'] == [deleted_item]
+        unrelated = l3.search_l3_kg(query='Unrelated retained node', kg_path=kg_path)
+        assert [item['id'] for item in unrelated['items']] == ['unrelated-retained']
+        restored_node = l3.search_l3_kg(query='击杀人头', user_id=uid, kg_path=kg_path)
+        assert any(item['id'] == f"profile_item:{deleted_item['id']}" for item in restored_node['items'])
+        deletion_records = l3._profile_item_deletion_records(actual)
+        assert not l3._profile_item_is_deleted(deleted_item, deletion_records)
         assert actual[l3.PROFILE_ITEM_DELETIONS_KEY][0]['restore_reference'] == REFERENCE
 
 
