@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -269,18 +267,18 @@ def main() -> None:
     assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
     assert 'Do not send an interim reply before every tool call or every small check' not in group_system, 'normal chat must not carry the tool-call interim contract'
     assert '## Channel-Native Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
-    assert 'Required schema: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
-    assert '`message_id` only when replying to exact source message' in agent_prompt, 'QQMA JSON contract must route quote replies by message_id'
+    assert 'Required QQA keys: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
+    assert 'include `message_id` only for the exact source being answered' in agent_prompt, 'QQMA JSON contract must route quote replies by message_id'
     assert 'message_confidence' in agent_prompt, 'message_confidence schema/guidance missing from AGENTS.md'
-    assert 'Verify claims from profile/context/memory/tools' in agent_prompt, 'message confidence should require evidence checks'
-    assert 'Label fiction/野史' in agent_prompt, 'fictional/unverified label guidance missing from AGENTS.md'
-    assert '`affinity`: requires `event_type`, `delta_affinity`, `delta_trust`' in agent_prompt, 'affinity schema owner missing from AGENTS.md'
-    assert 'Never stringify `scene`, `affinity`, or `item_changes`' in agent_prompt, 'top-level structured fields guard missing from AGENTS.md'
-    assert 'QQMA must never emit `impression`, `profile_ops`, or any direct L3/profile mutation' in agent_prompt, 'direct profile-write prohibition missing from AGENTS.md'
-    assert 'that signal can enqueue L2 extraction only' in agent_prompt, 'L2-only memory evidence boundary missing from AGENTS.md'
-    assert 'Tool-use turns: at most two short non-JSON interim messages before final JSON' in agent_prompt, 'tool turn output owner missing from AGENTS.md'
-    assert '`group_proactive_topic`: final JSON only' in agent_prompt, 'tick final-only exception missing from AGENTS.md output owner'
-    assert 'QQ直答/@或主动tick已注入【本轮回复策略】时，该块独占本轮文本/语音选择' in agent_prompt, (
+    assert 'Ground mutable claims in profile/context/memory/tools' in agent_prompt, 'message confidence should require evidence checks'
+    assert 'label fiction/野史' in agent_prompt, 'fictional/unverified label guidance missing from AGENTS.md'
+    assert '`affinity` keeps `event_type`, `delta_affinity`, `delta_trust`' in agent_prompt, 'affinity schema owner missing from AGENTS.md'
+    assert 'Keep objects/arrays structured, never stringified' in agent_prompt, 'top-level structured fields guard missing from AGENTS.md'
+    assert 'never emit `profile_ops` or direct L3/profile mutations' in agent_prompt, 'direct profile-write prohibition missing from AGENTS.md'
+    assert 'may enqueue L2 extraction only' in agent_prompt, 'L2-only memory evidence boundary missing from AGENTS.md'
+    assert 'Tool turns allow at most two short in-character interim messages' in agent_prompt, 'tool turn output owner missing from AGENTS.md'
+    assert '`group_proactive_topic` emits final JSON only' in agent_prompt, 'tick final-only exception missing from AGENTS.md output owner'
+    assert 'If injected `【本轮回复策略】` exists for QQ direct/@ or proactive tick, it alone chooses text versus voice' in agent_prompt, (
         'AGENTS ordinary voice default must defer to the injected per-turn reply strategy'
     )
 
@@ -294,11 +292,10 @@ def main() -> None:
     assert '不足/普通争执不动作' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'ordinary disputes must not force moderation actions'
     assert 'niuniu_penalty' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed action policy belongs in AGENTS.md, not per-turn injection'
     assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 130, 'group moderation reminder exceeded its compact fixed-block budget'
-    assert 'QQMA Group Moderation Policy' in agent_prompt, 'detailed moderation owner missing from AGENTS.md'
-    assert agent_prompt.count('### QQMA Group Moderation Policy') == 1, 'detailed moderation policy must have one canonical owner'
-    assert 'final JSON must include a non-empty `moderation_actions`' in agent_prompt, 'Leon attack action requirement missing from AGENTS.md'
-    assert '`niuniu_penalty` only for a member persistently attacking Alyx' in agent_prompt, '牛牛 penalty boundary missing from AGENTS.md'
-    assert 'Never describe a proposed action as already executed' in agent_prompt, 'moderation execution truth boundary missing from AGENTS.md'
+    assert agent_prompt.count('## Moderation And Operations') == 1, 'moderation policy must have one compact canonical section'
+    assert 'requires non-empty proportionate `moderation_actions`' in agent_prompt, 'Leon attack action requirement missing from AGENTS.md'
+    assert 'The last is only for persistent evidenced attacks on Alyx' in agent_prompt, '牛牛 penalty boundary missing from AGENTS.md'
+    assert 'never claim execution before the executor validates' in agent_prompt, 'moderation execution truth boundary missing from AGENTS.md'
     assert 'sharp-tongue 嘴炮语气' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not force a sharp-tongue persona branch'
     assert '按 qqma-ironblood-group-moderation 审查' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not use heavy review wording'
     assert '{"action":"recall"' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation context should not inline long helper JSON examples'
@@ -576,9 +573,9 @@ def main() -> None:
     assert 'Users are allowed to buy snacks/toys and use them for ordinary everyday Alyx feeding/play interactions' not in group_system, 'ordinary feeding rule must not be duplicated in per-turn system prompt'
     assert 'V3 is not a permission gate for interaction' not in group_system, 'V3 rule must not be duplicated in per-turn system prompt'
     assert 'you may consume the item and reply warmly while keeping affinity casual/zero' not in group_system, 'casual zero-affinity feeding path must not be duplicated in per-turn system prompt'
-    assert '猫猫士多店库存' in agent_prompt, 'cat-feeding rules missing from QQMA AGENTS.md system layer'
-    assert 'only runtime 猫猫士多店库存 counts' in agent_prompt, 'cat-feeding inventory authority missing from system layer'
-    assert agent_prompt.count('no virtual feeding') == 1, 'virtual feeding system rule should have one owner'
+    assert 'cat_store_items' in agent_prompt, 'cat-feeding rules missing from QQMA AGENTS.md system layer'
+    assert 'uses runtime inventory only' in agent_prompt, 'cat-feeding inventory authority missing from system layer'
+    assert agent_prompt.count('no fabricated feeding/play') == 1, 'virtual feeding system rule should have one owner'
     assert 'item_changes' in agent_prompt, 'cat-feeding item_changes contract missing from system layer'
     soul_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/SOUL.md').read_text(encoding='utf-8')
     identity_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/IDENTITY.md').read_text(encoding='utf-8')
@@ -612,11 +609,11 @@ def main() -> None:
     assert '本轮为私聊或无 group_id' not in private_message, 'private-turn no-group-memory noise should be omitted'
     assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 
-    assert '"你" means Alyx, the QQ cat assistant / commander assistant, QA, QQMA, QQAgent helpers, and chat persona are Alyx runtime layers' in agent_prompt, 'Alyx shared-identity invariant missing'
-    assert 'Tool-use turns: at most two short non-JSON interim messages before final JSON' in agent_prompt, 'QQMA non-final tool progress cap missing'
-    assert agent_prompt.count('Tool-use turns: at most two short non-JSON interim messages before final JSON') == 1, 'QQMA non-final tool progress rule should have one owner'
+    assert '“你” means Alyx across QQMA/QQAgent helper layers' in agent_prompt, 'Alyx shared-identity invariant missing'
+    assert 'Tool turns allow at most two short in-character interim messages' in agent_prompt, 'QQMA non-final tool progress cap missing'
+    assert agent_prompt.count('Tool turns allow at most two short in-character interim messages') == 1, 'QQMA non-final tool progress rule should have one owner'
     assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'group moderation canonical skill instruction missing'
-    assert 'High-load tools, cross-group sending, scheduling/timers, and moderation actions may be authorized only by LeonYellow' in agent_prompt, 'heavy request authority boundary missing'
+    assert 'High-load tools, cross-group sending, scheduling/timers and moderation actions require LeonYellow' in agent_prompt, 'heavy request authority boundary missing'
     lowered = (group_system + '\n' + group_message).lower()
     assert 'read-only' not in lowered and 'readonly' not in lowered, 'obsolete per-turn read-only wording still present'
     assert 'non-destructive scripts/helpers' not in group_system, 'old weak helper wording still present'
@@ -628,58 +625,50 @@ def main() -> None:
     assert 'Available stickers and meanings' not in group_message, 'sticker catalog leaked into user message'
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
     assert agent_prompt.count('## Stickers') == 1, 'sticker system owner should appear once in AGENTS.md'
-    assert 'apply the skill\'s output, catalog, frequency, and safety gates' in agent_prompt, 'sticker activation must delegate detailed rules to its skill'
+    assert 'follow its catalog, frequency and safety gates' in agent_prompt, 'sticker activation must delegate detailed rules to its skill'
     assert 'inside `reply` only' not in agent_prompt, 'sticker output detail should not remain duplicated in AGENTS.md'
     assert 'never numeric or invented tags' not in agent_prompt, 'sticker catalog detail should live only in the sticker skill'
-    assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'AGENTS.md group moderation canonical skill missing'
-    assert agent_prompt.count('skills/qqma-ironblood-group-moderation/SKILL.md') == 1, 'AGENTS.md group moderation skill owner duplicated'
-    assert 'Clear group insults/abuse count as an order issue' not in agent_prompt, 'old broad group insult moderation owner should be removed'
-    assert 'Do not add a new QQA route or duplicate moderation owner' not in agent_prompt, 'old standalone moderation owner should be replaced by skill owner'
-    assert 'High-load tools, cross-group sending, scheduling/timers, and moderation actions may be authorized only by LeonYellow' in agent_prompt, 'AGENTS.md heavy request authority boundary missing'
-    assert 'Group adult topics → redirect to private' in agent_prompt, 'AGENTS.md group adult redirect boundary missing'
+    assert agent_prompt.count('skills/qqma-ironblood-group-moderation/SKILL.md') == 1, 'AGENTS.md moderation skill owner duplicated'
+    assert 'High-load tools, cross-group sending, scheduling/timers and moderation actions require LeonYellow' in agent_prompt
     assert '泛代充/充值/氪金/购买意图' in agent_prompt, 'AGENTS.md generic recharge guidance rule missing'
-    assert '绝不能调用 `qqma_recharge_action`' in agent_prompt, 'AGENTS.md recharge action boundary missing'
-    assert 'Verify claims from profile/context/memory/tools' in agent_prompt, 'AGENTS.md confidence evidence rule missing'
-    assert 'Label fiction/野史' in agent_prompt, 'AGENTS.md fictional label guidance missing'
+    assert '`qqma_recharge_action` 只属于已创建并付款订单的执行阶段' in agent_prompt, 'recharge action boundary missing'
 
     assert group_system == '', 'normal chat must not add a tool-triggering extra system prompt'
-    assert 'A direct insult or hostile command aimed at Alyx is already reusable negative interaction evidence' not in group_system, 'long direct insult profile_ops guidance should be absent'
-    assert '用户会用直接辱骂或敌意催促表达不满' not in group_system, 'direct insult negative profile_ops example should be absent'
+    assert 'A direct insult or hostile command aimed at Alyx is already reusable negative interaction evidence' not in group_system
+    assert '用户会用直接辱骂或敌意催促表达不满' not in group_system
     assert 'current_speaker.user_id' in agent_prompt, 'QQMA user_id source instruction missing from AGENTS.md'
-    assert 'ordinary non-adult image generation has no affinity-level gate' in agent_prompt, 'ordinary image no-gate rule missing from AGENTS.md'
-    assert 'do not choose a text-only reply to bypass generation' in agent_prompt, 'mandatory group interaction image trigger missing from AGENTS.md'
-    assert 'skills/qqma-affinity-story-contract/SKILL.md' in agent_prompt, 'affinity/story skill reference missing from AGENTS.md'
+    assert 'Ordinary non-adult image generation has no affinity-level gate' in agent_prompt, 'ordinary image no-gate rule missing'
+    assert 'best_friend`/`soulmate` required' not in agent_prompt, 'retired contradictory ordinary-image affinity gate remains'
+    assert 'Mandatory image turns cannot escape through text-only' in agent_prompt, 'mandatory image trigger missing'
+    assert 'skills/qqma-affinity-story-contract/SKILL.md' in agent_prompt, 'affinity/story skill reference missing'
     assert 'Chapter animation:' not in agent_prompt, 'chapter animation details should live in the affinity/story skill'
     assert 'group_memory_context' not in worker_req, 'group memory context must remain owned by the memory assembler'
 
-    protected_parts = []
-    for start, end in (
-        ('## Persona And Immersion', '## Identity'),
-        ('## Voice Generation Rules', '## Stickers'),
-        ('## Image Generation Rules', '## Runtime Task Hints'),
-    ):
-        protected_section = agent_prompt[agent_prompt.index(start):agent_prompt.index(end)]
-        if start == '## Voice Generation Rules':
-            protected_section = protected_section.replace(
-                '- QQ直答/@或主动tick已注入【本轮回复策略】时，该块独占本轮文本/语音选择；'
-                '下条日常语音默认仅在未注入时适用，更高优先级特定场景规则仍覆盖该块。\n',
-                '',
-            )
-        protected_parts.append(protected_section)
-    protected_parts.append('\n'.join(
-        line for line in agent_prompt.splitlines()
-        if re.search(r'private erotic|adult|erotic|色色|full nudity|explicit erotic|explicit group adult', line, re.I)
-    ))
-    protected_prompt = '\n---PROTECTED---\n'.join(protected_parts)
-    protected_hash = hashlib.sha256(protected_prompt.encode()).hexdigest().upper()
-    assert protected_hash == '057D61B0072D2052D8DF3E3B64257CB0DB46F53A9DF292C16AFA840B32C002FF', (
-        'adult/private erotic AGENTS rules changed unexpectedly'
+    required_adult_invariants = (
+        'affinity 100+ or an explicit equivalent such as `soulmate`',
+        'QQ `user_id=534612161`',
+        '`accountId=alyx`, `user_id=5689208206`',
+        'confirmed 18+ on 2026-06-23',
+        'Every explicit erotic dialogue turn is an atomic fresh image-and-voice turn',
+        'The only non-generation cases are an explicit text-only request, cancellation, meta/system/debug turn, unreachable ComfyUI, missing workflow',
+        'one fresh immediate Alyx-originated beat',
+        'Default erotic-image clothing is lingerie or minimal fabric that still covers nipples and vulva',
+        'expose nipples and vulva without censorship or mosaic',
+        'Adult mode never extends to groups or other users',
+        'never present image-only as completion',
+        'Snowluma/QQA final JSON `reply` contains exactly `MEDIA:<image-path>` followed by `AUDIO:<voice-path>`',
     )
-    assert len(agent_prompt) <= 33_390, 'stable QQMA AGENTS prompt exceeded the current bounded character budget'
-    assert '`agent-engineering-mindset` is the mandatory owner' in agent_prompt, 'engineering skill entrypoint missing'
-    assert 'Before the first edit, run `git status --porcelain=v1 --untracked-files=all`' not in agent_prompt, (
-        'engineering workflow detail should live in agent-engineering-mindset'
-    )
+    for invariant in required_adult_invariants:
+        assert invariant in agent_prompt, f'adult/private invariant missing: {invariant}'
+
+    assert 'SOUL.md` is the sole owner of everyday personality' in agent_prompt
+    assert 'mandatory inside every permitted visible `reply`' in agent_prompt
+    assert 'do not authorize客服、公告或审核员语气' in agent_prompt
+    assert len(agent_prompt) <= 17_500, 'stable QQMA AGENTS prompt exceeded the compact character budget'
+    assert 'QQAgent/QQA development runtime is deployed under WSL' not in agent_prompt
+    assert 'Mandatory Engineering Integrity' not in agent_prompt
+    assert 'Every synthesis call must provide exactly four bounded metadata fields' not in agent_prompt
+    assert 'The complete wrapped value must not exceed 84 Unicode characters' not in agent_prompt
 
     print('OK: QQMA payload injection verified')
 

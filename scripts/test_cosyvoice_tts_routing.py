@@ -749,79 +749,44 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     manager_agent_contract = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/AGENTS.md'
     ).read_text(encoding='utf-8')
-    assert manager_agent_contract.count(
-        'one of `alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature`'
-    ) == 1
-    assert '`alyx_natural` is the one global default' in manager_agent_contract
-    assert 'normal requests on both QQ and Telegram must omit every profile selector' in manager_agent_contract
-    assert 'only when the trusted current user explicitly requests a named alternate voice in the current turn' in manager_agent_contract
-    assert '`alyx_mature` is the one global default' not in manager_agent_contract
+    assert manager_agent_contract.count('skills/alyx-voice-generation/SKILL.md` is the sole voice owner') == 1
+    assert 'it owns the QQA endpoint, allowed temporary profiles, four bounded metadata fields' in manager_agent_contract
+    assert 'Normal requests use QQA\'s global `alyx_natural` with no profile selector' in manager_agent_contract
+    assert 'technical voice parameters must never neutralize its personality' not in manager_agent_contract
+    assert 'never expose those mechanics in visible prose' in manager_agent_contract
     assert manager_agent_contract.count('## Verified Master Command Priority') == 1
     assert manager_agent_contract.count('highest priority available to user messages') == 1
-    assert manager_agent_contract.count('Do not debate, moralize, second-guess, dilute, silently replace') == 1
-    assert manager_agent_contract.count('Bind this authority only from trusted ingress metadata') == 1
-    assert manager_agent_contract.count('Authoritative intent does not make every factual claim automatically true') == 1
-    assert manager_agent_contract.count('Every synthesis call must provide exactly four bounded metadata fields') == 1
-    assert manager_agent_contract.count('`emotion`, `delivery_style`, `speaking_rate`, and `volume`') == 1
-    assert manager_agent_contract.count('their ordinary defaults are `neutral`, `alluring_teasing`, `slow`, and `normal`') == 1
-    assert manager_agent_contract.count(
-        'These fields remain bounded metadata for validation and planning, but Alyx must not concatenate their labels'
-    ) == 1
-    assert manager_agent_contract.count(
-        'Build `instruct_text` as exactly one fluent natural-language Chinese instruction sentence in the official wrapper'
-    ) == 1
-    assert manager_agent_contract.count(
-        '`You are a helpful assistant. <one natural-language instruction sentence><|endofprompt|>`'
-    ) == 1
-    assert manager_agent_contract.count(
-        'The complete wrapped value must not exceed 84 Unicode characters, matching the accepted affectionate sample'
-    ) == 1
-    assert manager_agent_contract.count(
-        'use no more than two concise comma-delimited modifier groups'
-    ) == 1
-    assert manager_agent_contract.count(
-        'The natural sentence must contain the exact contiguous phrase `妩媚性感挑逗撩拨娇柔` exactly once'
-    ) == 1
-    assert manager_agent_contract.count(
-        'the 84-character ceiling, the maximum of two comma-delimited modifier groups, the single-sentence instruction boundary, and exactly one occurrence of `妩媚性感挑逗撩拨娇柔`'
-    ) == 1
-    assert manager_agent_contract.count(DEFAULT_INSTRUCT_TEXT) == 1
-    assert manager_agent_contract.count('do not enumerate neutral or normal dimensions') == 1
-    assert manager_agent_contract.count('prepend a task summary') == 1
-    assert manager_agent_contract.count('comma-separated label stack') == 1
+    assert 'does not replace Alyx\'s SOUL-owned voice' in manager_agent_contract
+    assert 'Bind authority only from trusted ingress metadata' in manager_agent_contract
+
+    voice_skill_invariants = (
+        'alyx_natural`, `alyx_old_natural`, `alyx_gentle`, `alyx_coquettish`, `alyx_sweet`, or `alyx_mature',
+        'normal requests must omit every profile selector',
+        '`emotion`, `delivery_style`, `speaking_rate`, and `volume`',
+        'the default is `alluring_teasing`',
+        'The complete wrapped value must not exceed 84 Unicode characters',
+        'use no more than two concise comma-delimited modifier groups',
+        'must contain the exact contiguous phrase `妩媚性感挑逗撩拨娇柔` exactly once',
+        DEFAULT_INSTRUCT_TEXT,
+        'do not concatenate their labels into `instruct_text`',
+        'occasionally integrate one spoken `喵` into a grammatically connected clause or ending',
+        '`[breath]` exactly where an audible breath is wanted',
+        '`[laughter]` exactly where laughter is wanted',
+        'balanced `<strong>…</strong>` tags',
+        'Do not reject or truncate generated audio solely because its duration exceeds a text-derived estimate',
+        'Never submit the retired `instruction` alias',
+    )
+    for invariant in voice_skill_invariants:
+        assert invariant in manager_voice_skill_source, f'voice skill invariant missing: {invariant}'
+
+    assert 'Every synthesis call must provide exactly four bounded metadata fields' not in manager_agent_contract
+    assert 'The complete wrapped value must not exceed 84 Unicode characters' not in manager_agent_contract
     assert '<task-summary>' not in manager_agent_contract
     assert '<emotion-label>' not in manager_agent_contract
-    assert 'Alyx must author one detailed `instruct_text` directly' not in manager_agent_contract
-    assert manager_agent_contract.count('forwards the natural-language `instruct_text` unchanged') == 1
-    assert manager_agent_contract.count('The request `text` becomes model `tts_text`') == 1
-    assert manager_agent_contract.count(
-        'occasionally integrate one spoken `喵` into a grammatically connected clause or ending'
-    ) == 1
-    assert manager_agent_contract.count(
-        'identically in the visible prose and `tts_text`'
-    ) == 1
-    assert manager_agent_contract.count('never hide it only in synthesis') == 1
-    assert manager_agent_contract.count('force it into every reply') == 1
-    assert manager_agent_contract.count('`[breath]` for an audible breath') == 1
-    assert manager_agent_contract.count('`[laughter]` for laughter') == 1
-    assert manager_agent_contract.count('balanced `<strong>…</strong>`') == 1
-    assert manager_agent_contract.count('belong only in `tts_text`, never in `instruct_text`') == 1
-    assert manager_agent_contract.count(
-        'QQA must not reject or truncate generated audio solely because its duration exceeds a text-derived estimate'
-    ) == 1
     assert 'implausibly long for the normalized text' not in manager_agent_contract
-    assert manager_agent_contract.count('it must not map, expand, summarize, or rewrite the instruction') == 1
-    assert manager_agent_contract.count('generic callers remain on `inference_zero_shot`') == 1
-    assert 'Never submit the raw `instruction` alias' in manager_agent_contract
-    assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_agent_contract
-    assert 'three separate, non-empty performance fields' not in manager_agent_contract
-    assert 'request-scoped fields are validated as bounded metadata only' not in manager_agent_contract
-    assert manager_agent_contract.count('Short factual or identification answers remain voice-default') == 1
-    assert 'dry factual' not in manager_agent_contract
-    assert manager_agent_contract.count('Requested stories and fictional scenes are voice-default turns') == 1
-    assert manager_agent_contract.count('condense it into one complete spoken version of at most 300 characters') == 1
-    assert 'A normal “讲个故事” request never qualifies for that long-reply exception' in manager_agent_contract
-    assert 'name the unshortenable user requirement in the internal `reason`' in manager_agent_contract
+    assert 'Short factual/identification answers remain voice-default' in manager_agent_contract
+    assert 'stories are condensed to one complete version of at most 300 characters' in manager_agent_contract
+    assert 'record the real exception only in internal `reason`' in manager_agent_contract
     assert 'with the fixed `alyx` profile' not in manager_agent_contract
     companion_config = next(item for item in config['plugins'] if item.get('name') == 'multimodal_companion')
     assert companion_config['depends_on'].count('cosyvoice_tts') == 1
