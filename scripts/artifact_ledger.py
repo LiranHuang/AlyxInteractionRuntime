@@ -17,6 +17,7 @@ GOVERNED_ROOTS = (
     r'D:\OpenClawWorkspaces\QQManagerAgent\memory',
     r'D:\OpenClawWorkspaces\QQManagerAgent\AGENTS.md',
     r'D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md',
+    r'D:\OpenClawWorkspaces\QQManagerAgent\scripts\fx_rate_deliver.sh',
 )
 
 
