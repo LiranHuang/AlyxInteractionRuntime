@@ -16,6 +16,7 @@ GOVERNED_ROOTS = (
     str(ROOT.resolve()),
     r'D:\OpenClawWorkspaces\QQManagerAgent\memory',
     r'D:\OpenClawWorkspaces\QQManagerAgent\AGENTS.md',
+    r'D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md',
 )
 
 

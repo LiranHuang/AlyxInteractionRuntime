@@ -10,6 +10,7 @@
   - `D:\OpenClawWorkspaces\QQAgent`
   - `D:\OpenClawWorkspaces\QQManagerAgent\memory`
   - `D:\OpenClawWorkspaces\QQManagerAgent\AGENTS.md`
+  - `D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md`
 - JSON or text exports are read-only views; no other writable ledger is permitted.
 
 ## Development and runtime changes

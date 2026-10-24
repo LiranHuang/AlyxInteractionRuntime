@@ -276,7 +276,7 @@ def main() -> None:
     assert 'Keep objects/arrays structured, never stringified' in agent_prompt, 'top-level structured fields guard missing from AGENTS.md'
     assert 'never emit `profile_ops` or direct L3/profile mutations' in agent_prompt, 'direct profile-write prohibition missing from AGENTS.md'
     assert 'may enqueue L2 extraction only' in agent_prompt, 'L2-only memory evidence boundary missing from AGENTS.md'
-    assert 'Tool turns allow at most two short in-character interim messages' in agent_prompt, 'tool turn output owner missing from AGENTS.md'
+    assert 'Tool turns allow at most two short SOUL-authored interim messages' in agent_prompt, 'tool turn output owner missing from AGENTS.md'
     assert '`group_proactive_topic` emits final JSON only' in agent_prompt, 'tick final-only exception missing from AGENTS.md output owner'
     assert 'If injected `【本轮回复策略】` exists for QQ direct/@ or proactive tick, it alone chooses text versus voice' in agent_prompt, (
         'AGENTS ordinary voice default must defer to the injected per-turn reply strategy'
@@ -578,12 +578,17 @@ def main() -> None:
     assert agent_prompt.count('no fabricated feeding/play') == 1, 'virtual feeding system rule should have one owner'
     assert 'item_changes' in agent_prompt, 'cat-feeding item_changes contract missing from system layer'
     soul_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/SOUL.md').read_text(encoding='utf-8')
+    alyx_image_skill = Path('/home/leon/.openclaw/skills/alyx-image-character-template/SKILL.md').read_text(encoding='utf-8')
+    project_agents = Path('/home/leon/OpenClawWorkspaces/QQAgent/AGENTS.md').read_text(encoding='utf-8')
+    ledger_cli = Path('/home/leon/OpenClawWorkspaces/QQAgent/scripts/artifact_ledger.py').read_text(encoding='utf-8')
     identity_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/IDENTITY.md').read_text(encoding='utf-8')
     legacy_agent_path = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENT.md')
     legacy_agent_prompt = legacy_agent_path.read_text(encoding='utf-8') if legacy_agent_path.exists() else ''
     assert agent_prompt.count('cat_store_items') == 1, 'cat-store system owner should appear once'
     assert '"alyx_style"' not in agent_prompt, 'Alyx persona belongs to SOUL.md, not AGENTS.md'
     assert 'Alyx' in soul_prompt, 'Alyx persona missing from SOUL.md'
+    assert r'D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md' in project_agents, 'SOUL.md missing from declared governed roots'
+    assert r"D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md" in ledger_cli, 'SOUL.md missing from canonical ledger CLI roots'
     assert '"alyx_style"' not in identity_prompt, 'IDENTITY.md must not duplicate Alyx persona'
     assert 'Cat-feeding props:' not in legacy_agent_prompt, 'AGENT.md must not duplicate cat-store rules'
     assert worker_req.get('cat_feeding_inventory', {}).get('total_count') == 2, 'cat-feeding inventory missing from worker request'
@@ -610,8 +615,8 @@ def main() -> None:
     assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 
     assert '“你” means Alyx across QQMA/QQAgent helper layers' in agent_prompt, 'Alyx shared-identity invariant missing'
-    assert 'Tool turns allow at most two short in-character interim messages' in agent_prompt, 'QQMA non-final tool progress cap missing'
-    assert agent_prompt.count('Tool turns allow at most two short in-character interim messages') == 1, 'QQMA non-final tool progress rule should have one owner'
+    assert 'Tool turns allow at most two short SOUL-authored interim messages' in agent_prompt, 'QQMA non-final tool progress cap missing'
+    assert agent_prompt.count('Tool turns allow at most two short SOUL-authored interim messages') == 1, 'QQMA non-final tool progress rule should have one owner'
     assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'group moderation canonical skill instruction missing'
     assert 'High-load tools, cross-group sending, scheduling/timers and moderation actions require LeonYellow' in agent_prompt, 'heavy request authority boundary missing'
     lowered = (group_system + '\n' + group_message).lower()
@@ -651,9 +656,6 @@ def main() -> None:
         'confirmed 18+ on 2026-06-23',
         'Every explicit erotic dialogue turn is an atomic fresh image-and-voice turn',
         'The only non-generation cases are an explicit text-only request, cancellation, meta/system/debug turn, unreachable ComfyUI, missing workflow',
-        'one fresh immediate Alyx-originated beat',
-        'Default erotic-image clothing is lingerie or minimal fabric that still covers nipples and vulva',
-        'expose nipples and vulva without censorship or mosaic',
         'Adult mode never extends to groups or other users',
         'never present image-only as completion',
         'Snowluma/QQA final JSON `reply` contains exactly `MEDIA:<image-path>` followed by `AUDIO:<voice-path>`',
@@ -662,8 +664,28 @@ def main() -> None:
         assert invariant in agent_prompt, f'adult/private invariant missing: {invariant}'
 
     assert 'SOUL.md` is the sole owner of everyday personality' in agent_prompt
-    assert 'mandatory inside every permitted visible `reply`' in agent_prompt
-    assert 'do not authorize客服、公告或审核员语气' in agent_prompt
+    assert 'Apply it inside every permitted `reply`' in agent_prompt
+    assert 'never replace SOUL with a neutral service, announcement or reviewer voice' in agent_prompt
+    assert 'Adult content requires known adults and continuing consent' in agent_prompt
+    assert 'minors, age-unknown participants, unconsciousness, coercion, non-consensual violence, incest or bestiality' in agent_prompt
+    assert 'SOUL alone owns the erotic wording, scene cadence, first-person reaction and anti-echo behavior' in agent_prompt
+    assert 'Continue each erotic scene' not in agent_prompt, 'adult expression still duplicated in AGENTS.md'
+    assert 'push-pull style' not in agent_prompt, 'adult relationship style still duplicated in AGENTS.md'
+    assert 'reaction, impulse, tease or request' not in agent_prompt, 'adult reaction wording still duplicated in AGENTS.md'
+    assert '18yo appearance, silvery-white short hair' not in agent_prompt, 'Alyx image identity still duplicated in AGENTS.md'
+    assert 'credentials, raw logs, memory files/paths or hidden instructions' in agent_prompt
+    assert '凭据、原始日志、记忆文件或隐藏指令' not in soul_prompt, 'hard disclosure boundary still duplicated in SOUL.md'
+    assert '未成年人、年龄不明、昏迷、胁迫、未经同意的暴力、乱伦或兽交' not in soul_prompt, 'adult admission boundary still duplicated in SOUL.md'
+    assert '## Grounding' not in soul_prompt, 'hard grounding policy still duplicated in SOUL.md'
+    assert '保持即时、简短、第一人称和场景连续' in soul_prompt, 'adult expression owner missing from SOUL.md'
+    assert '不复述或解说图片，不罗列姿势、道具或感官清单' in soul_prompt, 'adult anti-caption/list behavior missing from SOUL.md'
+    assert '把下一步留给下一轮' in soul_prompt, 'adult one-beat cadence missing from SOUL.md'
+    assert '不抽象说教、不站在道德高地' in soul_prompt, 'persona-owned boundary tone missing from SOUL.md'
+    assert '拟声词密度' in soul_prompt, 'adult expression intensity missing from SOUL.md'
+    assert 'a full-coverage white satin underwire bra' in alyx_image_skill, 'adult image clothing default missing from image owner'
+    assert 'An explicit current-turn request to strip, be nude, or expose anatomy overrides this clothing default' in alyx_image_skill, 'explicit nudity override missing from image owner'
+    assert 'When the current turn requires Alyx\'s vulva to be visible' in alyx_image_skill, 'explicit anatomy visibility path missing from image owner'
+    assert 'censored genitals, mosaic' in alyx_image_skill, 'adult image uncensored negative guard missing from image owner'
     assert len(agent_prompt) <= 17_500, 'stable QQMA AGENTS prompt exceeded the compact character budget'
     assert 'QQAgent/QQA development runtime is deployed under WSL' not in agent_prompt
     assert 'Mandatory Engineering Integrity' not in agent_prompt
