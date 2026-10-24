@@ -80,9 +80,9 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
         assert required in ordinary
     assert len(ordinary) < len(changing)
     assert len(ordinary) <= 250
-    assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 150
-    assert 'AGENTS.md「QQMA Group Moderation Policy」' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
-    assert '`moderation_actions` 仅为请求，由执行层校验' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
+    assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 130
+    assert 'AGENTS「QQMA Group Moderation Policy」' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
+    assert '`moderation_actions`仅请求，执行层校验' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 
 
 def test_story_state_and_unlock_output_contract_remain_complete() -> None:
@@ -141,6 +141,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
             'task_type': 'chat', 'message_id': '12345', 'current_user_message': '今晚一起兑现承诺',
             'current_speaker': {'user_id': 'u1', 'group_id': group_id, 'nickname': '测试用户', 'roles': ['member']},
             'user_profile_context': {'user_id': 'u1', 'affinity': affinity},
+            'reply_delivery': {'direct_bot_mention': bool(group_id)},
         }
 
     with patch('qq_agent_service.app.openclaw_persistent_backend.get_wardrobe_state', return_value=wardrobe), patch(
@@ -156,14 +157,16 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
 
     group_blocks = {row['block_id']: row['chars'] for row in group['_prompt_plan']['blocks']}
     private_blocks = {row['block_id']: row['chars'] for row in private['_prompt_plan']['blocks']}
-    assert group['_prompt_plan']['total_chars'] <= 1100
-    assert private['_prompt_plan']['total_chars'] <= 1150
-    assert group_blocks['relationship'] <= 555
+    assert group['_prompt_plan']['total_chars'] <= 1000
+    assert private['_prompt_plan']['total_chars'] <= 1050
+    assert group_blocks['relationship'] <= 540
     assert group_blocks['alyx_presence'] <= 250
-    assert group_blocks['group_moderation'] <= 150
+    assert group_blocks['group_moderation'] <= 130
+    assert group_blocks['reply_strategy'] <= 75
     assert group_blocks['speaker_identity'] <= 110
-    assert private_blocks['memory_build'] <= 220
-    assert '【记忆构建触发评估】' in private_message
+    assert private_blocks['memory_build'] <= 210
+    assert '【记忆构建】' in private_message
+    assert 'reason:"长期价值"}`' in private_message and 'reason:"长期价值"}}`' not in private_message
 
 
 if __name__ == '__main__':

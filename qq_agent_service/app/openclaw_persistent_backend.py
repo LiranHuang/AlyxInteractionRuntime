@@ -50,8 +50,8 @@ _CONFIG_LOCK = threading.RLock()
 _CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
-    '按 AGENTS.md「QQMA Group Moderation Policy」看当前/近期上下文；证据不足或普通争执不动作。\n'
-    '`moderation_actions` 仅为请求，由执行层校验；无动作省略；@/proactive tick同规，禁入口关键词/计数器预判。'
+    'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
+    '`moderation_actions`仅请求，执行层校验；无动作省略；@/tick同规，禁关键词/计数预判。'
 )
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
@@ -383,10 +383,10 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     if not uid or not message_id.isdigit():
         return []
     return [
-        '【记忆构建触发评估】',
-        f'仅私聊实际回复且本条含稳定可复用信息、confidence>=0.78时输出 '
+        '【记忆构建】',
+        f'仅私聊实际回复；有稳定可复用信息且confidence>=0.78才输出'
         f'`memory_build_evidence={{subject_user_id:"{uid}",group_id:"{gid}",evidence_message_ids:["{message_id}"],'
-        'confidence:0.78-1,reason:"长期价值"}}`；证据仅当前数字消息id；闲聊/表情/一次性情绪/不确定/NO_REPLY省略。',
+        'confidence:0.78-1,reason:"长期价值"}`；证据限本条数字message_id；闲聊/表情/一次性情绪/不确定/NO_REPLY省略。',
     ]
 
 
@@ -591,8 +591,8 @@ def _alyx_presence_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     else:
         lines.append('潜在场景: 无')
     lines.append(
-        '规则:服饰仅明确换装，否则延续；衣柜非用户记忆。scene群共享/私聊隔离；#1事实、#2-3时序待验；'
-        '延续/细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
+        '规则:服饰仅明确换装且非用户记忆；scene群共享/私聊隔离；#1事实/#2-3时序待验；'
+        '细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
     )
     return lines
 
@@ -1472,9 +1472,7 @@ def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
     }
     return [
         '【本轮回复策略】',
-        f'通用回复方式随机数，本轮：{reply_mode_roll:.6f}',
-        '＞0.2则使用文本回复，≤0.2则使用 Alyx 语音技能生成语音回复。',
-        '该随机数只决定实际回复时的文本/语音方式；NO_REPLY 或 POKE 不改写为文本或语音。',
+        f'roll={reply_mode_roll:.6f}；>0.2文本，≤0.2用Alyx语音技能；仅实际回复，NO_REPLY/POKE不变。',
     ]
 
 

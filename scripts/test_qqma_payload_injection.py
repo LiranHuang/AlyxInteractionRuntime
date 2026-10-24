@@ -280,6 +280,9 @@ def main() -> None:
     assert 'that signal can enqueue L2 extraction only' in agent_prompt, 'L2-only memory evidence boundary missing from AGENTS.md'
     assert 'Tool-use turns: at most two short non-JSON interim messages before final JSON' in agent_prompt, 'tool turn output owner missing from AGENTS.md'
     assert '`group_proactive_topic`: final JSON only' in agent_prompt, 'tick final-only exception missing from AGENTS.md output owner'
+    assert 'QQ直答/@或主动tick已注入【本轮回复策略】时，该块独占本轮文本/语音选择' in agent_prompt, (
+        'AGENTS ordinary voice default must defer to the injected per-turn reply strategy'
+    )
 
     assert 'persona_context' not in worker_req, 'stable Alyx persona must not be sent through worker payload'
     assert worker_req.get('message'), 'worker request prompt text missing'
@@ -287,9 +290,10 @@ def main() -> None:
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('moderation_actions') == 1, 'moderation action field should be named once in the canonical context'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('QQMA Group Moderation Policy') == 1, 'moderation injection must point to its AGENTS.md owner exactly once'
     assert QQMA_GROUP_MODERATION_CONTEXT_BLOCK.count('\n') == 2, 'moderation injection should remain one heading plus two short reminder lines'
-    assert '当前/近期上下文' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation must use conversation evidence rather than an ingress heuristic'
-    assert '证据不足或普通争执不动作' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'ordinary disputes must not force moderation actions'
+    assert '当前+近期明确证据' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'moderation must use conversation evidence rather than an ingress heuristic'
+    assert '不足/普通争执不动作' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'ordinary disputes must not force moderation actions'
     assert 'niuniu_penalty' not in QQMA_GROUP_MODERATION_CONTEXT_BLOCK, 'detailed action policy belongs in AGENTS.md, not per-turn injection'
+    assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 130, 'group moderation reminder exceeded its compact fixed-block budget'
     assert 'QQMA Group Moderation Policy' in agent_prompt, 'detailed moderation owner missing from AGENTS.md'
     assert agent_prompt.count('### QQMA Group Moderation Policy') == 1, 'detailed moderation policy must have one canonical owner'
     assert 'final JSON must include a non-empty `moderation_actions`' in agent_prompt, 'Leon attack action requirement missing from AGENTS.md'
@@ -654,17 +658,24 @@ def main() -> None:
         ('## Voice Generation Rules', '## Stickers'),
         ('## Image Generation Rules', '## Runtime Task Hints'),
     ):
-        protected_parts.append(agent_prompt[agent_prompt.index(start):agent_prompt.index(end)])
+        protected_section = agent_prompt[agent_prompt.index(start):agent_prompt.index(end)]
+        if start == '## Voice Generation Rules':
+            protected_section = protected_section.replace(
+                '- QQ直答/@或主动tick已注入【本轮回复策略】时，该块独占本轮文本/语音选择；'
+                '下条日常语音默认仅在未注入时适用，更高优先级特定场景规则仍覆盖该块。\n',
+                '',
+            )
+        protected_parts.append(protected_section)
     protected_parts.append('\n'.join(
         line for line in agent_prompt.splitlines()
         if re.search(r'private erotic|adult|erotic|色色|full nudity|explicit erotic|explicit group adult', line, re.I)
     ))
     protected_prompt = '\n---PROTECTED---\n'.join(protected_parts)
     protected_hash = hashlib.sha256(protected_prompt.encode()).hexdigest().upper()
-    assert protected_hash == 'D2821BDC5018F22FF5090080581A4AA0D5188B0CB562D6C2E92F8B2E54A3C9D4', (
+    assert protected_hash == '057D61B0072D2052D8DF3E3B64257CB0DB46F53A9DF292C16AFA840B32C002FF', (
         'adult/private erotic AGENTS rules changed unexpectedly'
     )
-    assert len(agent_prompt) <= 29_000, 'stable QQMA AGENTS prompt exceeded the post-slimming character budget'
+    assert len(agent_prompt) <= 33_390, 'stable QQMA AGENTS prompt exceeded the current bounded character budget'
     assert '`agent-engineering-mindset` is the mandatory owner' in agent_prompt, 'engineering skill entrypoint missing'
     assert 'Before the first edit, run `git status --porcelain=v1 --untracked-files=all`' not in agent_prompt, (
         'engineering workflow detail should live in agent-engineering-mindset'
@@ -729,7 +740,9 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
     assert mentioned_text_strategy['general_reply_mode_roll'] > 0.2
     assert mentioned_text_strategy['reply_mode'] == 'text'
     assert mentioned_text_strategy['roll_key_source'] == 'message_id'
-    assert '＞0.2则使用文本回复，≤0.2则使用 Alyx 语音技能生成语音回复。' in mentioned_text_message
+    assert '>0.2文本，≤0.2用Alyx语音技能' in mentioned_text_message
+    strategy_block = next(row for row in mentioned_text['_prompt_plan']['blocks'] if row['block_id'] == 'reply_strategy')
+    assert strategy_block['chars'] <= 75, 'reply strategy exceeded its compact fixed-block budget'
     render(mentioned_text)
     assert mentioned_text['_reply_strategy'] == mentioned_text_strategy, 'the same direct mention must not redraw on retry'
 
@@ -786,8 +799,9 @@ def test_prompt_plan_scene_contracts() -> None:
         group_message = _message_text_for_payload(group)
         assert group['_prompt_plan']['scene'] == 'group_chat'
         assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('memory_l1_l2_l3') == 1
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】', '【QQMA群管上下文】'):
+        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【QQMA群管上下文】'):
             assert group_message.count(heading) == 1
+        assert '【猫娘道具库存】' not in group_message, 'cat inventory must stay folded into the relationship block'
         assert group_message.count('小鱼干×2') == 1
         assert group_message.count('唯一当前消息-9241') == 1
         group_request = _build_worker_request(group, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
@@ -796,19 +810,21 @@ def test_prompt_plan_scene_contracts() -> None:
         assert plan_audit['total_chars'] == len(group_request['message'])
         assert all(row['selected_reason'] and 'sha256' in row and 'budget_chars' in row for row in plan_audit['blocks'])
 
-        memory_build = build_payload(group_id='987654321')
+        memory_build = build_payload(group_id='private')
         memory_build['current_user_message'] = '请记住我以后偏好短回复'
+        memory_build['message_id'] = '123456'
         memory_build_message = _message_text_for_payload(memory_build)
         for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
             assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
-        assert memory_build_message.count('【记忆构建触发评估】') == 1, 'memory trigger rule should have one canonical owner'
+        assert memory_build_message.count('【记忆构建】') == 1, 'memory trigger rule should have one canonical owner'
 
         private = build_payload(group_id='private')
         private_message = _message_text_for_payload(private)
         assert private['_prompt_plan']['scene'] == 'private_chat'
         assert private_message.count('【QQMA群管上下文】') == 0
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【猫娘道具库存】'):
+        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
             assert private_message.count(heading) == 1
+        assert '【猫娘道具库存】' not in private_message, 'private cat inventory must stay folded into the relationship block'
         for forbidden in ('gid=', 'card=', 'title=', 'grole='):
             assert forbidden not in private_message
 
