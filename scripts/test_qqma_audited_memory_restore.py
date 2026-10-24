@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -207,9 +209,81 @@ def test_l3_restore_preserves_tombstone_audit_and_non_target_items() -> None:
         assert actual[l3.PROFILE_ITEM_DELETIONS_KEY][0]['restore_reference'] == REFERENCE
 
 
+
+def test_supplied_frozen_snapshot_guard() -> None:
+    """Validate the externally supplied snapshot without assuming a production path."""
+    evidence_root = os.environ.get('QQMA_SHADOW_RECOVERY_ROOT')
+    if not evidence_root:
+        return
+    root = Path(evidence_root).expanduser()
+    db_path = root / 'qqma_memory_v2_l2.sqlite3'
+    profile_path = root / 'user_profile_v2' / f'{SENDER_ID}.json'
+    assert db_path.is_file(), db_path
+    assert profile_path.is_file(), profile_path
+
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    row = con.execute('SELECT * FROM l2_items WHERE id = ?', (FACT_ID,)).fetchone()
+    assert row is not None
+    assert row['status'] == 'active'
+    assert row['quality_status'] == 'accepted'
+    assert row['stability'] == 'stable'
+    assert row['quality_reason'] == '连续表达明确且可复用的游戏评价偏好'
+    assert row['quality_version'] == 'l2_semantic_quality_gpt54mini_v2'
+    assert row['reviewed_at'] == row['reviewed_by'] == row['retired_at'] == row['retirement_reason'] == ''
+    assert row['l3_kg_status'] == 'processed'
+    assert row['l3_kg_processed_at'] == '2026-09-24T18:58:35+02:00'
+    assert row['l3_kg_attempts'] == 1
+    assert row['l3_kg_last_error'] == ''
+    assert json.loads(row['source_ids_json']) == RAW_IDS
+    jobs = {
+        (job['consumer'], job['processor_version']): job
+        for job in con.execute('SELECT * FROM l3_consumer_jobs WHERE l2_fact_id = ?', (FACT_ID,))
+    }
+    assert len(jobs) == 3
+    graph = jobs[('knowledge_graph_extractor', 'qqma_l3_graph_incremental_v1')]
+    assert (graph['status'], graph['attempts'], graph['processed_at'], json.loads(graph['output_refs_json'])) == (
+        'processed', 1, '2026-09-24T18:58:35+02:00', [f'kg:l2:{FACT_ID}']
+    )
+    profile = jobs[('profile_abstractor', 'qqma_l3_profile_incremental_v1')]
+    assert (profile['status'], profile['attempts'], profile['processed_at']) == (
+        'processed', 1, '2026-09-24T18:58:34+02:00'
+    )
+    audited = jobs[('profile_abstractor', 'qqma_l3_profile_incremental_v2_audited_outcome')]
+    assert (audited['status'], audited['attempts'], audited['processed_at'], json.loads(audited['output_refs_json'])) == (
+        'processed', 0, '2026-10-07T20:43:58+02:00', [f'represented:historical_projection:{FACT_ID}']
+    )
+    con.close()
+
+    frozen_profile = json.loads(profile_path.read_text(encoding='utf-8'))
+    target_items = [
+        item
+        for item in frozen_profile.get('preferences', [])
+        if isinstance(item, dict) and item.get('id') == 'l3_47004e92660e877ed5fa049d'
+    ]
+    assert target_items == [{
+        'id': 'l3_47004e92660e877ed5fa049d',
+        'type': 'preferences',
+        'text': '在游戏中重视击杀人头，认为击杀优先于协助或伤害数据。',
+        'confidence': 0.91,
+        'status': 'active',
+        'updated_at': '2026-09-24T18:58:32+02:00',
+        'evidence_l2_ids': [FACT_ID],
+        'evidence_source_ids': ['1748311898', '184821742', '30186835'],
+        'group_ids': [GROUP_ID],
+    }]
+    target_nodes = [
+        node for node in frozen_profile.get('entity_index', {}).get('nodes', [])
+        if 'l3_47004e92660e877ed5fa049d' in (node.get('profile_item_ids') or [])
+    ]
+    assert target_nodes
+    assert all(node.get('subject_type') == 'user' for node in target_nodes)
+    assert all(node.get('evidence_l2_ids') == [FACT_ID] for node in target_nodes)
+
 def main() -> None:
     test_l2_restore_is_evidence_gated_and_preserves_source_ids()
     test_l3_restore_preserves_tombstone_audit_and_non_target_items()
+    test_supplied_frozen_snapshot_guard()
     print(json.dumps({'ok': True}))
 
 
