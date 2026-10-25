@@ -2091,6 +2091,31 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/comfy.png', 'ok': True},
     }
+    cosy_http = CosyVoiceTTSPlugin()
+    cosy_http.service.generate = lambda _request: {'audio_path': '/tmp/cosy.wav', 'ok': True}
+    http_result = cosy_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_success', 'status': 200, 'body': {'audio_path': '/tmp/cosy.wav', 'ok': True},
+    }
+    cosy_http.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('invalid request'))
+    http_result = cosy_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request',
+    }
+    cosy_http.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
+    http_result = cosy_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_failed', 'status': 502, 'detail': 'cosyvoice_tts_generation_failed',
+    }
 
 
 def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> None:
@@ -2102,10 +2127,7 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
         async def json(self):
             return {'contract': 'test'}
 
-    endpoints = (
-        (main.internal_cosyvoice_tts_generate, 'cosyvoice_tts_generation_failed'),
-        (main.internal_singing_generate, 'acestep_singing_generation_failed'),
-    )
+    endpoints = ((main.internal_singing_generate, 'acestep_singing_generation_failed'),)
     original = main._media_generation_decision
     try:
         main._media_generation_decision = lambda *_args: {'outcome': 'success', 'result': {'media_path': '/tmp/ok'}}
@@ -2134,26 +2156,31 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
         main._media_generation_decision = original
 
     class CapabilityRuntime:
-        def __init__(self, decision):
+        def __init__(self, capability, decision):
+            self.capability = capability
             self.decision = decision
 
         def dispatch_configured_http_capability_legacy(self, capability, body):
-            assert capability == 'comfyui-wai-generate'
+            assert capability == self.capability
             assert body == {'contract': 'test'}
             return {'decision': self.decision}
 
     original_runtime = main.plugin_runtime
     try:
-        main.plugin_runtime = lambda: CapabilityRuntime({'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/ok'}})
-        assert asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest())) == {'media_path': '/tmp/ok'}
-        response = TestClient(main.app).post('/internal/comfyui-wai-generate', json={'contract': 'test'})
-        assert response.status_code == 200 and response.json() == {'media_path': '/tmp/ok'}
+        for capability in ('comfyui-wai-generate', 'cosyvoice-tts-generate'):
+            main.plugin_runtime = lambda capability=capability: CapabilityRuntime(
+                capability,
+                {'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/ok'}},
+            )
+            assert asyncio.run(main.internal_plugin_capability(capability, JsonRequest())) == {'media_path': '/tmp/ok'}
+            response = TestClient(main.app).post(f'/internal/{capability}', json={'contract': 'test'})
+            assert response.status_code == 200 and response.json() == {'media_path': '/tmp/ok'}
         for decision, status, detail in (
             ({'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request'}, 400, 'invalid request'),
             ({'outcome': 'http_failed', 'status': 502, 'detail': 'comfyui_wai_generation_failed'}, 502, 'comfyui_wai_generation_failed'),
             ({'outcome': 'success', 'result': {'media_path': '/tmp/bad'}}, 502, 'plugin_capability_invalid_response'),
         ):
-            main.plugin_runtime = lambda decision=decision: CapabilityRuntime(decision)
+            main.plugin_runtime = lambda decision=decision: CapabilityRuntime('comfyui-wai-generate', decision)
             try:
                 asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest()))
                 raise AssertionError('generic capability must reject malformed or non-success plugin decisions')
@@ -2164,6 +2191,8 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert 'def internal_comfyui_wai_generate' not in source
+    assert 'def internal_cosyvoice_tts_generate' not in source
+    assert "_media_generation_decision('cosyvoice_tts'" not in source
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:

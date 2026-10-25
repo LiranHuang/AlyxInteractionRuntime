@@ -25,8 +25,10 @@ from plugins.cosyvoice_tts.plugin import (
     RETIRED_INSTRUCT_CONTROL_FIELDS,
     TTS_TEXT_FINE_GRAINED_MARKERS,
     CosyVoiceTTSError,
+    CosyVoiceTTSPlugin,
     CosyVoiceTTSService,
 )
+from qqa_core import PluginRuntime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -453,26 +455,50 @@ def test_openclaw_cli_uses_internal_plugin_contract() -> None:
         server.server_close()
 
 
-def test_internal_endpoint_uses_cosyvoice_named_operation() -> None:
+def test_internal_endpoint_uses_manifest_declared_cosyvoice_capability() -> None:
     tree = ast.parse((ROOT / 'app/main.py').read_text(encoding='utf-8'))
     function = next(
         node for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_cosyvoice_tts_generate'
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_plugin_capability'
     )
     calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
     assert any(
-        isinstance(call.func, ast.Name)
-        and call.func.id == '_media_generation_decision'
-        and len(call.args) >= 2
-        and isinstance(call.args[0], ast.Constant)
-        and call.args[0].value == 'cosyvoice_tts'
-        and isinstance(call.args[1], ast.Constant)
-        and call.args[1].value == 'cosyvoice_tts.generate.v1'
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == 'dispatch_configured_http_capability_legacy'
         for call in calls
     )
     assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == 'generate' for call in calls)
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'def internal_cosyvoice_tts_generate' not in main_source
     assert 'from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError' not in main_source
+    config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'cosyvoice-tts-generate:' in config
+    assert 'operation: cosyvoice_tts.http_generate.v1' in config
+
+
+def test_manifest_capability_dispatches_only_the_configured_cosyvoice_plugin() -> None:
+    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service/config/plugins.yaml')
+    try:
+        host = runtime.host()
+        plugin = host.get_plugin('cosyvoice_tts')
+        assert isinstance(plugin, CosyVoiceTTSPlugin)
+        plugin.service.generate = lambda request: {
+            'ok': True,
+            'contract': request['contract'],
+            'audio_path': '/tmp/cosy.wav',
+        }
+        routed = runtime.dispatch_configured_http_capability_legacy(
+            'cosyvoice-tts-generate',
+            {'contract': 'test', 'text': 'hello'},
+        )
+        assert isinstance(routed, dict) and routed['decision'] == {
+            'outcome': 'http_success',
+            'status': 200,
+            'body': {'ok': True, 'contract': 'test', 'audio_path': '/tmp/cosy.wav'},
+        }
+        assert [loaded.name for loaded in host.plugins] == ['cosyvoice_tts']
+    finally:
+        runtime.reset()
 
 
 def test_all_callers_resolve_the_one_plugin_owner() -> None:
@@ -803,6 +829,7 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
 if __name__ == '__main__':
     test_service_wraps_one_model_response_as_wav()
     test_openclaw_cli_uses_internal_plugin_contract()
-    test_internal_endpoint_uses_cosyvoice_named_operation()
+    test_internal_endpoint_uses_manifest_declared_cosyvoice_capability()
+    test_manifest_capability_dispatches_only_the_configured_cosyvoice_plugin()
     test_all_callers_resolve_the_one_plugin_owner()
     print('PASS: QQA and OpenClaw share one CosyVoice plugin contract')

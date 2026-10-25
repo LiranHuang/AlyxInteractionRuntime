@@ -300,41 +300,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
     return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
 
 
-@app.post('/internal/cosyvoice-tts-generate')
-async def internal_cosyvoice_tts_generate(request: Request):
-    """OpenClaw's narrow bridge to the sole QQA-owned CosyVoice service."""
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    try:
-        decision = _media_generation_decision('cosyvoice_tts', 'cosyvoice_tts.generate.v1', body)
-    except Exception as exc:
-        unified_audit(
-            'internal_cosyvoice_tts_failed',
-            contract=str(body.get('contract') or '')[:80],
-            error_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=502, detail='cosyvoice_tts_generation_failed')
-    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
-        unified_audit('internal_cosyvoice_tts_rejected', error_type='plugin_rejected')
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_cosyvoice_tts_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
-        raise HTTPException(status_code=502, detail='cosyvoice_tts_generation_failed')
-    unified_audit(
-        'internal_cosyvoice_tts_finished',
-        contract=str(result.get('contract') or '')[:80],
-        profile=str(result.get('profile') or '')[:80],
-        audio_path=str(result.get('audio_path') or '')[:300],
-    )
-    return result
-
-
 @app.post('/internal/singing-generate')
 async def internal_singing_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned ACE-Step singing service."""

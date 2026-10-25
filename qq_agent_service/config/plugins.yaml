@@ -367,6 +367,9 @@ plugins:
   - cosyvoice_tts.probe
   state_dir: qq_agent_service/state/plugins/cosyvoice_tts
   config:
+    internal_http_capabilities:
+      cosyvoice-tts-generate:
+        operation: cosyvoice_tts.http_generate.v1
     base_url: http://127.0.0.1:50000
     default_profile: alyx_natural
     sample_rate: 24000
