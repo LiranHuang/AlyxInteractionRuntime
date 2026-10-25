@@ -606,12 +606,16 @@ def test_mirror_commits_gateway_history_cursor_after_consumed_batch():
             }
         mirror._post_json = fake_post
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
-        assert mirror._scan_route(route, worker_url='http://worker') == 0
+        with patch.object(mirror, 'route_session_binding_matches', return_value=True):
+            assert mirror._scan_route(route, worker_url='http://worker') == 0
     finally:
         mirror._post_json = old_post
         mirror.update_route_cursor = old_cursor
     assert request_payloads[0]['history_delta_cursor'] == 'cursor-before'
-    assert cursor_calls == [(('private:1',), {'history_delta_cursor': 'cursor-after'})]
+    assert cursor_calls == [(('private:1',), {
+        'history_delta_cursor': 'cursor-after',
+        'expected_session_id': 'sess-1',
+    })]
 
 
 def test_mirror_does_not_rewrite_unchanged_gateway_history_cursor():
@@ -636,7 +640,8 @@ def test_mirror_does_not_rewrite_unchanged_gateway_history_cursor():
             'history_delta_cursor': 'cursor-current',
         }
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
-        assert mirror._scan_route(route, worker_url='http://worker') == 0
+        with patch.object(mirror, 'route_session_binding_matches', return_value=True):
+            assert mirror._scan_route(route, worker_url='http://worker') == 0
     finally:
         mirror._post_json = old_post
         mirror.update_route_cursor = old_cursor
@@ -667,12 +672,145 @@ def test_mirror_does_not_commit_gateway_history_cursor_after_send_failure():
         }
         mirror.send_private_reply = lambda *a, **k: {'success': False, 'delivery_status': 'failed'}
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
-        assert mirror._scan_route(route, worker_url='http://worker') == 0
+        with patch.object(mirror, 'route_session_binding_matches', return_value=True):
+            assert mirror._scan_route(route, worker_url='http://worker') == 0
     finally:
         mirror._post_json = old_post
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert cursor_calls == []
+
+
+def test_mirror_clears_stale_gateway_history_cursor_on_reset():
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-stale',
+        'active_run_ids': [],
+    }
+    cursor_calls = []
+    with (
+        patch.object(mirror, '_post_json', return_value={
+            'outputs': [],
+            'history_kind': 'reset',
+            'history_delta_cursor': '',
+        }),
+        patch.object(mirror, 'route_session_binding_matches', return_value=True),
+        patch.object(mirror, 'update_route_cursor', side_effect=lambda *a, **k: cursor_calls.append((a, k))),
+    ):
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    assert cursor_calls == [(('private:1',), {
+        'history_delta_cursor': '',
+        'expected_session_id': 'sess-1',
+    })]
+
+
+def test_mirror_resyncs_after_reset_and_delivers_late_output_once():
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-stale',
+        'active_run_ids': [],
+    }
+    responses = iter([
+        {'outputs': [], 'history_kind': 'reset', 'history_delta_cursor': ''},
+        {
+            'outputs': [{'id': 'out-late', 'timestamp_ms': 200, 'text': 'late final'}],
+            'history_kind': 'snapshot',
+            'history_delta_cursor': 'cursor-fresh',
+        },
+        {'outputs': [], 'history_kind': 'delta', 'history_delta_cursor': 'cursor-fresh'},
+    ])
+    sent = []
+
+    def fake_cursor(_route_key, *, output_id='', timestamp_ms=0, history_delta_cursor=None, expected_session_id=''):
+        assert expected_session_id in {'', 'sess-1'}
+        if output_id and output_id not in route['last_seen_output_ids']:
+            route['last_seen_output_ids'].append(output_id)
+        if timestamp_ms:
+            route['last_seen_timestamp_ms'] = max(route['last_seen_timestamp_ms'], timestamp_ms)
+        if history_delta_cursor is not None:
+            route['history_delta_cursor'] = history_delta_cursor
+        return True
+
+    with (
+        patch.object(mirror, '_post_json', side_effect=lambda *_a, **_k: next(responses)),
+        patch.object(mirror, 'route_session_binding_matches', return_value=True),
+        patch.object(mirror, 'update_route_cursor', side_effect=fake_cursor),
+        patch.object(mirror, 'send_private_reply', side_effect=lambda *a, **k: sent.append((a, k)) or {'success': True}),
+        patch.object(mirror, 'extend_route_observe_window', return_value=None),
+    ):
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+        assert route['history_delta_cursor'] == ''
+        assert mirror._scan_route(route, worker_url='http://worker') == 1
+        assert route['history_delta_cursor'] == 'cursor-fresh'
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    assert len(sent) == 1
+    assert sent[0][0][:2] == ('1', 'late final')
+
+
+def test_mirror_does_not_advance_resynced_cursor_when_delivery_fails():
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': '',
+        'active_run_ids': [],
+    }
+    cursor_calls = []
+    with (
+        patch.object(mirror, '_post_json', return_value={
+            'outputs': [{'id': 'out-failed', 'timestamp_ms': 200, 'text': 'retry me'}],
+            'history_kind': 'snapshot',
+            'history_delta_cursor': 'cursor-fresh',
+        }),
+        patch.object(mirror, 'route_session_binding_matches', return_value=True),
+        patch.object(mirror, 'send_private_reply', return_value={'success': False, 'delivery_status': 'failed'}),
+        patch.object(mirror, 'update_route_cursor', side_effect=lambda *a, **k: cursor_calls.append((a, k))),
+    ):
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    assert cursor_calls == []
+
+
+def test_mirror_discards_history_response_after_session_replacement():
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-old',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-old',
+        'active_run_ids': [],
+    }
+    with (
+        patch.object(mirror, '_post_json', return_value={
+            'outputs': [{'id': 'out-old', 'timestamp_ms': 200, 'text': 'must not deliver'}],
+            'history_kind': 'delta',
+            'history_delta_cursor': 'cursor-next',
+        }),
+        patch.object(mirror, 'route_session_binding_matches', return_value=False),
+        patch.object(mirror, 'send_private_reply') as send_reply,
+        patch.object(mirror, 'update_route_cursor') as update_cursor,
+    ):
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    send_reply.assert_not_called()
+    update_cursor.assert_not_called()
 
 
 def test_mirror_advances_cursor_through_seen_backlog_outputs():

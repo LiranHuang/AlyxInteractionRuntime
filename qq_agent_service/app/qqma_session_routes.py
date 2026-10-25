@@ -387,12 +387,16 @@ def update_route_cursor(
     output_id: str = '',
     timestamp_ms: int = 0,
     history_delta_cursor: str | None = None,
-) -> None:
+    expected_session_id: str = '',
+) -> bool:
     with _LOCK:
         data = _read_json(ROUTES_PATH)
         route = data.get(route_key) if isinstance(data.get(route_key), dict) else None
         if not route:
-            return
+            return False
+        expected_sid = str(expected_session_id or '').strip()
+        if expected_sid and str(route.get('session_id') or '').strip() != expected_sid:
+            return False
         oid = str(output_id or '').strip()
         if oid:
             route['last_seen_output_id'] = oid
@@ -408,6 +412,7 @@ def update_route_cursor(
         route['updated_at'] = now_iso()
         data[route_key] = route
         _write_json(ROUTES_PATH, data)
+        return True
 
 
 def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | set[str]) -> None:

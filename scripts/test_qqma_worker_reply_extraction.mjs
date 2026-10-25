@@ -20,6 +20,11 @@ if (
   throw new Error(`bounded chat history contract failed: ${JSON.stringify({ historyCalls, boundedHistory })}`);
 }
 
+const resetHistory = await fetchBoundedSessionHistory(async () => ({ kind: 'reset' }), 'agent:qqmanageragent:main', 20, 1234, 'stale-cursor');
+if (resetHistory.kind !== 'reset' || Object.hasOwn(resetHistory, 'messages')) {
+  throw new Error(`valid chat history reset was rejected or rewritten: ${JSON.stringify(resetHistory)}`);
+}
+
 const interimAssistantWithToolCall = {
   messages: [{
     role: 'assistant',

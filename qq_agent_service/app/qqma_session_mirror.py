@@ -27,7 +27,7 @@ from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_chapter_unlock_notice_text, load_user_profile
-from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature
+from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
 STOP = threading.Event()
 POLL_WAKE = threading.Event()
@@ -891,6 +891,34 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         )
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
+    history_protocol_active = bool(history_kind or next_history_delta_cursor or history_delta_cursor)
+    if history_protocol_active and not route_session_binding_matches(
+        scene=scene,
+        group_id=route.get('group_id'),
+        user_id=route.get('user_id'),
+        session_id=session_id,
+        lane=str(route.get('lane') or ''),
+    ):
+        audit(
+            'qqma_mirror_stale_session_outputs_discarded',
+            route_key=route_key,
+            session_id=session_id,
+            history_kind=history_kind,
+            outputs_count=len(outputs),
+        )
+        return 0
+    if history_kind == 'reset':
+        update_route_cursor(
+            route_key,
+            history_delta_cursor='',
+            expected_session_id=session_id,
+        )
+        audit(
+            'qqma_mirror_history_cursor_reset',
+            route_key=route_key,
+            session_id=session_id,
+        )
+        return 0
     terminal_run_ids: set[str] = set()
     history_batch_consumed = True
     for output in outputs:
@@ -1456,7 +1484,11 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         and next_history_delta_cursor
         and next_history_delta_cursor != history_delta_cursor
     ):
-        update_route_cursor(route_key, history_delta_cursor=next_history_delta_cursor)
+        update_route_cursor(
+            route_key,
+            history_delta_cursor=next_history_delta_cursor,
+            expected_session_id=session_id,
+        )
     remaining_typing_run_ids = [rid for rid in active_run_ids if rid not in terminal_run_ids]
     state = str(route.get('qqma_poll_state') or '').strip()
     typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)

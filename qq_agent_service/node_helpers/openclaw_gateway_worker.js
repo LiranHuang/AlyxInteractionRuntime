@@ -720,6 +720,7 @@ export async function fetchBoundedSessionHistory(caller, sessionKey, limit = 20,
   const params = { sessionKey: key, limit: boundedLimit };
   if (cleanCursor) params.cursor = cleanCursor;
   const history = await caller('chat.history', params, false, timeoutMs);
+  if (history?.kind === 'reset') return history;
   if (!history || !Array.isArray(history.messages)) throw new Error('gateway_chat_history_invalid_result');
   if (history.deltaCursor !== undefined && typeof history.deltaCursor !== 'string') {
     throw new Error('gateway_chat_history_invalid_cursor');

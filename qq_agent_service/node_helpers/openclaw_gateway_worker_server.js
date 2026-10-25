@@ -297,6 +297,18 @@ const server = http.createServer(async (req, res) => {
       logTrace('worker_session_outputs_gateway_started', { trace_id: traceId, session_key: sessionKey, active_run_ids: activeRunIds });
       const sess = await fetchBoundedSessionHistory(callInternalGateway, sessionKey, limit, 15000, historyDeltaCursor);
       const gatewayRpcMs = Date.now() - gatewayStarted;
+      if (sess.kind === 'reset') {
+        logTrace('worker_session_outputs_gateway_reset', { trace_id: traceId, session_key: sessionKey, gateway_rpc_ms: gatewayRpcMs });
+        return json(res, 200, {
+          ok: true,
+          session_key: sessionKey,
+          trace_id: traceId,
+          gateway_rpc_ms: gatewayRpcMs,
+          history_kind: 'reset',
+          history_delta_cursor: '',
+          outputs: [],
+        });
+      }
       const transcriptOutputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
       const sourceReplyHistory = sourceReplyEventsForSession(sessionKey, 0, MAX_SOURCE_REPLY_EVENTS);
       const eventOutputs = sourceReplyHistory
