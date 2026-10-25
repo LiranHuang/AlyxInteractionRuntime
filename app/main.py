@@ -2538,8 +2538,12 @@ def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[st
     group_id = str(context.get('group_id') or '').strip()
     if not group_id or not is_feature_enabled(group_id, 'chat_gate'):
         return None
-    niuniu_service = _plugin_route_service('niuniu')
-    if niuniu_service is None or not niuniu_service.is_injection_command_text(clean_content, context):
+    routed_classifier = _dispatch_named_plugin('niuniu', '', {
+        '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
+        '_qqa_internal_payload': {'text': str(clean_content or ''), 'context': dict(context)},
+    })
+    classifier_decision = routed_classifier.get('decision') if isinstance(routed_classifier, dict) else None
+    if not isinstance(classifier_decision, dict) or classifier_decision.get('is_injection_command') is not True:
         return None
     try:
         routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': dict(context), 'content': str(clean_content or '')}})

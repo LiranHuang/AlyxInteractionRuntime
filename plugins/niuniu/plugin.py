@@ -8,6 +8,7 @@ from plugins.niuniu import runtime as niuniu_duel
 
 
 NIUNIU_HANDLER_KEY = 'plugins.niuniu.runtime.try_handle'
+NIUNIU_INJECTION_COMMAND_CLASSIFICATION_OPERATION = 'niuniu.injection_command_classification.v1'
 _DEFAULT_ITEM_PRICES = dict(niuniu_duel.SHOP_ITEM_PRICES)
 _DEFAULT_BALANCE = {
     'user_cooldown_seconds': int(niuniu_duel.NIUNIU_USER_COOLDOWN_SECONDS),
@@ -78,6 +79,24 @@ class NiuniuPlugin:
             return {'state_health': exc.__class__.__name__, 'groups': 0, 'players': 0}
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        extras = context.extras if isinstance(context.extras, dict) else {}
+        operation = str(extras.get('_qqa_internal_operation') or '').strip()
+        payload = extras.get('_qqa_internal_payload') if isinstance(extras.get('_qqa_internal_payload'), dict) else {}
+        if operation == NIUNIU_INJECTION_COMMAND_CLASSIFICATION_OPERATION:
+            text = str(payload.get('text') or '')
+            legacy_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            try:
+                is_injection_command = self.is_injection_command_text(text, dict(legacy_context))
+            except Exception as exc:
+                self.services.audit('niuniu_injection_command_classification_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'niuniu_operation': operation,
+                    'decision': {},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'niuniu_operation': operation,
+                'decision': {'is_injection_command': bool(is_injection_command)},
+            })
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not _looks_like_niuniu(text, legacy_context):
