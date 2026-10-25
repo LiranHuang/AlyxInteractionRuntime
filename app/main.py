@@ -196,6 +196,17 @@ def _arsenal_admin_product_delete_decision(sku: str) -> dict[str, Any] | None:
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_admin_product_save_decision(body: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.admin_product_save.v1',
+        '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('arsenal', '', {
         '_qqa_internal_operation': 'arsenal.catalog_action.v1',
@@ -3735,13 +3746,23 @@ async def admin_arsenal_product_save(request: Request):
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='product_object_required')
-    service = _plugin_route_service('arsenal')
-    if service is None:
+    decision = _arsenal_admin_product_save_decision(body)
+    if decision is None:
         raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    try:
-        result = service.save_admin_product(body)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    if str(decision.get('outcome') or '') == 'rejected' and isinstance(decision.get('detail'), str):
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
+    product = result.get('product') if isinstance(result, dict) else None
+    if (
+        not isinstance(result, dict)
+        or result.get('ok') is not True
+        or not isinstance(result.get('sku'), str)
+        or not result['sku'].strip()
+        or not isinstance(result.get('replaced'), bool)
+        or not isinstance(product, dict)
+        or product.get('sku') != result['sku']
+    ):
+        raise HTTPException(status_code=500, detail='arsenal_admin_product_save_failed')
     audit('admin_arsenal_product_saved', {'sku': result['sku'], 'replaced': result['replaced']})
     return result
 

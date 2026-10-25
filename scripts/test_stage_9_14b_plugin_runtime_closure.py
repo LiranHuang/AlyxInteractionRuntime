@@ -966,6 +966,135 @@ def test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed() -> None
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'delete_admin_product' for node in ast.walk(endpoint))
 
 
+def test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    body = {'sku': 'sku-1', 'name': '商品', 'category': 'tank', 'base_price_cny': 1}
+    created = {'ok': True, 'sku': 'sku-1', 'replaced': False, 'product': dict(body)}
+    plugin = ArsenalPlugin()
+    seen: list[dict] = []
+    plugin.service.save_admin_product = lambda received: seen.append(dict(received)) or created
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': created}
+    assert seen == [body]
+    plugin.service.save_admin_product = lambda _received: (_ for _ in ()).throw(ValueError('base_price_cny_invalid'))
+    rejected = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+    })).to_legacy()
+    assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'base_price_cny_invalid'}
+    plugin.service.save_admin_product = lambda _received: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+    plugin.service.save_admin_product = lambda _received: (_ for _ in ()).throw(RuntimeError('save failure'))
+    service_failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+    })).to_legacy()
+    assert isinstance(service_failed, dict) and service_failed['decision'] == {
+        'outcome': 'failed', 'detail': 'save failure', 'error_type': 'RuntimeError',
+    }
+
+    class JsonRequest:
+        def __init__(self, received):
+            self.received = received
+
+        async def json(self):
+            events.append('json')
+            return self.received
+
+    original_dispatch = main._dispatch_named_plugin
+    original_ensure = main.ensure_admin_request
+    original_audit = main.audit
+    events: list[str] = []
+    audits: list[tuple[str, dict]] = []
+    try:
+        main.ensure_admin_request = lambda _request: events.append('auth')
+        boundary_plugin = ArsenalPlugin()
+        boundary_plugin.service.save_admin_product = lambda received: {
+            'ok': True,
+            'sku': str(received['sku']),
+            'replaced': str(received['sku']) == 'sku-2',
+            'product': dict(received),
+        }
+        main._dispatch_named_plugin = lambda _name, _content, extras: boundary_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        main.audit = lambda event, payload: audits.append((event, payload))
+        assert asyncio.run(main.admin_arsenal_product_save(JsonRequest(body))) == created
+        replacement_body = {**body, 'sku': 'sku-2'}
+        assert asyncio.run(main.admin_arsenal_product_save(JsonRequest(replacement_body))) == {
+            'ok': True, 'sku': 'sku-2', 'replaced': True, 'product': replacement_body,
+        }
+        assert events == ['auth', 'json', 'auth', 'json']
+        assert audits == [
+            ('admin_arsenal_product_saved', {'sku': 'sku-1', 'replaced': False}),
+            ('admin_arsenal_product_saved', {'sku': 'sku-2', 'replaced': True}),
+        ]
+
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('non-object body must not dispatch'))
+        try:
+            asyncio.run(main.admin_arsenal_product_save(JsonRequest(['not-an-object'])))
+            raise AssertionError('non-object product body must remain pre-dispatch client error')
+        except HTTPException as exc:
+            assert exc.status_code == 400 and exc.detail == 'product_object_required'
+        for routed in ({}, None, {'decision': []}):
+            main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
+            try:
+                asyncio.run(main.admin_arsenal_product_save(JsonRequest(body)))
+                raise AssertionError('unavailable admin save plugin must retain 503')
+            except HTTPException as exc:
+                assert exc.status_code == 503 and exc.detail == 'arsenal_plugin_unavailable'
+        for decision in (
+            {'outcome': 'failed'},
+            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': 'RuntimeError'},
+            {'outcome': 'rejected', 'detail': []},
+            {'outcome': 'success', 'result': 'malformed'},
+            {'outcome': 'success', 'result': {'ok': True, 'sku': 'sku-1', 'replaced': False}},
+            {'outcome': 'success', 'result': {'ok': True, 'sku': 'sku-1', 'replaced': 0, 'product': dict(body)}},
+            {'outcome': 'success', 'result': {'ok': True, 'sku': 'sku-1', 'replaced': False, 'product': {'sku': 'wrong'}}},
+        ):
+            main._dispatch_named_plugin = lambda *_args, decision=decision, **_kwargs: {'decision': decision}
+            try:
+                asyncio.run(main.admin_arsenal_product_save(JsonRequest(body)))
+                raise AssertionError('invalid save receipt must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_admin_product_save_failed'
+        assert audits == [
+            ('admin_arsenal_product_saved', {'sku': 'sku-1', 'replaced': False}),
+            ('admin_arsenal_product_saved', {'sku': 'sku-2', 'replaced': True}),
+        ]
+
+        failing_plugin = ArsenalPlugin()
+        failing_plugin.service.save_admin_product = lambda _received: (_ for _ in ()).throw(RuntimeError('x' * 400))
+        main._dispatch_named_plugin = lambda _name, _content, extras: failing_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        try:
+            asyncio.run(main.admin_arsenal_product_save(JsonRequest(body)))
+            raise AssertionError('plugin failure must not expose save exception details')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_admin_product_save_failed'
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'rejected', 'detail': 'base_price_cny_invalid'}}
+        try:
+            asyncio.run(main.admin_arsenal_product_save(JsonRequest(body)))
+            raise AssertionError('complete domain rejection must preserve bounded client error')
+        except HTTPException as exc:
+            assert exc.status_code == 400 and exc.detail == 'base_price_cny_invalid'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main.ensure_admin_request = original_ensure
+        main.audit = original_audit
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_arsenal_product_save')
+    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'save_admin_product' for node in ast.walk(endpoint))
+
+
 def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2071,6 +2200,7 @@ if __name__ == '__main__':
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed()
+    test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
