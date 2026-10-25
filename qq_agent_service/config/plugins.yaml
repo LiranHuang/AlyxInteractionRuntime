@@ -10,6 +10,10 @@ plugins:
   - wotb.identity_gate
   state_dir: qq_agent_service/state/plugins/wotb
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     handler: plugins.wotb.runtime.try_handle
     query_provider: api_plus_frontend
     player_cache_ttl_seconds: 21600
@@ -305,6 +309,10 @@ plugins:
   - comfyui_wai.probe
   state_dir: qq_agent_service/state/plugins/comfyui_wai
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     internal_http_capabilities:
       comfyui-wai-generate:
         operation: comfyui_wai.http_generate.v1
@@ -354,6 +362,10 @@ plugins:
   - acestep_singing.probe
   state_dir: qq_agent_service/state/plugins/acestep_singing
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     internal_http_capabilities:
       singing-generate:
         operation: acestep_singing.http_generate.v1
@@ -402,6 +414,10 @@ plugins:
   - cosyvoice_tts.probe
   state_dir: qq_agent_service/state/plugins/cosyvoice_tts
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     internal_http_capabilities:
       cosyvoice-tts-generate:
         operation: cosyvoice_tts.http_generate.v1
@@ -579,7 +595,11 @@ plugins:
   permissions:
   - diagnostics.image_source
   state_dir: qq_agent_service/state/image_source_tests
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: all_members_counter
   module: plugins.all_members_counter.plugin
   factory: create_plugin
@@ -588,7 +608,11 @@ plugins:
   permissions:
   - group.all_members_counter
   state_dir: qq_agent_service/state/all_members_counter
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: join_request_admin
   module: plugins.join_request_admin.plugin
   factory: create_plugin
@@ -597,7 +621,11 @@ plugins:
   permissions:
   - group.join_request_admin
   state_dir: qq_agent_service/state/join_request
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: group_card_audit
   module: plugins.group_card_audit.plugin
   factory: create_plugin
@@ -606,7 +634,11 @@ plugins:
   permissions:
   - group.card_audit
   state_dir: qq_agent_service/state/group_card_audit
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: group_level
   module: plugins.group_level.plugin
   factory: create_plugin
@@ -615,7 +647,11 @@ plugins:
   permissions:
   - group.level
   state_dir: qq_agent_service/state/plugins/group_level
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: pdf_reader
   module: plugins.pdf_reader.plugin
   factory: create_plugin
@@ -624,7 +660,11 @@ plugins:
   permissions:
   - documents.pdf_read
   state_dir: qq_agent_service/state/pdf_ingest
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: ping
   module: plugins.ping.plugin
   factory: create_plugin
@@ -633,7 +673,11 @@ plugins:
   permissions:
   - diagnostics.ping
   state_dir: qq_agent_service/state/plugins/ping
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: summarize
   module: plugins.summarize.plugin
   factory: create_plugin
@@ -642,7 +686,11 @@ plugins:
   permissions:
   - conversation.summarize
   state_dir: qq_agent_service/state/plugins/summarize
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: help
   module: plugins.help.plugin
   factory: create_plugin
@@ -651,7 +699,11 @@ plugins:
   permissions:
   - help.read
   state_dir: qq_agent_service/state/plugins/help
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: join_workflows
   module: plugins.join_workflows.plugin
   factory: create_plugin
@@ -663,6 +715,10 @@ plugins:
   - group.join_welcome
   state_dir: qq_agent_service/state/join_request
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     lifecycle:
       startup:
         checkpoint: startup.post_mirror
@@ -694,7 +750,11 @@ plugins:
   permissions:
   - group.non_at_business
   state_dir: qq_agent_service/state/plugins/non_at_business
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: proactive
   module: plugins.proactive.plugin
   factory: create_plugin
@@ -705,6 +765,10 @@ plugins:
   - proactive.memory_maintenance
   state_dir: qq_agent_service/state
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     pocket_palou_legendary_announcements_enabled: false
     lifecycle:
       startup:
@@ -779,7 +843,11 @@ plugins:
   - moderation.spam_guard
   - moderation.qqma_actions
   state_dir: qq_agent_service/state
-  config: {}
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: startup_wake_notice
   module: plugins.startup_wake_notice.plugin
   factory: create_plugin
@@ -789,6 +857,10 @@ plugins:
   - startup_wake_notice.send
   state_dir: qq_agent_service/state
   config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
     lifecycle:
       startup:
         checkpoint: startup.post_history

@@ -359,6 +359,28 @@ def test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations() -> Non
     assert 'AUDIT_LOG_PATH = QQAGENT_ROOT /' in group_card_source
 
 
+def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -> None:
+    import yaml
+
+    plugins = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
+    by_name = {entry['name']: entry for entry in plugins}
+    expected_scope = {'default': 'enabled', 'enabled_groups': [], 'disabled_groups': []}
+    expected_names = {
+        'wotb', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts',
+        'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
+        'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
+        'non_at_business', 'proactive', 'moderation', 'startup_wake_notice',
+    }
+    assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
+    for priority, expected_names in {
+        44: ('title', 'comfyui_wai'),
+        45: ('acestep_singing', 'cosyvoice_tts', 'weekly_legion_report'),
+        46: ('multimodal_companion', 'meme_learning'),
+        59: ('proactive', 'alyx_daily_welfare'),
+    }.items():
+        assert tuple(entry['name'] for entry in plugins if entry['priority'] == priority) == expected_names
+
+
 def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
     from qq_agent_service.app import router
 
@@ -3035,5 +3057,6 @@ if __name__ == '__main__':
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_join_workflows_owns_newcomer_followup_operations()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
+    test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')
