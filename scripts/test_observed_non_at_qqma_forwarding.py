@@ -1105,7 +1105,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
             'group_id': 111840729,
             'user_id': 2742375406,
             'self_id': 2267236706,
-            'message_id': 2742375406001,
+            'message_id': 2742375406999,
             'message_format': 'array',
             'raw_message': '[图片]',
             'message': [{'type': 'image', 'data': {'url': 'https://example.invalid/image.jpg'}}],
@@ -1114,9 +1114,9 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload.get('reason') == 'main_group_target_image_recall'
+    assert payload.get('reason') == 'main_group_target_image_recall', payload
     assert payload.get('target_image_recall', {}).get('ok') is True
-    assert delete_calls == ['2742375406001']
+    assert delete_calls == ['2742375406999']
 
 
 def _retired_target_user_group_message_is_recalled_before_downstream_routes():
