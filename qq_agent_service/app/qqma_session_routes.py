@@ -753,16 +753,20 @@ def active_routes() -> list[dict[str, Any]]:
             if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
                 continue
             if not session_key_matches_active_agent(str(raw.get('session_id') or '')):
-                raw['qqma_poll_active'] = False
-                raw['qqma_poll_state'] = 'idle'
-                raw['qqma_poll_until_ms'] = 0
-                raw['qqma_observe_until_ms'] = 0
-                raw['active_run_ids'] = []
-                raw['qqma_typing_until_ms'] = 0
-                raw['qqma_response_session_id'] = ''
-                raw['updated_at'] = now_iso()
-                data[raw_key] = raw
-                changed = True
+                inactive_state = {
+                    'qqma_poll_active': False,
+                    'qqma_poll_state': 'idle',
+                    'qqma_poll_until_ms': 0,
+                    'qqma_observe_until_ms': 0,
+                    'active_run_ids': [],
+                    'qqma_typing_until_ms': 0,
+                    'qqma_response_session_id': '',
+                }
+                if any(raw.get(field) != value for field, value in inactive_state.items()):
+                    raw.update(inactive_state)
+                    raw['updated_at'] = now_iso()
+                    data[raw_key] = raw
+                    changed = True
                 continue
             route = dict(raw)
             route_key = str(route.get('route_key') or raw_key or '').strip()
