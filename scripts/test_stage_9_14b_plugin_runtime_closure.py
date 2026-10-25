@@ -348,6 +348,59 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert '.looks_like_command(' not in source
 
 
+def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> None:
+    from app import main
+    from plugins.team_match.plugin import TeamMatchPlugin
+
+    plugin = TeamMatchPlugin()
+    due_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'content': 'hello'}
+    seen: list[dict] = []
+    plugin.service.process_due_tasks = lambda received: seen.append(dict(received))
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
+        '_qqa_internal_payload': {'context': due_context},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'processed': True}
+    assert seen == [due_context]
+    plugin.service.process_due_tasks = lambda _received: (_ for _ in ()).throw(RuntimeError('due-task failure'))
+    failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
+        '_qqa_internal_payload': {'context': due_context},
+    })).to_legacy()
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
+        '_qqa_internal_payload': {'context': 'bad'},
+    })).to_legacy()
+    assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+    assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+
+    original_dispatch = main._dispatch_named_plugin
+    original_audit = main.audit
+    calls: list[tuple] = []
+    audits: list[tuple] = []
+    try:
+        main._dispatch_named_plugin = lambda name, content, payload: calls.append((name, content, payload)) or {'decision': {'processed': True}}
+        main._process_team_match_due_tasks(due_context)
+        assert calls == [('team_match', '', {
+            '_qqa_internal_operation': 'team_match.due_task_processing.v1',
+            '_qqa_internal_payload': {'context': due_context},
+        })]
+        for returned in (None, {'decision': {}}, {'decision': {'outcome': 'failed'}}):
+            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
+            main._process_team_match_due_tasks(due_context)
+        main.audit = lambda event_type, payload: audits.append((event_type, payload))
+        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('dispatch failure'))
+        main._process_team_match_due_tasks(due_context)
+        assert audits == [('team_match_due_task_failed', {'group_id': 'g1', 'user_id': 'u1', 'error': 'dispatch failure'})]
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main.audit = original_audit
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    process = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.FunctionDef) and node.name == '_process_team_match_due_tasks')
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'process_due_tasks' for node in ast.walk(process))
+    assert "_plugin_route_service('team_match')" not in ast.get_source_segment(source, process)
+
+
 def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values() -> None:
     from qq_agent_service.app import router
     from plugins.wotb.plugin import WotbPlugin
@@ -962,6 +1015,7 @@ if __name__ == '__main__':
     test_prompt_fragment_operations_are_plugin_owned()
     test_meme_learning_management_operation_is_plugin_owned_and_fails_closed()
     test_wotb_soft_route_operations_are_plugin_owned()
+    test_team_match_due_task_processing_is_plugin_owned_and_nonblocking()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()

@@ -114,6 +114,20 @@ def _meme_learning_management_decision(body: dict[str, Any]) -> dict[str, Any] |
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
+    try:
+        _dispatch_named_plugin('team_match', '', {
+            '_qqa_internal_operation': 'team_match.due_task_processing.v1',
+            '_qqa_internal_payload': {'context': dict(context)},
+        })
+    except Exception as exc:
+        audit('team_match_due_task_failed', {
+            'group_id': str(context.get('group_id') or ''),
+            'user_id': str(context.get('user_id') or ''),
+            'error': str(exc)[:300],
+        })
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -3112,12 +3126,7 @@ async def snowluma_webhook(request: Request):
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
             except Exception as exc:
                 audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            try:
-                service = _plugin_route_service('team_match')
-                if service is not None:
-                    service.process_due_tasks(tm_ctx)
-            except Exception as exc:
-                audit('team_match_due_task_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            _process_team_match_due_tasks(tm_ctx)
             try:
                 injection_gate = _wotb_gate_for_non_at_injection_command(clean_content, tm_ctx)
                 if isinstance(injection_gate, dict):
