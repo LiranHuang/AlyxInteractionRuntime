@@ -631,7 +631,11 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
         and isinstance(decision.get('detail'), str)
         and bool(decision['detail'].strip())
     ):
-        raise HTTPException(status_code=int(decision['status']), detail=decision['detail'][:200])
+        detail_limit = 300 if (
+            decision['status'] == 500
+            and routed.get('_qqa_internal_http_failure_detail_policy') == 'failed_500_detail_300'
+        ) else 200
+        raise HTTPException(status_code=int(decision['status']), detail=decision['detail'][:detail_limit])
     raise HTTPException(status_code=502, detail='plugin_capability_invalid_response')
 
 

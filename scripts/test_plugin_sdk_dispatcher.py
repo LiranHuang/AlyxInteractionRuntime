@@ -80,6 +80,7 @@ def test_configured_http_capability_targets_only_its_manifest_plugin():
     host.plugins = [type('Loaded', (), {'manifest': target, 'instance': plugin, 'name': target.name, 'priority': target.priority})()]
     result = host.dispatch_configured_http_capability('test-http', {'value': 1})
     assert result.to_legacy()['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}}
+    assert result.to_legacy()['_qqa_internal_http_failure_detail_policy'] == ''
     assert len(plugin.contexts) == 1
     assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'http_plugin.handle.v1'
     assert plugin.contexts[0].extras['_qqa_internal_payload'] == {'request': {'value': 1}, 'capability': 'test-http'}
@@ -152,6 +153,40 @@ def test_configured_http_capability_can_normalize_nonmapping_body_only_when_decl
     assert host.dispatch_configured_http_capability('empty-body', {'kept': True}).to_legacy()['request'] == {'kept': True}
 
 
+def test_configured_http_capability_failure_detail_policy_is_closed_and_host_owned():
+    class HttpPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'x' * 350},
+                '_qqa_internal_http_failure_detail_policy': 'forged-by-plugin',
+            })
+
+    manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+        'internal_http_capabilities': {'detail-http': {
+            'operation': 'http_plugin.handle.v1',
+            'failure_detail_policy': 'failed_500_detail_300',
+        }},
+    })
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': HttpPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    result = host.dispatch_configured_http_capability('detail-http', {}).to_legacy()
+    assert result['_qqa_internal_http_failure_detail_policy'] == 'failed_500_detail_300'
+    invalid = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+        'internal_http_capabilities': {'detail-http': {
+            'operation': 'http_plugin.handle.v1', 'failure_detail_policy': 300,
+        }},
+    })
+    try:
+        PluginHost(manifests=[invalid]).dispatch_configured_http_capability('detail-http', {})
+    except ConfiguredPluginHttpCapabilityError as exc:
+        assert str(exc) == 'internal_http_capability_failure_detail_policy_invalid:http_plugin:detail-http'
+    else:
+        raise AssertionError('unknown failure detail policy must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -160,4 +195,5 @@ if __name__ == '__main__':
     test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations()
     test_configured_http_capability_can_strip_only_top_level_private_keys()
     test_configured_http_capability_can_normalize_nonmapping_body_only_when_declared()
+    test_configured_http_capability_failure_detail_policy_is_closed_and_host_owned()
     print('OK: plugin SDK dispatcher verified')

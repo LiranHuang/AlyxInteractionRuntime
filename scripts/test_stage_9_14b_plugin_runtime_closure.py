@@ -2131,14 +2131,18 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
             return {'contract': 'test'}
 
     class CapabilityRuntime:
-        def __init__(self, capability, decision):
+        def __init__(self, capability, decision, failure_detail_policy=''):
             self.capability = capability
             self.decision = decision
+            self.failure_detail_policy = failure_detail_policy
 
         def dispatch_configured_http_capability_legacy(self, capability, body):
             assert capability == self.capability
             assert body == {'contract': 'test'}
-            return {'decision': self.decision}
+            return {
+                'decision': self.decision,
+                '_qqa_internal_http_failure_detail_policy': self.failure_detail_policy,
+            }
 
     original_runtime = main.plugin_runtime
     try:
@@ -2166,6 +2170,29 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
                 raise AssertionError('generic capability must reject malformed or non-success plugin decisions')
             except HTTPException as exc:
                 assert exc.status_code == status and exc.detail == detail
+        long_failure = 'x' * 350
+        main.plugin_runtime = lambda: CapabilityRuntime(
+            'comfyui-wai-generate',
+            {'outcome': 'http_failed', 'status': 500, 'detail': long_failure},
+            'failed_500_detail_300',
+        )
+        try:
+            asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest()))
+            raise AssertionError('declared 500 detail policy must remain an HTTP failure')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == long_failure[:300]
+        for status, policy in ((502, 'failed_500_detail_300'), (500, 'forged-by-plugin'), (500, ''), (403, 'failed_500_detail_300'), (400, 'failed_500_detail_300')):
+            outcome = 'http_failed' if status >= 500 else ('http_denied' if status == 403 else 'http_rejected')
+            main.plugin_runtime = lambda status=status, outcome=outcome, policy=policy: CapabilityRuntime(
+                'comfyui-wai-generate',
+                {'outcome': outcome, 'status': status, 'detail': long_failure},
+                policy,
+            )
+            try:
+                asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest()))
+                raise AssertionError('non-500 or untrusted detail policy must remain an HTTP failure')
+            except HTTPException as exc:
+                assert exc.status_code == status and exc.detail == long_failure[:200]
     finally:
         main.plugin_runtime = original_runtime
 

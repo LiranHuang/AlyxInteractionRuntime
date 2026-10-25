@@ -171,11 +171,11 @@ class PluginHost:
             return None
         return getattr(plugin, 'service', plugin)
 
-    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str] | None:
+    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str, str] | None:
         target = str(capability or '').strip()
         if not _HTTP_CAPABILITY.fullmatch(target):
             raise ConfiguredPluginHttpCapabilityError('internal_http_capability_name_invalid')
-        matches: list[tuple[PluginManifest, str, str, str]] = []
+        matches: list[tuple[PluginManifest, str, str, str, str]] = []
         for manifest in self.manifests:
             if not manifest.enabled:
                 continue
@@ -188,7 +188,8 @@ class PluginHost:
                 name = str(raw_name or '').strip()
                 if not _HTTP_CAPABILITY.fullmatch(name):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_name_invalid:{manifest.name}')
-                if not isinstance(raw_spec, dict) or set(raw_spec) not in ({'operation'}, {'operation', 'request_policy'}, {'operation', 'body_policy'}, {'operation', 'request_policy', 'body_policy'}):
+                allowed_keys = {'operation', 'request_policy', 'body_policy', 'failure_detail_policy'}
+                if not isinstance(raw_spec, dict) or 'operation' not in raw_spec or set(raw_spec) - allowed_keys:
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_spec_invalid:{manifest.name}:{name}')
                 operation = str(raw_spec.get('operation') or '').strip()
                 if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
@@ -199,8 +200,11 @@ class PluginHost:
                 body_policy = str(raw_spec.get('body_policy') or '').strip()
                 if 'body_policy' in raw_spec and body_policy != 'nonmapping_to_empty_mapping':
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_body_policy_invalid:{manifest.name}:{name}')
+                failure_detail_policy = str(raw_spec.get('failure_detail_policy') or '').strip()
+                if 'failure_detail_policy' in raw_spec and failure_detail_policy != 'failed_500_detail_300':
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_failure_detail_policy_invalid:{manifest.name}:{name}')
                 if name == target:
-                    matches.append((manifest, operation, request_policy, body_policy))
+                    matches.append((manifest, operation, request_policy, body_policy, failure_detail_policy))
         if len(matches) > 1:
             raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
         return matches[0] if matches else None
@@ -214,7 +218,7 @@ class PluginHost:
         resolved = self._configured_http_capability(capability)
         if resolved is None:
             return PluginResult.pass_(reason='internal_http_capability_unavailable')
-        manifest, operation, request_policy, body_policy = resolved
+        manifest, operation, request_policy, body_policy, failure_detail_policy = resolved
         if not isinstance(body, dict):
             if body_policy != 'nonmapping_to_empty_mapping':
                 raise TypeError('internal_http_capability_body_must_be_mapping')
@@ -223,10 +227,12 @@ class PluginHost:
             request = dict(body)
         if request_policy == 'strip_private_keys':
             request = {key: value for key, value in request.items() if not str(key).startswith('_')}
-        return self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+        result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
             '_qqa_internal_operation': operation,
             '_qqa_internal_payload': {'request': request, 'capability': str(capability or '').strip()},
         }))
+        result.payload['_qqa_internal_http_failure_detail_policy'] = failure_detail_policy
+        return result
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         """Dispatch only to the named enabled configured plugin; missing targets PASS."""
