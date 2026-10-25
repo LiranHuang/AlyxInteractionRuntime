@@ -126,6 +126,19 @@ def test_affinity_trusts_qqma_delta_without_reason_tag_whitelist():
         tmp.cleanup()
 
 
+def test_chapter_progress_cap_preserves_key_node_affinity_tier():
+    assert ups._coerce_chapter_progress_delta(19) == 5
+    assert ups._coerce_chapter_progress_delta(10) == 5
+    assert ups._coerce_chapter_progress_delta(5) == 5
+    assert ups._coerce_chapter_progress_delta(4) == 4
+    assert ups._contract_positive_affinity_delta(
+        3,
+        confidence=0.97,
+        scene_id='first_normal_interaction',
+        chapter_progress_delta=5,
+    ) == 3
+
+
 
 def test_zero_delta_story_node_and_relationship_trust_are_persisted():
     tmp, old_root, old_log = _with_temp_profiles()
@@ -147,16 +160,17 @@ def test_zero_delta_story_node_and_relationship_trust_are_persisted():
         assert ret['updated'] is True
         assert ret['delta'] == 0
         assert ret['trust_delta'] == 1
-        assert ret['chapter_progress'] == 10
-        assert ret['scene_id'] == 'first_familiar_scent'
+        assert ret['chapter_progress'] == 5
+        assert ret['scene_id'] == 'cat_feed_dried_fish'
         assert '关系变化：好感 +0 / 信任 +1' in ups.get_weekly_settlement_text('10003')
         profile = ups.load_user_profile('10003')
         aff = profile['affinity']
         assert aff['score'] == 50
         assert aff['trust_score'] == 51
         assert aff['chapter'] == 1
-        assert aff['branch_history'][-1]['scene_id'] == 'first_familiar_scent'
-        assert any(x.get('scene_id') == 'first_familiar_scent' for x in aff['memory_album'])
+        assert aff['branch_history'][-1]['scene_id'] == 'cat_feed_dried_fish'
+        assert any(x.get('scene_id') == 'cat_feed_dried_fish' for x in aff['memory_album'])
+        assert not any(x.get('scene_id') == 'first_familiar_scent' for x in aff['memory_album'])
         assert not any(x.get('scene_id') == 'trust_bridge_01' for x in aff['memory_album'])
     finally:
         ups.PROFILE_ROOT = old_root
@@ -1286,7 +1300,7 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
         )
         assert first['updated'] is True
         profile = ups.load_user_profile('20005')
-        assert int(profile['affinity']['chapter_progress']) == 10
+        assert int(profile['affinity']['chapter_progress']) == 5
 
         second = ups.apply_affinity_delta(
             user_id='20005',
@@ -1303,7 +1317,7 @@ def test_chapter_progress_never_regresses_on_later_low_hint_event():
         )
         assert second['updated'] is True
         profile = ups.load_user_profile('20005')
-        assert int(profile['affinity']['chapter_progress']) == 15
+        assert int(profile['affinity']['chapter_progress']) == 10
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log

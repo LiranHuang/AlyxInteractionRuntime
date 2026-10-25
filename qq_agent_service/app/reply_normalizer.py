@@ -6,6 +6,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
+from qq_agent_service.app.user_profile_service import MAX_CHAPTER_PROGRESS_DELTA
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
@@ -221,7 +222,7 @@ def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
     chapter_progress_delta = None
     if cpd_raw is not None:
         try:
-            chapter_progress_delta = max(0, min(10, int(cpd_raw)))
+            chapter_progress_delta = max(0, min(MAX_CHAPTER_PROGRESS_DELTA, int(cpd_raw)))
         except Exception:
             chapter_progress_delta = None
     return {

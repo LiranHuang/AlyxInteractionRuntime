@@ -27,6 +27,7 @@ RUNTIME_PROFILE_KEY = 'runtime_profile'
 SPECIAL_AFFINITY_101_USER_ID = '534612161'
 AFFINITY_EXTERNAL_QUERY_PROTECTED_USER_IDS = {SPECIAL_AFFINITY_101_USER_ID}
 AFFINITY_NEGATIVE_MIN_CONFIDENCE = 0.60
+MAX_CHAPTER_PROGRESS_DELTA = 5
 IMPRESSION_MIN_CONFIDENCE = 0.65
 AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE = {
     1: 0.75,
@@ -2741,7 +2742,7 @@ def _coerce_chapter_progress_delta(value: Any) -> int | None:
     if value is None:
         return None
     try:
-        return max(0, min(10, int(value)))
+        return max(0, min(MAX_CHAPTER_PROGRESS_DELTA, int(value)))
     except Exception:
         return 0
 
@@ -2766,7 +2767,7 @@ def _contract_positive_affinity_delta(
     has_key_node_evidence = (
         bool(str(scene_id or '').strip())
         and chapter_progress_delta is not None
-        and int(chapter_progress_delta or 0) >= 6
+        and int(chapter_progress_delta or 0) >= MAX_CHAPTER_PROGRESS_DELTA
     )
     if has_key_node_evidence and confidence >= AFFINITY_POSITIVE_DELTA_MIN_CONFIDENCE[3]:
         allowed = 3

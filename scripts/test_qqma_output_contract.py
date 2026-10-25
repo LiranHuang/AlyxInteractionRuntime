@@ -32,6 +32,17 @@ def test_chapter_progress_is_not_a_writable_affinity_parameter() -> None:
     assert 'chapter_progress' not in inspect.signature(apply_affinity_delta).parameters
 
 
+def test_chapter_progress_delta_is_clamped_to_five_per_turn() -> None:
+    for requested, expected in ((19, 5), (10, 5), (5, 5), (4, 4), (0, 0)):
+        raw = {
+            'user_id': '534612161',
+            'reply': '收到喵',
+            'affinity': {'chapter_progress_delta': requested},
+        }
+        affinity = normalize_model_reply_with_metadata(raw)['metadata']['affinity']
+        assert affinity['chapter_progress_delta'] == expected
+
+
 def test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_rejected() -> None:
     raw = {
         'user_id': '534612161',

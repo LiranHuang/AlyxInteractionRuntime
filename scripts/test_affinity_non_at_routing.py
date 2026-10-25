@@ -51,7 +51,7 @@ def main() -> None:
                 event_type='relationship_positive',
                 scene_id='',
                 branch_flag='test_branch',
-                chapter_progress_delta=8,
+                chapter_progress_delta=5,
                 key_memory='测试关键互动达到高置信关系事件',
                 message_id='m-affinity-1',
             )
@@ -85,7 +85,7 @@ def main() -> None:
             assert settlement['non_at_handler'] == 'affinity_self_service'
             assert '【本周章节结算】' in settlement['reply']
             assert '关系变化：好感 +2 / 信任 +1' in settlement['reply']
-            assert '关键节点：熟悉气味' in settlement['reply']
+            assert '关键节点：投喂小鱼干' in settlement['reply']
             assert '下周目标：' in settlement['reply']
             assert '下一步线索：' in settlement['reply']
 
@@ -100,7 +100,7 @@ def main() -> None:
                 event_type='relationship_positive',
                 scene_id='first_normal_interaction',
                 branch_flag='other_query_branch',
-                chapter_progress_delta=6,
+                chapter_progress_delta=5,
                 message_id='m-affinity-target-1',
             )
             other = non_at_group_commands.route('他的好感度@目标用户', _ctx_with_mention('u-target'))
