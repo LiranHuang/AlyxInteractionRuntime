@@ -15,6 +15,7 @@ WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
 WOTB_IDENTITY_BYPASS_OPERATION = 'wotb.identity_bypass_classification.v1'
 WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
+WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -123,6 +124,11 @@ class WotbPlugin:
             gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
             decision = {'gate': self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION:
+            candidates = self.service.extract_game_id_candidates_from_card(str(payload.get('text') or ''))
+            if not isinstance(candidates, list) or not all(isinstance(item, str) for item in candidates):
+                return PluginResult.pass_(plugin=self.name, reason='join_card_game_id_candidates_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'candidates': list(candidates)}})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not _looks_like_wotb(text, legacy_context):

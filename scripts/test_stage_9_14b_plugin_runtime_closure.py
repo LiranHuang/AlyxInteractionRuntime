@@ -329,12 +329,13 @@ def test_meme_learning_management_operation_is_plugin_owned_and_fails_closed() -
 
 def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     from app import main
-    from plugins.wotb.plugin import WotbPlugin
+    from plugins.wotb.plugin import WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, WotbPlugin
 
     plugin = WotbPlugin()
     plugin.service.binding_for_user = lambda user_id: {'user_id': user_id}
     plugin.service.handle_priority = lambda content, context: {'handled': True, 'reply': content + context['group_id']}
     plugin.service.looks_like_command = lambda text, context: text == context['content']
+    plugin.service.extract_game_id_candidates_from_card = lambda text: ['_BA_Ushio_Noa_'] if text == 'card raw' else []
     cases = [
         ('wotb.binding_lookup.v1', {'user_id': 'u1'}, {'binding': {'user_id': 'u1'}}),
         ('wotb.priority_handle.v1', {'content': 'x', 'context': {'group_id': 'g1'}}, {'result': {'handled': True, 'reply': 'xg1'}}),
@@ -343,6 +344,8 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     for operation, payload, expected in cases:
         result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload})).to_legacy()
         assert isinstance(result, dict) and result['decision'] == expected
+    card_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, '_qqa_internal_payload': {'text': 'card raw'}})).to_legacy()
+    assert isinstance(card_result, dict) and card_result['decision'] == {'candidates': ['_BA_Ushio_Noa_']}
 
     priority_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'content': '确认绑定'}
     original_dispatch = main._dispatch_named_plugin
@@ -365,6 +368,17 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
             assert str(exc) == 'priority unavailable'
     finally:
         main._dispatch_named_plugin = original_dispatch
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda name, content, payload: {'decision': {'candidates': ['_BA_Ushio_Noa_']}}
+        assert main._wotb_join_card_game_id_candidates('card raw') == ['_BA_Ushio_Noa_']
+        for returned in (None, {}, {'decision': {}}, {'decision': {'candidates': 'bad'}}, {'decision': {'candidates': ['ok', 1]}}):
+            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
+            assert main._wotb_join_card_game_id_candidates('card raw') == []
+        main._dispatch_named_plugin = lambda *_args: None
+        assert main.parse_join_request_comment('HHC A团 card raw')['reason'] == '未识别到游戏ID'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert '.binding_for_user(' not in source
     assert '.handle_priority(' not in source
@@ -375,6 +389,10 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'handle_priority' for node in ast.walk(handler))
     inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_snowluma_message_async')
     assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
+    parser = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == 'parse_join_request_comment')
+    parser_source = ast.get_source_segment(main_source, parser)
+    assert "_plugin_route_service('wotb')" not in parser_source
+    assert '.extract_game_id_candidates_from_card(' not in parser_source
 
 
 def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> None:

@@ -153,6 +153,16 @@ def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, An
     return dict(result) if isinstance(result, dict) else None
 
 
+def _wotb_join_card_game_id_candidates(text: str) -> list[str]:
+    routed = _dispatch_named_plugin('wotb', '', {
+        '_qqa_internal_operation': 'wotb.join_card_game_id_candidates.v1',
+        '_qqa_internal_payload': {'text': str(text or '')},
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    candidates = decision.get('candidates') if isinstance(decision, dict) else None
+    return list(candidates) if isinstance(candidates, list) and all(isinstance(item, str) for item in candidates) else []
+
+
 def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('arsenal', '', {
         '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
@@ -1526,8 +1536,7 @@ def parse_join_request_comment(text: str) -> dict[str, Any]:
     division = str(m.group(1) if m else '').strip()
     if division in {'HHC', '总部'}:
         division = 'HHC总部'
-    service = _plugin_route_service('wotb')
-    cands = service.extract_game_id_candidates_from_card(raw) if service is not None else []
+    cands = _wotb_join_card_game_id_candidates(raw)
     gid = ''
     for c in cands:
         if len(c) >= 3 and re.fullmatch(r'[A-Za-z0-9_-]{3,32}', c or ''):
