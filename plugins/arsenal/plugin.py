@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
+from qq_agent_service.app import (
+    arsenal_catalog,
+    arsenal_catalog_update_recording,
+    arsenal_catalog_update_runner,
+    arsenal_session_lifecycle,
+    qqma_recharge_session_lifecycle,
+)
+from qq_agent_service.app.arsenal_launch_notice_gate import (
+    handle_message as handle_arsenal_launch_notice_gate,
+    start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
+    stop_auto_dispatch_timer as stop_arsenal_launch_notice_timer,
+)
+from qq_agent_service.app.time_service import beijing_iso
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -84,6 +97,16 @@ def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
 
 
 class ArsenalRouteService:
+    def __init__(self, services: PluginServices | None = None) -> None:
+        self.services = services or PluginServices()
+        self._expiry_sweep_task: asyncio.Task[None] | None = None
+
+    def setup(self, services: PluginServices) -> None:
+        self.services = services
+
+    def _audit(self, event_type: str, **payload: Any) -> None:
+        self.services.audit(event_type, **payload)
+
     def match_explicit_product_names(self, text: str, user_id: str) -> list[dict[str, Any]]:
         return ironblood_arsenal.match_explicit_product_names(text, user_id)
 
@@ -96,6 +119,202 @@ class ArsenalRouteService:
             'auto_chat': ironblood_arsenal.activate_private_main_menu_chat(user_id),
         }
 
+    def record_catalog_product(self, body: dict[str, Any]) -> dict[str, Any]:
+        active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()
+        try:
+            payload = arsenal_catalog_update_recording.bind_catalog_run(body, active_run_id=active_catalog_run_id)
+            gate = (
+                arsenal_catalog_update_runner.validate_recording_product_against_current_detail(active_catalog_run_id, payload)
+                if active_catalog_run_id else {'ok': True}
+            )
+            result = gate if not gate.get('ok') or gate.get('recording_pending') else arsenal_catalog_update_recording.record_product(payload)
+            result.setdefault('run_id', active_catalog_run_id)
+            return arsenal_catalog_update_runner.recording_product_tool_result(result)
+        except ValueError as exc:
+            return arsenal_catalog_update_runner.recording_product_tool_result({
+                'ok': False,
+                'recorded': False,
+                'status': 'invalid_recording_product',
+                'reason': str(exc),
+                'run_id': active_catalog_run_id,
+            })
+
+    def run_catalog_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get('action') or '').strip()
+        if not action:
+            raise ValueError('missing_action')
+        try:
+            return arsenal_catalog_update_runner.run_catalog_action(action, body)
+        except ValueError as exc:
+            return {
+                'ok': False,
+                'status': 'invalid_catalog_action',
+                'action': action,
+                'reason': str(exc),
+                'terminal': False,
+            }
+
+    def start_catalog_update(self, body: dict[str, Any]) -> dict[str, Any]:
+        return arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
+            nonce=str(body.get('nonce') or ''),
+            run_id=str(body.get('run_id') or ''),
+            wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
+        )
+
+    def resume_catalog_session(self, body: dict[str, Any]) -> dict[str, Any]:
+        return arsenal_catalog_update_runner.resume_catalog_session(
+            str(body.get('run_id') or ''),
+            timeout_seconds=int(body.get('timeout_seconds') or 12),
+        )
+
+    async def _run_expiry_sweep(self) -> None:
+        try:
+            result = await asyncio.to_thread(arsenal_catalog.sweep_expired_products)
+            self._audit('arsenal_expiry_sweep_finished', **{
+                key: value for key, value in result.items()
+                if key in {'changed', 'skipped', 'expired_skus', 'removed_front_product_skus', 'removed_front_series_keys'}
+            })
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._audit('arsenal_expiry_sweep_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
+    async def _expiry_sweep_loop(self) -> None:
+        interval = max(1.0, float(arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS))
+        while True:
+            try:
+                await asyncio.sleep(interval)
+                await self._run_expiry_sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._audit('arsenal_expiry_sweep_loop_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
+    async def start_background_workflows(self) -> dict[str, Any]:
+        if self._expiry_sweep_task is None or self._expiry_sweep_task.done():
+            await self._run_expiry_sweep()
+            self._expiry_sweep_task = asyncio.create_task(
+                self._expiry_sweep_loop(), name='arsenal-expiry-sweep'
+            )
+            self._audit('arsenal_expiry_sweep_started', interval_seconds=arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS)
+        arsenal_session_lifecycle.start_coordinator()
+        qqma_recharge_session_lifecycle.start_coordinator()
+        start_arsenal_launch_notice_timer()
+        return self.lifecycle_status(ensure=False)
+
+    async def stop_background_workflows(self) -> None:
+        stop_arsenal_launch_notice_timer()
+        arsenal_session_lifecycle.stop_coordinator()
+        qqma_recharge_session_lifecycle.stop_coordinator()
+        task = self._expiry_sweep_task
+        self._expiry_sweep_task = None
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self._audit('arsenal_expiry_sweep_stopped')
+
+    def lifecycle_status(self, *, ensure: bool = False) -> dict[str, Any]:
+        lifecycle_status = arsenal_session_lifecycle.coordinator_status()
+        if ensure and not bool(lifecycle_status.get('alive')):
+            lifecycle_status = arsenal_session_lifecycle.ensure_coordinator().get('after', lifecycle_status)
+        return {
+            'arsenal_session_lifecycle': lifecycle_status,
+            'qqma_recharge_session_lifecycle': qqma_recharge_session_lifecycle.coordinator_status(),
+        }
+
+    def handle_launch_notice(self, body: dict[str, Any]) -> dict[str, Any]:
+        return handle_arsenal_launch_notice_gate(body)
+
+    @staticmethod
+    def _normalize_admin_product(raw: dict[str, Any]) -> dict[str, Any]:
+        product = dict(raw)
+        sku = str(product.get('sku') or '').strip()
+        name = str(product.get('name') or '').strip()
+        category = str(product.get('category') or '').strip()
+        if not sku or not name or not category:
+            raise ValueError('sku_name_category_required')
+        product['sku'] = sku
+        product['name'] = name
+        product['category'] = category
+        product['status'] = str(product.get('status') or 'available').strip() or 'available'
+        if 'base_price_cny' in product and product.get('base_price_cny') not in ('', None):
+            try:
+                product['base_price_cny'] = float(product.get('base_price_cny'))
+            except (TypeError, ValueError) as exc:
+                raise ValueError('base_price_cny_invalid') from exc
+        for field in ('aliases', 'image_paths'):
+            value = product.get(field)
+            if isinstance(value, str):
+                product[field] = [item.strip() for item in value.replace('\n', ',').split(',') if item.strip()]
+            elif isinstance(value, list):
+                product[field] = [str(item or '').strip() for item in value if str(item or '').strip()]
+            else:
+                product[field] = []
+        product.setdefault('source', 'manual')
+        product.setdefault('source_detail', '管理后台维护')
+        product['updated_at'] = beijing_iso()
+        return product
+
+    @staticmethod
+    def _shop_front_config() -> dict[str, Any]:
+        data = arsenal_catalog.shop_front_config()
+        return data if isinstance(data, dict) else {'version': 1, 'products': [], 'entries': []}
+
+    def admin_catalog(self) -> dict[str, Any]:
+        data = self._shop_front_config()
+        rows = data.get('products') if isinstance(data.get('products'), list) else []
+        products = [dict(row) for row in rows if isinstance(row, dict)]
+        products.sort(key=lambda item: (str(item.get('category') or ''), str(item.get('sku') or '')))
+        return {
+            'categories': [{'id': key, 'label': arsenal_catalog.category_label(key)} for key in arsenal_catalog.CATEGORY_ORDER],
+            'products': products,
+            'shop_front': arsenal_catalog.shop_front_config(),
+        }
+
+    def save_admin_product(self, raw: dict[str, Any]) -> dict[str, Any]:
+        product = self._normalize_admin_product(raw)
+        data = self._shop_front_config()
+        rows = data.get('products') if isinstance(data.get('products'), list) else []
+        products = [dict(row) for row in rows if isinstance(row, dict)]
+        replaced = False
+        for idx, row in enumerate(products):
+            if str(row.get('sku') or '') == product['sku']:
+                products[idx] = product
+                replaced = True
+                break
+        if not replaced:
+            products.append(product)
+        data['products'] = products
+        arsenal_catalog._write_shop_front_payload(data)
+        return {'ok': True, 'sku': product['sku'], 'replaced': replaced, 'product': product}
+
+    def delete_admin_product(self, sku: str) -> dict[str, Any]:
+        key = str(sku or '').strip()
+        if not key:
+            raise ValueError('sku_required')
+        data = self._shop_front_config()
+        rows = data.get('products') if isinstance(data.get('products'), list) else []
+        before = len(rows) if isinstance(rows, list) else 0
+        data['products'] = [dict(row) for row in rows if isinstance(row, dict) and str(row.get('sku') or '') != key]
+        removed = before != len(data['products'])
+        arsenal_catalog._write_shop_front_payload(data)
+        config = self._shop_front_config()
+        entries = []
+        for entry in config.get('entries') if isinstance(config.get('entries'), list) else []:
+            if not isinstance(entry, dict) or str(entry.get('sku') or '') == key:
+                continue
+            row = dict(entry)
+            if isinstance(row.get('skus'), list):
+                row['skus'] = [item for item in row['skus'] if str(item or '') != key]
+            entries.append(row)
+        config['entries'] = entries
+        arsenal_catalog._write_shop_front_payload(config)
+        return {'ok': True, 'sku': key, 'removed': removed}
+
 
 class ArsenalPlugin:
     name = 'arsenal'
@@ -104,10 +323,11 @@ class ArsenalPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = ArsenalRouteService()
+        self.service = ArsenalRouteService(self.services)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        self.service.setup(services)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()
@@ -157,6 +377,8 @@ class ArsenalPlugin:
         return None
 
     def shutdown(self) -> None:
+        # The application lifecycle awaits the service shutdown so cancellation
+        # is complete before process teardown.
         return None
 
     @staticmethod

@@ -62,15 +62,6 @@ from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
 from plugins.acestep_singing.plugin import AceStepSingingError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner, arsenal_session_lifecycle, qqma_recharge_session_lifecycle  # type: ignore
-
-
-_ARSENAL_EXPIRY_SWEEP_TASK: asyncio.Task[None] | None = None
-from qq_agent_service.app.arsenal_launch_notice_gate import (  # type: ignore
-    handle_message as handle_arsenal_launch_notice_gate,
-    start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
-    stop_auto_dispatch_timer as stop_arsenal_launch_notice_timer,
-)
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
@@ -387,27 +378,11 @@ async def internal_recording_product(request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
-    active_catalog_run_id = arsenal_catalog_update_runner.active_run_id()
     try:
-        payload = arsenal_catalog_update_recording.bind_catalog_run(
-            body if isinstance(body, dict) else {},
-            active_run_id=active_catalog_run_id,
-        )
-        gate = (
-            arsenal_catalog_update_runner.validate_recording_product_against_current_detail(active_catalog_run_id, payload)
-            if active_catalog_run_id else {'ok': True}
-        )
-        result = gate if not gate.get('ok') or gate.get('recording_pending') else arsenal_catalog_update_recording.record_product(payload)
-        result.setdefault('run_id', active_catalog_run_id)
-        result = arsenal_catalog_update_runner.recording_product_tool_result(result)
-    except ValueError as exc:
-        result = arsenal_catalog_update_runner.recording_product_tool_result({
-            'ok': False,
-            'recorded': False,
-            'status': 'invalid_recording_product',
-            'reason': str(exc),
-            'run_id': active_catalog_run_id,
-        })
+        service = _plugin_route_service('arsenal')
+        if service is None:
+            raise RuntimeError('arsenal_plugin_unavailable')
+        result = service.record_catalog_product(body if isinstance(body, dict) else {})
     except Exception as exc:
         unified_audit(
             'internal_recording_product_failed',
@@ -438,15 +413,10 @@ async def internal_arsenal_catalog_action(request: Request):
     if not action:
         raise HTTPException(status_code=400, detail='missing_action')
     try:
-        result = arsenal_catalog_update_runner.run_catalog_action(action, body)
-    except ValueError as exc:
-        result = {
-            'ok': False,
-            'status': 'invalid_catalog_action',
-            'action': action,
-            'reason': str(exc),
-            'terminal': False,
-        }
+        service = _plugin_route_service('arsenal')
+        if service is None:
+            raise RuntimeError('arsenal_plugin_unavailable')
+        result = service.run_catalog_action(body)
     except Exception as exc:
         unified_audit(
             'internal_arsenal_catalog_action_failed',
@@ -475,11 +445,10 @@ async def internal_arsenal_catalog_start(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        result = arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
-            nonce=str(body.get('nonce') or ''),
-            run_id=str(body.get('run_id') or ''),
-            wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
-        )
+        service = _plugin_route_service('arsenal')
+        if service is None:
+            raise RuntimeError('arsenal_plugin_unavailable')
+        result = service.start_catalog_update(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     unified_audit(
@@ -500,10 +469,10 @@ async def internal_arsenal_catalog_resume(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        result = arsenal_catalog_update_runner.resume_catalog_session(
-            str(body.get('run_id') or ''),
-            timeout_seconds=int(body.get('timeout_seconds') or 12),
-        )
+        service = _plugin_route_service('arsenal')
+        if service is None:
+            raise RuntimeError('arsenal_plugin_unavailable')
+        result = service.resume_catalog_session(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     unified_audit(
@@ -840,65 +809,12 @@ def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: d
     return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
 
 
-async def _run_arsenal_expiry_sweep() -> None:
-    try:
-        result = await asyncio.to_thread(arsenal_catalog.sweep_expired_products)
-        unified_audit('arsenal_expiry_sweep_finished', **{
-            key: value for key, value in result.items()
-            if key in {'changed', 'skipped', 'expired_skus', 'removed_front_product_skus', 'removed_front_series_keys'}
-        })
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        unified_audit('arsenal_expiry_sweep_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
-
-
-async def _arsenal_expiry_sweep_loop() -> None:
-    interval = max(1.0, float(arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS))
-    while True:
-        try:
-            await asyncio.sleep(interval)
-            await _run_arsenal_expiry_sweep()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            unified_audit('arsenal_expiry_sweep_loop_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
-
-
-async def _start_arsenal_expiry_sweeper() -> None:
-    global _ARSENAL_EXPIRY_SWEEP_TASK
-    if _ARSENAL_EXPIRY_SWEEP_TASK is not None and not _ARSENAL_EXPIRY_SWEEP_TASK.done():
-        return
-    await _run_arsenal_expiry_sweep()
-    _ARSENAL_EXPIRY_SWEEP_TASK = asyncio.create_task(
-        _arsenal_expiry_sweep_loop(), name='arsenal-expiry-sweep'
-    )
-    unified_audit('arsenal_expiry_sweep_started', interval_seconds=arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS)
-
-
-async def _stop_arsenal_expiry_sweeper() -> None:
-    global _ARSENAL_EXPIRY_SWEEP_TASK
-    task = _ARSENAL_EXPIRY_SWEEP_TASK
-    _ARSENAL_EXPIRY_SWEEP_TASK = None
-    if task is None:
-        return
-    if not task.done():
-        task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    unified_audit('arsenal_expiry_sweep_stopped')
-
-
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    await _start_arsenal_expiry_sweeper()
-    arsenal_session_lifecycle.start_coordinator()
-    qqma_recharge_session_lifecycle.start_coordinator()
-    # The notice timer only sweeps persisted gate deadlines; it does not run
-    # the multi-minute proactive workflow.
-    start_arsenal_launch_notice_timer()
+    arsenal_service = _plugin_route_service('arsenal')
+    if arsenal_service is None:
+        raise RuntimeError('arsenal_plugin_unavailable')
+    await arsenal_service.start_background_workflows()
     try:
         weekly_service = _plugin_route_service('weekly_legion_report')
         if weekly_service is None:
@@ -949,10 +865,9 @@ async def _startup_weekly_auto_finalize() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
-    stop_arsenal_launch_notice_timer()
-    arsenal_session_lifecycle.stop_coordinator()
-    qqma_recharge_session_lifecycle.stop_coordinator()
-    await _stop_arsenal_expiry_sweeper()
+    arsenal_service = _plugin_route_service('arsenal')
+    if arsenal_service is not None:
+        await arsenal_service.stop_background_workflows()
     weekly_service = _plugin_route_service('weekly_legion_report')
     if weekly_service is not None:
         weekly_service.stop_background_workflows()
@@ -2385,16 +2300,20 @@ async def health():
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         ).get('after', mirror_status)
-    lifecycle_status = arsenal_session_lifecycle.coordinator_status()
-    if not bool(lifecycle_status.get('alive')):
-        lifecycle_status = arsenal_session_lifecycle.ensure_coordinator().get('after', lifecycle_status)
-    recharge_lifecycle_status = qqma_recharge_session_lifecycle.coordinator_status()
+    arsenal_service = _plugin_route_service('arsenal')
+    arsenal_lifecycle = (
+        arsenal_service.lifecycle_status(ensure=True)
+        if arsenal_service is not None else {
+            'arsenal_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
+            'qqma_recharge_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
+        }
+    )
     return {
         'status': 'ok',
         'service': 'qqagent-unified',
         'qqma_mirror_listener': mirror_status,
-        'arsenal_session_lifecycle': lifecycle_status,
-        'qqma_recharge_session_lifecycle': recharge_lifecycle_status,
+        'arsenal_session_lifecycle': arsenal_lifecycle['arsenal_session_lifecycle'],
+        'qqma_recharge_session_lifecycle': arsenal_lifecycle['qqma_recharge_session_lifecycle'],
     }
 
 
@@ -2906,9 +2825,11 @@ async def snowluma_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
 
-        gate_result = handle_arsenal_launch_notice_gate(body)
-        if bool(gate_result.get('handled')):
-            return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
+        arsenal_service = _plugin_route_service('arsenal')
+        if arsenal_service is not None:
+            gate_result = arsenal_service.handle_launch_notice(body)
+            if bool(gate_result.get('handled')):
+                return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
 
     route_key = SNOWLUMA_CFG['snowluma']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else SNOWLUMA_CFG['snowluma']['mapping']['private_scene_route']
     envelope = normalize_snowluma_event(body, route_key)
@@ -3408,69 +3329,6 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     return True
 
 
-def _admin_load_arsenal_catalog() -> dict[str, Any]:
-    data = arsenal_catalog.shop_front_config()
-    return data if isinstance(data, dict) else {'version': 1, 'products': [], 'entries': []}
-
-
-def _admin_save_arsenal_catalog(data: dict[str, Any]) -> None:
-    arsenal_catalog._write_shop_front_payload(data)
-
-
-def _normalize_admin_product(raw: dict[str, Any]) -> dict[str, Any]:
-    product = dict(raw)
-    sku = str(product.get('sku') or '').strip()
-    name = str(product.get('name') or '').strip()
-    category = str(product.get('category') or '').strip()
-    if not sku or not name or not category:
-        raise HTTPException(status_code=400, detail='sku_name_category_required')
-    product['sku'] = sku
-    product['name'] = name
-    product['category'] = category
-    product['status'] = str(product.get('status') or 'available').strip() or 'available'
-    if 'base_price_cny' in product and product.get('base_price_cny') not in ('', None):
-        try:
-            product['base_price_cny'] = float(product.get('base_price_cny'))
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail='base_price_cny_invalid')
-    raw_aliases = product.get('aliases')
-    if isinstance(raw_aliases, str):
-        product['aliases'] = [item.strip() for item in raw_aliases.replace('\n', ',').split(',') if item.strip()]
-    elif isinstance(raw_aliases, list):
-        product['aliases'] = [str(item or '').strip() for item in raw_aliases if str(item or '').strip()]
-    else:
-        product['aliases'] = []
-    raw_paths = product.get('image_paths')
-    if isinstance(raw_paths, str):
-        product['image_paths'] = [item.strip() for item in raw_paths.replace('\n', ',').split(',') if item.strip()]
-    elif isinstance(raw_paths, list):
-        product['image_paths'] = [str(item or '').strip() for item in raw_paths if str(item or '').strip()]
-    else:
-        product['image_paths'] = []
-    product.setdefault('source', 'manual')
-    product.setdefault('source_detail', '管理后台维护')
-    product['updated_at'] = beijing_iso()
-    return product
-
-
-def _admin_remove_sku_from_shop_front(sku: str) -> None:
-    config = arsenal_catalog.shop_front_config()
-    entries = []
-    for entry in config.get('entries') if isinstance(config.get('entries'), list) else []:
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get('sku') or '') == sku:
-            continue
-        if isinstance(entry.get('skus'), list):
-            row = dict(entry)
-            row['skus'] = [item for item in row['skus'] if str(item or '') != sku]
-            entries.append(row)
-            continue
-        entries.append(entry)
-    config['entries'] = entries
-    arsenal_catalog._write_shop_front_payload(config)
-
-
 @app.get('/admin')
 async def admin_home():
     if not admin_enabled():
@@ -3611,15 +3469,10 @@ async def admin_logs(request: Request):
 @app.get('/admin/api/arsenal/catalog')
 async def admin_arsenal_catalog(request: Request):
     ensure_admin_request(request)
-    data = _admin_load_arsenal_catalog()
-    rows = data.get('products') if isinstance(data.get('products'), list) else []
-    products = [dict(row) for row in rows if isinstance(row, dict)]
-    products.sort(key=lambda item: (str(item.get('category') or ''), str(item.get('sku') or '')))
-    return {
-        'categories': [{'id': key, 'label': arsenal_catalog.category_label(key)} for key in arsenal_catalog.CATEGORY_ORDER],
-        'products': products,
-        'shop_front': arsenal_catalog.shop_front_config(),
-    }
+    service = _plugin_route_service('arsenal')
+    if service is None:
+        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
+    return service.admin_catalog()
 
 
 @app.post('/admin/api/arsenal/products')
@@ -3628,22 +3481,15 @@ async def admin_arsenal_product_save(request: Request):
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='product_object_required')
-    product = _normalize_admin_product(body)
-    data = _admin_load_arsenal_catalog()
-    rows = data.get('products') if isinstance(data.get('products'), list) else []
-    products = [dict(row) for row in rows if isinstance(row, dict)]
-    replaced = False
-    for idx, row in enumerate(products):
-        if str(row.get('sku') or '') == product['sku']:
-            products[idx] = product
-            replaced = True
-            break
-    if not replaced:
-        products.append(product)
-    data['products'] = products
-    _admin_save_arsenal_catalog(data)
-    audit('admin_arsenal_product_saved', {'sku': product['sku'], 'replaced': replaced})
-    return {'ok': True, 'sku': product['sku'], 'replaced': replaced, 'product': product}
+    service = _plugin_route_service('arsenal')
+    if service is None:
+        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
+    try:
+        result = service.save_admin_product(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    audit('admin_arsenal_product_saved', {'sku': result['sku'], 'replaced': result['replaced']})
+    return result
 
 
 @app.delete('/admin/api/arsenal/products/{sku}')
@@ -3652,15 +3498,12 @@ async def admin_arsenal_product_delete(sku: str, request: Request):
     key = str(sku or '').strip()
     if not key:
         raise HTTPException(status_code=400, detail='sku_required')
-    data = _admin_load_arsenal_catalog()
-    rows = data.get('products') if isinstance(data.get('products'), list) else []
-    before = len(rows) if isinstance(rows, list) else 0
-    data['products'] = [dict(row) for row in rows if isinstance(row, dict) and str(row.get('sku') or '') != key]
-    removed = before != len(data['products'])
-    _admin_save_arsenal_catalog(data)
-    _admin_remove_sku_from_shop_front(key)
-    audit('admin_arsenal_product_deleted', {'sku': key, 'removed': removed})
-    return {'ok': True, 'sku': key, 'removed': removed}
+    service = _plugin_route_service('arsenal')
+    if service is None:
+        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
+    result = service.delete_admin_product(key)
+    audit('admin_arsenal_product_deleted', {'sku': key, 'removed': result['removed']})
+    return result
 
 
 @app.get('/admin/api/weekly-report')

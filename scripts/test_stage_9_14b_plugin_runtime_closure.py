@@ -176,6 +176,89 @@ def test_auxiliary_plugin_services_expose_only_typed_framework_contracts() -> No
         runtime.reset()
 
 
+def test_arsenal_domain_operations_are_plugin_owned() -> None:
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    tree = ast.parse(source)
+    direct_arsenal_imports = [
+        node.module or ''
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and (node.module or '').startswith('qq_agent_service.app.arsenal')
+    ]
+    assert not direct_arsenal_imports
+    for forbidden in (
+        'arsenal_catalog_update_runner.',
+        'arsenal_catalog_update_recording.',
+        'arsenal_session_lifecycle.',
+        'qqma_recharge_session_lifecycle.',
+        'handle_arsenal_launch_notice_gate(',
+    ):
+        assert forbidden not in source
+
+    from plugins.arsenal.plugin import ArsenalRouteService
+
+    service = ArsenalRouteService()
+    for method in (
+        'record_catalog_product', 'run_catalog_action', 'start_catalog_update',
+        'resume_catalog_session', 'start_background_workflows',
+        'stop_background_workflows', 'lifecycle_status', 'handle_launch_notice',
+        'admin_catalog', 'save_admin_product', 'delete_admin_product',
+    ):
+        assert callable(getattr(service, method, None)), method
+
+
+def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
+    from plugins.arsenal import plugin as arsenal_plugin
+
+    service = arsenal_plugin.ArsenalRouteService()
+    runner = arsenal_plugin.arsenal_catalog_update_runner
+    recording = arsenal_plugin.arsenal_catalog_update_recording
+    originals = {
+        'active_run_id': runner.active_run_id,
+        'validate': runner.validate_recording_product_against_current_detail,
+        'tool_result': runner.recording_product_tool_result,
+        'record': recording.record_product,
+        'bind': recording.bind_catalog_run,
+        'run': runner.run_catalog_action,
+        'start': runner.start_catalog_update_from_forced_request,
+        'resume': runner.resume_catalog_session,
+    }
+    try:
+        runner.active_run_id = lambda: 'run-1'
+        recording.bind_catalog_run = lambda body, active_run_id: {'bound': body, 'run_id': active_run_id}
+        runner.validate_recording_product_against_current_detail = lambda run_id, payload: {'ok': True}
+        recording.record_product = lambda payload: {'ok': True, 'recorded': True, 'payload': payload}
+        runner.recording_product_tool_result = lambda result: {**result, 'normalized': True}
+        assert service.record_catalog_product({'sku': 's1'}) == {
+            'ok': True,
+            'recorded': True,
+            'payload': {'bound': {'sku': 's1'}, 'run_id': 'run-1'},
+            'run_id': 'run-1',
+            'normalized': True,
+        }
+        runner.run_catalog_action = lambda action, body: {'ok': True, 'action': action, 'body': body}
+        assert service.run_catalog_action({'action': 'coordinate_click'}) == {
+            'ok': True, 'action': 'coordinate_click', 'body': {'action': 'coordinate_click'},
+        }
+        runner.start_catalog_update_from_forced_request = lambda **kwargs: {'started': True, **kwargs}
+        assert service.start_catalog_update({'nonce': 'n', 'run_id': 'r', 'wait_launch_seconds': 7}) == {
+            'started': True, 'nonce': 'n', 'run_id': 'r', 'wait_launch_seconds': 7,
+        }
+        runner.resume_catalog_session = lambda run_id, timeout_seconds: {'submitted': True, 'run_id': run_id, 'timeout_seconds': timeout_seconds}
+        assert service.resume_catalog_session({'run_id': 'r', 'timeout_seconds': 9}) == {
+            'submitted': True, 'run_id': 'r', 'timeout_seconds': 9,
+        }
+    finally:
+        runner.active_run_id = originals['active_run_id']
+        runner.validate_recording_product_against_current_detail = originals['validate']
+        runner.recording_product_tool_result = originals['tool_result']
+        recording.record_product = originals['record']
+        recording.bind_catalog_run = originals['bind']
+        runner.run_catalog_action = originals['run']
+        runner.start_catalog_update_from_forced_request = originals['start']
+        runner.resume_catalog_session = originals['resume']
+
+
 def test_injection_gate_service_exception_stays_closed_before_local_route() -> None:
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == '_wotb_gate_for_non_at_injection_command')
@@ -214,5 +297,7 @@ if __name__ == '__main__':
     test_invalid_dependency_graph_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
+    test_arsenal_domain_operations_are_plugin_owned()
+    test_arsenal_catalog_service_preserves_runner_result_contracts()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     print('OK: Stage 9.14b PluginRuntime closure passed')
