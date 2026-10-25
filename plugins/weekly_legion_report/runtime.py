@@ -37,6 +37,7 @@ LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 
 STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
+LEGACY_ADMIN_REPORT_WEEK_ID = '2026-W18'
 _AUTO_FINALIZE_THREAD: threading.Thread | None = None
 _AUTO_FINALIZE_STOP = threading.Event()
 _AUTO_FINALIZE_LAST_RUN: dict[str, float] = {}
@@ -479,6 +480,25 @@ def week_dir(week_id: str | None = None, group_id: str | None = None) -> Path:
 
 def metadata_path(week_id: str | None = None, group_id: str | None = None) -> Path:
     return week_dir(week_id, group_id) / 'metadata.json'
+
+
+def legacy_admin_status() -> dict[str, Any]:
+    """Return the established admin-console summary without changing its legacy week selection.
+
+    The console historically read this pre-group-layout metadata file directly.
+    Keeping that compatibility selection in the weekly-report domain avoids
+    making the framework a second owner of report state.
+    """
+    data = _load_json(STATE_BASE / LEGACY_ADMIN_REPORT_WEEK_ID / 'metadata.json', {})
+    if not isinstance(data, dict):
+        data = {}
+    subgroups = data.get('subgroups')
+    return {
+        'status': data.get('status'),
+        'pending_download_count': data.get('pending_download_count'),
+        'rejected_invalid_image': data.get('rejected_invalid_image'),
+        'subgroups': list(subgroups) if isinstance(subgroups, list) else [],
+    }
 
 
 def collage_path(week_id: str | None = None, group_id: str | None = None) -> Path:

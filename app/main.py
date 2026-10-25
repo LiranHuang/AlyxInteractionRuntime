@@ -191,6 +191,10 @@ def _meme_learning_management_decision(body: dict[str, Any]) -> dict[str, Any] |
     return _named_plugin_mapping_decision('meme_learning', 'meme_learning.management_action.v1', {'request': dict(body)})
 
 
+def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
+    return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
+
+
 def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
     try:
         _dispatch_named_plugin('team_match', '', {
@@ -2655,19 +2659,23 @@ async def admin_arsenal_product_delete(sku: str, request: Request):
 @app.get('/admin/api/weekly-report')
 async def admin_weekly_report(request: Request):
     ensure_admin_request(request)
-    meta_path = BASE / 'qq_agent_service/state/weekly_reports/2026-W18/metadata.json'
-    data = {}
-    if meta_path.exists():
-        try:
-            data = json.loads(meta_path.read_text(encoding='utf-8'))
-        except Exception:
-            data = {}
-    return {
-        'status': data.get('status'),
-        'pending_download_count': data.get('pending_download_count'),
-        'rejected_invalid_image': data.get('rejected_invalid_image'),
-        'subgroups': data.get('subgroups', []),
-    }
+    try:
+        decision = _weekly_legion_report_admin_status_decision()
+    except Exception as exc:
+        audit('admin_weekly_report_plugin_unavailable', {'error_type': exc.__class__.__name__})
+        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
+    if not isinstance(decision, dict):
+        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed':
+        raise HTTPException(status_code=502, detail='weekly_report_plugin_failed')
+    result = decision.get('result') if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' else None
+    if not (
+        isinstance(result, dict)
+        and set(result) == {'status', 'pending_download_count', 'rejected_invalid_image', 'subgroups'}
+        and isinstance(result.get('subgroups'), list)
+    ):
+        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
+    return result
 
 
 @app.get('/admin/api/knowledge')

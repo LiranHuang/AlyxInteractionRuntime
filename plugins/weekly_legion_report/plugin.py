@@ -9,6 +9,7 @@ from plugins.weekly_legion_report import runtime as weekly_legion_report
 WEEKLY_LEGION_REPORT_HANDLER_KEY = 'plugins.weekly_legion_report.runtime.try_handle'
 WEEKLY_LIFECYCLE_START_OPERATION = 'weekly_legion_report.lifecycle_start.v1'
 WEEKLY_LIFECYCLE_STOP_OPERATION = 'weekly_legion_report.lifecycle_stop.v1'
+WEEKLY_ADMIN_STATUS_OPERATION = 'weekly_legion_report.admin_status.v1'
 
 
 class WeeklyLegionReportPlugin:
@@ -40,6 +41,27 @@ class WeeklyLegionReportPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
         operation = str(extras.get('_qqa_internal_operation') or '').strip()
+        if operation == WEEKLY_ADMIN_STATUS_OPERATION:
+            try:
+                result = weekly_legion_report.legacy_admin_status()
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'weekly_legion_report_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}: {str(exc)[:240]}'},
+                })
+            if not (
+                isinstance(result, dict)
+                and set(result) == {'status', 'pending_download_count', 'rejected_invalid_image', 'subgroups'}
+                and isinstance(result.get('subgroups'), list)
+            ):
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'weekly_legion_report_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': 'plugin_result_invalid'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'weekly_legion_report_operation': operation,
+                'decision': {'outcome': 'success', 'result': result},
+            })
         if operation == WEEKLY_LIFECYCLE_START_OPERATION:
             try:
                 result = self.start_background_workflows()

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -887,6 +889,113 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_recording_product')
     assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'record_catalog_product' for node in ast.walk(endpoint))
+
+
+def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.weekly_legion_report import runtime as weekly_runtime
+    from plugins.weekly_legion_report.plugin import (
+        WEEKLY_ADMIN_STATUS_OPERATION,
+        WeeklyLegionReportPlugin,
+    )
+
+    original_state_base = weekly_runtime.STATE_BASE
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            weekly_runtime.STATE_BASE = Path(temp_dir)
+            plugin = WeeklyLegionReportPlugin()
+            missing = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_qqa_internal_payload': {},
+            })).to_legacy()
+            expected_empty = {
+                'status': None,
+                'pending_download_count': None,
+                'rejected_invalid_image': None,
+                'subgroups': [],
+            }
+            assert isinstance(missing, dict) and missing['decision'] == {'outcome': 'success', 'result': expected_empty}
+
+            metadata_path = Path(temp_dir) / weekly_runtime.LEGACY_ADMIN_REPORT_WEEK_ID / 'metadata.json'
+            metadata_path.parent.mkdir(parents=True)
+            metadata_path.write_text('{not-json', encoding='utf-8')
+            malformed = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_qqa_internal_payload': {},
+            })).to_legacy()
+            assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'success', 'result': expected_empty}
+
+            expected = {
+                'status': 'ready',
+                'pending_download_count': 3,
+                'rejected_invalid_image': 1,
+                'subgroups': [{'group_id': 'g1'}],
+            }
+            metadata_path.write_text(json.dumps(expected), encoding='utf-8')
+            valid = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_qqa_internal_payload': {},
+            })).to_legacy()
+            assert isinstance(valid, dict) and valid['decision'] == {'outcome': 'success', 'result': expected}
+    finally:
+        weekly_runtime.STATE_BASE = original_state_base
+
+    request = object()
+    original_dispatch = main._dispatch_named_plugin
+    original_ensure = main.ensure_admin_request
+    authorized: list[object] = []
+    expected = {
+        'status': 'ready',
+        'pending_download_count': 3,
+        'rejected_invalid_image': 1,
+        'subgroups': [{'group_id': 'g1'}],
+    }
+    try:
+        main.ensure_admin_request = lambda received: authorized.append(received)
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            {'decision': {'outcome': 'success', 'result': expected}}
+            if (name, content, extras) == ('weekly_legion_report', '', {
+                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_qqa_internal_payload': {},
+            }) else (_ for _ in ()).throw(AssertionError('unexpected plugin dispatch'))
+        )
+        assert asyncio.run(main.admin_weekly_report(request)) == expected
+        assert authorized == [request]
+
+        for decision, status, detail in (
+            (None, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': 'runtime_failed'}, 502, 'weekly_report_plugin_failed'),
+            ({'outcome': 'success', 'result': {'status': 'ready'}}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'pass'}, 503, 'weekly_report_plugin_unavailable'),
+        ):
+            main._dispatch_named_plugin = lambda *_args, decision=decision: (
+                {'decision': decision} if decision is not None else None
+            )
+            try:
+                asyncio.run(main.admin_weekly_report(request))
+                raise AssertionError('non-success weekly status decisions must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == status and exc.detail == detail
+
+        main.ensure_admin_request = lambda _received: (_ for _ in ()).throw(HTTPException(status_code=401, detail='denied'))
+        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(AssertionError('dispatch must follow authorization'))
+        try:
+            asyncio.run(main.admin_weekly_report(request))
+            raise AssertionError('authorization must run before weekly plugin dispatch')
+        except HTTPException as exc:
+            assert exc.status_code == 401 and exc.detail == 'denied'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main.ensure_admin_request = original_ensure
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_weekly_report')
+    endpoint_source = ast.get_source_segment(source, endpoint) or ''
+    assert 'metadata.json' not in endpoint_source
+    assert 'read_text' not in endpoint_source
+    assert 'weekly_legion_report.admin_status.v1' not in endpoint_source
+    assert '_weekly_legion_report_admin_status_decision()' in endpoint_source
 
 
 def test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed() -> None:
@@ -2716,6 +2825,7 @@ if __name__ == '__main__':
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
+    test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed()
