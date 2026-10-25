@@ -63,6 +63,7 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
+from app.inbound_media_pairing import MentionedImageTextPairer
 from app.adapters.qqbot_adapter import (
     QQBotUserIdentityUnresolved,
     is_qqbot_self,
@@ -518,10 +519,7 @@ async def internal_singing_generate(request: Request):
 
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
 
-MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS = 300
-MENTIONED_IMAGE_TEXT_HOLD_MAX = 200
-MENTIONED_IMAGE_TEXT_HOLD_LOCK = threading.Lock()
-MENTIONED_IMAGE_TEXT_HOLD: dict[tuple[str, str], dict[str, Any]] = {}
+MENTIONED_IMAGE_TEXT_PAIRER = MentionedImageTextPairer(ttl_seconds=300, max_entries=200)
 QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60
 QQMA_EXECUTED_MESSAGE_MAX = 2000
 QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
@@ -945,119 +943,6 @@ def _mark_qqma_message_executing_once(message_id: str, *, group_id: str, user_id
         'reason': str(reason or ''),
     })
     return True
-
-
-def _mentioned_image_text_hold_key(group_id: str, user_id: str) -> tuple[str, str]:
-    return (str(group_id or '').strip(), str(user_id or '').strip())
-
-
-def _prune_mentioned_image_text_hold(now: float | None = None) -> None:
-    ts = float(now if now is not None else time.time())
-    expired = [key for key, item in MENTIONED_IMAGE_TEXT_HOLD.items() if ts - float(item.get('created_at', 0) or 0) > MENTIONED_IMAGE_TEXT_HOLD_TTL_SECONDS]
-    for key in expired:
-        MENTIONED_IMAGE_TEXT_HOLD.pop(key, None)
-    if len(MENTIONED_IMAGE_TEXT_HOLD) > MENTIONED_IMAGE_TEXT_HOLD_MAX:
-        oldest = sorted(MENTIONED_IMAGE_TEXT_HOLD.items(), key=lambda kv: float(kv[1].get('created_at', 0) or 0))
-        for key, _ in oldest[:len(MENTIONED_IMAGE_TEXT_HOLD) - MENTIONED_IMAGE_TEXT_HOLD_MAX]:
-            MENTIONED_IMAGE_TEXT_HOLD.pop(key, None)
-
-
-def _hold_mentioned_image_for_text(envelope: dict[str, Any], body: dict[str, Any], raw_text: str, clean_content: str, message_segments: list[dict], *, group_id: str, user_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, group_memory_recorded: bool) -> bool:
-    key = _mentioned_image_text_hold_key(group_id, user_id)
-    if not key[0] or not key[1]:
-        return False
-    message_id = str((envelope or {}).get('message_id') or '').strip()
-    item = {
-        'envelope': dict(envelope or {}),
-        'body': dict(body or {}),
-        'raw_text': str(raw_text or ''),
-        'clean_content': str(clean_content or ''),
-        'message_segments': list(message_segments or []),
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'display_name': str(display_name or ''),
-        'sender_card': str(sender_card or ''),
-        'nickname': str(nickname or ''),
-        'sender_title': str(sender_title or ''),
-        'sender_role': str(sender_role or ''),
-        'ingress_started_at': float(ingress_started_at or time.time()),
-        'group_memory_recorded': bool(group_memory_recorded),
-        'image_message_ids': [message_id] if message_id else [],
-        'created_at': time.time(),
-    }
-    with MENTIONED_IMAGE_TEXT_HOLD_LOCK:
-        _prune_mentioned_image_text_hold()
-        previous = MENTIONED_IMAGE_TEXT_HOLD.get(key)
-        if isinstance(previous, dict):
-            previous_envelope = previous.get('envelope') if isinstance(previous.get('envelope'), dict) else {}
-            previous_media = previous_envelope.get('media') if isinstance(previous_envelope.get('media'), dict) else {}
-            next_media = item['envelope'].get('media') if isinstance(item['envelope'].get('media'), dict) else {}
-            previous_envelope['media'] = {
-                'images': list(previous_media.get('images') or []) + list(next_media.get('images') or []),
-                'audio': list(previous_media.get('audio') or []),
-                'files': list(previous_media.get('files') or []),
-            }
-            for media_key, value in next_media.items():
-                previous_envelope['media'].setdefault(media_key, value)
-            previous['envelope'] = previous_envelope
-            previous['message_segments'] = list(previous.get('message_segments') or []) + list(item.get('message_segments') or [])
-            previous['group_memory_recorded'] = bool(previous.get('group_memory_recorded')) or bool(item.get('group_memory_recorded'))
-            previous_ids = [str(mid) for mid in list(previous.get('image_message_ids') or []) if str(mid)]
-            for mid in item['image_message_ids']:
-                if mid not in previous_ids:
-                    previous_ids.append(mid)
-            previous['image_message_ids'] = previous_ids
-            previous['created_at'] = item['created_at']
-            item = previous
-        MENTIONED_IMAGE_TEXT_HOLD[key] = item
-    audit('mentioned_image_held_for_text', {
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'message_id': message_id,
-        'image_message_ids': list(item.get('image_message_ids') or []),
-        'group_memory_recorded': bool(group_memory_recorded),
-    })
-    return True
-
-
-def _pop_mentioned_image_for_text(group_id: str, user_id: str) -> dict[str, Any] | None:
-    key = _mentioned_image_text_hold_key(group_id, user_id)
-    if not key[0] or not key[1]:
-        return None
-    with MENTIONED_IMAGE_TEXT_HOLD_LOCK:
-        _prune_mentioned_image_text_hold()
-        return MENTIONED_IMAGE_TEXT_HOLD.pop(key, None)
-
-
-def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: dict[str, Any], text_raw: str, text_clean: str, text_segments: list[dict], held: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str, str, list[dict], bool]:
-    image_envelope = held.get('envelope') if isinstance(held.get('envelope'), dict) else {}
-    merged_envelope = dict(text_envelope or {})
-    text_media = merged_envelope.get('media') if isinstance(merged_envelope.get('media'), dict) else {}
-    image_media = image_envelope.get('media') if isinstance(image_envelope.get('media'), dict) else {}
-    merged_media = {
-        'images': list(image_media.get('images') or []) + list(text_media.get('images') or []),
-        'audio': list(text_media.get('audio') or []),
-        'files': list(text_media.get('files') or []),
-    }
-    for key, value in text_media.items():
-        merged_media.setdefault(key, value)
-    merged_envelope['media'] = merged_media
-    image_segments = [seg for seg in list(held.get('message_segments') or []) if isinstance(seg, dict)]
-    merged_segments = image_segments + list(text_segments or [])
-    merged_body = dict(text_body or {})
-    merged_body['paired_image_message_id'] = str(image_envelope.get('message_id') or '')
-    merged_body['paired_image_message_ids'] = [str(mid) for mid in list(held.get('image_message_ids') or []) if str(mid)]
-    image_placeholders = {'[图片]', '[CQ:image]', '【图片】', '图片'}
-    held_raw = str(held.get('raw_text') or held.get('clean_content') or '').strip()
-    held_clean = str(held.get('clean_content') or held.get('raw_text') or '').strip()
-    if held_raw in image_placeholders:
-        held_raw = ''
-    if held_clean in image_placeholders:
-        held_clean = ''
-    raw = '\n'.join(x for x in (held_raw, str(text_raw or text_clean or '').strip()) if x)
-    clean = '\n'.join(x for x in (held_clean, str(text_clean or text_raw or '').strip()) if x)
-    memory_recorded = bool(held.get('group_memory_recorded'))
-    return merged_envelope, merged_body, raw, clean, merged_segments, memory_recorded
 
 
 @app.on_event('startup')
@@ -2660,8 +2545,9 @@ async def snowluma_webhook(request: Request):
         media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
         has_image = _has_inbound_image(media, message_segments)
         image_placeholder_only = has_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-        if has_image and (not text or image_placeholder_only):
-            _hold_mentioned_image_for_text(
+        explicit_self_mention_image_only = MentionedImageTextPairer.is_explicit_self_mention_image_only(message_segments, self_id)
+        if has_image and (not text or image_placeholder_only or explicit_self_mention_image_only):
+            held = MENTIONED_IMAGE_TEXT_PAIRER.hold(
                 envelope,
                 body,
                 raw_text,
@@ -2676,12 +2562,26 @@ async def snowluma_webhook(request: Request):
                 sender_role=str(sender_role or ''),
                 ingress_started_at=ingress_started_at,
                 group_memory_recorded=group_memory_recorded,
+                suppress_transport_only_self_mention=explicit_self_mention_image_only,
             )
+            if held:
+                audit('mentioned_image_held_for_text', {
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                    'message_id': str(envelope.get('message_id') or ''),
+                    'image_message_ids': list(held.get('image_message_ids') or []),
+                    'group_memory_recorded': bool(group_memory_recorded),
+                })
             return JSONResponse({'accepted': True, 'queued': True, 'reason': 'mentioned_image_waiting_text'})
         if text:
-            held = _pop_mentioned_image_for_text(str(group_id or ''), str(user_id or ''))
+            held = MENTIONED_IMAGE_TEXT_PAIRER.pop(str(group_id or ''), str(user_id or ''))
             if held:
-                envelope, body, raw_text, clean_content, message_segments, _paired_memory_recorded = _merge_mentioned_image_with_text(envelope, body, raw_text, clean_content, message_segments, held)
+                paired_raw_text = raw_text
+                paired_clean_content = clean_content
+                if qq_at_segment_hit:
+                    paired_raw_text = MentionedImageTextPairer.text_without_explicit_self_mentions(message_segments, self_id, raw_text)
+                    paired_clean_content = MentionedImageTextPairer.text_without_explicit_self_mentions(message_segments, self_id, clean_content)
+                envelope, body, raw_text, clean_content, message_segments, _paired_memory_recorded = MENTIONED_IMAGE_TEXT_PAIRER.merge(envelope, body, paired_raw_text, paired_clean_content, message_segments, held)
                 audit('mentioned_image_paired_with_text', {
                     'group_id': str(group_id or ''),
                     'user_id': str(user_id or ''),

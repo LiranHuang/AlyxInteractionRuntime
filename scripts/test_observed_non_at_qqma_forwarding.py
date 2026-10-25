@@ -901,7 +901,7 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(main)
-    main.MENTIONED_IMAGE_TEXT_HOLD.clear()
+    main.MENTIONED_IMAGE_TEXT_PAIRER.clear()
 
     dispatched: list[dict] = []
 
@@ -996,6 +996,168 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
     assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _ in events)
 
 
+def test_snowluma_mentioned_images_pair_with_later_text_once():
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_mentioned_image_pairing_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    main.MENTIONED_IMAGE_TEXT_PAIRER.clear()
+
+    dispatched: list[dict] = []
+
+    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at, observed_non_at=False, reply_to_bot_mention=False):
+        dispatched.append({
+            'envelope': envelope,
+            'body': body,
+            'raw_text': raw_text,
+            'clean_content': clean_content,
+            'message_segments': message_segments,
+            'scene': scene,
+            'user_id': user_id,
+            'group_id': group_id,
+        })
+
+    class FakeThread:
+        def __init__(self, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            self.target(*self.args)
+
+    events: list[tuple[str, dict]] = []
+    patches = [
+        Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
+        Patch(main, 'should_suppress_duplicate_inbound', lambda *args, **kwargs: False),
+        Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
+        Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
+        Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
+        Patch(main, '_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main.threading, 'Thread', FakeThread),
+        Patch(main, '_process_snowluma_message_async', fake_process),
+    ]
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        client = TestClient(main.app)
+        image_one_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 1072756612,
+            'user_id': 10003, 'self_id': 2267236706, 'message_id': 15989120,
+            'message_format': 'array', 'raw_message': '[CQ:at,qq=2267236706] [图片]',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+                {'type': 'image', 'data': {'url': 'https://example.invalid/mentioned-1.jpg'}},
+            ],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+        image_two_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 1072756612,
+            'user_id': 10003, 'self_id': 2267236706, 'message_id': 15989121,
+            'message_format': 'array', 'raw_message': '[CQ:at,qq=2267236706] [图片]',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+                {'type': 'image', 'data': {'url': 'https://example.invalid/mentioned-2.jpg'}},
+            ],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+        text_response = client.post('/api/v1/webhooks/snowluma?token=snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 1072756612,
+            'user_id': 10003, 'self_id': 2267236706, 'message_id': 15989122,
+            'message_format': 'array', 'raw_message': '[CQ:at,qq=2267236706] 看这两张图',
+            'message': [
+                {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}},
+                {'type': 'text', 'data': {'text': ' 看这两张图'}},
+            ],
+            'sender': {'nickname': 'Tester', 'card': 'TesterCard', 'role': 'member'},
+        })
+
+    assert image_one_response.status_code == 200, image_one_response.text
+    assert image_one_response.json() == {'accepted': True, 'queued': True, 'reason': 'mentioned_image_waiting_text'}, image_one_response.text
+    assert image_two_response.status_code == 200, image_two_response.text
+    assert image_two_response.json() == {'accepted': True, 'queued': True, 'reason': 'mentioned_image_waiting_text'}, image_two_response.text
+    assert text_response.status_code == 200, text_response.text
+    assert len(dispatched) == 1
+    routed = dispatched[0]
+    assert [item['url'] for item in routed['envelope']['media']['images']] == [
+        'https://example.invalid/mentioned-1.jpg',
+        'https://example.invalid/mentioned-2.jpg',
+    ]
+    assert routed['body']['paired_image_message_id'] == '15989120'
+    assert routed['body']['paired_image_message_ids'] == ['15989120', '15989121']
+    assert routed['raw_text'] == '看这两张图', routed
+    assert routed['clean_content'] == '看这两张图', routed
+    assert [segment.get('type') for segment in routed['message_segments']] == ['at', 'image', 'at', 'image', 'at', 'text']
+    assert len([payload for name, payload in events if name == 'mentioned_image_held_for_text']) == 2
+    assert len([payload for name, payload in events if name == 'mentioned_image_paired_with_text']) == 1
+
+
+def test_mentioned_image_text_pairer_preserves_isolation_ttl_and_media_contract():
+    from app.inbound_media_pairing import MentionedImageTextPairer
+
+    clock = {'now': 0.0}
+    pairer = MentionedImageTextPairer(ttl_seconds=3, max_entries=2, clock=lambda: clock['now'])
+
+    def hold(group_id: str, user_id: str, message_id: str, image: str, memory: bool = False):
+        return pairer.hold(
+            {'message_id': message_id, 'media': {'images': [{'url': image}], 'audio': ['held-audio'], 'files': ['held-file']}},
+            {}, '[图片]', '[图片]', [{'type': 'image', 'data': {'url': image}}],
+            group_id=group_id, user_id=user_id, display_name='', sender_card='', nickname='',
+            sender_title='', sender_role='', ingress_started_at=clock['now'], group_memory_recorded=memory,
+        )
+
+    hold('g', 'u', 'one', 'https://example.invalid/one.jpg')
+    clock['now'] = 1.0
+    hold('g', 'u', 'two', 'https://example.invalid/two.jpg', memory=True)
+    assert pairer.pop('other-group', 'u') is None
+    assert pairer.pop('g', 'other-user') is None
+    held = pairer.pop('g', 'u')
+    assert held is not None
+    merged, body, raw, clean, segments, memory_recorded = pairer.merge(
+        {'message_id': 'text', 'media': {'images': [], 'audio': ['text-audio'], 'files': ['text-file']}},
+        {}, '说明', '说明', [{'type': 'text', 'data': {'text': '说明'}}], held,
+    )
+    assert [item['url'] for item in merged['media']['images']] == ['https://example.invalid/one.jpg', 'https://example.invalid/two.jpg']
+    assert merged['media']['audio'] == ['text-audio']
+    assert merged['media']['files'] == ['text-file']
+    assert body['paired_image_message_ids'] == ['one', 'two']
+    assert raw == clean == '说明'
+    assert [segment['type'] for segment in segments] == ['image', 'image', 'text']
+    assert memory_recorded is True
+
+    hold('ttl', 'u', 'expired', 'https://example.invalid/expired.jpg')
+    clock['now'] = 4.1
+    assert pairer.pop('ttl', 'u') is None
+
+    clock['now'] = 10.0
+    hold('cap-one', 'u', 'cap-one', 'https://example.invalid/cap-one.jpg')
+    clock['now'] = 11.0
+    hold('cap-two', 'u', 'cap-two', 'https://example.invalid/cap-two.jpg')
+    clock['now'] = 12.0
+    hold('cap-three', 'u', 'cap-three', 'https://example.invalid/cap-three.jpg')
+    assert pairer.pop('cap-one', 'u') is None
+    assert pairer.pop('cap-two', 'u') is not None
+    assert pairer.pop('cap-three', 'u') is not None
+
+    self_at = {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}}
+    image = {'type': 'image', 'data': {'url': 'https://example.invalid/image.jpg'}}
+    assert pairer.is_explicit_self_mention_image_only([self_at, image], '2267236706') is True
+    assert pairer.is_explicit_self_mention_image_only([self_at, image, {'type': 'text', 'data': {'text': '说明'}}], '2267236706') is False
+    assert pairer.is_explicit_self_mention_image_only([self_at, image, {'type': 'at', 'data': {'qq': 'other'}}], '2267236706') is False
+    assert pairer.is_explicit_self_mention_image_only([self_at, {'type': 'image', 'data': {'summary': '[动画表情]'}}], '2267236706') is False
+    assert pairer.is_explicit_self_mention_image_only([{'type': 'at', 'data': {'qq': 'other'}}, image], '2267236706') is False
+    assert pairer.text_without_explicit_self_mentions([self_at, {'type': 'text', 'data': {'text': ' 看图'}}], '2267236706', '@Alyx 看图') == '看图'
+
+    main_source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+    pairer_source = (Path(__file__).resolve().parents[1] / 'app' / 'inbound_media_pairing.py').read_text(encoding='utf-8')
+    for retired_name in ('MENTIONED_IMAGE_TEXT_HOLD', '_hold_mentioned_image_for_text', '_pop_mentioned_image_for_text', '_merge_mentioned_image_with_text'):
+        assert retired_name not in main_source
+    for forbidden_import in ('app.main', 'router', 'plugins'):
+        assert forbidden_import not in pairer_source
+
+
 def test_main_inbound_image_predicate_is_structural_before_media_transfer_policy():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_inbound_image_predicate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -1015,11 +1177,11 @@ def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(main)
-    main.MENTIONED_IMAGE_TEXT_HOLD.clear()
+    main.MENTIONED_IMAGE_TEXT_PAIRER.clear()
 
     dispatched: list[dict] = []
 
-    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at):
+    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at, observed_non_at=False, reply_to_bot_mention=False):
         dispatched.append({'envelope': envelope, 'message_segments': message_segments})
 
     class FakeThread:
@@ -1034,6 +1196,7 @@ def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
     events: list[tuple[str, dict]] = []
     patches = [
         Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
+        Patch(main, 'should_suppress_duplicate_inbound', lambda *args, **kwargs: False),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
@@ -1076,7 +1239,7 @@ def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
         })
 
     assert sticker_response.status_code == 200, sticker_response.text
-    assert sticker_response.json().get('reason') == 'non_at_image_tick_owned'
+    assert sticker_response.json().get('reason') == 'non_at_image_tick_owned', sticker_response.text
     assert text_response.status_code == 200, text_response.text
     assert len(dispatched) == 1
     assert dispatched[0]['envelope'].get('media') == {'images': [], 'audio': [], 'files': []}
@@ -1500,7 +1663,7 @@ def test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch():
         skipped_event = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_empty')
         assert skipped_event['message_id'] == 'pure-image'
         assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _payload in events)
-        held = main._pop_mentioned_image_for_text('894271601', 'u')
+        held = main.MENTIONED_IMAGE_TEXT_PAIRER.pop('894271601', 'u')
         assert held is None
 
         queued_other = main._queue_observed_non_at_group_message(
@@ -1511,7 +1674,7 @@ def test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch():
         )
         assert queued_other is False
         assert len(started) == 0
-        assert main._pop_mentioned_image_for_text('894271601', 'other-user') is None
+        assert main.MENTIONED_IMAGE_TEXT_PAIRER.pop('894271601', 'other-user') is None
 
         queued_text = main._queue_observed_non_at_group_message(
             {'message_id': 'same-user-text'}, {}, False,
@@ -1979,6 +2142,8 @@ if __name__ == '__main__':
     test_snowluma_non_at_group_path_skips_reply_only_short_text()
     test_snowluma_non_at_group_path_skips_eleven_chars_text_for_tick()
     test_snowluma_non_at_image_does_not_feed_later_mentioned_text()
+    test_snowluma_mentioned_images_pair_with_later_text_once()
+    test_mentioned_image_text_pairer_preserves_isolation_ttl_and_media_contract()
     test_main_inbound_image_predicate_is_structural_before_media_transfer_policy()
     test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text()
     test_router_expands_forward_card_text_before_qqma_payload()
