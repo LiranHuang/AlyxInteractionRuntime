@@ -34,6 +34,8 @@ ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
 ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
 ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
+ARSENAL_LIFECYCLE_START_OPERATION = 'arsenal.lifecycle_start.v1'
+ARSENAL_LIFECYCLE_STOP_OPERATION = 'arsenal.lifecycle_stop.v1'
 ARSENAL_PRIVATE_SESSION_STEPS = {
     'arsenal_menu',
     'shop_front',
@@ -339,6 +341,30 @@ class ArsenalPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
         self.service.setup(services)
+
+    async def on_async_operation(self, context: PluginContext) -> PluginResult:
+        """Own awaited lifecycle operations without changing synchronous dispatch."""
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation not in {ARSENAL_LIFECYCLE_START_OPERATION, ARSENAL_LIFECYCLE_STOP_OPERATION}:
+            return PluginResult.pass_(plugin=self.name, reason='unsupported_async_operation')
+        try:
+            if operation == ARSENAL_LIFECYCLE_START_OPERATION:
+                result = await self.service.start_background_workflows()
+                if not isinstance(result, dict):
+                    raise TypeError('arsenal_lifecycle_start_result_invalid')
+                decision = {'outcome': 'started', 'result': dict(result)}
+            else:
+                await self.service.stop_background_workflows()
+                decision = {'outcome': 'stopped'}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.services.audit('arsenal_lifecycle_operation_failed', operation=operation, error_type=exc.__class__.__name__)
+            decision = {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__}
+        return PluginResult.reply_('', plugin=self.name, payload={
+            'arsenal_operation': operation,
+            'decision': decision,
+        })
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')

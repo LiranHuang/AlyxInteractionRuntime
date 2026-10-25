@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
+import inspect
 import os
 import threading
 from dataclasses import dataclass, field
@@ -123,6 +125,39 @@ class PluginHost:
         self.services.audit('plugin_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='named_plugin_not_handled')
         return PluginResult.pass_(reason='named_plugin_not_handled')
 
+    async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
+        """Await one explicit named async operation on the configured plugin.
+
+        This is deliberately separate from ordinary message dispatch: the latter
+        remains synchronous, while lifecycle callers must retain their awaited
+        start/stop and cancellation semantics.
+        """
+        target = str(name or '').strip()
+        plugin = self.get_plugin(target)
+        if plugin is not None:
+            handler = getattr(plugin, 'on_async_operation', None)
+            if callable(handler):
+                try:
+                    pending = handler(context)
+                    if not inspect.isawaitable(pending):
+                        raise TypeError('plugin_async_operation_not_awaitable')
+                    result = await pending
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.services.audit('plugin_async_dispatch_error', plugin=target, error_type=exc.__class__.__name__, error=str(exc)[:300])
+                else:
+                    if result is not None:
+                        if not isinstance(result, PluginResult):
+                            result = PluginResult.from_legacy(result, plugin=target)
+                        if not result.plugin:
+                            result.plugin = target
+                        if result.type != PluginResultType.PASS:
+                            self.services.audit('plugin_async_dispatch_handled', plugin=target, result_type=result.type.value, message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason=result.reason)
+                            return result
+        self.services.audit('plugin_async_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='named_plugin_not_handled')
+        return PluginResult.pass_(reason='named_plugin_not_handled')
+
     def dispatch_message(self, context: PluginContext) -> PluginResult:
         self.load()
         for loaded in self.plugins:
@@ -201,6 +236,9 @@ class PluginRuntime:
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         return self.host().dispatch_named_message(name, context)
 
+    async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
+        return await self.host().dispatch_named_async_message(name, context)
+
     def dispatch_message(self, context: PluginContext) -> PluginResult:
         return self.host().dispatch_message(context)
 
@@ -216,6 +254,10 @@ class PluginRuntime:
 
     def dispatch_named_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_named_message(name, PluginContext.from_legacy(content, context))
+        return result.to_legacy()
+
+    async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+        result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))
         return result.to_legacy()
 
     def reset(self) -> None:

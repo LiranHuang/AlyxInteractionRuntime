@@ -2205,8 +2205,103 @@ def test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_fai
     lifecycle_source = source[source.index("async def _startup_weekly_auto_finalize()"):source.index('WEEKLY_REPORTS_DIR =')]
     assert "_plugin_route_service('weekly_legion_report')" not in lifecycle_source
     assert 'weekly_service' not in lifecycle_source
-    assert lifecycle_source.index('await arsenal_service.start_background_workflows()') < lifecycle_source.index('_weekly_lifecycle_start()') < lifecycle_source.index('start_qqma_mirror_listener(')
-    assert lifecycle_source.index('await arsenal_service.stop_background_workflows()') < lifecycle_source.index('_weekly_lifecycle_stop()') < lifecycle_source.index('SYSTEM_REQUEST_POLL_STOP.set()')
+    assert lifecycle_source.index('await _arsenal_lifecycle_start()') < lifecycle_source.index('_weekly_lifecycle_start()') < lifecycle_source.index('start_qqma_mirror_listener(')
+    assert lifecycle_source.index('await _arsenal_lifecycle_stop()') < lifecycle_source.index('_weekly_lifecycle_stop()') < lifecycle_source.index('SYSTEM_REQUEST_POLL_STOP.set()')
+
+
+def test_arsenal_async_lifecycle_operations_are_plugin_owned_and_preserve_framework_contracts() -> None:
+    from app import main
+    from plugins.arsenal.plugin import (
+        ARSENAL_LIFECYCLE_START_OPERATION,
+        ARSENAL_LIFECYCLE_STOP_OPERATION,
+        ArsenalPlugin,
+    )
+    from qqa_core.plugin_host import LoadedPlugin
+
+    plugin = ArsenalPlugin()
+    calls: list[str] = []
+
+    async def start_success():
+        calls.append('start')
+        return {'arsenal_session_lifecycle': {'alive': True}}
+
+    async def stop_success():
+        calls.append('stop')
+
+    plugin.service.start_background_workflows = start_success
+    plugin.service.stop_background_workflows = stop_success
+    host = PluginHost([])
+    host.plugins = [LoadedPlugin(PluginManifest(name='arsenal', module='unused'), plugin)]
+    runtime = PluginRuntime()
+    runtime._host = host
+    start = asyncio.run(runtime.dispatch_named_async_legacy('arsenal', '', {
+        '_qqa_internal_operation': ARSENAL_LIFECYCLE_START_OPERATION,
+    }))
+    stop = asyncio.run(runtime.dispatch_named_async_legacy('arsenal', '', {
+        '_qqa_internal_operation': ARSENAL_LIFECYCLE_STOP_OPERATION,
+    }))
+    assert isinstance(start, dict) and start['decision'] == {'outcome': 'started', 'result': {'arsenal_session_lifecycle': {'alive': True}}}
+    assert isinstance(stop, dict) and stop['decision'] == {'outcome': 'stopped'} and calls == ['start', 'stop']
+
+    original_dispatch = main._dispatch_named_plugin_async
+    try:
+        main._dispatch_named_plugin_async = lambda name, _content, extras: runtime.dispatch_named_async_legacy(name, '', extras)
+        assert asyncio.run(main._arsenal_lifecycle_start()) == {'arsenal_session_lifecycle': {'alive': True}}
+        assert asyncio.run(main._arsenal_lifecycle_stop()) is True
+
+        async def failing_start():
+            raise RuntimeError('start failed')
+
+        plugin.service.start_background_workflows = failing_start
+        try:
+            asyncio.run(main._arsenal_lifecycle_start())
+        except RuntimeError as exc:
+            assert str(exc) == 'start failed'
+        else:
+            raise AssertionError('complete start failure must remain fail-fast')
+
+        async def cancelled_start():
+            raise asyncio.CancelledError()
+
+        plugin.service.start_background_workflows = cancelled_start
+        try:
+            asyncio.run(main._arsenal_lifecycle_start())
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError('startup cancellation must propagate')
+
+        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'started'}}, {'decision': {'outcome': 'started', 'result': 'bad'}}):
+            async def malformed_dispatch(_name, _content, _extras, routed=routed):
+                return routed
+            main._dispatch_named_plugin_async = malformed_dispatch
+            try:
+                asyncio.run(main._arsenal_lifecycle_start())
+            except RuntimeError as exc:
+                assert str(exc) == 'arsenal_plugin_unavailable'
+            else:
+                raise AssertionError('unavailable or malformed start must fail-fast')
+            assert asyncio.run(main._arsenal_lifecycle_stop()) is False
+
+        async def failed_stop_dispatch(_name, _content, _extras):
+            return {'decision': {'outcome': 'failed', 'error': 'stop failed'}}
+        main._dispatch_named_plugin_async = failed_stop_dispatch
+        try:
+            asyncio.run(main._arsenal_lifecycle_stop())
+        except RuntimeError as exc:
+            assert str(exc) == 'stop failed'
+        else:
+            raise AssertionError('complete stop failure must remain observable')
+    finally:
+        main._dispatch_named_plugin_async = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    lifecycle_source = source[source.index("async def _startup_weekly_auto_finalize() "):source.index('WEEKLY_REPORTS_DIR =')]
+    assert "_plugin_route_service('arsenal')" not in lifecycle_source
+    assert '.start_background_workflows(' not in lifecycle_source
+    assert '.stop_background_workflows(' not in lifecycle_source
+    assert lifecycle_source.index('await _arsenal_lifecycle_start()') < lifecycle_source.index('_weekly_lifecycle_start()')
+    assert lifecycle_source.index('await _arsenal_lifecycle_stop()') < lifecycle_source.index('_weekly_lifecycle_stop()')
 
 
 def test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts() -> None:

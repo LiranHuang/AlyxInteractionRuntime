@@ -92,6 +92,34 @@ def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | No
     return plugin_runtime().dispatch_named_legacy(name, content, context)
 
 
+async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
+    return await plugin_runtime().dispatch_named_async_legacy(name, content, context)
+
+
+async def _arsenal_lifecycle_start() -> dict[str, Any]:
+    routed = await _dispatch_named_plugin_async('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.lifecycle_start.v1',
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'started' and isinstance(decision.get('result'), dict):
+        return dict(decision['result'])
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and str(decision.get('error') or ''):
+        raise RuntimeError(str(decision['error']))
+    raise RuntimeError('arsenal_plugin_unavailable')
+
+
+async def _arsenal_lifecycle_stop() -> bool:
+    routed = await _dispatch_named_plugin_async('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.lifecycle_stop.v1',
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if decision == {'outcome': 'stopped'}:
+        return True
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and str(decision.get('error') or ''):
+        raise RuntimeError(str(decision['error']))
+    return False
+
+
 def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin(plugin, '', {
         '_qqa_internal_operation': operation,
@@ -1076,10 +1104,7 @@ def _merge_mentioned_image_with_text(text_envelope: dict[str, Any], text_body: d
 
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    arsenal_service = _plugin_route_service('arsenal')
-    if arsenal_service is None:
-        raise RuntimeError('arsenal_plugin_unavailable')
-    await arsenal_service.start_background_workflows()
+    await _arsenal_lifecycle_start()
     try:
         weekly_result = _weekly_lifecycle_start()
         audit('weekly_report_plugin_background_started', weekly_result)
@@ -1122,9 +1147,7 @@ async def _startup_weekly_auto_finalize() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
-    arsenal_service = _plugin_route_service('arsenal')
-    if arsenal_service is not None:
-        await arsenal_service.stop_background_workflows()
+    await _arsenal_lifecycle_stop()
     _weekly_lifecycle_stop()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
