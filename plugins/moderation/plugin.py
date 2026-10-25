@@ -5,6 +5,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 QQMA_PROMPT_CAPABILITY_OPERATION = 'moderation.qqma_prompt_capability.v1'
+GROUP_RECALL_POLICY_OPERATION = 'moderation.group_recall_policy.v1'
 
 
 class ModerationPlugin:
@@ -21,7 +22,13 @@ class ModerationPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        if str(context.extras.get('_qqa_internal_operation') or '') == QQMA_PROMPT_CAPABILITY_OPERATION:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation == GROUP_RECALL_POLICY_OPERATION:
+            from plugins.moderation.group_recall_policy import GroupRecallPolicy
+            payload = context.extras.get('_qqa_internal_payload')
+            result = GroupRecallPolicy(self.services.audit).evaluate(payload if isinstance(payload, dict) else {})
+            return PluginResult.reply_('', plugin=self.name, payload={'moderation_operation': operation, 'decision': {'outcome': 'success', **result}})
+        if operation == QQMA_PROMPT_CAPABILITY_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': QQMA_PROMPT_CAPABILITY_OPERATION,
                 'decision': {'moderation_capability': self.moderation_capability()},

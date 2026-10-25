@@ -90,6 +90,17 @@ def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | No
     return plugin_runtime().dispatch_named_legacy(name, content, context)
 
 
+def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('moderation', '', {
+        '_qqa_internal_operation': 'moderation.group_recall_policy.v1',
+        '_qqa_internal_payload': dict(payload),
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'group_result', 'unlock_result'} and decision.get('outcome') == 'success' and isinstance(decision.get('group_result'), dict) and isinstance(decision.get('unlock_result'), dict)):
+        return None
+    return dict(decision)
+
+
 async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
     return await plugin_runtime().dispatch_named_async_legacy(name, content, context)
 
@@ -3384,11 +3395,10 @@ async def snowluma_webhook(request: Request):
     sender_title = str(metadata.get('sender_title', '') or metadata.get('title', '') or '').strip()
     sender_role = str(metadata.get('sender_role', '') or metadata.get('role', '') or '').strip()
     if scene == 'private':
-        _maybe_unlock_target_group_message_recall(
-            scene=str(scene or ''),
-            user_id=str(user_id or ''),
-            text=str(clean_content or raw_text or ''),
-        )
+        try:
+            _moderation_group_recall_policy({'scene': 'private', 'user_id': str(user_id or ''), 'text': str(clean_content or raw_text or '')})
+        except Exception as exc:
+            audit('moderation_group_recall_policy_failed', {'scene': 'private', 'error_type': exc.__class__.__name__})
     group_memory_recorded = False
     if scene == 'group' and str(user_id or '') != str(self_id or ''):
         try:
@@ -3402,24 +3412,15 @@ async def snowluma_webhook(request: Request):
         except Exception as exc:
             audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
     if scene == 'group':
-        target_group_recall = _recall_target_group_message(
-            group_id=str(group_id or ''),
-            user_id=str(user_id or ''),
-            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
-            dry_run=staging_outbound_dry_run(),
-        )
-        if bool(target_group_recall.get('handled')):
-            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'target_group_message_recall', 'target_group_recall': target_group_recall})
-        target_image_recall = _recall_main_group_target_image_message(
-            group_id=str(group_id or ''),
-            user_id=str(user_id or ''),
-            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''),
-            media=media,
-            message_segments=message_segments,
-            dry_run=staging_outbound_dry_run(),
-        )
-        if bool(target_image_recall.get('handled')):
-            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'main_group_target_image_recall', 'target_image_recall': target_image_recall})
+        try:
+            recall_decision = _moderation_group_recall_policy({'scene': 'group', 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''), 'media': media if isinstance(media, dict) else {}, 'message_segments': message_segments if isinstance(message_segments, list) else [], 'dry_run': staging_outbound_dry_run()})
+        except Exception as exc:
+            audit('moderation_group_recall_policy_failed', {'scene': 'group', 'error_type': exc.__class__.__name__})
+            recall_decision = None
+        group_recall = recall_decision.get('group_result') if isinstance(recall_decision, dict) else None
+        if isinstance(group_recall, dict) and group_recall.get('handled') is True and group_recall.get('reason') in {'target_group_message_recall', 'main_group_target_image_recall'}:
+            key = 'target_group_recall' if group_recall['reason'] == 'target_group_message_recall' else 'target_image_recall'
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': group_recall['reason'], key: group_recall})
     if scene == 'group' and not group_memory_recorded:
         try:
             if str(user_id or '') != str(self_id or ''):
