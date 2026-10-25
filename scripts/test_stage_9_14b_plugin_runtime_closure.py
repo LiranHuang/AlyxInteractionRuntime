@@ -255,6 +255,27 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert "_plugin_service('meme_learning')" not in source
 
 
+def test_wotb_soft_route_operations_are_plugin_owned() -> None:
+    from plugins.wotb.plugin import WotbPlugin
+
+    plugin = WotbPlugin()
+    plugin.service.binding_for_user = lambda user_id: {'user_id': user_id}
+    plugin.service.handle_priority = lambda content, context: {'handled': True, 'reply': content + context['group_id']}
+    plugin.service.looks_like_command = lambda text, context: text == context['content']
+    cases = [
+        ('wotb.binding_lookup.v1', {'user_id': 'u1'}, {'binding': {'user_id': 'u1'}}),
+        ('wotb.priority_handle.v1', {'content': 'x', 'context': {'group_id': 'g1'}}, {'result': {'handled': True, 'reply': 'xg1'}}),
+        ('wotb.command_classification.v1', {'text': 'x', 'context': {'content': 'x'}}, {'matches': True}),
+    ]
+    for operation, payload, expected in cases:
+        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload})).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == expected
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert '.binding_for_user(' not in source
+    assert '.handle_priority(' not in source
+    assert '.looks_like_command(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -440,6 +461,7 @@ if __name__ == '__main__':
     test_router_only_emits_generic_events_for_plugin_owned_effects()
     test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()
     test_prompt_fragment_operations_are_plugin_owned()
+    test_wotb_soft_route_operations_are_plugin_owned()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

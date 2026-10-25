@@ -497,13 +497,9 @@ def _role_label(user_id: str | None) -> str:
 
 
 def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
-    service = _plugin_service('wotb')
-    if service is None:
-        return None
-    try:
-        return service.binding_for_user(user_id)
-    except Exception:
-        return None
+    decision = _request_plugin_decision('wotb', 'wotb.binding_lookup.v1', {'user_id': user_id})
+    binding = decision.get('binding') if isinstance(decision, dict) else None
+    return dict(binding) if isinstance(binding, dict) else None
 
 
 def _read_group_member_identity_for_prompt(
@@ -2863,8 +2859,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [],
         'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run,
     }
-    wotb_service = _plugin_service('wotb')
-    priority_wotb = wotb_service.handle_priority(content, wotb_context) if wotb_service is not None else None
+    priority_decision = _request_plugin_decision('wotb', 'wotb.priority_handle.v1', {'content': content, 'context': wotb_context})
+    priority_wotb = priority_decision.get('result') if isinstance(priority_decision, dict) else None
     if isinstance(priority_wotb, dict) and priority_wotb.get('handled'):
         reply_text = str(priority_wotb.get('reply') or '')
         if reply_text:
@@ -2877,7 +2873,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     # otherwise an explicit bot-at causes a valid binding command to miss this
     # route and leak into generic chat.
     wotb_command_text = _strip_mentions(str(raw_text or content or ''), message_segments).strip()
-    if wotb_service is not None and wotb_service.looks_like_command(wotb_command_text, {
+    wotb_command_context = {
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
@@ -2892,7 +2888,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'timestamp': timestamp,
         'content': content,
         'dry_run': dry_run,
-    }):
+    }
+    command_decision = _request_plugin_decision('wotb', 'wotb.command_classification.v1', {'text': wotb_command_text, 'context': wotb_command_context})
+    if bool(command_decision.get('matches', False)) if isinstance(command_decision, dict) else False:
         audit_events.append({'event_type': 'wotb_hard_route_triggered', 'payload': {'content': wotb_command_text[:120], 'message_id': str(message_id or '')}})
         direct_wotb = _route_named_plugin('wotb', wotb_command_text, {
             'recent': recent,

@@ -10,6 +10,9 @@ from plugins.wotb import runtime as wotb_runtime
 
 WOTB_HANDLER_KEY = 'plugins.wotb.runtime.try_handle'
 _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
+WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
+WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
+WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -99,6 +102,18 @@ class WotbPlugin:
         return {'scopes': len(scopes), 'bindings': sum(len(bucket) for bucket in scopes)}
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == WOTB_BINDING_LOOKUP_OPERATION:
+            decision = {'binding': self.service.binding_for_user(payload.get('user_id'))}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_PRIORITY_HANDLE_OPERATION:
+            decision = {'result': self.service.handle_priority(str(payload.get('content') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_COMMAND_CLASSIFICATION_OPERATION:
+            decision = {'matches': self.service.looks_like_command(str(payload.get('text') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not _looks_like_wotb(text, legacy_context):
