@@ -1614,7 +1614,7 @@ def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
     route_source = ast.get_source_segment(source, route)
     assert 'ensure_admin_request(request)' in route_source
     assert 'read_knowledge_manifest_snapshot()' in route_source
-    assert 'QQMA_BASE' not in route_source and 'manifest.json' not in route_source
+    assert 'QQMA_BASE' not in source and 'manifest.json' not in route_source
     assert knowledge_base.MANIFEST_PATH == get_qqmanager_memory_knowledge_root().resolve() / 'manifest.json'
     original_auth = main.ensure_admin_request
     original_path = knowledge_base.MANIFEST_PATH

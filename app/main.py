@@ -21,7 +21,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
-QQMA_BASE = BASE.parent / 'QQManagerAgent'
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
 from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message, plugin_runtime, _has_qq_image, _prepare_image_tool_sources  # type: ignore
