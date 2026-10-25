@@ -549,6 +549,32 @@ def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() ->
     assert '.help_text(' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
 
 
+def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant() -> None:
+    from qq_agent_service.app import asset_market, router
+    original_route, original_find, original_apply = router._route_named_plugin, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes
+    grants: list[dict] = []
+    product = {'kind': 'palou', 'item_id': 'palou:ball:test', 'price': 7, 'store': '帕佬商店', 'name': '测试球'}
+    try:
+        asset_market.find_purchase_product = lambda _name: dict(product)
+        asset_market.asset_service.apply_item_changes = lambda *_args, **kwargs: grants.append(kwargs)
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'ok': True, 'wallet': {'palou_coins': 9}, 'tx': {'tx_id': 'tx-1'}}}
+        wallet, tx, purchased = asset_market.purchase('u1', '测试球')
+        assert wallet['palou_coins'] == 9 and tx['tx_id'] == 'tx-1' and purchased['palou_coin_balance'] == 9
+        assert len(grants) == 1 and grants[0]['meta']['fund_tx_id'] == 'tx-1'
+        for decision, expected in ((None, 'pocket_palou_plugin_unavailable'), ({'ok': True, 'wallet': {}, 'tx': {}}, 'pocket_palou_plugin_unavailable'), ({'ok': False, 'error': 'coins_insufficient'}, 'coins_insufficient')):
+            grants.clear()
+            router._route_named_plugin = lambda *_args, **_kwargs: {'decision': decision} if decision is not None else None
+            try:
+                asset_market.purchase('u1', '测试球')
+            except asset_market.asset_service.AssetError as exc:
+                assert str(exc) == expected
+            else:
+                raise AssertionError('invalid purchase decision must fail')
+            assert grants == []
+    finally:
+        router._route_named_plugin, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes = original_route, original_find, original_apply
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -744,6 +770,7 @@ if __name__ == '__main__':
     test_group_card_audit_operations_are_plugin_owned()
     test_title_product_catalog_is_plugin_owned_and_fails_closed()
     test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()
+    test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

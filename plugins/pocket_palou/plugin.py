@@ -37,8 +37,10 @@ class PocketPalouPlugin:
                 )
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {'ok': False, 'error': str(exc)}})
+            if not isinstance(wallet, dict) or not isinstance(wallet.get('palou_coins'), int) or isinstance(wallet.get('palou_coins'), bool) or int(wallet['palou_coins']) < 0 or not isinstance(tx, dict) or not isinstance(tx.get('tx_id'), str) or not tx['tx_id'].strip():
+                return PluginResult.pass_(plugin=self.name, reason='invalid_purchase_receipt')
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
-                'ok': True, 'wallet': dict(wallet) if isinstance(wallet, dict) else {}, 'tx': dict(tx) if isinstance(tx, dict) else {},
+                'ok': True, 'wallet': dict(wallet), 'tx': dict(tx),
             }})
         if operation == 'pocket_palou.help_text.v1':
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'text': self.help_text()}})

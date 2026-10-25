@@ -200,7 +200,7 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
             if decision.get('ok') is False and isinstance(decision.get('error'), str) and decision['error']:
                 raise RuntimeError(decision['error'])
             wallet, tx = decision.get('wallet'), decision.get('tx')
-            if decision.get('ok') is not True or not isinstance(wallet, dict) or not isinstance(tx, dict):
+            if decision.get('ok') is not True or not isinstance(wallet, dict) or not isinstance(wallet.get('palou_coins'), int) or isinstance(wallet.get('palou_coins'), bool) or int(wallet['palou_coins']) < 0 or not isinstance(tx, dict) or not isinstance(tx.get('tx_id'), str) or not tx['tx_id'].strip():
                 raise RuntimeError('pocket_palou_plugin_unavailable')
         except Exception as exc:
             raise asset_service.AssetError(str(exc))
