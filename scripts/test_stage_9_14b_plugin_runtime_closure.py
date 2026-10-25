@@ -490,6 +490,20 @@ def test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_close
     assert 'wai.generate(' not in source
 
 
+def test_group_card_audit_operations_are_plugin_owned() -> None:
+    from plugins.group_card_audit.plugin import GroupCardAuditPlugin
+    plugin = GroupCardAuditPlugin()
+    plugin.parse_group_card = lambda card, expected_game_id='': {'valid': True, 'game_id': card, 'expected': expected_game_id}
+    plugin.list_group_members = lambda group_id, refresh=False: ([{'user_id': group_id}], '' if refresh else 'cached')
+    parsed = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'group_card_audit.parse_card.v1', '_qqa_internal_payload': {'card': 'card', 'expected_game_id': 'id'}})).to_legacy()
+    members = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'group_card_audit.list_members.v1', '_qqa_internal_payload': {'group_id': 'g1', 'refresh': True}})).to_legacy()
+    assert isinstance(parsed, dict) and parsed['decision']['parsed']['game_id'] == 'card'
+    assert isinstance(members, dict) and members['decision'] == {'members': [{'user_id': 'g1'}], 'error': ''}
+    source = (ROOT / 'qq_agent_service/app/group_identity_gate.py').read_text(encoding='utf-8')
+    assert "_plugin_service('group_card_audit')" not in source
+    assert '.parse_group_card(' not in source and '.list_group_members(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -682,6 +696,7 @@ if __name__ == '__main__':
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed()
+    test_group_card_audit_operations_are_plugin_owned()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

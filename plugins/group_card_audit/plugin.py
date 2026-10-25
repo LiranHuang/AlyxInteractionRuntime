@@ -19,6 +19,25 @@ class GroupCardAuditPlugin(RuntimeHandlerPlugin):
         """Fetch group members through the public group-card-audit plugin contract."""
         return runtime._list_group_members(group_id, refresh=refresh)
 
+    def on_message(self, context):
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == 'group_card_audit.parse_card.v1':
+            parsed = self.parse_group_card(str(payload.get('card') or ''), str(payload.get('expected_game_id') or ''))
+            return self._decision(operation, {'parsed': dict(parsed) if isinstance(parsed, dict) else {}})
+        if operation == 'group_card_audit.list_members.v1':
+            members, error = self.list_group_members(str(payload.get('group_id') or ''), refresh=payload.get('refresh') is True)
+            return self._decision(operation, {
+                'members': [dict(member) for member in members if isinstance(member, dict)] if isinstance(members, list) else [],
+                'error': str(error or ''),
+            })
+        return super().on_message(context)
+
+    def _decision(self, operation: str, decision: dict[str, Any]):
+        from qqa_plugin_sdk import PluginResult
+        return PluginResult.reply_('', plugin=self.name, payload={'group_card_audit_operation': operation, 'decision': decision})
+
 
 def create_plugin(config=None, services=None):
     return GroupCardAuditPlugin(config=config, services=services)
