@@ -169,6 +169,29 @@ def test_active_obsolete_session_blocks_instead_of_racing_delete(tmp_path: Path)
     assert state['cleanup'][-1]['outcome'] == 'blocked_active_run'
 
 
+def test_same_day_prepare_retries_obsolete_cleanup_after_active_run_finishes(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-quality-review-gpt-5-4-mini'
+    fake = FakeGateway({legacy: _snapshot(legacy, 'active', active=True)})
+    state_path = tmp_path / 'state.json'
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        _enter_all(stack, _patch_gateway(fake, state_path, tmp_path / 'state.lock'))
+        try:
+            lifecycle.prepare_machine_session('l2_quality_review', MODEL)
+        except RuntimeError as exc:
+            assert str(exc).startswith('machine_session_cleanup_blocked_active_run:')
+        else:
+            raise AssertionError('first prepare must stop while the obsolete session is active')
+        first_state = json.loads(state_path.read_text(encoding='utf-8'))
+        assert first_state.get('last_sweep_date') is None
+        fake.sessions[legacy] = _snapshot(legacy, 'active', active=False)
+        current_key = lifecycle.prepare_machine_session('l2_quality_review', MODEL)
+    assert fake.deleted == [legacy]
+    assert current_key in fake.sessions
+    final_state = json.loads(state_path.read_text(encoding='utf-8'))
+    assert final_state['last_sweep_date'] == lifecycle._date_stamp()
+
+
 def test_unknown_delete_outcome_is_reconciled_without_blind_retry(tmp_path: Path) -> None:
     legacy = 'agent:qqmanageragent:qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna'
     fake = FakeGateway({legacy: _snapshot(legacy, 'legacy')})
@@ -274,3 +297,8 @@ def test_prompt_prefix_is_invariant_with_variable_payload_and_l3_families_are_di
         l3.L3_GROUP_PROFILE_LANE,
         l3.L3_GRAPH_LANE,
     }) == 4
+
+
+if __name__ == '__main__':
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q']))

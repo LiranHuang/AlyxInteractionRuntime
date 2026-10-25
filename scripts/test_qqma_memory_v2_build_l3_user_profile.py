@@ -180,7 +180,8 @@ def main() -> None:
             'long_term_policy_or_preference',
         )
 
-        def fake_call(prompt: str, *, timeout_seconds: int) -> str:
+        def fake_call(prompt: str, *, timeout_seconds: int, lane_name: str) -> str:
+            assert lane_name == l3.L3_USER_PROFILE_LANE
             assert 'active L2' in prompt
             assert l3.L3_PROMOTION_BOUNDARY_PROMPT in prompt
             assert '"user_name":"LeonCard"' in prompt
@@ -246,7 +247,8 @@ def main() -> None:
         _insert_l2(db_path, item_id='l2_d', user_id='1002', content='1002 不希望把一次性调试路径写进长期画像。')
         batch_calls: list[str] = []
 
-        def fake_batch_call(prompt: str, *, timeout_seconds: int) -> str:
+        def fake_batch_call(prompt: str, *, timeout_seconds: int, lane_name: str) -> str:
+            assert lane_name == l3.L3_USER_PROFILE_BATCH_LANE
             batch_calls.append(prompt)
             assert '批量抽象器' in prompt
             assert l3.L3_PROMOTION_BOUNDARY_PROMPT in prompt
@@ -308,7 +310,8 @@ def main() -> None:
 
         group_output_root = root / 'group_profile_v2'
 
-        def fake_group_call(prompt: str, *, timeout_seconds: int) -> str:
+        def fake_group_call(prompt: str, *, timeout_seconds: int, lane_name: str) -> str:
+            assert lane_name == l3.L3_GROUP_PROFILE_LANE
             assert 'L3 group_profile 抽象器' in prompt
             assert l3.L3_PROMOTION_BOUNDARY_PROMPT in prompt
             assert 'l2_game_state' not in prompt

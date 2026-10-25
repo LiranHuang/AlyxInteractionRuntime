@@ -321,6 +321,7 @@ def build_l3_user_profiles(
                     raw = _call_l3_extractor(
                         _l3_extractor_prompt(user_id=uid, items=items),
                         timeout_seconds=timeout_seconds,
+                        lane_name=L3_USER_PROFILE_LANE,
                     )
                     extracted = _parse_l3_extractor_output(raw)
                     stats.llm_calls_succeeded += 1
@@ -508,6 +509,7 @@ def build_l3_user_profiles_batch(
             raw = _call_l3_extractor(
                 _l3_batch_extractor_prompt(items_by_user=items_by_user),
                 timeout_seconds=timeout_seconds,
+                lane_name=L3_USER_PROFILE_BATCH_LANE,
             )
             extracted_by_user = _parse_l3_batch_extractor_output(raw, allowed_user_ids=set(items_by_user))
             stats.llm_calls_succeeded = 1
@@ -698,6 +700,7 @@ def build_l3_group_profiles(
                     raw = _call_l3_extractor(
                         _group_l3_extractor_prompt(group_id=gid, items=items),
                         timeout_seconds=timeout_seconds,
+                        lane_name=L3_GROUP_PROFILE_LANE,
                     )
                     extracted = _parse_group_l3_extractor_output(raw)
                     stats.llm_calls_succeeded += 1
@@ -2867,13 +2870,13 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
     )
 
 
-def _call_l3_extractor(prompt: str, *, timeout_seconds: int) -> str:
-    if 'L3 user_profile 批量抽象器' in prompt:
-        lane_name = L3_USER_PROFILE_BATCH_LANE
-    elif 'L3 group_profile 抽象器' in prompt:
-        lane_name = L3_GROUP_PROFILE_LANE
-    else:
-        lane_name = L3_USER_PROFILE_LANE
+def _call_l3_extractor(prompt: str, *, timeout_seconds: int, lane_name: str) -> str:
+    if lane_name not in {
+        L3_USER_PROFILE_LANE,
+        L3_USER_PROFILE_BATCH_LANE,
+        L3_GROUP_PROFILE_LANE,
+    }:
+        raise ValueError(f'unsupported_l3_profile_lane:{lane_name}')
     session_key = prepare_machine_session(lane_name, SUMMARIZER_MODEL)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False, prefix='qqma_l3_user_profile_', suffix='.txt') as handle:
         handle.write(prompt)

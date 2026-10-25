@@ -274,7 +274,7 @@ def test_group_user_relation_l2_contract_and_l3_boundary() -> None:
 
 
 def main() -> None:
-    test_compact_conditional_l2_prompt_contract()
+    test_fixed_l2_prompt_envelope_with_variable_input_contract()
     test_group_user_relation_l2_contract_and_l3_boundary()
     with tempfile.TemporaryDirectory() as tmp:
         orig_root = l2_builder.get_qqmanager_memory_root
@@ -295,8 +295,8 @@ def main() -> None:
             stream_key='group:g1',
         )
         static_contract = prompt.partition('IN:')[0]
-        assert len(static_contract) < 1900, 'group L2 contract without existing memories should stay compact'
-        assert len(prompt) < 2650, 'L2 summarizer prompt should stay bounded with sample context included'
+        assert len(static_contract) < 2500, 'fixed L2 contract should stay compact while covering both scopes'
+        assert len(prompt) < 3250, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
         for required in ('facts/preferences', 'committed/ongoing plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt
@@ -316,7 +316,7 @@ def main() -> None:
         assert prompt.count('standalone') == 1
         assert 'before' in prompt and 'target' in prompt and 'after' in prompt
         assert 'source_indices' in prompt and 'evidence_message_ids' in prompt
-        assert json.loads(static_contract.split('SHAPE:', 1)[1].strip()) == {'memories': []}
+        assert json.loads(static_contract.split('SHAPE:', 1)[1].strip()) == {'memories': [], 'maintenance': []}
         assert 'l1_segments' not in prompt
         assert 'L1-1_latest_context' not in prompt
         assert 'L1-2_target_turns' not in prompt
@@ -716,4 +716,5 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    import pytest
+    raise SystemExit(pytest.main([__file__, '-q']))
