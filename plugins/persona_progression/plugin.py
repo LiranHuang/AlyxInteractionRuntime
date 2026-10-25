@@ -4,10 +4,13 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
+from qq_agent_service.app import cat_feeding
+from qq_agent_service.app.user_profile_service import apply_affinity_delta, load_user_profile
 
 
 QQMA_WARDROBE_METADATA_OPERATION = 'persona_progression.apply_qqma_wardrobe_metadata.v1'
 QQMA_POSSIBLE_SCENE_METADATA_OPERATION = 'persona_progression.apply_qqma_possible_scene_metadata.v1'
+QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_metadata.v1'
 
 
 class PersonaProgressionPlugin:
@@ -25,14 +28,108 @@ class PersonaProgressionPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
-        if operation not in {QQMA_WARDROBE_METADATA_OPERATION, QQMA_POSSIBLE_SCENE_METADATA_OPERATION}:
+        if operation not in {
+            QQMA_WARDROBE_METADATA_OPERATION,
+            QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
+            QQMA_AFFINITY_METADATA_OPERATION,
+        }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == QQMA_POSSIBLE_SCENE_METADATA_OPERATION:
             return self._apply_possible_scene_metadata(payload)
+        if operation == QQMA_AFFINITY_METADATA_OPERATION:
+            return self._apply_affinity_metadata(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _apply_affinity_metadata(self, payload: dict[str, Any]) -> PluginResult:
+        """Own QQMA affinity policy and persistence without mutating caller metadata."""
+        affinity = payload.get('affinity') if isinstance(payload.get('affinity'), dict) else None
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        source = payload.get('source') if isinstance(payload.get('source'), dict) else {}
+        message_id = str(source.get('message_id') or '').strip()
+        effective_affinity = dict(affinity or {})
+        received_progress = effective_affinity.get(
+            'chapter_progress_delta', effective_affinity.get('progress_delta', None),
+        )
+        suppression = {
+            'suppressed': False,
+            'reason': '',
+            'targets': [],
+            'current_chapter': None,
+            'current_progress': None,
+        }
+        if not affinity or not user_id:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'applied',
+                'result': {'updated': False, 'reason': 'missing_affinity_or_user'},
+                'effective_affinity': effective_affinity,
+                'received_chapter_progress_delta': received_progress,
+                'suppression': suppression,
+            }})
+        item_changes = payload.get('item_changes')
+        item_targets = cat_feeding.item_story_targets_from_changes(item_changes)
+        has_progress = (
+            effective_affinity.get('chapter_progress_delta') is not None
+            or effective_affinity.get('progress_delta') is not None
+        )
+        if item_targets and not isinstance(effective_affinity.get('chapter_unlock'), dict) and has_progress:
+            try:
+                current_profile = load_user_profile(user_id)
+                current_affinity = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
+                current_chapter = int(current_affinity.get('chapter', 1) or 1)
+                current_progress = int(current_affinity.get('chapter_progress', 0) or 0)
+            except Exception:
+                current_chapter, current_progress = 1, 0
+            story_decision = cat_feeding.item_story_progress_decision(item_changes, current_progress=current_progress)
+            suppression.update({
+                'suppressed': not bool(story_decision.get('allowed')),
+                'reason': str(story_decision.get('reason') or '') if not bool(story_decision.get('allowed')) else '',
+                'targets': list(story_decision.get('targets') or []),
+                'current_chapter': current_chapter,
+                'current_progress': current_progress,
+            })
+            if suppression['suppressed']:
+                effective_affinity['chapter_progress_delta'] = None
+                effective_affinity['progress_delta'] = None
+                effective_affinity['scene_id'] = ''
+        try:
+            result = apply_affinity_delta(
+                user_id=user_id,
+                delta=effective_affinity.get('delta', effective_affinity.get('delta_affinity', 0)),
+                delta_affinity=effective_affinity.get('delta_affinity', effective_affinity.get('delta', 0)),
+                delta_trust=effective_affinity.get('delta_trust', 0),
+                event_type=str(effective_affinity.get('event_type', 'casual') or 'casual'),
+                scene_id=str(effective_affinity.get('scene_id', '') or ''),
+                branch_flag=str(effective_affinity.get('branch_flag', '') or ''),
+                chapter_progress_delta=effective_affinity.get('chapter_progress_delta', effective_affinity.get('progress_delta', None)),
+                confidence=effective_affinity.get('confidence', 0.5),
+                reason_tag=str(effective_affinity.get('reason_tag', 'unclear') or 'unclear'),
+                reason=str(payload.get('reason') or ''),
+                key_memory=str(effective_affinity.get('key_memory', '') or ''),
+                key_memories=effective_affinity.get('key_memories') if isinstance(effective_affinity.get('key_memories'), list) else [],
+                item_changes=item_changes,
+                chapter_unlock=effective_affinity.get('chapter_unlock') if isinstance(effective_affinity.get('chapter_unlock'), dict) else {},
+                group_id=group_id,
+                message_id=message_id,
+            )
+        except Exception as exc:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
+            }})
+        if not isinstance(result, dict):
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': 'invalid_affinity_projection_result',
+            }})
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+            'outcome': 'applied',
+            'result': dict(result),
+            'effective_affinity': effective_affinity,
+            'received_chapter_progress_delta': received_progress,
+            'suppression': suppression,
+        }})
 
     def _apply_wardrobe_metadata(self, payload: dict[str, Any]) -> PluginResult:
         try:

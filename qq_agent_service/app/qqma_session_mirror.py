@@ -27,7 +27,7 @@ from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_ac
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.user_profile_service import apply_affinity_delta, get_chapter_unlock_notice_text, load_user_profile
+from qq_agent_service.app.user_profile_service import get_chapter_unlock_notice_text
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
 STOP = threading.Event()
@@ -387,46 +387,23 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
     uid = str(speaker_user_id or route.get('user_id') or '').strip()
     if not affinity or not uid:
         return {'updated': False, 'reason': 'missing_affinity_or_user'}
-    original_chapter_progress_delta = affinity.get('chapter_progress_delta', affinity.get('progress_delta', None))
-    suppressed_reason = ''
-    item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
-    if item_targets and not isinstance(affinity.get('chapter_unlock'), dict) and (affinity.get('chapter_progress_delta') is not None or affinity.get('progress_delta') is not None):
-        try:
-            current_profile = load_user_profile(uid)
-            current_aff = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
-            current_chapter = int(current_aff.get('chapter', 1) or 1)
-            current_progress = int(current_aff.get('chapter_progress', 0) or 0)
-        except Exception:
-            current_chapter = 1
-            current_progress = 0
-        story_decision = cat_feeding.item_story_progress_decision(metadata.get('item_changes'), current_progress=current_progress)
-        if not bool(story_decision.get('allowed')):
-            affinity['chapter_progress_delta'] = None
-            affinity['progress_delta'] = None
-            affinity['scene_id'] = ''
-            suppressed_reason = str(story_decision.get('reason') or 'item_story_target_blocked')
-            audit('qqma_mirror_affinity_item_story_progress_suppressed', user_id=safe_user_id(uid), current_chapter=current_chapter, current_progress=current_progress, reason=suppressed_reason, item_targets=story_decision.get('targets'))
-    ret = apply_affinity_delta(
-        user_id=uid,
-        delta=affinity.get('delta', affinity.get('delta_affinity', 0)),
-        delta_affinity=affinity.get('delta_affinity', affinity.get('delta', 0)),
-        delta_trust=affinity.get('delta_trust', 0),
-        event_type=str(affinity.get('event_type', 'casual') or 'casual'),
-        scene_id=str(affinity.get('scene_id', '') or ''),
-        branch_flag=str(affinity.get('branch_flag', '') or ''),
-        chapter_progress_delta=affinity.get('chapter_progress_delta', affinity.get('progress_delta', None)),
-        confidence=affinity.get('confidence', 0.5),
-        reason_tag=str(affinity.get('reason_tag', 'unclear') or 'unclear'),
-        reason=str(metadata.get('reason', '') or ''),
-        key_memory=str(affinity.get('key_memory', '') or ''),
-        key_memories=affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else [],
-        item_changes=metadata.get('item_changes'),
-        chapter_unlock=affinity.get('chapter_unlock') if isinstance(affinity.get('chapter_unlock'), dict) else {},
-        group_id=str(route.get('group_id') or ''),
-        message_id=str(output.get('id') or output.get('run_id') or ''),
-    )
-    ret['received_chapter_progress_delta'] = original_chapter_progress_delta
-    ret['suppressed_reason'] = suppressed_reason
+    decision = request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_affinity_metadata.v1', {
+        'user_id': uid,
+        'group_id': str(route.get('group_id') or ''),
+        'source': {'kind': 'mirror_output', 'message_id': str(output.get('id') or output.get('run_id') or '')},
+        'affinity': dict(affinity),
+        'item_changes': metadata.get('item_changes'),
+        'reason': str(metadata.get('reason') or ''),
+    })
+    required = {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'}
+    if not (isinstance(decision, dict) and set(decision) == required and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict) and isinstance(decision.get('suppression'), dict)):
+        return {'updated': False, 'reason': 'persona_progression_unavailable'}
+    ret = dict(decision['result'])
+    suppression = dict(decision['suppression'])
+    ret['received_chapter_progress_delta'] = decision.get('received_chapter_progress_delta')
+    ret['suppressed_reason'] = str(suppression.get('reason') or '')
+    if bool(suppression.get('suppressed')):
+        audit('qqma_mirror_affinity_item_story_progress_suppressed', user_id=safe_user_id(uid), current_chapter=suppression.get('current_chapter'), current_progress=suppression.get('current_progress'), reason=ret['suppressed_reason'], item_targets=suppression.get('targets'))
     return ret
 
 

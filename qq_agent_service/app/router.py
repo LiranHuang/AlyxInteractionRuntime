@@ -37,7 +37,7 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, apply_affinity_delta, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -149,6 +149,27 @@ def _project_qqma_cat_item_changes(*, user_id: str | None, item_changes: Any, gr
         return {'applied': True, 'reason': 'economy_projection_failed_bypassed', 'changes': []}
     audit_events.append({'event_type': 'qqma_cat_item_projection_malformed', 'payload': audit_payload})
     return {'applied': True, 'reason': 'economy_malformed_receipt_bypassed', 'changes': []}
+
+
+def _project_qqma_affinity_metadata(*, user_id: str | None, group_id: str | None, message_id: str | None, affinity: dict[str, Any], item_changes: Any, reason: str, audit_events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Project QQMA affinity through its sole plugin owner without fallback."""
+    audit_payload = {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}
+    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_affinity_metadata.v1', {
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'source': {'kind': 'router_direct_reply', 'message_id': str(message_id or '')},
+        'affinity': dict(affinity),
+        'item_changes': item_changes,
+        'reason': str(reason or ''),
+    })
+    required = {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'}
+    if isinstance(decision, dict) and set(decision) == required and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict) and isinstance(decision.get('effective_affinity'), dict) and isinstance(decision.get('suppression'), dict):
+        return dict(decision)
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+        audit_events.append({'event_type': 'affinity_projection_failed', 'payload': {**audit_payload, 'error': decision['error'][:160]}})
+    else:
+        audit_events.append({'event_type': 'affinity_projection_unavailable' if decision is None else 'affinity_projection_malformed', 'payload': audit_payload})
+    return {'outcome': 'unavailable', 'result': {'updated': False, 'reason': 'persona_progression_unavailable'}, 'effective_affinity': {}, 'received_chapter_progress_delta': None, 'suppression': {}}
 
 
 def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
@@ -2988,22 +3009,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
         affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
         if isinstance(affinity_meta, dict):
-            item_targets = cat_feeding.item_story_targets_from_changes(metadata.get('item_changes'))
-            if item_targets and not isinstance(affinity_meta.get('chapter_unlock'), dict) and (affinity_meta.get('chapter_progress_delta') is not None or affinity_meta.get('progress_delta') is not None):
-                try:
-                    current_profile = load_user_profile(qqma_target_user_id)
-                    current_aff = current_profile.get('affinity') if isinstance(current_profile.get('affinity'), dict) else {}
-                    current_chapter = int(current_aff.get('chapter', 1) or 1)
-                    current_progress = int(current_aff.get('chapter_progress', 0) or 0)
-                except Exception:
-                    current_chapter = 1
-                    current_progress = 0
-                story_decision = cat_feeding.item_story_progress_decision(metadata.get('item_changes'), current_progress=current_progress)
-                if not bool(story_decision.get('allowed')):
-                    affinity_meta['chapter_progress_delta'] = None
-                    affinity_meta['progress_delta'] = None
-                    affinity_meta['scene_id'] = ''
-                    audit_events.append({'event_type': 'affinity_item_story_progress_suppressed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'current_chapter': current_chapter, 'current_progress': current_progress, 'reason': str(story_decision.get('reason') or ''), 'item_targets': story_decision.get('targets')}})
             audit_events.append({'event_type': 'affinity_delta_received', 'payload': {
                 'user_id': str(user_id or ''),
                 'group_id': str(group_id or ''),
@@ -3012,41 +3017,39 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5),
                 'reason_tag': str(affinity_meta.get('reason_tag', 'unclear') or 'unclear')[:40],
             }})
-            try:
-                apply_ret = apply_affinity_delta(
-                    user_id=qqma_target_user_id,
-                    delta=affinity_meta.get('delta', affinity_meta.get('delta_affinity', 0)),
-                    delta_affinity=affinity_meta.get('delta_affinity', affinity_meta.get('delta', 0)),
-                    delta_trust=affinity_meta.get('delta_trust', 0),
-                    event_type=str(affinity_meta.get('event_type', 'casual') or 'casual'),
-                    scene_id=str(affinity_meta.get('scene_id', '') or ''),
-                    branch_flag=str(affinity_meta.get('branch_flag', '') or ''),
-                    chapter_progress_delta=affinity_meta.get('chapter_progress_delta', affinity_meta.get('progress_delta', None)),
-                    confidence=affinity_meta.get('confidence', 0.5),
-                    reason_tag=str(affinity_meta.get('reason_tag', 'unclear') or 'unclear'),
-                    reason=str(metadata.get('reason', '') or ''),
-                    key_memory=str(affinity_meta.get('key_memory', '') or ''),
-                    key_memories=affinity_meta.get('key_memories') if isinstance(affinity_meta.get('key_memories'), list) else [],
-                    item_changes=metadata.get('item_changes'),
-                    chapter_unlock=affinity_meta.get('chapter_unlock') if isinstance(affinity_meta.get('chapter_unlock'), dict) else {},
+            projection = _project_qqma_affinity_metadata(
+                user_id=qqma_target_user_id,
+                group_id=group_id,
+                message_id=message_id,
+                affinity=affinity_meta,
+                item_changes=metadata.get('item_changes'),
+                reason=str(metadata.get('reason') or ''),
+                audit_events=audit_events,
+            )
+            apply_ret = projection.get('result') if isinstance(projection.get('result'), dict) else {}
+            effective_affinity = projection.get('effective_affinity') if isinstance(projection.get('effective_affinity'), dict) else {}
+            suppression = projection.get('suppression') if isinstance(projection.get('suppression'), dict) else {}
+            if bool(suppression.get('suppressed')):
+                audit_events.append({'event_type': 'affinity_item_story_progress_suppressed', 'payload': {
+                    'user_id': str(qqma_target_user_id or ''),
+                    'current_chapter': suppression.get('current_chapter'),
+                    'current_progress': suppression.get('current_progress'),
+                    'reason': str(suppression.get('reason') or ''),
+                    'item_targets': suppression.get('targets'),
+                }})
+            if not bool(apply_ret.get('updated', False)) and str(apply_ret.get('reason', '')) == 'low_confidence':
+                audit_events.append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5)}})
+            if effective_affinity and 'MEDIA:' not in str(reply or ''):
+                forced_media = _try_force_cutscene_media(
+                    target_user_id=qqma_target_user_id,
+                    affinity_meta=effective_affinity,
+                    apply_ret=apply_ret,
                     group_id=str(group_id or ''),
                     message_id=str(message_id or ''),
+                    audit_events=audit_events,
                 )
-                if not bool(apply_ret.get('updated', False)) and str(apply_ret.get('reason', '')) == 'low_confidence':
-                    audit_events.append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5)}})
-                if 'MEDIA:' not in str(reply or ''):
-                    forced_media = _try_force_cutscene_media(
-                        target_user_id=qqma_target_user_id,
-                        affinity_meta=affinity_meta,
-                        apply_ret=apply_ret if isinstance(apply_ret, dict) else {},
-                        group_id=str(group_id or ''),
-                        message_id=str(message_id or ''),
-                        audit_events=audit_events,
-                    )
-                    if forced_media:
-                        reply = (str(reply or '').strip() + '\n' + f'MEDIA:{forced_media}').strip()
-            except Exception as affinity_exc:
-                audit_events.append({'event_type': 'affinity_update_failed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': affinity_exc.__class__.__name__}})
+                if forced_media:
+                    reply = (str(reply or '').strip() + '\n' + f'MEDIA:{forced_media}').strip()
         else:
             audit_events.append({'event_type': 'affinity_no_metadata', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
