@@ -7,6 +7,7 @@ from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_upd
 
 
 QQMA_WARDROBE_METADATA_OPERATION = 'persona_progression.apply_qqma_wardrobe_metadata.v1'
+QQMA_POSSIBLE_SCENE_METADATA_OPERATION = 'persona_progression.apply_qqma_possible_scene_metadata.v1'
 
 
 class PersonaProgressionPlugin:
@@ -24,11 +25,16 @@ class PersonaProgressionPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
-        if operation != QQMA_WARDROBE_METADATA_OPERATION:
+        if operation not in {QQMA_WARDROBE_METADATA_OPERATION, QQMA_POSSIBLE_SCENE_METADATA_OPERATION}:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == QQMA_POSSIBLE_SCENE_METADATA_OPERATION:
+            return self._apply_possible_scene_metadata(payload)
+        return self._apply_wardrobe_metadata(payload)
+
+    def _apply_wardrobe_metadata(self, payload: dict[str, Any]) -> PluginResult:
         try:
             result = apply_wardrobe_update(
                 update=payload.get('update'),
@@ -42,6 +48,28 @@ class PersonaProgressionPlugin:
         if not isinstance(result, dict):
             return PluginResult.reply_('', plugin=self.name, payload={
                 'decision': {'outcome': 'failed', 'error': 'invalid_wardrobe_projection_result'},
+            })
+        return PluginResult.reply_('', plugin=self.name, payload={
+            'decision': {'outcome': 'applied', 'result': dict(result)},
+        })
+
+    def _apply_possible_scene_metadata(self, payload: dict[str, Any]) -> PluginResult:
+        from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+
+        try:
+            result = update_possible_scene(
+                user_id=payload.get('user_id'),
+                group_id=payload.get('group_id'),
+                scene=payload.get('scene'),
+                source_message_id=payload.get('source_message_id'),
+            )
+        except Exception as exc:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+            })
+        if not isinstance(result, dict):
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'failed', 'error': 'invalid_possible_scene_projection_result'},
             })
         return PluginResult.reply_('', plugin=self.name, payload={
             'decision': {'outcome': 'applied', 'result': dict(result)},

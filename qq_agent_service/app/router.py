@@ -44,7 +44,6 @@ from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_r
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
@@ -122,6 +121,38 @@ def _project_qqma_wardrobe_metadata(
         }})
         return {'updated': False, 'reason': 'wardrobe_metadata_failed'}
     audit_events.append({'event_type': 'qqma_wardrobe_projection_malformed', 'payload': audit_payload})
+    return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
+
+
+def _project_qqma_possible_scene_metadata(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    scene: Any,
+    source_message_id: str | None,
+    audit_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Dispatch one target-only possible-scene projection without a fallback."""
+    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1', {
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'scene': scene,
+        'source_message_id': str(source_message_id or ''),
+    })
+    audit_payload = {
+        'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(source_message_id or ''),
+    }
+    if decision is None:
+        audit_events.append({'event_type': 'qqma_possible_scene_projection_unavailable', 'payload': audit_payload})
+        return {'updated': False, 'reason': 'persona_progression_unavailable'}
+    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
+        return dict(decision['result'])
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+        audit_events.append({'event_type': 'qqma_possible_scene_apply_failed', 'payload': {
+            **audit_payload, 'error_type': 'persona_progression', 'error': decision['error'][:160],
+        }})
+        return {'updated': False, 'reason': 'possible_scene_metadata_failed'}
+    audit_events.append({'event_type': 'qqma_possible_scene_projection_malformed', 'payload': audit_payload})
     return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
 
 
@@ -2930,11 +2961,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             }, audit_events)
         qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
         qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
-        scene_ret = update_possible_scene(
+        scene_ret = _project_qqma_possible_scene_metadata(
             user_id=qqma_target_user_id,
             group_id=group_id,
             scene=metadata.get('scene'),
             source_message_id=message_id,
+            audit_events=audit_events,
         )
         audit_events.append({'event_type': 'qqma_possible_scene_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(scene_ret.get('updated', False)), 'reason': str(scene_ret.get('reason') or ''), 'number': scene_ret.get('number')}})
         scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
