@@ -719,25 +719,37 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
         '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
         '_qqa_internal_payload': {'request': request},
     })).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
+    assert isinstance(result, dict) and result['decision'] == {
+        'outcome': 'http_success', 'status': 200,
+        'body': {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}},
+    }
     assert seen == [request]
-    for producer in (
-        lambda _received: 'malformed result',
-    ):
-        plugin.service.record_catalog_product = producer
-        failed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-            '_qqa_internal_payload': {'request': request},
-        })).to_legacy()
-        assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+    plugin.service.record_catalog_product = lambda _received: {'ok': False, 'recorded': False, 'reason': 'pending'}
+    pending = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(pending, dict) and pending['decision'] == {
+        'outcome': 'http_success', 'status': 200,
+        'body': {'ok': False, 'result': {'ok': False, 'recorded': False, 'reason': 'pending'}},
+    }
+    plugin.service.record_catalog_product = lambda _received: 'malformed result'
+    failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(failed, dict) and failed['decision'] == {
+        'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
+    }
 
-    plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError('recording failure'))
+    long_failure = 'x' * 400
+    plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError(long_failure))
     service_failed = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
         '_qqa_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
-        'outcome': 'failed', 'detail': 'recording failure', 'error_type': 'RuntimeError',
+        'outcome': 'http_failed', 'status': 500, 'detail': long_failure,
     }
 
     class JsonRequest:
@@ -747,55 +759,132 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
         async def json(self):
             return self.body
 
-    original = main._arsenal_record_catalog_product_decision
-    original_dispatch = main._dispatch_named_plugin
-    captured: list[dict] = []
-    try:
-        main._arsenal_record_catalog_product_decision = lambda body: captured.append(dict(body)) or {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
-        assert asyncio.run(main.internal_recording_product(JsonRequest(request))) == {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
-        assert captured == [request]
-        assert asyncio.run(main.internal_recording_product(JsonRequest(['not-an-object']))) == {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
-        assert captured[-1] == {}
-        for decision in (
-            None,
-            {'outcome': 'failed'},
-            {'outcome': 'failed', 'detail': 'arbitrary'},
-            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': ''},
-            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': []},
-            {'outcome': 'success', 'result': 'malformed'},
-        ):
-            main._arsenal_record_catalog_product_decision = lambda _body, decision=decision: decision
-            try:
-                asyncio.run(main.internal_recording_product(JsonRequest(request)))
-                raise AssertionError('invalid Arsenal recording decision must fail closed')
-            except HTTPException as exc:
-                assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
-        main._arsenal_record_catalog_product_decision = lambda _body: (_ for _ in ()).throw(RuntimeError('dispatch failure'))
-        try:
-            asyncio.run(main.internal_recording_product(JsonRequest(request)))
-            raise AssertionError('dispatch errors must retain the endpoint failure path')
-        except HTTPException as exc:
-            assert exc.status_code == 500 and exc.detail == 'dispatch failure'
+    class BrokenJsonRequest:
+        async def json(self):
+            raise ValueError('not json')
 
-        cross_boundary_plugin = ArsenalPlugin()
-        long_failure = 'x' * 400
-        cross_boundary_plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError(long_failure))
-        main._dispatch_named_plugin = lambda _name, _content, extras: cross_boundary_plugin.on_message(
-            PluginContext(content='', extras=extras)
-        ).to_legacy()
-        main._arsenal_record_catalog_product_decision = original
+    class Runtime:
+        def __init__(self, host):
+            self.host = host
+
+        def dispatch_configured_http_capability_legacy(self, capability, body):
+            return self.host.dispatch_configured_http_capability(capability, body).to_legacy()
+
+    capability = {
+        'operation': 'arsenal.record_catalog_product.v1',
+        'body_policy': 'nonmapping_to_empty_mapping',
+        'failure_detail_policy': 'failed_500_detail_300',
+        'unavailable_response': {'status': 500, 'detail': 'arsenal_recording_product_failed'},
+    }
+    import yaml
+    configured_plugins = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
+    configured_arsenal = next(item for item in configured_plugins if item.get('name') == 'arsenal')
+    assert configured_arsenal['config']['internal_http_capabilities']['recording-product'] == capability
+    manifest = PluginManifest(name='arsenal', module='plugins.arsenal.plugin', config={
+        'internal_http_capabilities': {'recording-product': capability},
+    })
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+    original_runtime = main.plugin_runtime
+    try:
+        main.plugin_runtime = lambda: Runtime(host)
+        received: list[dict] = []
+        plugin.service.record_catalog_product = lambda body: received.append(dict(body)) or {'ok': True, 'recorded': True, 'run_id': 'r1'}
+        assert asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request))) == {
+            'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'},
+        }
+        for body in ([], 'scalar', None):
+            assert asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(body))) == {
+                'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'},
+            }
+        assert received == [request, {}, {}, {}]
         try:
-            asyncio.run(main.internal_recording_product(JsonRequest(request)))
-            raise AssertionError('real plugin recording failures must reach the bounded endpoint error path')
+            asyncio.run(main.internal_plugin_capability('recording-product', BrokenJsonRequest()))
+            raise AssertionError('malformed JSON must fail before configured capability dispatch')
+        except HTTPException as exc:
+            assert exc.status_code == 400 and exc.detail == 'invalid_json'
+        plugin.service.record_catalog_product = lambda _body: {'ok': False, 'recorded': False}
+        assert asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request))) == {
+            'ok': False, 'result': {'ok': False, 'recorded': False},
+        }
+        plugin.service.record_catalog_product = lambda _body: 'malformed'
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('malformed service output must fail closed with the legacy token')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+        plugin.service.record_catalog_product = lambda _body: (_ for _ in ()).throw(RuntimeError(long_failure))
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('service failure must retain the bounded legacy detail')
         except HTTPException as exc:
             assert exc.status_code == 500 and exc.detail == long_failure[:300]
+
+        unavailable_manifest = PluginManifest(name='arsenal', module='plugins.arsenal.plugin', enabled=False, config={
+            'internal_http_capabilities': {'recording-product': capability},
+        })
+        main.plugin_runtime = lambda: Runtime(PluginHost(manifests=[unavailable_manifest], services=PluginServices()))
+        for _reason in ('disabled',):
+            try:
+                asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+                raise AssertionError('unavailable capability must retain the legacy token')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+
+        unloadable_manifest = PluginManifest(name='arsenal', module='plugins.unloadable_arsenal', config={
+            'internal_http_capabilities': {'recording-product': capability},
+        })
+        main.plugin_runtime = lambda: Runtime(PluginHost(manifests=[unloadable_manifest], services=PluginServices()))
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('unloadable capability must retain the legacy token')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+
+        class PassingPlugin:
+            def on_message(self, _context):
+                return PluginResult.pass_()
+
+        pass_host = PluginHost(manifests=[manifest], services=PluginServices())
+        pass_host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': PassingPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+        main.plugin_runtime = lambda: Runtime(pass_host)
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('plugin PASS must retain the legacy token')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+
+        class RaisingPlugin:
+            def on_message(self, _context):
+                raise RuntimeError('dispatch failure')
+
+        raising_host = PluginHost(manifests=[manifest], services=PluginServices())
+        raising_host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': RaisingPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+        main.plugin_runtime = lambda: Runtime(raising_host)
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('plugin dispatch error must retain the legacy token')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+
+        class MalformedPlugin:
+            def on_message(self, _context):
+                return PluginResult.reply_('', payload={'decision': {'outcome': 'bad'}})
+
+        malformed_host = PluginHost(manifests=[manifest], services=PluginServices())
+        malformed_host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': MalformedPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+        main.plugin_runtime = lambda: Runtime(malformed_host)
+        try:
+            asyncio.run(main.internal_plugin_capability('recording-product', JsonRequest(request)))
+            raise AssertionError('malformed handled capability result must remain generic fail closed')
+        except HTTPException as exc:
+            assert exc.status_code == 502 and exc.detail == 'plugin_capability_invalid_response'
     finally:
-        main._arsenal_record_catalog_product_decision = original
-        main._dispatch_named_plugin = original_dispatch
+        main.plugin_runtime = original_runtime
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_recording_product')
-    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
-    assert not any(isinstance(node, ast.Attribute) and node.attr == 'record_catalog_product' for node in ast.walk(endpoint))
+    assert 'def _arsenal_record_catalog_product_decision(' not in source
+    assert 'def internal_recording_product(' not in source
+    assert "@app.post('/internal/{capability}')" in source
 
 
 def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> None:
@@ -2202,8 +2291,6 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     assert 'def internal_singing_generate' not in source
     assert "_media_generation_decision('cosyvoice_tts'" not in source
     assert "_media_generation_decision('acestep_singing'" not in source
-    plugin_config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
-    assert 'unavailable_response:' not in plugin_config
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:

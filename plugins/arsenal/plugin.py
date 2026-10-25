@@ -419,24 +419,46 @@ class ArsenalPlugin:
             try:
                 result = self.service.record_catalog_product(dict(request) if isinstance(request, dict) else {})
             except Exception as exc:
-                self.services.audit('arsenal_record_catalog_product_failed', error_type=exc.__class__.__name__)
+                detail = str(exc)
+                self.services.audit(
+                    'internal_recording_product_failed',
+                    exception_type=exc.__class__.__name__,
+                    error_preview=detail[:300],
+                )
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
                     'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
+                        'outcome': 'http_failed',
+                        'status': 500,
+                        'detail': detail,
                     },
                 })
             if not isinstance(result, dict):
-                self.services.audit('arsenal_record_catalog_product_failed', error_type='plugin_result_invalid')
+                self.services.audit('internal_recording_product_failed', exception_type='plugin_decision_invalid')
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
+                    'decision': {
+                        'outcome': 'http_failed',
+                        'status': 500,
+                        'detail': 'arsenal_recording_product_failed',
+                    },
                 })
+            result = dict(result)
+            self.services.audit(
+                'internal_recording_product_finished',
+                ok=bool(result.get('ok')),
+                recorded=bool(result.get('recorded')),
+                run_id=str(result.get('run_id') or ''),
+                source_category=str(result.get('source_category') or ''),
+                reason=str(result.get('reason') or ''),
+            )
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
+                'decision': {
+                    'outcome': 'http_success',
+                    'status': 200,
+                    'body': {'ok': bool(result.get('ok')), 'result': result},
+                },
             })
         if operation == ARSENAL_ADMIN_CATALOG_OPERATION:
             try:

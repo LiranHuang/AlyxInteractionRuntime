@@ -187,10 +187,6 @@ def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
 
 
-def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.record_catalog_product.v1', {'request': dict(body)})
-
-
 def _arsenal_admin_catalog_decision() -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_catalog.v1', {})
 
@@ -410,49 +406,6 @@ async def internal_qqma_source_reply_event(request: Request):
         text_chars=len(str(body.get('text') or body.get('message') or '')),
     )
     return result
-
-
-@app.post('/internal/recording-product')
-async def internal_recording_product(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    try:
-        decision = _arsenal_record_catalog_product_decision(body if isinstance(body, dict) else {})
-    except Exception as exc:
-        unified_audit(
-            'internal_recording_product_failed',
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=500, detail=str(exc)[:300])
-    if (
-        str((decision or {}).get('outcome') or '') == 'failed'
-        and isinstance((decision or {}).get('detail'), str)
-        and isinstance((decision or {}).get('error_type'), str)
-        and str(decision['error_type']).strip()
-    ):
-        detail = str(decision['detail'])[:300]
-        unified_audit(
-            'internal_recording_product_failed',
-            exception_type=str(decision['error_type'])[:120],
-            error_preview=detail,
-        )
-        raise HTTPException(status_code=500, detail=detail)
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_recording_product_failed', exception_type='plugin_decision_invalid')
-        raise HTTPException(status_code=500, detail='arsenal_recording_product_failed')
-    unified_audit(
-        'internal_recording_product_finished',
-        ok=bool(result.get('ok')),
-        recorded=bool(result.get('recorded')),
-        run_id=str(result.get('run_id') or ''),
-        source_category=str(result.get('source_category') or ''),
-        reason=str(result.get('reason') or ''),
-    )
-    return {'ok': bool(result.get('ok')), 'result': result}
 
 
 @app.post('/internal/arsenal-catalog-action')

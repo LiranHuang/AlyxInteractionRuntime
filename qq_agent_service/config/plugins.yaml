@@ -89,6 +89,14 @@ plugins:
   - arsenal.manage
   state_dir: qq_agent_service/state/plugins/arsenal
   config:
+    internal_http_capabilities:
+      recording-product:
+        operation: arsenal.record_catalog_product.v1
+        body_policy: nonmapping_to_empty_mapping
+        failure_detail_policy: failed_500_detail_300
+        unavailable_response:
+          status: 500
+          detail: arsenal_recording_product_failed
     legacy_handler: plugins.arsenal.runtime.try_handle
     scope:
       default: enabled
