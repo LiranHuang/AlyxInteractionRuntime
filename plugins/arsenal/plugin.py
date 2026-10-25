@@ -15,6 +15,7 @@ from qq_agent_service.app import (
     qqma_recharge_session_lifecycle,
     telegram_recharge_bot,
 )
+from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.arsenal_launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
     start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
@@ -574,30 +575,49 @@ class ArsenalPlugin:
                 'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': bool(result.get('ok')), 'result': result}},
             })
         if operation == ARSENAL_QQMA_RECHARGE_ACTION_OPERATION:
-            action = str(payload.get('action') or '').strip()
-            request = payload.get('payload')
-            try:
-                if not action:
-                    raise ValueError('missing_action')
-                if not isinstance(request, dict):
-                    raise ValueError('invalid_payload')
-                result = self.service.run_qqma_recharge_action(action, dict(request))
-                if not isinstance(result, dict):
-                    raise TypeError('qqma_recharge_action_result_invalid')
-            except Exception as exc:
-                detail = str(exc)[:300] or exc.__class__.__name__
-                self.services.audit('arsenal_qqma_recharge_action_failed', error_type=exc.__class__.__name__)
+            request = payload.get('request')
+            if not isinstance(request, dict):
+                return PluginResult.pass_(plugin=self.name, reason='qqma_recharge_action_request_invalid')
+            action = str(request.get('action') or '').strip()
+            if not action:
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {
-                        'outcome': 'failed',
-                        'detail': detail,
-                        'error_type': exc.__class__.__name__,
-                    },
+                    'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': 'missing_action'},
                 })
+            try:
+                action_payload = recharge_action_payload_from_request_body(request)
+            except ValueError as exc:
+                detail = str(exc).strip() or 'invalid_recharge_action'
+                self.services.audit('internal_qqma_recharge_action_rejected', action=action, reason_code='invalid_public_action', body_keys=sorted(str(key) for key in request))
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': False, 'result': {
+                        'ok': False, 'status': 'invalid_recharge_action', 'action': action, 'reason': detail,
+                        'terminal': False, 'executed': False,
+                        'recovery_hint': 'No action was executed. Correct the public action fields using the shared tool schema. Use waiting with current page_type and reason if a fresh frame is needed, then continue in this turn; rejection is not task termination.',
+                    }}},
+                })
+            self.services.audit('internal_qqma_recharge_action_ingress', action=action, body_keys=sorted(str(key) for key in request), has_payload=isinstance(request.get('payload'), dict), payload_keys=sorted(str(key) for key in (request.get('payload') or {}).keys()) if isinstance(request.get('payload'), dict) else [], has_input=isinstance(request.get('input'), dict), input_keys=sorted(str(key) for key in (request.get('input') or {}).keys()) if isinstance(request.get('input'), dict) else [], has_arguments=isinstance(request.get('arguments'), dict), arguments_keys=sorted(str(key) for key in (request.get('arguments') or {}).keys()) if isinstance(request.get('arguments'), dict) else [], normalized_payload_keys=sorted(str(key) for key in action_payload))
+            try:
+                result = self.service.run_qqma_recharge_action(action, action_payload)
+            except Exception as exc:
+                detail = str(exc).strip() or exc.__class__.__name__
+                self.services.audit('internal_qqma_recharge_action_failed', action=action, exception_type=exc.__class__.__name__, error_preview=detail[:300])
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': detail},
+                })
+            if not isinstance(result, dict):
+                self.services.audit('internal_qqma_recharge_action_failed', action=action, exception_type='plugin_decision_invalid', error_preview='qqma_recharge_action_failed')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'qqma_recharge_action_failed'},
+                })
+            result = dict(result)
+            self.services.audit('internal_qqma_recharge_action_finished', action=action, status=str(result.get('status') or ''), terminal=bool(result.get('terminal')), ok=bool(result.get('ok')))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
+                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': True, 'result': result}},
             })
         if operation == ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION:
             update = payload.get('update')

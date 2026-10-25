@@ -459,78 +459,34 @@ def test_skip_order_rejects_authorize_before_any_windows_execution(tmp_path):
 
 
 def test_http_public_rejection_is_feedback_not_server_failure():
-    from app import main
-    class Request:
-        async def json(self):
-            return {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R03C02', 'reason': 'category', 'target_type': 'shop_category'}
-    with patch.object(main, '_dispatch_named_plugin') as dispatch, patch.object(main, 'unified_audit'):
-        response = asyncio.run(main.internal_qqma_recharge_action(Request()))
-    dispatch.assert_not_called()
-    assert response['result']['terminal'] is False
-    assert response['result']['executed'] is False
-    assert 'target_type' in response['result']['reason']
+    from plugins.arsenal.plugin import ARSENAL_QQMA_RECHARGE_ACTION_OPERATION, ArsenalPlugin
+    plugin = ArsenalPlugin()
+    result = plugin.on_message(__import__('qqa_plugin_sdk').PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_qqa_internal_payload': {'request': {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R03C02', 'reason': 'category', 'target_type': 'shop_category'}},
+    })).to_legacy()
+    response = result['decision']['body']
+    assert response['ok'] is False and response['result']['terminal'] is False
+    assert response['result']['executed'] is False and 'target_type' in response['result']['reason']
     assert 'continue' in response['result']['recovery_hint']
 
 
 def test_http_waiting_preserves_current_frame_declaration():
+    from plugins.arsenal.plugin import ARSENAL_QQMA_RECHARGE_ACTION_OPERATION, ArsenalPlugin
+    plugin = ArsenalPlugin()
+    plugin.service.run_qqma_recharge_action = lambda action, payload: {'ok': True, 'terminal': False, 'action': action, 'payload': payload}
+    result = plugin.on_message(__import__('qqa_plugin_sdk').PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_qqa_internal_payload': {'request': {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}},
+    })).to_legacy()
+    assert result['decision']['body']['result']['terminal'] is False
+
+
+def test_http_recharge_plugin_operation_is_the_only_public_adapter():
     from app import main
-    payload = {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}
-    class Request:
-        async def json(self):
-            return payload
-    with patch.object(main, '_dispatch_named_plugin', return_value={
-        'decision': {'outcome': 'success', 'result': {'ok': True, 'terminal': False}},
-    }) as dispatch, patch.object(main, 'unified_audit'):
-        response = asyncio.run(main.internal_qqma_recharge_action(Request()))
-    dispatch.assert_called_once_with('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.qqma_recharge_action.v1',
-        '_qqa_internal_payload': {
-            'action': 'waiting',
-            'payload': {'page_type': 'loading_page', 'reason': 'transition'},
-        },
-    })
-    assert response['result']['terminal'] is False
-
-
-@pytest.mark.parametrize('decision', [
-    None,
-    {},
-    {'outcome': 'failed'},
-    {'outcome': 'failed', 'detail': 'bad'},
-    {'outcome': 'failed', 'detail': 'bad', 'error_type': []},
-    {'outcome': 'success', 'result': 'bad'},
-])
-def test_http_recharge_plugin_decisions_fail_closed(decision):
-    from fastapi import HTTPException
-    from app import main
-    class Request:
-        async def json(self):
-            return {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}
-    with patch.object(main, '_arsenal_qqma_recharge_action_decision', return_value=decision), patch.object(main, 'unified_audit'):
-        with pytest.raises(HTTPException) as error:
-            asyncio.run(main.internal_qqma_recharge_action(Request()))
-    assert error.value.status_code == 500
-    assert error.value.detail == 'qqma_recharge_action_failed'
-
-
-def test_http_recharge_plugin_dispatch_exception_preserves_bounded_failure():
-    from fastapi import HTTPException
-    from app import main
-    class Request:
-        async def json(self):
-            return {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}
-    with patch.object(main, '_arsenal_qqma_recharge_action_decision', side_effect=RuntimeError('x' * 400)), patch.object(main, 'unified_audit') as audit:
-        with pytest.raises(HTTPException) as error:
-            asyncio.run(main.internal_qqma_recharge_action(Request()))
-    assert error.value.status_code == 500
-    assert error.value.detail == 'x' * 300
-    assert audit.call_count == 2
-    audit.assert_any_call(
-        'internal_qqma_recharge_action_failed',
-        action='waiting',
-        exception_type='RuntimeError',
-        error_preview='x' * 300,
-    )
+    source = open(main.__file__, encoding='utf-8').read()
+    assert 'def _arsenal_qqma_recharge_action_decision(' not in source
+    assert 'def internal_qqma_recharge_action(' not in source
 
 
 def test_failed_execution_is_not_rewritten_as_successful_observation():

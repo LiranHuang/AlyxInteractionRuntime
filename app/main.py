@@ -52,7 +52,6 @@ from qq_agent_service.app.outbound_service import send_group_text, send_private_
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
-from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
 from app.qqma_delivery_projection import (
     direct_reply_payload,
@@ -201,13 +200,6 @@ def _arsenal_admin_product_save_decision(body: dict[str, Any]) -> dict[str, Any]
     return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_save.v1', {'request': dict(body)})
 
 
-def _arsenal_qqma_recharge_action_decision(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.qqma_recharge_action.v1', {
-        'action': str(action or '').strip(),
-        'payload': dict(payload),
-    })
-
-
 def _arsenal_telegram_recharge_update_decision(update: dict[str, Any], dry_run: bool) -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('arsenal', 'arsenal.telegram_recharge_update.v1', {
         'update': dict(update),
@@ -288,78 +280,6 @@ QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
 QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
-
-
-@app.post('/internal/qqma-recharge-action')
-async def internal_qqma_recharge_action(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    action = str(body.get('action') or '').strip()
-    if not action:
-        raise HTTPException(status_code=400, detail='missing_action')
-    try:
-        payload = recharge_action_payload_from_request_body(body)
-    except ValueError as exc:
-        unified_audit('internal_qqma_recharge_action_rejected', action=action,
-                      reason_code='invalid_public_action', body_keys=sorted(str(key) for key in body))
-        return {'ok': False, 'result': {
-            'ok': False, 'status': 'invalid_recharge_action', 'action': action,
-            'reason': str(exc), 'terminal': False, 'executed': False,
-            'recovery_hint': 'No action was executed. Correct the public action fields using the shared tool schema. Use waiting with current page_type and reason if a fresh frame is needed, then continue in this turn; rejection is not task termination.',
-        }}
-    unified_audit(
-        'internal_qqma_recharge_action_ingress',
-        action=action,
-        body_keys=sorted(str(key) for key in body.keys()),
-        has_payload=isinstance(body.get('payload'), dict),
-        payload_keys=sorted(str(key) for key in (body.get('payload') or {}).keys()) if isinstance(body.get('payload'), dict) else [],
-        has_input=isinstance(body.get('input'), dict),
-        input_keys=sorted(str(key) for key in (body.get('input') or {}).keys()) if isinstance(body.get('input'), dict) else [],
-        has_arguments=isinstance(body.get('arguments'), dict),
-        arguments_keys=sorted(str(key) for key in (body.get('arguments') or {}).keys()) if isinstance(body.get('arguments'), dict) else [],
-        normalized_payload_keys=sorted(str(key) for key in payload.keys()),
-    )
-    try:
-        decision = _arsenal_qqma_recharge_action_decision(action, payload)
-    except Exception as exc:
-        unified_audit(
-            'internal_qqma_recharge_action_failed',
-            action=action,
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=500, detail=str(exc)[:300])
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' and isinstance(decision.get('result'), dict):
-        result = dict(decision['result'])
-    else:
-        detail = decision.get('detail') if isinstance(decision, dict) else None
-        error_type = decision.get('error_type') if isinstance(decision, dict) else None
-        if not (
-            isinstance(decision, dict)
-            and set(decision) == {'outcome', 'detail', 'error_type'}
-            and decision.get('outcome') == 'failed'
-            and isinstance(detail, str)
-            and detail.strip()
-            and isinstance(error_type, str)
-            and error_type.strip()
-        ):
-            detail = 'qqma_recharge_action_failed'
-            error_type = 'PluginRuntimeError'
-        unified_audit(
-            'internal_qqma_recharge_action_failed',
-            action=action,
-            exception_type=error_type,
-            error_preview=detail[:300],
-        )
-        raise HTTPException(status_code=500, detail=detail[:300])
-    unified_audit('internal_qqma_recharge_action_finished', action=action,
-                  status=str(result.get('status') or ''), terminal=bool(result.get('terminal')),
-                  ok=bool(result.get('ok')))
-    return {'ok': True, 'result': result}
 
 
 @app.post('/internal/qqma-source-reply-event')
