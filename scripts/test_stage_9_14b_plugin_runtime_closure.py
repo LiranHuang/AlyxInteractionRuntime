@@ -2148,6 +2148,67 @@ def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_ow
     assert "audit('non_at_group_observed_queue_skipped_tick_owned'" in source[route_end:]
 
 
+def test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts() -> None:
+    from app import main
+    from plugins.weekly_legion_report.plugin import (
+        WEEKLY_LIFECYCLE_START_OPERATION,
+        WEEKLY_LIFECYCLE_STOP_OPERATION,
+        WeeklyLegionReportPlugin,
+    )
+
+    plugin = WeeklyLegionReportPlugin()
+    calls: list[str] = []
+    expected = {'started': True, 'repaired': 0}
+    plugin.start_background_workflows = lambda: calls.append('start') or expected
+    plugin.stop_background_workflows = lambda: calls.append('stop')
+    start = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_LIFECYCLE_START_OPERATION,
+    })).to_legacy()
+    stop = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_LIFECYCLE_STOP_OPERATION,
+    })).to_legacy()
+    assert isinstance(start, dict) and start['decision'] == {'outcome': 'started', 'result': expected}
+    assert isinstance(stop, dict) and stop['decision'] == {'outcome': 'stopped'}
+    assert calls == ['start', 'stop']
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda name, _content, extras: plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy() if name == 'weekly_legion_report' else None
+        assert main._weekly_lifecycle_start() == expected
+        main._weekly_lifecycle_stop()
+        assert calls == ['start', 'stop', 'start', 'stop']
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
+        try:
+            main._weekly_lifecycle_start()
+        except RuntimeError as exc:
+            assert str(exc) == 'weekly_legion_report_plugin_unavailable'
+        else:
+            raise AssertionError('unavailable weekly start must remain observable to startup audit handling')
+        main._weekly_lifecycle_stop()
+        failing_plugin = WeeklyLegionReportPlugin()
+        failing_plugin.stop_background_workflows = lambda: (_ for _ in ()).throw(RuntimeError('stop failed'))
+        main._dispatch_named_plugin = lambda name, _content, extras: failing_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy() if name == 'weekly_legion_report' else None
+        try:
+            main._weekly_lifecycle_stop()
+        except RuntimeError as exc:
+            assert str(exc) == 'RuntimeError: stop failed'
+        else:
+            raise AssertionError('complete weekly stop failure must remain observable')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    lifecycle_source = source[source.index("async def _startup_weekly_auto_finalize()"):source.index('WEEKLY_REPORTS_DIR =')]
+    assert "_plugin_route_service('weekly_legion_report')" not in lifecycle_source
+    assert 'weekly_service' not in lifecycle_source
+    assert lifecycle_source.index('await arsenal_service.start_background_workflows()') < lifecycle_source.index('_weekly_lifecycle_start()') < lifecycle_source.index('start_qqma_mirror_listener(')
+    assert lifecycle_source.index('await arsenal_service.stop_background_workflows()') < lifecycle_source.index('_weekly_lifecycle_stop()') < lifecycle_source.index('SYSTEM_REQUEST_POLL_STOP.set()')
+
+
 def test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts() -> None:
     from app import main
     from plugins.proactive.plugin import LIFECYCLE_START_OPERATION, LIFECYCLE_STOP_OPERATION, ProactivePlugin
@@ -2274,6 +2335,7 @@ if __name__ == '__main__':
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
+    test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')

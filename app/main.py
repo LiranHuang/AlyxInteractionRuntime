@@ -1086,10 +1086,7 @@ async def _startup_weekly_auto_finalize() -> None:
         raise RuntimeError('arsenal_plugin_unavailable')
     await arsenal_service.start_background_workflows()
     try:
-        weekly_service = _plugin_route_service('weekly_legion_report')
-        if weekly_service is None:
-            raise RuntimeError('weekly_legion_report_plugin_unavailable')
-        weekly_result = weekly_service.start_background_workflows()
+        weekly_result = _weekly_lifecycle_start()
         audit('weekly_report_plugin_background_started', weekly_result)
     except Exception as exc:
         audit('weekly_report_plugin_background_start_failed', {
@@ -1135,9 +1132,7 @@ async def _shutdown_weekly_auto_finalize() -> None:
     arsenal_service = _plugin_route_service('arsenal')
     if arsenal_service is not None:
         await arsenal_service.stop_background_workflows()
-    weekly_service = _plugin_route_service('weekly_legion_report')
-    if weekly_service is not None:
-        weekly_service.stop_background_workflows()
+    _weekly_lifecycle_stop()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
     service = _plugin_route_service('wotb')
@@ -1857,6 +1852,32 @@ def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id:
     if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error.strip()[:200])
     raise RuntimeError('proactive_plugin_unavailable')
+
+
+def _weekly_lifecycle_start() -> dict[str, Any]:
+    routed = _dispatch_named_plugin('weekly_legion_report', '', {
+        '_qqa_internal_operation': 'weekly_legion_report.lifecycle_start.v1',
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    result = decision.get('result') if isinstance(decision, dict) and decision.get('outcome') == 'started' else None
+    if isinstance(result, dict):
+        return result
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if isinstance(error, str) and error.strip() and decision.get('outcome') == 'failed':
+        raise RuntimeError(error.strip()[:240])
+    raise RuntimeError('weekly_legion_report_plugin_unavailable')
+
+
+def _weekly_lifecycle_stop() -> None:
+    routed = _dispatch_named_plugin('weekly_legion_report', '', {
+        '_qqa_internal_operation': 'weekly_legion_report.lifecycle_stop.v1',
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if decision == {'outcome': 'stopped'}:
+        return
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if isinstance(error, str) and error.strip() and decision.get('outcome') == 'failed':
+        raise RuntimeError(error.strip()[:240])
 
 
 def _proactive_lifecycle_start() -> None:

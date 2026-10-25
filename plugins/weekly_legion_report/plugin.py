@@ -7,6 +7,8 @@ from plugins.weekly_legion_report import runtime as weekly_legion_report
 
 
 WEEKLY_LEGION_REPORT_HANDLER_KEY = 'plugins.weekly_legion_report.runtime.try_handle'
+WEEKLY_LIFECYCLE_START_OPERATION = 'weekly_legion_report.lifecycle_start.v1'
+WEEKLY_LIFECYCLE_STOP_OPERATION = 'weekly_legion_report.lifecycle_stop.v1'
 
 
 class WeeklyLegionReportPlugin:
@@ -36,6 +38,37 @@ class WeeklyLegionReportPlugin:
         return any(token in text for token in weekly_tokens)
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        extras = context.extras if isinstance(context.extras, dict) else {}
+        operation = str(extras.get('_qqa_internal_operation') or '').strip()
+        if operation == WEEKLY_LIFECYCLE_START_OPERATION:
+            try:
+                result = self.start_background_workflows()
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'weekly_legion_report_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}: {str(exc)[:240]}'},
+                })
+            if not isinstance(result, dict):
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'weekly_legion_report_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': 'plugin_result_invalid'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'weekly_legion_report_operation': operation,
+                'decision': {'outcome': 'started', 'result': dict(result)},
+            })
+        if operation == WEEKLY_LIFECYCLE_STOP_OPERATION:
+            try:
+                self.stop_background_workflows()
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'weekly_legion_report_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}: {str(exc)[:240]}'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'weekly_legion_report_operation': operation,
+                'decision': {'outcome': 'stopped'},
+            })
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         result = weekly_legion_report.try_handle(text, legacy_context)
