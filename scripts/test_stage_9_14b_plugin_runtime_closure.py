@@ -751,6 +751,76 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'record_catalog_product' for node in ast.walk(endpoint))
 
 
+def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    request = {'action': 'advance', 'run_id': 'r1'}
+    seen: list[dict] = []
+    plugin.service.run_catalog_action = lambda received: seen.append(dict(received)) or {'ok': False, 'run_id': 'r1', 'status': 'waiting', 'terminal': False}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': False, 'run_id': 'r1', 'status': 'waiting', 'terminal': False}}
+    assert seen == [request]
+    plugin.service.run_catalog_action = lambda _received: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+    plugin.service.run_catalog_action = lambda _received: (_ for _ in ()).throw(RuntimeError('catalog action failure'))
+    service_failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(service_failed, dict) and service_failed['decision'] == {
+        'outcome': 'failed', 'detail': 'catalog action failure', 'error_type': 'RuntimeError',
+    }
+
+    class JsonRequest:
+        def __init__(self, body: dict): self.body = body
+        async def json(self): return self.body
+
+    original = main._arsenal_catalog_action_decision
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        expected = {'ok': False, 'run_id': 'r1', 'status': 'waiting', 'terminal': False}
+        main._arsenal_catalog_action_decision = lambda _body: {'outcome': 'success', 'result': expected}
+        assert asyncio.run(main.internal_arsenal_catalog_action(JsonRequest(request))) == {'ok': False, 'result': expected}
+        for decision in (None, {'outcome': 'failed'}, {'outcome': 'failed', 'detail': 'bad'}, {'outcome': 'failed', 'detail': 'bad', 'error_type': []}, {'outcome': 'success', 'result': 'bad'}):
+            main._arsenal_catalog_action_decision = lambda _body, decision=decision: decision
+            try:
+                asyncio.run(main.internal_arsenal_catalog_action(JsonRequest(request)))
+                raise AssertionError('invalid catalog action decision must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_catalog_action_failed'
+        main._arsenal_catalog_action_decision = lambda _body: {'outcome': 'failed', 'detail': 'x' * 400, 'error_type': 'RuntimeError'}
+        try:
+            asyncio.run(main.internal_arsenal_catalog_action(JsonRequest(request)))
+            raise AssertionError('valid exception envelope must preserve bounded legacy detail')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'x' * 300
+        cross_boundary_plugin = ArsenalPlugin()
+        cross_boundary_plugin.service.run_catalog_action = lambda _received: (_ for _ in ()).throw(RuntimeError('y' * 400))
+        main._arsenal_catalog_action_decision = original
+        main._dispatch_named_plugin = lambda _name, _content, extras: cross_boundary_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        try:
+            asyncio.run(main.internal_arsenal_catalog_action(JsonRequest(request)))
+            raise AssertionError('real catalog action failures must preserve bounded legacy detail')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'y' * 300
+    finally:
+        main._arsenal_catalog_action_decision = original
+        main._dispatch_named_plugin = original_dispatch
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_arsenal_catalog_action')
+    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'run_catalog_action' for node in ast.walk(endpoint))
+
+
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
     from plugins.acestep_singing.plugin import AceStepSingingPlugin
@@ -1185,6 +1255,7 @@ if __name__ == '__main__':
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
+    test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()
