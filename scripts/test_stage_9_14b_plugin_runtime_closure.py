@@ -54,6 +54,53 @@ def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
         host_module.importlib.import_module = original
 
 
+def test_equal_priority_target_load_converges_to_manifest_order() -> None:
+    import qqa_core.plugin_host as host_module
+
+    imported: list[str] = []
+    dispatched: list[str] = []
+
+    class Module:
+        pass
+
+    class Plugin:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def on_message(self, _context):
+            dispatched.append(self.name)
+            if self.name == 'first':
+                return PluginResult.pass_()
+            return PluginResult.reply_('handled')
+
+    original = host_module.importlib.import_module
+
+    def fake_import(name: str):
+        imported.append(name)
+        module = Module()
+        module.create_plugin = lambda _config, _services: Plugin(name)
+        return module
+
+    host_module.importlib.import_module = fake_import
+    try:
+        host = PluginHost([
+            PluginManifest(name='first', module='first', priority=10),
+            PluginManifest(name='second', module='second', priority=10),
+        ])
+        assert host.get_service('second').name == 'second'
+        assert imported == ['second']
+        assert [loaded.name for loaded in host.plugins] == ['second']
+        assert host.get_service('first').name == 'first'
+        assert [loaded.name for loaded in host.plugins] == ['first', 'second']
+        host.load()
+        assert imported == ['second', 'first']
+        result = host.dispatch_message(PluginContext(content='ordinary dispatch'))
+        assert result.type == PluginResultType.REPLY and result.plugin == 'second'
+        assert dispatched == ['first', 'second']
+    finally:
+        host_module.importlib.import_module = original
+
+
 def test_declared_dependency_loads_before_consumer_regardless_of_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -162,6 +209,43 @@ def test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
         assert [item.plugin for item in outcomes] == ['early', 'broken', 'late']
         assert [item.result.type for item in outcomes] == [PluginResultType.HANDOFF, PluginResultType.ERROR, PluginResultType.HANDOFF]
         assert any(event_type == 'plugin_event_error' and payload['plugin'] == 'broken' for event_type, payload in audits)
+    finally:
+        host_module.importlib.import_module = original
+
+
+def test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load() -> None:
+    import qqa_core.plugin_host as host_module
+
+    received: list[str] = []
+
+    class Module:
+        pass
+
+    class Plugin:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def on_event(self, _event):
+            received.append(self.name)
+            return PluginResult.handoff(plugin=self.name)
+
+    original = host_module.importlib.import_module
+
+    def fake_import(name: str):
+        module = Module()
+        module.create_plugin = lambda _config, _services: Plugin(name)
+        return module
+
+    host_module.importlib.import_module = fake_import
+    try:
+        host = PluginHost([
+            PluginManifest(name='first', module='first', priority=10),
+            PluginManifest(name='second', module='second', priority=10),
+        ])
+        assert host.get_service('second').name == 'second'
+        outcomes = host.emit_event({'event_type': 'test.equal_priority.v1'})
+        assert received == ['first', 'second']
+        assert [item.plugin for item in outcomes] == ['first', 'second']
     finally:
         host_module.importlib.import_module = original
 
@@ -2887,9 +2971,11 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
 
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
+    test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()
     test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
+    test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load()
     test_domain_plugins_own_their_qqma_event_effects_and_audits()
     test_router_only_emits_generic_events_for_plugin_owned_effects()
     test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()

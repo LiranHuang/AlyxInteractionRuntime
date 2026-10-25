@@ -41,15 +41,45 @@ class PluginHost:
     manifests: list[PluginManifest]
     services: PluginServices = field(default_factory=PluginServices)
     plugins: list[LoadedPlugin] = field(default_factory=list)
+    _manifest_positions: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _loading: set[str] = field(default_factory=set, init=False, repr=False)
     _load_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # The manifest declaration is the canonical tie-breaker.  A plugin can
+        # be target-loaded at any time by framework lifecycle code, so insertion
+        # order is not a valid execution policy for equal priorities.
+        self._manifest_positions = {
+            manifest.name: position
+            for position, manifest in enumerate(self.manifests)
+        }
+
+    def _manifest_position(self, name: str) -> int:
+        return self._manifest_positions.get(name, len(self._manifest_positions))
+
+    def _manifest_order_key(self, manifest: PluginManifest) -> tuple[int, int, str]:
+        return (int(manifest.priority), self._manifest_position(manifest.name), manifest.name)
+
+    def _loaded_order_key(self, loaded: LoadedPlugin) -> tuple[int, int, str]:
+        # The name fallback is only relevant to synthetic test plugins that do
+        # not originate in this configured host; configured plugins always use
+        # their immutable manifest position above.
+        manifest = getattr(loaded, 'manifest', None)
+        manifest_name = str(getattr(manifest, 'name', getattr(loaded, 'name', '')) or '')
+        return (int(loaded.priority), self._manifest_position(manifest_name), manifest_name)
+
+    def _sort_loaded_plugins(self) -> None:
+        self.plugins.sort(key=self._loaded_order_key)
+
+    def _loaded_plugin(self, manifest_name: str) -> LoadedPlugin | None:
+        return next((item for item in self.plugins if getattr(getattr(item, 'manifest', None), 'name', None) == manifest_name), None)
 
     def load(self) -> None:
         """Load every enabled configured plugin exactly once, in configured priority order."""
         for manifest in self.manifests:
             if manifest.enabled:
                 self.get_plugin(manifest.name)
-        self.plugins.sort(key=lambda item: item.priority)
+        self._sort_loaded_plugins()
 
     def _load_manifest(self, manifest: PluginManifest) -> LoadedPlugin:
         module = importlib.import_module(manifest.module)
@@ -90,7 +120,7 @@ class PluginHost:
                         raise RuntimeError(f'plugin_dependency_unavailable: {target} -> {dependency}')
                 loaded = self._load_manifest(manifest)
                 self.plugins.append(loaded)
-                self.plugins.sort(key=lambda item: item.priority)
+                self._sort_loaded_plugins()
                 return loaded.instance
             finally:
                 self._loading.discard(target)
@@ -191,16 +221,25 @@ class PluginHost:
         envelope = dict(event or {})
         event_type = str(envelope.get('event_type') or '').strip()
         outcomes: list[PluginEventOutcome] = []
-        manifests = sorted((item for item in self.manifests if item.enabled), key=lambda item: item.priority)
-        for manifest in manifests:
+        listeners: list[tuple[tuple[int, int, str], PluginManifest, Any | None, PluginResult | None]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
             try:
                 plugin = self.get_plugin(manifest.name)
             except Exception as exc:
                 result = PluginResult(PluginResultType.ERROR, plugin=manifest.name, reason='plugin_event_load_failed')
                 self.services.audit('plugin_event_error', plugin=manifest.name, emitted_event_type=event_type, stage='load', error_type=exc.__class__.__name__, error=str(exc)[:300])
-                outcomes.append(PluginEventOutcome(plugin=manifest.name, result=result))
+                listeners.append((self._manifest_order_key(manifest), manifest, None, result))
                 continue
             if plugin is None:
+                continue
+            loaded = self._loaded_plugin(manifest.name)
+            if loaded is None:
+                continue
+            listeners.append((self._loaded_order_key(loaded), manifest, plugin, None))
+
+        for _order_key, manifest, plugin, load_failure in sorted(listeners, key=lambda item: item[0]):
+            if load_failure is not None:
+                outcomes.append(PluginEventOutcome(plugin=manifest.name, result=load_failure))
                 continue
             handler = getattr(plugin, 'on_event', None)
             if not callable(handler):
