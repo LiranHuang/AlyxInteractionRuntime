@@ -63,7 +63,6 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
-from app.inbound_media_pairing import MentionedImageTextPairer
 from app.adapters.qqbot_adapter import (
     QQBotUserIdentityUnresolved,
     is_qqbot_self,
@@ -519,7 +518,6 @@ async def internal_singing_generate(request: Request):
 
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
 
-MENTIONED_IMAGE_TEXT_PAIRER = MentionedImageTextPairer(ttl_seconds=300, max_entries=200)
 QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60
 QQMA_EXECUTED_MESSAGE_MAX = 2000
 QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
@@ -2539,56 +2537,6 @@ async def snowluma_webhook(request: Request):
     allow_debug_skip_rate_limit = staging_outbound_dry_run() and (source_value == 'test' or local_request) and (body_debug_skip_rate_limit or header_skip_rl or header_debug)
     if body_debug_skip_rate_limit or header_skip_rl or header_debug:
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
-
-    if scene == 'group' and str(user_id or '') != str(self_id or ''):
-        text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-        media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
-        has_image = _has_inbound_image(media, message_segments)
-        image_placeholder_only = has_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-        explicit_self_mention_image_only = MentionedImageTextPairer.is_explicit_self_mention_image_only(message_segments, self_id)
-        if has_image and (not text or image_placeholder_only or explicit_self_mention_image_only):
-            held = MENTIONED_IMAGE_TEXT_PAIRER.hold(
-                envelope,
-                body,
-                raw_text,
-                clean_content,
-                message_segments,
-                group_id=str(group_id or ''),
-                user_id=str(user_id or ''),
-                display_name=str(display_name or ''),
-                sender_card=str(sender_card or ''),
-                nickname=str(nickname or ''),
-                sender_title=str(sender_title or ''),
-                sender_role=str(sender_role or ''),
-                ingress_started_at=ingress_started_at,
-                group_memory_recorded=group_memory_recorded,
-                suppress_transport_only_self_mention=explicit_self_mention_image_only,
-            )
-            if held:
-                audit('mentioned_image_held_for_text', {
-                    'group_id': str(group_id or ''),
-                    'user_id': str(user_id or ''),
-                    'message_id': str(envelope.get('message_id') or ''),
-                    'image_message_ids': list(held.get('image_message_ids') or []),
-                    'group_memory_recorded': bool(group_memory_recorded),
-                })
-            return JSONResponse({'accepted': True, 'queued': True, 'reason': 'mentioned_image_waiting_text'})
-        if text:
-            held = MENTIONED_IMAGE_TEXT_PAIRER.pop(str(group_id or ''), str(user_id or ''))
-            if held:
-                paired_raw_text = raw_text
-                paired_clean_content = clean_content
-                if qq_at_segment_hit:
-                    paired_raw_text = MentionedImageTextPairer.text_without_explicit_self_mentions(message_segments, self_id, raw_text)
-                    paired_clean_content = MentionedImageTextPairer.text_without_explicit_self_mentions(message_segments, self_id, clean_content)
-                envelope, body, raw_text, clean_content, message_segments, _paired_memory_recorded = MENTIONED_IMAGE_TEXT_PAIRER.merge(envelope, body, paired_raw_text, paired_clean_content, message_segments, held)
-                audit('mentioned_image_paired_with_text', {
-                    'group_id': str(group_id or ''),
-                    'user_id': str(user_id or ''),
-                    'image_message_id': str((held.get('envelope') or {}).get('message_id') or ''),
-                    'text_message_id': str(envelope.get('message_id', '') or ''),
-                    'chars': len(re.sub(r'\s+', ' ', str(clean_content or '')).strip()),
-                })
 
     process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, False, bool(reply_to_bot_mention))
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
