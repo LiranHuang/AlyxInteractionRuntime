@@ -97,6 +97,12 @@ plugins:
         unavailable_response:
           status: 500
           detail: arsenal_recording_product_failed
+      arsenal-catalog-action:
+        operation: arsenal.catalog_action.v1
+        failure_detail_policy: failed_500_detail_300
+        unavailable_response:
+          status: 500
+          detail: arsenal_catalog_action_failed
     legacy_handler: plugins.arsenal.runtime.try_handle
     scope:
       default: enabled

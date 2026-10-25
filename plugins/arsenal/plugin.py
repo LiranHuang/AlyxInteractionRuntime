@@ -544,27 +544,34 @@ class ArsenalPlugin:
             })
         if operation == ARSENAL_CATALOG_ACTION_OPERATION:
             request = payload.get('request')
+            action = str(request.get('action') or '').strip() if isinstance(request, dict) else ''
+            if not action:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': 'missing_action'},
+                })
             try:
-                result = self.service.run_catalog_action(dict(request) if isinstance(request, dict) else {})
+                result = self.service.run_catalog_action(dict(request))
             except Exception as exc:
-                self.services.audit('arsenal_catalog_action_failed', error_type=exc.__class__.__name__)
+                detail = str(exc)
+                self.services.audit('internal_arsenal_catalog_action_failed', action=action, exception_type=exc.__class__.__name__, error_preview=detail[:300])
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
                     'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
+                        'outcome': 'http_failed', 'status': 500, 'detail': detail,
                     },
                 })
             if not isinstance(result, dict):
-                self.services.audit('arsenal_catalog_action_failed', error_type='plugin_result_invalid')
+                self.services.audit('internal_arsenal_catalog_action_failed', action=action, exception_type='plugin_decision_invalid')
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
+                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_action_failed'},
                 })
+            result = dict(result)
+            self.services.audit('internal_arsenal_catalog_action_finished', action=action, ok=bool(result.get('ok')), run_id=str(result.get('run_id') or ''), status=str(result.get('status') or ''), terminal=bool(result.get('terminal')))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
+                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': bool(result.get('ok')), 'result': result}},
             })
         if operation == ARSENAL_QQMA_RECHARGE_ACTION_OPERATION:
             action = str(payload.get('action') or '').strip()

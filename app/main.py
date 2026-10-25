@@ -201,10 +201,6 @@ def _arsenal_admin_product_save_decision(body: dict[str, Any]) -> dict[str, Any]
     return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_save.v1', {'request': dict(body)})
 
 
-def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.catalog_action.v1', {'request': dict(body)})
-
-
 def _arsenal_qqma_recharge_action_decision(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('arsenal', 'arsenal.qqma_recharge_action.v1', {
         'action': str(action or '').strip(),
@@ -406,56 +402,6 @@ async def internal_qqma_source_reply_event(request: Request):
         text_chars=len(str(body.get('text') or body.get('message') or '')),
     )
     return result
-
-
-@app.post('/internal/arsenal-catalog-action')
-async def internal_arsenal_catalog_action(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    action = str(body.get('action') or '').strip()
-    if not action:
-        raise HTTPException(status_code=400, detail='missing_action')
-    try:
-        decision = _arsenal_catalog_action_decision(body)
-    except Exception as exc:
-        unified_audit(
-            'internal_arsenal_catalog_action_failed',
-            action=action,
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=500, detail=str(exc)[:300])
-    if (
-        str((decision or {}).get('outcome') or '') == 'failed'
-        and isinstance((decision or {}).get('detail'), str)
-        and isinstance((decision or {}).get('error_type'), str)
-        and str(decision['error_type']).strip()
-    ):
-        detail = str(decision['detail'])[:300]
-        unified_audit(
-            'internal_arsenal_catalog_action_failed',
-            action=action,
-            exception_type=str(decision['error_type'])[:120],
-            error_preview=detail,
-        )
-        raise HTTPException(status_code=500, detail=detail)
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_arsenal_catalog_action_failed', action=action, exception_type='plugin_decision_invalid')
-        raise HTTPException(status_code=500, detail='arsenal_catalog_action_failed')
-    unified_audit(
-        'internal_arsenal_catalog_action_finished',
-        action=action,
-        ok=bool(result.get('ok')),
-        run_id=str(result.get('run_id') or ''),
-        status=str(result.get('status') or ''),
-        terminal=bool(result.get('terminal')),
-    )
-    return {'ok': bool(result.get('ok')), 'result': result}
 
 
 @app.post('/internal/arsenal-catalog-start')
