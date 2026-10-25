@@ -69,13 +69,17 @@ L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profil
 L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna')
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
 L3_KG_DETERMINISTIC_EXTRACTION_VERSION = 'qqma_l3_direct_l2_kg_extraction_v2'
-L3_PROMOTION_BOUNDARY_VERSION = 'qqma_l3_promotion_boundary_v1'
+L3_PROMOTION_BOUNDARY_VERSION = 'qqma_l3_promotion_boundary_v2_user_relation'
 L3_KG_ADMIN_VERSION = 'qqma_l3_kg_admin_v1'
 L3_KG_KNOWLEDGE_SOURCE_VERSION = 'qqma_l3_knowledge_source_kg_v1'
 L3_KNOWLEDGE_SOURCE_BOUNDARY_VERSION = 'qqma_l3_knowledge_source_boundary_v1'
 L3_PROMOTION_BOUNDARY_PROMPT = (
     '长期化边界：只提升身份/别名、长期偏好/习惯/边界、稳定关系、长期规则/事实；'
     '短期/中期状态、工具/服务/API/部署/测试/修复流程、游戏局内状态、名单/排名/判定/持有/捕捉/运行状态、一次性 bot/agent 输出事件不得提升。'
+)
+L3_USER_RELATION_BOUNDARY_PROMPT = (
+    'user_relation 只证明 related_user_ids 在群内发生过互动，不等于稳定关系；'
+    '仅在多条一致互动证据或明确稳定关系陈述足以支持时提升，否则标记 not_promotable=insufficient_relation_stability。'
 )
 DEFAULT_MAX_USERS = 12
 DEFAULT_MAX_GROUPS = 6
@@ -2725,6 +2729,7 @@ def _l3_graph_extractor_prompt(*, items: list[L2SourceItem]) -> str:
                 'content': item.content[:500],
                 'subject_user_id': item.subject_user_id,
                 'memory_kind': str((item.metadata or {}).get('memory_kind') or 'user_fact'),
+                'related_user_ids': _string_list((item.metadata or {}).get('related_user_ids'))[:2],
                 'group_id': item.group_id,
                 'scope': item.scope,
                 'confidence': round(item.confidence, 2),
@@ -2739,8 +2744,9 @@ def _l3_graph_extractor_prompt(*, items: list[L2SourceItem]) -> str:
     }
     return (
         '你是 QQMA L3 知识图谱抽取器。只输出 JSON。\n'
-        '从 L2 稳定记忆抽取白名单 nodes/edges；不要猜测。Person 的 name 必须用稳定 user_id，昵称只放 aliases。\n'
+        '从 active L2 候选抽取可长期化的白名单 nodes/edges；不要猜测。Person 的 name 必须用稳定 user_id，昵称只放 aliases。\n'
         f'{L3_PROMOTION_BOUNDARY_PROMPT}\n'
+        f'{L3_USER_RELATION_BOUNDARY_PROMPT}\n'
         '输出格式：{"nodes":[{"temp_id":"n1","label":"Person|Preference|Skill|Trait|Goal|Belief|Event|Concept|Location|Item|Topic|Group","name":"...","content":"...","confidence":0.0-1.0,"user_id":"","group_id":"","aliases":[],"source_l2_ids":["l2_..."],"properties":{}}],"edges":[{"source":"n1","target":"n2","relation":"HAS_PREFERENCE|HAS_SKILL|HAS_TRAIT|HAS_GOAL|HAS_BELIEF|KNOWS|PARTICIPATED_IN|LOCATED_AT|HAPPENED_AT|PART_OF|LEADS_TO|CONTRADICTS|SUPPORTS|RELATED_TO","confidence":0.0-1.0,"source_l2_ids":["l2_..."]}]}\n'
         '每个 node/edge 必须引用输入 L2 id。无长期知识输出空数组。\n'
         '输入 JSON：\n'
@@ -2832,6 +2838,7 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
                 'content': item.content,
                 'subject_user_id': item.subject_user_id,
                 'memory_kind': str((item.metadata or {}).get('memory_kind') or 'user_fact'),
+                'related_user_ids': _string_list((item.metadata or {}).get('related_user_ids'))[:2],
                 'scope': item.scope,
                 'user_name': str((item.metadata or {}).get('user_name') or '')[:80],
                 'aliases': _string_list((item.metadata or {}).get('aliases'))[:6],
@@ -2845,9 +2852,10 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
     }
     return (
         '你是 QQMA memory v2 的 L3 group_profile 抽象器。只输出 JSON，不要解释。\n'
-        '任务：只从输入的当前群 active L2 稳定记忆中，抽象群长期画像。\n'
+        '任务：只从输入的当前群 active L2 候选中，抽象群长期画像。\n'
         '要合并近义重复，避免复制 L2 原文。宁缺毋滥，只保留长期稳定、可复用的群聊事实。\n'
         f'{L3_PROMOTION_BOUNDARY_PROMPT}\n'
+        f'{L3_USER_RELATION_BOUNDARY_PROMPT}\n'
         '不要输出单个用户画像偏好，除非它描述的是该用户在当前群里的稳定角色/关系。跨用户事实保留 subject_user_id；group_lexicon 是群所有、subject 可为空，只能作为语境解释放入 topics/stable_facts，不得变成机器人复用辱骂词的风格。不得跨 group。不要猜测，不要补充外部知识。\n'
         '过滤：一次性即时事件、低置信项、prompt 标记、本地路径、密码/token/密钥、无证据项。\n'
         '分类：rules=群规则/流程；atmosphere=群氛围/语气；topics=长期话题/长期梗；boundaries=群禁忌/不要；relationships=成员关系/群内角色；stable_facts=其他长期群事实。\n'
@@ -3763,6 +3771,10 @@ def _deterministic_group_profile(items: list[L2SourceItem]) -> dict[str, Any]:
     out: dict[str, list[dict[str, Any]]] = {section: [] for section in GROUP_SECTIONS}
     for item in items:
         if _l3_promotion_reject_reason(item):
+            continue
+        if str((item.metadata or {}).get('memory_kind') or '') == 'user_relation':
+            # Debug projection has no semantic stability judge; a raw interaction
+            # must not be relabeled as a durable relationship by keyword fallback.
             continue
         content = _clean_profile_text(item.content)
         if not content:

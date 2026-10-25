@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 from qq_agent_service.app.qqma_memory_v2 import user_memory
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt, build_memory_recall_query_plan
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import connect_l2, embed_text, l2_vector_index_status, rebuild_l2_vector_index, run_l2_dream_maintenance
@@ -113,7 +115,7 @@ def test_compact_conditional_l2_prompt_contract() -> None:
     private_payload = json.loads(private_payload_text)
     assert [turn['mid'] for turn in private_payload['target']] == ['2068289122', '1922663804', '114133645', '928754000']
     assert private_payload['before'] == [] and private_payload['after'] == []
-    assert 'group_lexicon' not in private_static
+    assert 'group_lexicon' not in private_static and 'user_relation' not in private_static
     assert 'Existing:' not in private_static and 'Maintenance keys=' not in private_static
     assert len(private_static) < 1400
     private_output = json.loads(private_static.split('SHAPE:', 1)[1].strip())
@@ -128,8 +130,9 @@ def test_compact_conditional_l2_prompt_contract() -> None:
         existing_l2_context=[{'id': 'l2_existing', 'fact': '旧事实'}],
     )
     group_static, group_payload_text = group_prompt.split('IN:', 1)
-    assert len(group_static) < 1850
+    assert len(group_static) < 2150
     assert 'group_lexicon' in group_static
+    assert 'user_relation' in group_static
     assert 'committed/ongoing plans/projects' in group_static
     assert 'transient commands/emotions/wants/plans/incidents' in group_static
     assert 'One-off exceptional impact=>accepted salient_event' in group_static
@@ -155,8 +158,119 @@ def test_compact_conditional_l2_prompt_contract() -> None:
     assert 'Group-only review rule:' in lexicon_review_prompt and 'definition+independent use' in lexicon_review_prompt
 
 
+def test_group_user_relation_l2_contract_and_l3_boundary() -> None:
+    target = {
+        0: {'index': 0, 'user_id': '10001', 'group_id': '90001', 'message_id': '200000001', 'text': '晚上好'},
+        1: {'index': 1, 'user_id': '10002', 'group_id': '90001', 'message_id': '200000002', 'text': '你也晚上好'},
+    }
+    memory = {
+        'memory_kind': 'user_relation',
+        'decision': 'accepted',
+        'subject_user_id': '',
+        'related_user_ids': ['10002', '10001'],
+        'fact': '两人互相问候并接续了对话',
+        'evidence_message_ids': ['200000001', '200000002'],
+        'source_indices': [0, 1],
+        'stability': 'stable',
+        'confidence': 0.82,
+        'group_id': '90001',
+        'scope': 'group',
+    }
+    def parsed(raw_memory: dict[str, object], raw_target: dict[int, dict[str, object]] = target):
+        original_embed = l2_builder.embed_text
+        l2_builder.embed_text = lambda _text: [0.1, 0.2]  # type: ignore[assignment]
+        try:
+            return l2_builder._item_from_summarizer_memory(raw_memory, target_by_index=raw_target)
+        finally:
+            l2_builder.embed_text = original_embed  # type: ignore[assignment]
+
+    item = parsed(memory)
+    assert item is not None, 'one ordinary reciprocal exchange must qualify for L2'
+    assert item.subject_user_id == '' and item.scope == 'group' and item.group_id == '90001'
+    assert item.metadata['memory_kind'] == 'user_relation'
+    assert item.metadata['related_user_ids'] == ['10001', '10002']
+    assert item.metadata['evidence_user_ids'] == ['10001', '10002']
+    assert item.source_ids == ['200000001', '200000002']
+    assert '发生过互动' in item.content and '稳定关系' not in item.content
+    accepted, gate = l2_builder._quality_gate_l2_items([item])
+    assert accepted == [item] and gate['accepted'] == 1
+
+    reverse = dict(memory, related_user_ids=['10001', '10002'])
+    reverse_item = parsed(reverse)
+    assert reverse_item is not None
+    assert l2_builder._l2_dedupe_key(reverse_item) == l2_builder._l2_dedupe_key(item)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / 'relation_identity.sqlite3'
+        base = replace(item, id='l2_relation_ab', content='同样的互动摘要', source_ids=['211000001', '211000002'])
+        other_pair = replace(
+            base,
+            id='l2_relation_ac',
+            source_ids=['211000003', '211000004'],
+            metadata={**base.metadata, 'related_user_ids': ['10001', '10003'], 'evidence_user_ids': ['10001', '10003']},
+        )
+        reversed_pair = replace(
+            base,
+            id='l2_relation_ba',
+            source_ids=['211000005', '211000006'],
+            metadata={**base.metadata, 'related_user_ids': ['10002', '10001']},
+        )
+        con = connect_l2(db_path)
+        try:
+            assert l2_builder._upsert_items(con, [base]) == 1
+            assert l2_builder._upsert_items(con, [other_pair]) == 1
+            assert con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active'").fetchone()[0] == 2
+            assert l2_builder._upsert_items(con, [reversed_pair]) == 0
+            assert con.execute("SELECT COUNT(*) FROM l2_items WHERE status = 'active'").fetchone()[0] == 2
+        finally:
+            con.close()
+
+    one_sided = dict(memory, source_indices=[0], evidence_message_ids=['200000001'])
+    assert parsed(one_sided) is None
+    same_user = dict(memory, related_user_ids=['10001', '10001'])
+    assert parsed(same_user) is None
+    bot_endpoint = dict(memory, related_user_ids=['10001', next(iter(l2_builder.BOT_USER_IDS))])
+    assert parsed(bot_endpoint) is None
+    private_relation = dict(memory, scope='private', group_id='private')
+    assert parsed(private_relation) is None
+    cross_group_target = {0: target[0], 1: dict(target[1], group_id='90002')}
+    assert parsed(memory, cross_group_target) is None
+
+    prompt = l2_builder._summarizer_prompt(
+        l1_1_latest_context=[],
+        l1_2_target_turns=list(target.values()),
+        l1_3_older_context=[],
+        stream_key='group:90001',
+    )
+    static_contract = prompt.partition('IN:')[0]
+    assert 'one ordinary reciprocal exchange qualifies for L2' in static_contract
+    assert 'no co-presence/one-sided mention' in static_contract
+    assert 'relation.related_user_ids=[sorted uidA,uidB]' in static_contract
+
+    l3_item = l3_builder.L2SourceItem(
+        id=item.id,
+        content=item.content,
+        subject_user_id=item.subject_user_id,
+        group_id=item.group_id,
+        scope=item.scope,
+        confidence=item.confidence,
+        source_type=item.source_type,
+        source_ids=item.source_ids,
+        created_at=item.created_at,
+        last_seen_at=item.last_seen_at,
+        quality_flags=item.quality_flags,
+        metadata=item.metadata,
+    )
+    l3_prompt = l3_builder._group_l3_extractor_prompt(group_id='90001', items=[l3_item])
+    assert '不等于稳定关系' in l3_prompt
+    assert 'insufficient_relation_stability' in l3_prompt
+    assert json.loads(l3_prompt.split('输入 JSON：\n', 1)[1])['l2_items'][0]['related_user_ids'] == ['10001', '10002']
+    assert all(not values for values in l3_builder._deterministic_group_profile([l3_item]).values())
+
+
 def main() -> None:
     test_compact_conditional_l2_prompt_contract()
+    test_group_user_relation_l2_contract_and_l3_boundary()
     with tempfile.TemporaryDirectory() as tmp:
         orig_root = l2_builder.get_qqmanager_memory_root
         orig_pin = l2_builder._pin_summarizer_session_model
@@ -176,8 +290,8 @@ def main() -> None:
             stream_key='group:g1',
         )
         static_contract = prompt.partition('IN:')[0]
-        assert len(static_contract) < 1600, 'group L2 contract without existing memories should stay compact'
-        assert len(prompt) < 2350, 'L2 summarizer prompt should stay bounded with sample context included'
+        assert len(static_contract) < 1900, 'group L2 contract without existing memories should stay compact'
+        assert len(prompt) < 2650, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
         for required in ('facts/preferences', 'committed/ongoing plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt
