@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from app.main import _runtime_from_events
+from app.qqma_delivery_projection import runtime_from_events
 from qq_agent_service.app.knowledge_base_tools import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.openclaw_persistent_backend import _sanitize_manager_tool_observation
 
@@ -53,7 +53,7 @@ def test_generic_observation_survives_without_retired_tool_fields() -> None:
     assert observation['knowledge_hit'] is True
     assert all(identifier + '_called' not in observation for identifier in RETIRED_IDENTIFIERS)
 
-    runtime = _runtime_from_events([{'event_type': 'manager_tool_observation', 'payload': observation}], 'chat', False)
+    runtime = runtime_from_events([{'event_type': 'manager_tool_observation', 'payload': observation}], 'chat', False)
     assert runtime['manager_tools']['tool_names'] == ['web_search', 'custom_current_tool']
     assert runtime['manager_tools']['knowledge_hit'] is True
     assert all(identifier + '_called' not in runtime['manager_tools'] for identifier in RETIRED_IDENTIFIERS)

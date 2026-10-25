@@ -54,6 +54,15 @@ from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_q
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
+from app.qqma_delivery_projection import (
+    direct_reply_payload,
+    direct_reply_user_id,
+    events_mark_direct_reply,
+    outbound_result_confirms_delivery,
+    private_main_menu_proactive_job,
+    runtime_from_events,
+    skill_reply_delivery_payload,
+)
 from app.adapters.qqbot_adapter import (
     QQBotUserIdentityUnresolved,
     is_qqbot_self,
@@ -1558,135 +1567,6 @@ def _observed_quote_reply_context(
     return context
 
 
-def _runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
-    runtime = {
-        'backend_used': None,
-        'fallback_to_cli': False,
-        'fallback_used': False,
-        'cache_hit': None,
-        'cache': 'disabled',
-        'route_type': 'chat',
-        'skill': None,
-        'dry_run': dry_run,
-        'manager_tools': {
-            'memory_search_called': None,
-            'memory_get_called': None,
-            'memory_hit': None,
-            'knowledge_hit': None,
-            'tool_names': [],
-            'tool_call_count': 0,
-            'knowledge_sources': [],
-            'execution_trace_present': False,
-            'tool_summary_present': False,
-            'system_tools_visible': False,
-        },
-    }
-    for event in audit_events:
-        if not isinstance(event, dict):
-            continue
-        et = event.get('event_type')
-        payload = event.get('payload', {}) if isinstance(event.get('payload'), dict) else {}
-        if et == 'pdf_context_injected':
-            runtime['route_type'] = 'skill'
-            runtime['skill'] = 'pdf_reader'
-        elif et == 'weekly_report_rate_limit_bypassed':
-            runtime['route_type'] = 'skill'
-            runtime['skill'] = 'weekly_legion_report'
-        elif et == 'defer_decision':
-            runtime['cache_hit'] = None
-            runtime['cache'] = 'disabled'
-            runtime['route_type'] = str(payload.get('defer_task_type', runtime['route_type']) or runtime['route_type'])
-        elif et == 'backend_selected':
-            runtime['backend_used'] = str(payload.get('mode', '') or runtime['backend_used'] or '')
-            runtime['fallback_to_cli'] = bool(payload.get('fallback_to_cli_enabled', False))
-        elif et == 'backend_used':
-            runtime['backend_used'] = str(payload.get('backend_used', '') or runtime['backend_used'] or '')
-            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
-        elif et == 'persistent_success':
-            runtime['backend_used'] = str(payload.get('backend_used', '') or runtime['backend_used'] or 'persistent_session')
-            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
-        elif et == 'manager_tool_observation':
-            runtime['manager_tools'] = {
-                'memory_search_called': payload.get('memory_search_called', None),
-                'memory_get_called': payload.get('memory_get_called', None),
-                'memory_hit': payload.get('memory_hit', None),
-                'knowledge_hit': payload.get('knowledge_hit', None),
-                'tool_names': list(payload.get('tool_names', []) or [])[:10],
-                'tool_call_count': int(payload.get('tool_call_count', 0) or 0),
-                'knowledge_sources': list(payload.get('knowledge_sources', []) or [])[:10],
-                'execution_trace_present': bool(payload.get('execution_trace_present', False)),
-                'tool_summary_present': bool(payload.get('tool_summary_present', False)),
-                'system_tools_visible': bool(payload.get('system_tools_visible', False)),
-            }
-    return runtime
-
-
-def _qqma_direct_reply_payload(audit_events: list[dict]) -> dict[str, Any]:
-    for event in audit_events or []:
-        if isinstance(event, dict) and event.get('event_type') == 'qqma_direct_reply_ready':
-            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-            return payload
-    return {}
-
-
-def _events_mark_qqma_direct_reply(audit_events: list[dict]) -> bool:
-    return bool(_qqma_direct_reply_payload(audit_events))
-
-
-def _qqma_direct_reply_user_id(audit_events: list[dict]) -> str:
-    payload = _qqma_direct_reply_payload(audit_events)
-    return str(payload.get('reply_user_id') or '').strip()
-
-
-def _skill_reply_delivery_payload(audit_events: list[dict]) -> dict[str, Any]:
-    for event in audit_events or []:
-        if isinstance(event, dict) and event.get('event_type') == 'skill_reply_delivery':
-            payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-            return payload
-    return {}
-
-
-def _private_main_menu_proactive_job(audit_events: list[dict]) -> dict[str, Any]:
-    for event in audit_events or []:
-        if not isinstance(event, dict) or event.get('event_type') != 'private_main_menu_proactive_qqma_deferred':
-            continue
-        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-        job_id = str(payload.get('job_id') or '').strip()
-        if job_id:
-            return {'job_id': job_id, 'owns_job': bool(payload.get('owns_job'))}
-    return {}
-
-
-def _outbound_result_confirms_delivery(result: dict[str, Any]) -> bool:
-    return (
-        bool(result.get('success'))
-        and not bool(result.get('skipped'))
-        and str(result.get('reason') or '') != 'duplicate_suppressed'
-    )
-
-
-def _tail_runtime_from_log() -> dict[str, Any]:
-    runtime = {}
-    if not QQ_LOG_PATH.exists():
-        return runtime
-    for line in reversed(QQ_LOG_PATH.read_text(encoding='utf-8', errors='ignore').splitlines()[-120:]):
-        try:
-            entry = json.loads(line)
-        except Exception:
-            continue
-        et = entry.get('event_type')
-        payload = entry.get('payload', {}) if isinstance(entry.get('payload'), dict) else {}
-        if et == 'persistent_success' and 'backend_used' not in runtime:
-            runtime['backend_used'] = payload.get('backend_used') or 'persistent_session'
-            runtime['fallback_used'] = bool(payload.get('fallback_used', False))
-        elif et == 'backend_selected' and 'fallback_to_cli' not in runtime:
-            runtime['fallback_to_cli'] = bool(payload.get('fallback_to_cli_enabled', False))
-            runtime.setdefault('backend_used', payload.get('mode'))
-        if {'backend_used', 'fallback_to_cli', 'fallback_used'} <= set(runtime.keys()):
-            break
-    return runtime
-
-
 def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, reply_to_bot_mention: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
@@ -1726,7 +1606,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
     for event in audit_events:
         if isinstance(event, dict) and 'event_type' in event:
             audit(event.get('event_type', 'unknown'), event.get('payload', {}))
-    proactive_job = _private_main_menu_proactive_job(audit_events)
+    proactive_job = private_main_menu_proactive_job(audit_events)
     proactive_job_id = str(proactive_job.get('job_id') or '')
     proactive_job_owner = bool(proactive_job.get('owns_job'))
     normalized_reply = normalize_outbound_reply(reply)
@@ -1750,11 +1630,11 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
         inbound_transport = 'snowluma'
     final_reply = _format_group_reply(raw_reply, user_id, scene, display_name, group_id=group_id, transport=inbound_transport).strip() or '这个我现在不太确定喵。'
     outbound_target_id = str(group_id or user_id)
-    runtime = _runtime_from_events(audit_events, scene, staging_outbound_dry_run())
+    runtime = runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
-    qqma_direct_reply = _events_mark_qqma_direct_reply(audit_events)
-    qqma_direct_reply_user_id = _qqma_direct_reply_user_id(audit_events)
-    skill_reply_delivery = _skill_reply_delivery_payload(audit_events)
+    qqma_direct_reply = events_mark_direct_reply(audit_events)
+    qqma_direct_reply_user_id = direct_reply_user_id(audit_events)
+    skill_reply_delivery = skill_reply_delivery_payload(audit_events)
     segments_to_send = [final_reply]
     sent = []
     for idx, segment in enumerate(segments_to_send):
@@ -1816,7 +1696,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
             audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
             sent.append(result)
             if proactive_job_id:
-                delivery_confirmed = _outbound_result_confirms_delivery(result)
+                delivery_confirmed = outbound_result_confirms_delivery(result)
                 release = complete_private_main_menu_proactive_qqma(
                     proactive_job_id,
                     menu_sent=delivery_confirmed,
@@ -3165,5 +3045,5 @@ async def admin_smoke_test(request: Request):
     content = str(body.get('content', '') or '')
     send_to_qq = bool(body.get('send_to_qq', False))
     reply, events = handle_message('private', '534612161', '', content, message_id='admin-smoke', debug_sync=True, debug_skip_cache=True)
-    runtime = _runtime_from_events(events, 'private', staging_outbound_dry_run())
+    runtime = runtime_from_events(events, 'private', staging_outbound_dry_run())
     return {'reply': reply, 'send_to_qq': send_to_qq, 'audit_events': events, 'runtime': runtime}
