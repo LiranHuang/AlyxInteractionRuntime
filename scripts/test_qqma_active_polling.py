@@ -580,6 +580,72 @@ def test_mirror_advances_cursor_for_unknown_delivery_status():
     assert extend_calls == [(('private:1',), {})]
 
 
+def test_mirror_commits_gateway_history_cursor_after_consumed_batch():
+    old_post = mirror._post_json
+    old_cursor = mirror.update_route_cursor
+    cursor_calls = []
+    request_payloads = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-before',
+        'active_run_ids': [],
+    }
+    try:
+        def fake_post(_url, payload, **_kwargs):
+            request_payloads.append(payload)
+            return {
+                'outputs': [],
+                'history_kind': 'delta',
+                'history_delta_cursor': 'cursor-after',
+            }
+        mirror._post_json = fake_post
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.update_route_cursor = old_cursor
+    assert request_payloads[0]['history_delta_cursor'] == 'cursor-before'
+    assert cursor_calls == [(('private:1',), {'history_delta_cursor': 'cursor-after'})]
+
+
+def test_mirror_does_not_commit_gateway_history_cursor_after_send_failure():
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    cursor_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-before',
+        'active_run_ids': [],
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {
+            'outputs': [{'id': 'out-failed', 'timestamp_ms': 200, 'text': 'retry me'}],
+            'history_kind': 'delta',
+            'history_delta_cursor': 'cursor-after',
+        }
+        mirror.send_private_reply = lambda *a, **k: {'success': False, 'delivery_status': 'failed'}
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert cursor_calls == []
+
+
 def test_mirror_advances_cursor_through_seen_backlog_outputs():
     old_post = mirror._post_json
     old_send = mirror.send_private_reply

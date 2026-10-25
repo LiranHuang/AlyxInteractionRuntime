@@ -834,11 +834,13 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     if not route_is_pending:
         active_run_ids = []
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
+    history_delta_cursor = str(route.get('history_delta_cursor') or '').strip()
     seen_ids = {str(x) for x in (route.get('last_seen_output_ids') if isinstance(route.get('last_seen_output_ids'), list) else []) if str(x).strip()}
     output_limit = _route_output_poll_limit(route_is_pending)
     request_payload: dict[str, Any] = {
         'session_key': session_id,
         'after_timestamp_ms': after_ts,
+        'history_delta_cursor': history_delta_cursor,
         'limit': output_limit,
         'active_run_ids': active_run_ids,
         'active_run_contexts': _active_run_contexts(active_run_ids),
@@ -861,6 +863,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             timeout_seconds=20,
         )
         outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
+        next_history_delta_cursor = str(payload.get('history_delta_cursor') or '').strip()
+        history_kind = str(payload.get('history_kind') or '').strip()
         _audit_recharge_session_event(
             'qqma_recharge_session_outputs_polled',
             route,
@@ -872,6 +876,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             first_output_ts=int((outputs[0] or {}).get('timestamp_ms') or 0) if outputs else 0,
             last_output_id=str((outputs[-1] or {}).get('id') or '').strip() if outputs else '',
             last_output_ts=int((outputs[-1] or {}).get('timestamp_ms') or 0) if outputs else 0,
+            history_kind=history_kind,
+            history_cursor_advanced=bool(next_history_delta_cursor and next_history_delta_cursor != history_delta_cursor),
         )
     except Exception as exc:
         _audit_recharge_session_event(
@@ -886,10 +892,13 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
     terminal_run_ids: set[str] = set()
+    history_batch_consumed = True
     for output in outputs:
         if not isinstance(output, dict):
             continue
         output_id = str(output.get('id') or '').strip()
+        if not output_id:
+            history_batch_consumed = False
         ts = int(output.get('timestamp_ms') or 0)
         if output_id and output_id in seen_ids:
             # Already handled outputs can still appear again when a route has a
@@ -1211,6 +1220,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     _mark_terminal_output_seen(route_key, output_id, ts)
                     extend_route_observe_window(route_key)
                     delivered += 1
+                else:
+                    history_batch_consumed = False
                 audit(
                     'qqma_mirror_output_handled',
                     route_key=route_key,
@@ -1424,6 +1435,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             _mark_terminal_output_seen(route_key, output_id, ts)
             extend_route_observe_window(route_key)
             delivered += 1
+        else:
+            history_batch_consumed = False
         audit(
             'qqma_mirror_output_handled',
             route_key=route_key,
@@ -1438,6 +1451,8 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             delivery_status='unknown' if delivery_unknown else ('success' if success else 'failed'),
             dry_run=bool(dry_run),
         )
+    if history_batch_consumed and next_history_delta_cursor:
+        update_route_cursor(route_key, history_delta_cursor=next_history_delta_cursor)
     remaining_typing_run_ids = [rid for rid in active_run_ids if rid not in terminal_run_ids]
     state = str(route.get('qqma_poll_state') or '').strip()
     typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)

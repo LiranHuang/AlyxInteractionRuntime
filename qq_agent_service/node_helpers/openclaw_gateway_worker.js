@@ -711,13 +711,19 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   return out;
 }
 
-export async function fetchBoundedSessionHistory(caller, sessionKey, limit = 20, timeoutMs = 15000) {
+export async function fetchBoundedSessionHistory(caller, sessionKey, limit = 20, timeoutMs = 15000, cursor = '') {
   if (typeof caller !== 'function') throw new Error('gateway_history_caller_required');
   const key = String(sessionKey || '').trim();
   if (!key) throw new Error('gateway_history_session_key_required');
   const boundedLimit = Math.max(1, Math.min(50, Number(limit || 20)));
-  const history = await caller('chat.history', { sessionKey: key, limit: boundedLimit }, false, timeoutMs);
+  const cleanCursor = String(cursor || '').trim();
+  const params = { sessionKey: key, limit: boundedLimit };
+  if (cleanCursor) params.cursor = cleanCursor;
+  const history = await caller('chat.history', params, false, timeoutMs);
   if (!history || !Array.isArray(history.messages)) throw new Error('gateway_chat_history_invalid_result');
+  if (history.deltaCursor !== undefined && typeof history.deltaCursor !== 'string') {
+    throw new Error('gateway_chat_history_invalid_cursor');
+  }
   return history;
 }
 

@@ -289,6 +289,7 @@ def _upsert_route_in_data(data: dict[str, Any], *, scene: str, group_id: str | N
             'last_seen_output_id': '',
             'last_seen_output_ids': [],
             'last_seen_timestamp_ms': int(time.time() * 1000),
+            'history_delta_cursor': '',
             'created_at': now,
             'updated_at': now,
         }
@@ -304,6 +305,7 @@ def _upsert_route_in_data(data: dict[str, Any], *, scene: str, group_id: str | N
         route.setdefault('last_seen_output_id', '')
         route.setdefault('last_seen_output_ids', [])
         route.setdefault('last_seen_timestamp_ms', int(time.time() * 1000))
+        route.setdefault('history_delta_cursor', '')
         route.setdefault('created_at', now)
     data[route_key] = route
     return route_key, route
@@ -348,6 +350,7 @@ def replace_route_session(*, scene: str, group_id: str | None, user_id: str | No
             'last_seen_output_id': '',
             'last_seen_output_ids': [],
             'last_seen_timestamp_ms': now_ms,
+            'history_delta_cursor': '',
             'qqma_poll_active': False,
             'qqma_poll_state': 'idle',
             'qqma_poll_until_ms': 0,
@@ -378,7 +381,13 @@ def route_session_binding_matches(*, scene: str, group_id: str | None, user_id: 
     return str(route.get('session_id') or '').strip() == sid and _response_window_binding_matches(route)
 
 
-def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: int = 0) -> None:
+def update_route_cursor(
+    route_key: str,
+    *,
+    output_id: str = '',
+    timestamp_ms: int = 0,
+    history_delta_cursor: str | None = None,
+) -> None:
     with _LOCK:
         data = _read_json(ROUTES_PATH)
         route = data.get(route_key) if isinstance(data.get(route_key), dict) else None
@@ -394,6 +403,8 @@ def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: in
             route['last_seen_output_ids'] = ids[-200:]
         if int(timestamp_ms or 0) > int(route.get('last_seen_timestamp_ms') or 0):
             route['last_seen_timestamp_ms'] = int(timestamp_ms or 0)
+        if history_delta_cursor is not None:
+            route['history_delta_cursor'] = str(history_delta_cursor or '').strip()
         route['updated_at'] = now_iso()
         data[route_key] = route
         _write_json(ROUTES_PATH, data)

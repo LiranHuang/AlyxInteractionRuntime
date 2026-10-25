@@ -67,6 +67,29 @@ def test_group_route_pending_run_is_detected_until_completed():
             qqma_session_routes.ROUTES_PATH = old_path
 
 
+def test_history_delta_cursor_persists_and_resets_with_session():
+    with tempfile.TemporaryDirectory() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        try:
+            qqma_session_routes.ROUTES_PATH = Path(td) / 'routes.json'
+            route = qqma_session_routes.upsert_route(
+                scene='private', group_id='', user_id='10001', session_id='session-a',
+            )
+            assert route['history_delta_cursor'] == ''
+            qqma_session_routes.update_route_cursor(
+                route['route_key'], history_delta_cursor='cursor-a',
+            )
+            stored = qqma_session_routes.all_routes()[0]
+            assert stored['history_delta_cursor'] == 'cursor-a'
+            replaced = qqma_session_routes.replace_route_session(
+                scene='private', group_id='', user_id='10001', session_id='session-b',
+            )
+            assert replaced['history_delta_cursor'] == ''
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes._JSON_CACHE.clear()
+
+
 def test_activate_route_polling_persists_once():
     with tempfile.TemporaryDirectory() as td:
         old_path = qqma_session_routes.ROUTES_PATH

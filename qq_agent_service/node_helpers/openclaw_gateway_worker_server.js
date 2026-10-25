@@ -288,13 +288,14 @@ const server = http.createServer(async (req, res) => {
       const body = raw ? JSON.parse(raw) : {};
       const sessionKey = String(body.session_key || DEFAULT_SESSION_KEY);
       const afterTimestampMs = Number(body.after_timestamp_ms || 0);
+      const historyDeltaCursor = String(body.history_delta_cursor || '').trim();
       const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
       const activeRunIds = Array.isArray(body.active_run_ids) ? body.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean).slice(0, 20) : [];
       const activeRunContexts = Array.isArray(body.active_run_contexts) ? body.active_run_contexts.slice(0, 20) : [];
       const traceId = String(body.trace_id || activeRunContexts[0]?.trace_id || '').trim().slice(0, 120);
       const gatewayStarted = Date.now();
       logTrace('worker_session_outputs_gateway_started', { trace_id: traceId, session_key: sessionKey, active_run_ids: activeRunIds });
-      const sess = await fetchBoundedSessionHistory(callInternalGateway, sessionKey, limit, 15000);
+      const sess = await fetchBoundedSessionHistory(callInternalGateway, sessionKey, limit, 15000, historyDeltaCursor);
       const gatewayRpcMs = Date.now() - gatewayStarted;
       const transcriptOutputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
       const sourceReplyHistory = sourceReplyEventsForSession(sessionKey, 0, MAX_SOURCE_REPLY_EVENTS);
@@ -303,7 +304,15 @@ const server = http.createServer(async (req, res) => {
         .slice(0, limit);
       const outputs = mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit, { knownSourceReplies: sourceReplyHistory });
       logTrace('worker_session_outputs_gateway_finished', { trace_id: traceId, session_key: sessionKey, gateway_rpc_ms: gatewayRpcMs, output_count: outputs.length });
-      return json(res, 200, { ok: true, session_key: sessionKey, trace_id: traceId, gateway_rpc_ms: gatewayRpcMs, outputs });
+      return json(res, 200, {
+        ok: true,
+        session_key: sessionKey,
+        trace_id: traceId,
+        gateway_rpc_ms: gatewayRpcMs,
+        history_kind: String(sess.kind || ''),
+        history_delta_cursor: String(sess.deltaCursor || ''),
+        outputs,
+      });
     }
     if (req.method === 'POST' && req.url === '/generate') {
       const inboundTraceId = String(req.headers['x-qqagent-trace-id'] || '').trim().slice(0, 120);
