@@ -192,6 +192,24 @@ def test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch() -> None:
         mirror.request_plugin_decision = original
 
 
+def test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id() -> None:
+    from qq_agent_service.app import qqma_session_mirror as mirror
+
+    original_apply = persona_progression.apply_affinity_delta
+    calls: list[dict] = []
+    try:
+        persona_progression.apply_affinity_delta = lambda **kwargs: calls.append(kwargs) or {'updated': True, 'new_score': 61}
+        result = mirror._apply_output_affinity(
+            {'affinity': {'delta': 1, 'confidence': 0.9}, 'item_changes': [], 'reason': 'done'},
+            {'group_id': 'g-real'}, {'id': 'out-real', 'run_id': 'run-real'}, 'u-real',
+        )
+        assert result['updated'] is True and result['new_score'] == 61
+        assert calls and calls[0]['message_id'] == 'out-real'
+        assert calls[0]['group_id'] == 'g-real' and calls[0]['user_id'] == 'u-real'
+    finally:
+        persona_progression.apply_affinity_delta = original_apply
+
+
 if __name__ == '__main__':
     test_plugin_applies_router_and_mirror_sources_with_legacy_equivalent_arguments()
     test_plugin_suppresses_only_blocked_item_story_progress_without_mutating_input()
@@ -199,4 +217,5 @@ if __name__ == '__main__':
     test_router_explicit_empty_affinity_preserves_legacy_default_write()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()
     test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch()
+    test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id()
     print('OK: persona affinity projection passed')

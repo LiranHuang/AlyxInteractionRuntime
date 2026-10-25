@@ -1,46 +1,4 @@
 from qq_agent_service.app import qqma_session_mirror as mirror
-from qq_agent_service.app.user_profile_service import apply_affinity_delta as _apply_affinity_delta_fixture
-
-
-# This legacy delivery suite controls affinity outcomes at the mirror boundary.
-# Production now delegates the write to persona_progression, so retain the
-# fixture seam here rather than restoring a framework-side state mutation.
-mirror.apply_affinity_delta = _apply_affinity_delta_fixture
-_real_request_plugin_decision = mirror.request_plugin_decision
-
-
-def _legacy_affinity_projection_fixture(plugin: str, operation: str, payload: dict):
-    if plugin != 'persona_progression' or operation != 'persona_progression.apply_qqma_affinity_metadata.v1':
-        return _real_request_plugin_decision(plugin, operation, payload)
-    affinity = payload.get('affinity') if isinstance(payload.get('affinity'), dict) else {}
-    source = payload.get('source') if isinstance(payload.get('source'), dict) else {}
-    result = mirror.apply_affinity_delta(
-        user_id=str(payload.get('user_id') or ''),
-        delta=affinity.get('delta', affinity.get('delta_affinity', 0)),
-        delta_affinity=affinity.get('delta_affinity', affinity.get('delta', 0)),
-        delta_trust=affinity.get('delta_trust', 0),
-        event_type=str(affinity.get('event_type', 'casual') or 'casual'),
-        scene_id=str(affinity.get('scene_id', '') or ''),
-        branch_flag=str(affinity.get('branch_flag', '') or ''),
-        chapter_progress_delta=affinity.get('chapter_progress_delta', affinity.get('progress_delta', None)),
-        confidence=affinity.get('confidence', 0.5),
-        reason_tag=str(affinity.get('reason_tag', 'unclear') or 'unclear'),
-        reason=str(payload.get('reason') or ''),
-        key_memory=str(affinity.get('key_memory', '') or ''),
-        key_memories=affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else [],
-        item_changes=payload.get('item_changes'),
-        chapter_unlock=affinity.get('chapter_unlock') if isinstance(affinity.get('chapter_unlock'), dict) else {},
-        group_id=str(payload.get('group_id') or ''),
-        message_id=str(source.get('message_id') or ''),
-    )
-    return {
-        'outcome': 'applied', 'result': result, 'effective_affinity': dict(affinity),
-        'received_chapter_progress_delta': affinity.get('chapter_progress_delta', affinity.get('progress_delta', None)),
-        'suppression': {'suppressed': False, 'reason': '', 'targets': [], 'current_chapter': None, 'current_progress': None},
-    }
-
-
-mirror.request_plugin_decision = _legacy_affinity_projection_fixture
 
 
 def test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results():
