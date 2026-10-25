@@ -36,6 +36,7 @@ ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
 ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
 ARSENAL_LIFECYCLE_START_OPERATION = 'arsenal.lifecycle_start.v1'
 ARSENAL_LIFECYCLE_STOP_OPERATION = 'arsenal.lifecycle_stop.v1'
+ARSENAL_LIFECYCLE_STATUS_OPERATION = 'arsenal.lifecycle_status.v1'
 ARSENAL_PRIVATE_SESSION_STEPS = {
     'arsenal_menu',
     'shop_front',
@@ -371,6 +372,21 @@ class ArsenalPlugin:
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         user_id = str(payload.get('user_id') or '')
+        if operation == ARSENAL_LIFECYCLE_STATUS_OPERATION:
+            try:
+                result = self.service.lifecycle_status(ensure=payload.get('ensure') is True)
+                if not isinstance(result, dict):
+                    raise TypeError('arsenal_lifecycle_status_result_invalid')
+            except Exception as exc:
+                self.services.audit('arsenal_lifecycle_status_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
+            })
         if operation == ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION:
             products = self.service.match_explicit_product_names(str(payload.get('text') or ''), user_id)
             return PluginResult.reply_('', plugin=self.name, payload={

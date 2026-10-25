@@ -2315,6 +2315,83 @@ def test_arsenal_async_lifecycle_operations_are_plugin_owned_and_preserve_framew
     assert lifecycle_source.index('await _arsenal_lifecycle_stop()') < lifecycle_source.index('_weekly_lifecycle_stop()')
 
 
+def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract() -> None:
+    from app import main
+    from plugins.arsenal.plugin import ARSENAL_LIFECYCLE_STATUS_OPERATION, ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    expected = {
+        'arsenal_session_lifecycle': {'alive': True, 'source': 'arsenal'},
+        'qqma_recharge_session_lifecycle': {'alive': True, 'source': 'recharge'},
+    }
+    ensures: list[bool] = []
+    plugin.service.lifecycle_status = lambda *, ensure: ensures.append(ensure) or expected
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
+        '_qqa_internal_payload': {'ensure': True},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
+    assert ensures == [True]
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
+        '_qqa_internal_payload': {'ensure': 1},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
+    assert ensures == [True, False]
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda name, _content, extras: plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy() if name == 'arsenal' else None
+        assert main._arsenal_lifecycle_status_for_health() == expected
+        unavailable = {
+            'arsenal_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
+            'qqma_recharge_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
+        }
+        for routed in (
+            None,
+            {},
+            {'decision': 'bad'},
+            {'decision': {'outcome': 'success', 'result': {}}},
+            {'decision': {'outcome': 'success', 'result': {'arsenal_session_lifecycle': {}, 'qqma_recharge_session_lifecycle': 'bad'}}},
+            {'decision': {'outcome': 'failed'}},
+            {'decision': {'outcome': 'failed', 'error': ''}},
+            {'decision': {'outcome': 'failed', 'error': 1}},
+        ):
+            main._dispatch_named_plugin = lambda *_args, routed=routed: routed
+            assert main._arsenal_lifecycle_status_for_health() == unavailable
+        main._dispatch_named_plugin = lambda *_args: {'decision': {'outcome': 'failed', 'error': 'status failed'}}
+        try:
+            main._arsenal_lifecycle_status_for_health()
+        except RuntimeError as exc:
+            assert str(exc) == 'status failed'
+        else:
+            raise AssertionError('complete lifecycle-status failure must remain observable')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    original_status = main.qqma_mirror_listener_status
+    original_lifecycle = main._arsenal_lifecycle_status_for_health
+    try:
+        main.qqma_mirror_listener_status = lambda: {'alive': True}
+        main._arsenal_lifecycle_status_for_health = lambda: expected
+        health = asyncio.run(main.health())
+        assert health == {
+            'status': 'ok',
+            'service': 'qqagent-unified',
+            'qqma_mirror_listener': {'alive': True},
+            **expected,
+        }
+    finally:
+        main.qqma_mirror_listener_status = original_status
+        main._arsenal_lifecycle_status_for_health = original_lifecycle
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert "_plugin_route_service('arsenal')" not in source
+    assert '.lifecycle_status(' not in source
+
+
 def test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts() -> None:
     from app import main
     from plugins.wotb import plugin as wotb_plugin
@@ -2479,6 +2556,7 @@ if __name__ == '__main__':
     test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
+    test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()
