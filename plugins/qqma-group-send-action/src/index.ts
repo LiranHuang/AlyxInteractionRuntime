@@ -94,21 +94,37 @@ function confirmedResult(
   idempotencyKey: string,
   expectedTextSha256: string,
 ): GroupSendResult {
-  const outcome = text(result.outcome);
-  const deliveryStatus = text(result.delivery_status);
+  if (
+    typeof result.outcome !== "string"
+    || typeof result.delivery_status !== "string"
+    || typeof result.reason !== "string"
+    || typeof result.group_id !== "string"
+    || typeof result.idempotency_key !== "string"
+    || typeof result.text_sha256 !== "string"
+    || typeof result.transport !== "string"
+    || typeof result.message_id !== "string"
+    || result.retry_safe !== false
+  ) {
+    throw new Error("qqa_group_send_response_schema_invalid");
+  }
+  const outcome = result.outcome;
+  const deliveryStatus = result.delivery_status;
   const deduplicated = result.deduplicated === true;
-  const sent = outcome === "sent" && !deduplicated;
-  const duplicate = outcome === "deduplicated" && deduplicated && text(result.reason) === "duplicate_suppressed";
+  const sent = outcome === "sent" && result.deduplicated === false;
+  const duplicate = outcome === "deduplicated" && deduplicated && result.reason === "duplicate_suppressed";
   if (result.success !== true || deliveryStatus !== "success" || (!sent && !duplicate)) {
-    const reason = text(result.reason) || "delivery_not_confirmed";
+    const reason = result.reason || "delivery_not_confirmed";
     throw new Error(`qqa_group_send_not_confirmed:${sanitizedError(`${outcome}:${deliveryStatus}:${reason}`)}`);
   }
-  if (text(result.group_id) !== groupId || text(result.idempotency_key) !== idempotencyKey) {
+  if (result.group_id !== groupId || result.idempotency_key !== idempotencyKey) {
     throw new Error("qqa_group_send_response_binding_mismatch");
   }
-  const textSha256 = text(result.text_sha256);
+  const textSha256 = result.text_sha256;
   if (!/^[a-f0-9]{64}$/.test(textSha256)) throw new Error("qqa_group_send_response_hash_missing");
   if (textSha256 !== expectedTextSha256) throw new Error("qqa_group_send_response_hash_mismatch");
+  if (!new Set(["snowluma", "qqbot"]).has(result.transport)) {
+    throw new Error("qqa_group_send_response_schema_invalid");
+  }
   return {
     success: true,
     outcome: duplicate ? "deduplicated" : "sent",
@@ -118,9 +134,9 @@ function confirmedResult(
     delivery_status: "success",
     deduplicated: duplicate,
     retry_safe: false,
-    reason: text(result.reason),
-    transport: text(result.transport),
-    message_id: text(result.message_id),
+    reason: result.reason,
+    transport: result.transport,
+    message_id: result.message_id,
   };
 }
 

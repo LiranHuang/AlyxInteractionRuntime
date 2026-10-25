@@ -2645,6 +2645,12 @@ def _qqma_group_send_request(request: Request, body: dict[str, Any]) -> JSONResp
         return JSONResponse({'accepted': False, 'result': result}, status_code=403)
     if outcome == 'failed':
         return JSONResponse({'accepted': False, 'result': result}, status_code=502)
+    if (
+        not bool(result.get('success'))
+        or str(result.get('delivery_status') or '') != 'success'
+        or outcome not in {'sent', 'deduplicated'}
+    ):
+        return JSONResponse({'accepted': False, 'result': result}, status_code=502)
     return JSONResponse({'accepted': True, 'result': result})
 
 

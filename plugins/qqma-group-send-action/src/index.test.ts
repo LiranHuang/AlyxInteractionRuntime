@@ -112,6 +112,36 @@ describe("runGroupSend", () => {
     )).rejects.toThrow("qqa_group_send_response_binding_mismatch");
   });
 
+  it.each([
+    ["group_id", " 111840729 ", "qqa_group_send_response_binding_mismatch"],
+    ["idempotency_key", ` ${KEY} `, "qqa_group_send_response_binding_mismatch"],
+    ["text_sha256", ` ${sha256("strict response")} `, "qqa_group_send_response_hash_missing"],
+    ["transport", 123, "qqa_group_send_response_schema_invalid"],
+    ["message_id", 123, "qqa_group_send_response_schema_invalid"],
+  ])("rejects malformed or padded response field %s", async (field, value, expectedError) => {
+    const exactText = "strict response";
+    const result: Record<string, unknown> = {
+      success: true,
+      outcome: "sent",
+      group_id: "111840729",
+      idempotency_key: KEY,
+      text_sha256: sha256(exactText),
+      delivery_status: "success",
+      deduplicated: false,
+      retry_safe: false,
+      reason: "",
+      transport: "snowluma",
+      message_id: "msg-42",
+    };
+    result[field] = value;
+    const fetchImpl = vi.fn(async () => jsonResponse({ accepted: true, result }));
+    await expect(runGroupSend(
+      { group_id: "111840729", text: exactText, idempotency_key: KEY, reason: "test" },
+      { allowedGroupIds: ["111840729"] },
+      { fetchImpl, token: "***" },
+    )).rejects.toThrow(expectedError);
+  });
+
   it("rejects a confirmed response whose text hash is not bound to the request", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({
       accepted: true,
@@ -167,7 +197,10 @@ describe("runGroupSend", () => {
         text_sha256: HASH,
         delivery_status: status,
         deduplicated: false,
+        retry_safe: false,
         reason: status,
+        transport: "snowluma",
+        message_id: "",
       },
     }));
     await expect(runGroupSend(

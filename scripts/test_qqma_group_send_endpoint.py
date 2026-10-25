@@ -385,6 +385,52 @@ def test_controlled_endpoint_binds_and_returns_confirmed_result(monkeypatch: pyt
 
 
 @pytest.mark.parametrize(
+    ('outcome', 'delivery_status'),
+    [
+        ('delivery_unknown', 'unknown'),
+        ('pending', 'unknown'),
+    ],
+)
+def test_controlled_endpoint_never_accepts_unconfirmed_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    delivery_status: str,
+) -> None:
+    monkeypatch.setenv('QQMA_GROUP_SEND_TOKEN', 'expected-secret')
+
+    def fake_send(group_id: str, text: str, **kwargs: Any) -> dict[str, Any]:
+        return {
+            'success': False,
+            'outcome': outcome,
+            'delivery_status': delivery_status,
+            'reason': outcome,
+            'group_id': group_id,
+            'idempotency_key': kwargs['idempotency_key'],
+            'text_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'deduplicated': outcome == 'pending',
+            'retry_safe': False,
+            'message_id': '',
+            'transport': 'snowluma',
+        }
+
+    monkeypatch.setattr(main, 'send_group_text_exact', fake_send)
+    response = TestClient(main.app).post(
+        '/api/v1/messages/send',
+        headers={'x-qqma-group-send-token': 'expected-secret'},
+        json={
+            'lane': 'qqma_group_send_v1',
+            'group_id': '111840729',
+            'text': 'message',
+            'idempotency_key': 'correction-111840729-20261025',
+            'authorization_reason': 'verified owner request',
+        },
+    )
+    assert response.status_code == 502
+    assert response.json()['accepted'] is False
+    assert response.json()['result']['outcome'] == outcome
+
+
+@pytest.mark.parametrize(
     ('field', 'value', 'detail'),
     [
         ('group_id', 111840729, 'invalid_group_id'),
