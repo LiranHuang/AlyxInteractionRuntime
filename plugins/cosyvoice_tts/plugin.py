@@ -323,6 +323,28 @@ class CosyVoiceTTSPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == 'cosyvoice_tts.generate.v1':
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            request = payload.get('request')
+            try:
+                generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
+            except (ValueError, CosyVoiceTTSError) as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'cosyvoice_tts_operation': operation,
+                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
+                })
+            except Exception as exc:
+                self.services.audit('cosyvoice_tts_generation_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'cosyvoice_tts_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'cosyvoice_tts_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(generated) if isinstance(generated, dict) else {}},
+            })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 
     def on_command(self, context: PluginContext) -> PluginResult:

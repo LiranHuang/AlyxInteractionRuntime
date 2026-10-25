@@ -465,19 +465,36 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     assert '.private_main_menu(' not in source
 
 
-def test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed() -> None:
+def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
+    from plugins.acestep_singing.plugin import AceStepSingingPlugin
     from plugins.comfyui_wai.plugin import ComfyUIWAIPlugin
+    from plugins.cosyvoice_tts.plugin import CosyVoiceTTSPlugin
 
-    plugin = ComfyUIWAIPlugin()
-    seen: list[dict] = []
-    plugin.service.generate = lambda request: seen.append(dict(request)) or {'media_path': '/tmp/cutscene.png', 'ok': True}
     request = {'contract': 'qqma_cutscene', 'profile': 'alyx_sfw', 'prompt': 'scene'}
-    result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'comfyui_wai.generate.v1', '_qqa_internal_payload': {'request': request},
-    })).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'generated': {'media_path': '/tmp/cutscene.png', 'ok': True}}
-    assert seen == [request]
+    cases = (
+        (ComfyUIWAIPlugin(), 'comfyui_wai.generate.v1'),
+        (CosyVoiceTTSPlugin(), 'cosyvoice_tts.generate.v1'),
+        (AceStepSingingPlugin(), 'acestep_singing.generate.v1'),
+    )
+    for plugin, operation in cases:
+        seen: list[dict] = []
+        plugin.service.generate = lambda received, seen=seen: seen.append(dict(received)) or {'media_path': '/tmp/cutscene.png', 'ok': True}
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'media_path': '/tmp/cutscene.png', 'ok': True}}
+        assert seen == [request]
+        plugin.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('bad request'))
+        rejected = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'bad request'}
+        plugin.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
+        failed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
     original = router._route_named_plugin
     try:
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'generated': 'bad'}}
@@ -489,6 +506,10 @@ def test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_close
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('comfyui_wai')" not in source
     assert 'wai.generate(' not in source
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'ComfyUIWAIError' not in main_source
+    assert 'CosyVoiceTTSError' not in main_source
+    assert 'AceStepSingingError' not in main_source
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:
@@ -828,7 +849,7 @@ if __name__ == '__main__':
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
-    test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed()
+    test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_group_card_audit_operations_are_plugin_owned()
     test_title_product_catalog_is_plugin_owned_and_fails_closed()
     test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()

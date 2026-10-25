@@ -57,9 +57,6 @@ from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_fo
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
-from plugins.comfyui_wai.plugin import ComfyUIWAIError
-from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
-from plugins.acestep_singing.plugin import AceStepSingingError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
@@ -95,6 +92,17 @@ def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | No
     return plugin_runtime().dispatch_named_legacy(name, content, context)
 
 
+def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin(plugin, '', {
+        '_qqa_internal_operation': operation,
+        '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -105,13 +113,7 @@ async def internal_comfyui_wai_generate(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        service = _plugin_route_service('comfyui_wai')
-        if service is None:
-            raise RuntimeError('comfyui_wai_plugin_unavailable')
-        result = service.generate(body)
-    except (ValueError, ComfyUIWAIError) as exc:
-        unified_audit('internal_comfyui_wai_rejected', error_type=exc.__class__.__name__)
-        raise HTTPException(status_code=400, detail=str(exc)[:200])
+        decision = _media_generation_decision('comfyui_wai', 'comfyui_wai.generate.v1', body)
     except Exception as exc:
         unified_audit(
             'internal_comfyui_wai_failed',
@@ -119,6 +121,13 @@ async def internal_comfyui_wai_generate(request: Request):
             error_type=exc.__class__.__name__,
             error_preview=str(exc)[:300],
         )
+        raise HTTPException(status_code=502, detail='comfyui_wai_generation_failed')
+    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
+        unified_audit('internal_comfyui_wai_rejected', error_type='plugin_rejected')
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_comfyui_wai_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
         raise HTTPException(status_code=502, detail='comfyui_wai_generation_failed')
     unified_audit(
         'internal_comfyui_wai_finished',
@@ -139,13 +148,7 @@ async def internal_cosyvoice_tts_generate(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        service = _plugin_route_service('cosyvoice_tts')
-        if service is None:
-            raise RuntimeError('cosyvoice_tts_plugin_unavailable')
-        result = service.generate(body)
-    except (ValueError, CosyVoiceTTSError) as exc:
-        unified_audit('internal_cosyvoice_tts_rejected', error_type=exc.__class__.__name__)
-        raise HTTPException(status_code=400, detail=str(exc)[:200])
+        decision = _media_generation_decision('cosyvoice_tts', 'cosyvoice_tts.generate.v1', body)
     except Exception as exc:
         unified_audit(
             'internal_cosyvoice_tts_failed',
@@ -153,6 +156,13 @@ async def internal_cosyvoice_tts_generate(request: Request):
             error_type=exc.__class__.__name__,
             error_preview=str(exc)[:300],
         )
+        raise HTTPException(status_code=502, detail='cosyvoice_tts_generation_failed')
+    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
+        unified_audit('internal_cosyvoice_tts_rejected', error_type='plugin_rejected')
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_cosyvoice_tts_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
         raise HTTPException(status_code=502, detail='cosyvoice_tts_generation_failed')
     unified_audit(
         'internal_cosyvoice_tts_finished',
@@ -173,13 +183,7 @@ async def internal_singing_generate(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        service = _plugin_route_service('acestep_singing')
-        if service is None:
-            raise RuntimeError('acestep_singing_plugin_unavailable')
-        result = service.generate(body)
-    except (ValueError, AceStepSingingError) as exc:
-        unified_audit('internal_acestep_singing_rejected', error_type=exc.__class__.__name__)
-        raise HTTPException(status_code=400, detail=str(exc)[:200])
+        decision = _media_generation_decision('acestep_singing', 'acestep_singing.generate.v1', body)
     except Exception as exc:
         unified_audit(
             'internal_acestep_singing_failed',
@@ -187,6 +191,13 @@ async def internal_singing_generate(request: Request):
             error_type=exc.__class__.__name__,
             error_preview=str(exc)[:300],
         )
+        raise HTTPException(status_code=502, detail='acestep_singing_generation_failed')
+    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
+        unified_audit('internal_acestep_singing_rejected', error_type='plugin_rejected')
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_acestep_singing_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
         raise HTTPException(status_code=502, detail='acestep_singing_generation_failed')
     unified_audit(
         'internal_acestep_singing_finished',

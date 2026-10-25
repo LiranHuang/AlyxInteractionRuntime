@@ -245,10 +245,22 @@ class ComfyUIWAIPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             request = payload.get('request')
-            generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
+            try:
+                generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
+            except (ValueError, ComfyUIWAIError) as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'comfyui_wai_operation': operation,
+                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
+                })
+            except Exception as exc:
+                self.services.audit('comfyui_wai_generation_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'comfyui_wai_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'comfyui_wai_operation': operation,
-                'decision': {'generated': dict(generated) if isinstance(generated, dict) else {}},
+                'decision': {'outcome': 'success', 'result': dict(generated) if isinstance(generated, dict) else {}},
             })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 

@@ -453,7 +453,7 @@ def test_openclaw_cli_uses_internal_plugin_contract() -> None:
         server.server_close()
 
 
-def test_all_callers_resolve_the_one_plugin_owner() -> None:
+def test_internal_endpoint_uses_cosyvoice_named_operation() -> None:
     tree = ast.parse((ROOT / 'app/main.py').read_text(encoding='utf-8'))
     function = next(
         node for node in ast.walk(tree)
@@ -462,12 +462,20 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
     assert any(
         isinstance(call.func, ast.Name)
-        and call.func.id == '_plugin_route_service'
-        and call.args
+        and call.func.id == '_media_generation_decision'
+        and len(call.args) >= 2
         and isinstance(call.args[0], ast.Constant)
         and call.args[0].value == 'cosyvoice_tts'
+        and isinstance(call.args[1], ast.Constant)
+        and call.args[1].value == 'cosyvoice_tts.generate.v1'
         for call in calls
     )
+    assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == 'generate' for call in calls)
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError' not in main_source
+
+
+def test_all_callers_resolve_the_one_plugin_owner() -> None:
     companion = (ROOT / 'plugins/multimodal_companion/plugin.py').read_text(encoding='utf-8')
     assert "plugin_service('cosyvoice_tts')" in companion
     assert 'synthesize_voice' not in companion
@@ -795,5 +803,6 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
 if __name__ == '__main__':
     test_service_wraps_one_model_response_as_wav()
     test_openclaw_cli_uses_internal_plugin_contract()
+    test_internal_endpoint_uses_cosyvoice_named_operation()
     test_all_callers_resolve_the_one_plugin_owner()
     print('PASS: QQA and OpenClaw share one CosyVoice plugin contract')

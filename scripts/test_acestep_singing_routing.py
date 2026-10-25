@@ -283,7 +283,19 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'internal_singing_generate'
     ]
     assert len(routes) == 1
-    assert source.count("_plugin_route_service('acestep_singing')") == 1
+    calls = [node for node in ast.walk(routes[0]) if isinstance(node, ast.Call)]
+    assert any(
+        isinstance(call.func, ast.Name)
+        and call.func.id == '_media_generation_decision'
+        and len(call.args) >= 2
+        and isinstance(call.args[0], ast.Constant)
+        and call.args[0].value == 'acestep_singing'
+        and isinstance(call.args[1], ast.Constant)
+        and call.args[1].value == 'acestep_singing.generate.v1'
+        for call in calls
+    )
+    assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == 'generate' for call in calls)
+    assert 'from plugins.acestep_singing.plugin import AceStepSingingError' not in source
 
 
 def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:
