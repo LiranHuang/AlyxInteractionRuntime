@@ -46,14 +46,10 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.snowluma_client import get_snowluma_client  # type: ignore
 from qq_agent_service.app.snowluma_account_runtime import validate_snowluma_inbound_account, is_bot_user_id
-from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
-from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory  # type: ignore
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
-from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
@@ -1706,75 +1702,6 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
     return bool(quoted_user_id and (quoted_user_id == sid or is_bot_user_id(quoted_user_id))), info
 
 
-QQ_STICKER_SEGMENT_TYPES = {'face', 'mface', 'marketface', 'market_face'}
-QQ_IMAGE_PLACEHOLDER_TEXTS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
-
-
-def _has_sticker_segment(message_segments: list[dict] | None) -> bool:
-    for seg in message_segments or []:
-        if not isinstance(seg, dict):
-            continue
-        if str(seg.get('type') or '').strip().lower() in QQ_STICKER_SEGMENT_TYPES:
-            return True
-    return False
-
-
-def _group_image_reference_text(image_sources: list[dict] | None, *, message_id: str = '') -> str:
-    refs: list[str] = []
-    sources = [item for item in list(image_sources or []) if isinstance(item, dict) and str(item.get('path') or '').strip()]
-    for idx, item in enumerate(sources, start=1):
-        label = '图片' if len(sources) == 1 else f'图片{idx}'
-        image_index = int(item.get('index') or (idx - 1) or 0)
-        mid = str(message_id or '').strip()
-        ref = f'qq_image:{mid}:{image_index}' if mid else f'qq_image:{image_index}'
-        refs.append(f'{label}:[media_ref={ref}]')
-    return ' '.join(refs)
-
-
-def _group_context_text_for_message(text: str, message_segments: list[dict] | None, self_id: str, *, image_sources: list[dict] | None = None, include_stickers: bool = False, message_id: str = '') -> str:
-    clean = render_text_preserving_context_mentions(text, message_segments, self_id)
-    if clean in QQ_IMAGE_PLACEHOLDER_TEXTS:
-        clean = ''
-    if include_stickers and _has_sticker_segment(message_segments):
-        clean = (clean + ' {sticker}').strip()
-    image_refs = _group_image_reference_text(image_sources, message_id=message_id)
-    if image_refs:
-        clean = (clean + ' ' + image_refs).strip()
-    return re.sub(r'\s+', ' ', clean).strip()
-
-
-def _has_sensitive_for_memory(text: str) -> bool:
-    value = str(text or '').lower()
-    words = ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']
-    if any(w in value for w in words):
-        return True
-    if re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')):
-        return True
-    return False
-
-
-def _proactive_group_batch_record(group_id: str, user_id: str, message_id: str, text: str, source_facts: list[dict]) -> None:
-    routed = _dispatch_named_plugin('proactive', '', {
-        '_qqa_internal_operation': 'proactive.group_batch_record.v1',
-        '_qqa_internal_payload': {
-            'record': {
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'message_id': str(message_id or ''),
-                'text': str(text or ''),
-                'source_facts': source_facts,
-            },
-        },
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not isinstance(decision, dict):
-        return
-    error = decision.get('error')
-    if str(decision.get('outcome') or '') != 'failed' or not isinstance(error, str) or not error.strip():
-        return
-    raise RuntimeError(error.strip()[:200])
-
-
 def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id: str, message_id: str, text: str) -> None:
     routed = _dispatch_named_plugin('proactive', '', {
         '_qqa_internal_operation': 'proactive.inbound_activity_record.v1',
@@ -1872,113 +1799,16 @@ def _proactive_lifecycle_stop() -> bool:
 
 
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
-    image_sources, image_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='group_context_memory')
-    if image_audit:
-        audit('group_memory_image_sources_collected', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'image_source_count': len(image_sources),
-            'items': image_audit[:4],
-        })
-    clean = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=False, message_id=str(message_id or ''))
-    recent_text = _group_context_text_for_message(raw_text, message_segments, self_id, image_sources=image_sources, include_stickers=True, message_id=str(message_id or ''))
-    audit('group_memory_capture_started', {
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'message_id': str(message_id or ''),
-        'clean_chars': len(recent_text),
-        'source': 'group_observed_chat',
-        'preview': recent_text[:80],
-    })
-    if not recent_text:
-        audit('group_memory_capture_skipped_empty', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': 0,
-            'source': 'group_observed_chat',
-        })
+    routed = _dispatch_named_plugin('memory', '', {'_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': {
+        'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''),
+        'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
+        'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
+        'media': dict(media or {}),
+    }})
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'wrote'} and decision.get('outcome') == 'success' and isinstance(decision.get('wrote'), bool)):
         return False
-    if _has_sensitive_for_memory(recent_text):
-        audit('group_memory_capture_skipped_sensitive', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(recent_text),
-            'source': 'group_observed_chat',
-        })
-        return False
-    try:
-        record_group_recent_context(str(group_id or ''), str(user_id or ''), role='user', text=recent_text, message_id=str(message_id or ''), source_facts=image_sources)
-        forward_ids = [
-            *snowluma_forward_records.extract_forward_segment_ids(message_segments),
-            *snowluma_forward_records.extract_forward_ids_from_text(raw_text),
-        ]
-        if forward_ids:
-            record_forward_incident(
-                user_id=user_id,
-                group_id=group_id,
-                message_id=message_id,
-                text=recent_text,
-                forward_ids=forward_ids,
-            )
-        # The batch stream is downstream of the canonical safely-recorded capture,
-        # so ordinary, plugin-handled, @, image, and sticker ingress share one hook.
-        _proactive_group_batch_record(group_id, user_id, message_id, recent_text, image_sources)
-        audit('group_recent_context_capture_written', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(recent_text),
-            'source': 'group_observed_chat',
-        })
-    except Exception as exc:
-        audit('group_recent_context_capture_failed', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(recent_text),
-            'source': 'group_observed_chat',
-            'error': str(exc)[:300],
-        })
-    if len(clean) <= 4:
-        audit('group_memory_capture_skipped_short', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(clean),
-            'source': 'group_observed_chat',
-        })
-        return False
-    wrote = append_group_memory(
-        str(group_id or ''),
-        str(user_id or ''),
-        clean,
-        sender_card=str(sender_card or ''),
-        display_name=str(display_name or ''),
-        nickname=str(nickname or ''),
-        source='group_observed_chat',
-        confidence=0.60,
-        message_id=str(message_id or '').strip(),
-    )
-    if wrote:
-        audit('group_memory_capture_written', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(clean),
-            'source': 'group_observed_chat',
-        })
-    else:
-        audit('group_memory_capture_not_written', {
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'clean_chars': len(clean),
-            'source': 'group_observed_chat',
-        })
-    return bool(wrote)
+    return bool(decision['wrote'])
 
 
 def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:

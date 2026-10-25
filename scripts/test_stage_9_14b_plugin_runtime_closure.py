@@ -2149,7 +2149,7 @@ def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
         assert "'proactive.memory_build_trigger.v1'" in source
 
 
-def test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
+def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
     from app import main
     from plugins.proactive.plugin import GROUP_BATCH_RECORD_OPERATION, ProactivePlugin
 
@@ -2750,7 +2750,6 @@ if __name__ == '__main__':
     test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_fail_open()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
-    test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()

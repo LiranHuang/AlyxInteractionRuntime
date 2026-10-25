@@ -1,14 +1,24 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.app import snowluma_forward_records
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
+from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
+from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
+from qq_agent_service.app.router import _prepare_image_tool_sources
 
 
 STATUS_COMMANDS = {'记忆状态', 'memory status', 'QQMA记忆状态', 'qqa memory status'}
 RECALL_PREFIXES = ('记忆召回 ', 'memory recall ')
 INSPECT_PREFIXES = ('查看稳定记忆', 'inspect l2')
 AUDIT_COMMANDS = {'记忆审计', 'memory audit'}
+GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
+_STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
+_IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
 
 def _strip(text: str) -> str:
@@ -41,6 +51,23 @@ class MemoryPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == GROUP_CAPTURE_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='group_capture_invalid')
+            try:
+                wrote = self.capture_group_message(payload)
+            except Exception as exc:
+                self.services.audit('group_memory_capture_failed', error=f'{exc.__class__.__name__}:{str(exc)[:300]}')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'memory_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': {'outcome': 'success', 'wrote': bool(wrote)},
+            })
         text = _strip(context.content)
         if not text:
             return PluginResult.pass_(plugin=self.name, reason='empty')
@@ -53,6 +80,65 @@ class MemoryPlugin:
         if text in AUDIT_COMMANDS:
             return self._daily_audit(context)
         return PluginResult.pass_(plugin=self.name, reason='not_memory')
+
+    @staticmethod
+    def _context_text(text: str, segments: list[dict], self_id: str, image_sources: list[dict], *, stickers: bool, message_id: str) -> str:
+        clean = render_text_preserving_context_mentions(text, segments, self_id)
+        if clean in _IMAGE_PLACEHOLDERS:
+            clean = ''
+        if stickers and any(isinstance(seg, dict) and str(seg.get('type') or '').strip().lower() in _STICKER_TYPES for seg in segments):
+            clean = (clean + ' {sticker}').strip()
+        refs = []
+        sources = [item for item in image_sources if isinstance(item, dict) and str(item.get('path') or '').strip()]
+        for index, item in enumerate(sources, start=1):
+            label = '图片' if len(sources) == 1 else f'图片{index}'
+            image_index = int(item.get('index') or (index - 1) or 0)
+            ref = f'qq_image:{message_id}:{image_index}' if message_id else f'qq_image:{image_index}'
+            refs.append(f'{label}:[media_ref={ref}]')
+        if refs:
+            clean = (clean + ' ' + ' '.join(refs)).strip()
+        return re.sub(r'\s+', ' ', clean).strip()
+
+    @staticmethod
+    def _sensitive(text: str) -> bool:
+        value = str(text or '').lower()
+        return any(word in value for word in ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']) or bool(re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')))
+
+    def capture_group_message(self, payload: dict[str, Any]) -> bool:
+        group_id = str(payload.get('group_id') or '')
+        user_id = str(payload.get('user_id') or '')
+        message_id = str(payload.get('message_id') or '')
+        raw_text = str(payload.get('raw_text') or '')
+        segments = list(payload.get('message_segments') or [])
+        image_sources, image_audit = _prepare_image_tool_sources(payload.get('media') if isinstance(payload.get('media'), dict) else {}, segments, message_id, image_context='group_context_memory')
+        if image_audit:
+            self.services.audit('group_memory_image_sources_collected', group_id=group_id, user_id=user_id, message_id=message_id, image_source_count=len(image_sources), items=image_audit[:4])
+        clean = self._context_text(raw_text, segments, str(payload.get('self_id') or ''), image_sources, stickers=False, message_id=message_id)
+        recent = self._context_text(raw_text, segments, str(payload.get('self_id') or ''), image_sources, stickers=True, message_id=message_id)
+        self.services.audit('group_memory_capture_started', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat', preview=recent[:80])
+        if not recent:
+            self.services.audit('group_memory_capture_skipped_empty', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=0, source='group_observed_chat')
+            return False
+        if self._sensitive(recent):
+            self.services.audit('group_memory_capture_skipped_sensitive', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat')
+            return False
+        try:
+            record_group_recent_context(group_id, user_id, role='user', text=recent, message_id=message_id, source_facts=image_sources)
+            forward_ids = [*snowluma_forward_records.extract_forward_segment_ids(segments), *snowluma_forward_records.extract_forward_ids_from_text(raw_text)]
+            if forward_ids:
+                record_forward_incident(user_id=user_id, group_id=group_id, message_id=message_id, text=recent, forward_ids=forward_ids)
+            result = self.services.plugin_service('proactive').record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=recent, source_facts=image_sources)
+            if not isinstance(result, dict):
+                raise RuntimeError('invalid_group_batch_record_result')
+            self.services.audit('group_recent_context_capture_written', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat')
+        except Exception as exc:
+            self.services.audit('group_recent_context_capture_failed', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat', error=str(exc)[:300])
+        if len(clean) <= 4:
+            self.services.audit('group_memory_capture_skipped_short', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(clean), source='group_observed_chat')
+            return False
+        wrote = append_group_memory(group_id, user_id, clean, sender_card=str(payload.get('sender_card') or ''), display_name=str(payload.get('display_name') or ''), nickname=str(payload.get('nickname') or ''), source='group_observed_chat', confidence=0.60, message_id=message_id)
+        self.services.audit('group_memory_capture_written' if wrote else 'group_memory_capture_not_written', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(clean), source='group_observed_chat')
+        return bool(wrote)
 
     def _require_owner(self, context: PluginContext) -> PluginResult | None:
         if _is_owner(context, self.owner_user_ids):
