@@ -36,7 +36,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'team_due': main._process_team_match_due_tasks,
         'wotb_gate': main._wotb_gate_for_non_at_injection_command,
         'non_at': main._non_at_business_handle_decision,
-        'team_hit': main._team_match_keyword_hit,
         'audit': main.audit,
     }
     try:
@@ -50,7 +49,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main._process_team_match_due_tasks = lambda _context: None
         main._wotb_gate_for_non_at_injection_command = lambda *_args: None
         main._non_at_business_handle_decision = lambda *_args: None
-        main._team_match_keyword_hit = lambda *_args: False
         main.audit = lambda *_args, **_kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
@@ -75,7 +73,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main._process_team_match_due_tasks = originals['team_due']
         main._wotb_gate_for_non_at_injection_command = originals['wotb_gate']
         main._non_at_business_handle_decision = originals['non_at']
-        main._team_match_keyword_hit = originals['team_hit']
         main.audit = originals['audit']
 
 

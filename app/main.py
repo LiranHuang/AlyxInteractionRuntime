@@ -205,14 +205,6 @@ def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
         })
 
 
-def _team_match_keyword_hit(text: str, context: dict[str, Any]) -> bool:
-    decision = _named_plugin_mapping_decision('team_match', 'team_match.keyword_classification.v1', {
-        'text': str(text or ''),
-        'context': dict(context),
-    })
-    return isinstance(decision, dict) and decision.get('keyword_hit') is True
-
-
 def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision('wotb', 'wotb.priority_handle.v1', {
         'content': str(content or ''),
@@ -2311,11 +2303,6 @@ async def snowluma_webhook(request: Request):
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
             except Exception as exc:
                 audit('non_at_group_command_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            try:
-                if _team_match_keyword_hit(clean_content, tm_ctx):
-                    audit('team_match_non_at_forwarding_to_qqma', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:120]})
-            except Exception as exc:
-                audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
