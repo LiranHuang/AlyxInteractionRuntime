@@ -385,6 +385,36 @@ def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[st
     return dict(result) if isinstance(result, dict) else None
 
 
+def _join_workflows_processed_status(flag: str) -> tuple[str, str]:
+    try:
+        routed = _dispatch_named_plugin('join_workflows', '', {
+            '_qqa_internal_operation': 'join_workflows.processed_status.v1',
+            '_qqa_internal_payload': {'flag': str(flag or '').strip()},
+        })
+    except Exception:
+        return 'unavailable', ''
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not (isinstance(decision, dict) and set(decision) == {'status'} and isinstance(decision.get('status'), str)):
+        return 'unavailable', ''
+    return 'available', str(decision['status']).strip()
+
+
+def _join_workflows_maintain_state() -> bool:
+    try:
+        routed = _dispatch_named_plugin('join_workflows', '', {
+            '_qqa_internal_operation': 'join_workflows.state_maintenance.v1',
+            '_qqa_internal_payload': {},
+        })
+    except Exception:
+        return False
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    return (
+        isinstance(decision, dict)
+        and set(decision) == {'removed_processed', 'removed_pending'}
+        and all(isinstance(value, int) and value >= 0 for value in decision.values())
+    )
+
+
 def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('join_workflows', '', {
         '_qqa_internal_operation': 'join_workflows.group_increase.v1',
@@ -1127,10 +1157,6 @@ SYSTEM_REQUEST_POLL_STOP = threading.Event()
 SYSTEM_REQUEST_POLL_INTERVAL_SECONDS = 30
 SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS = 60
 JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS = 72 * 60 * 60
-JOIN_REQ_STATE_DIR = (BASE / 'qq_agent_service/state/join_request').resolve()
-JOIN_REQ_PROCESSED_PATH = JOIN_REQ_STATE_DIR / 'processed_requests.json'
-JOIN_REQ_PENDING_CARD_PATH = JOIN_REQ_STATE_DIR / 'pending_card_updates.json'
-JOIN_REQ_HISTORY_PATH = JOIN_REQ_STATE_DIR / 'join_request_history.jsonl'
 STARTUP_WAKE_STATE_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.json'
 STARTUP_WAKE_LOCK_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.lock'
 
@@ -1323,16 +1349,6 @@ def _join_request_system_row_stale(row: dict[str, Any], now_ts: float | None = N
     return float(now_ts if now_ts is not None else time.time()) - ts > JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS
 
 
-def _join_request_already_processed(flag: str) -> str:
-    processed = _load_json(JOIN_REQ_PROCESSED_PATH, {})
-    if not isinstance(processed, dict):
-        return ''
-    item = processed.get(str(flag or '').strip())
-    if not isinstance(item, dict):
-        return ''
-    return str(item.get('status') or '').strip()
-
-
 def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> dict[str, str] | None:
     flag = str(payload.get('flag') or payload.get('request_id') or '').strip()
     user_id = str(payload.get('user_id') or payload.get('requester_uin') or '').strip()
@@ -1411,7 +1427,16 @@ def poll_snowluma_system_join_requests_once() -> dict[str, Any]:
             skipped += 1
             audit('join_request_system_poll_row_skipped', {'reason': 'stale_request_id', 'flag': request_id, 'group_id': str(row.get('group_id') or ''), 'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '')})
             continue
-        existing_status = _join_request_already_processed(request_id)
+        status_lookup, existing_status = _join_workflows_processed_status(request_id)
+        if status_lookup != 'available':
+            skipped += 1
+            audit('join_request_system_poll_plugin_unavailable', {
+                'group_id': str(row.get('group_id') or ''),
+                'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or ''),
+                'flag': request_id,
+                'operation': 'processed_status',
+            })
+            continue
         if existing_status:
             skipped += 1
             audit('join_request_system_poll_row_skipped', {'reason': 'already_processed', 'flag': request_id, 'existing_status': existing_status, 'group_id': str(row.get('group_id') or ''), 'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '')})
@@ -1475,38 +1500,6 @@ def _start_system_request_poll_thread() -> None:
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:
     unified_audit(event_type, **payload)
-
-
-def _load_json(path: Path, default: Any) -> Any:
-    try:
-        if not path.exists():
-            return default
-        return json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return default
-
-
-def _save_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-
-
-def _append_join_history(payload: dict[str, Any]) -> None:
-    JOIN_REQ_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with JOIN_REQ_HISTORY_PATH.open('a', encoding='utf-8') as f:
-        f.write(json.dumps(payload, ensure_ascii=False) + '\n')
-
-
-def _join_cfg() -> dict[str, Any]:
-    return (CFG.get('join_request') or {}) if isinstance(CFG, dict) else {}
-
-
-def _is_join_feature_enabled(group_id: str) -> bool:
-    cfg = _join_cfg()
-    if not bool(cfg.get('enabled', False)):
-        return False
-    gid = str(group_id or '').strip()
-    return is_feature_enabled(gid, 'join_request_auto_approve')
 
 
 def parse_join_request_comment(text: str) -> dict[str, Any]:
@@ -1825,40 +1818,6 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
 def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
     return prompt_message_id(metadata.get('raw_message_id'))
-
-
-def _cleanup_join_state() -> None:
-    now = time.time()
-    processed = _load_json(JOIN_REQ_PROCESSED_PATH, {})
-    if isinstance(processed, dict):
-        for k, v in list(processed.items()):
-            ts = str((v or {}).get('approved_at') or (v or {}).get('at') or '')
-            try:
-                t = datetime.fromisoformat(ts).timestamp()
-            except Exception:
-                t = now
-            if now - t > 30 * 86400:
-                processed.pop(k, None)
-        _save_json(JOIN_REQ_PROCESSED_PATH, processed)
-    pending = _load_json(JOIN_REQ_PENDING_CARD_PATH, {})
-    if isinstance(pending, dict):
-        for k, v in list(pending.items()):
-            if (v or {}).get('expires_at') is not None:
-                try:
-                    exp = float((v or {}).get('expires_at'))
-                except Exception:
-                    exp = now
-                if now > exp:
-                    pending.pop(k, None)
-                    continue
-            ts = str((v or {}).get('created_at') or '')
-            try:
-                t = datetime.fromisoformat(ts).timestamp()
-            except Exception:
-                t = now
-            if now - t > 86400:
-                pending.pop(k, None)
-        _save_json(JOIN_REQ_PENDING_CARD_PATH, pending)
 
 
 def admin_token() -> str:
@@ -2820,7 +2779,8 @@ async def snowluma_webhook(request: Request):
             })
         body['_qqagent_snowluma_generation'] = int(account_state.get('generation') or 0)
 
-    _cleanup_join_state()
+    if not _join_workflows_maintain_state():
+        audit('join_workflows_state_maintenance_unavailable', {})
     post_type = str(body.get('post_type', '') or '')
     if ingress_transport == 'snowluma' and _is_snowluma_stale_replay_message(body):
         age = _snowluma_stale_replay_age_seconds(body)

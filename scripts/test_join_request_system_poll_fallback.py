@@ -59,11 +59,13 @@ def run() -> dict:
     orig_client = m.get_snowluma_client
     orig_enabled = m.is_feature_enabled
     orig_decision = m._join_workflows_group_add_request_decision
+    orig_status_lookup = m._join_workflows_processed_status
     orig_audit = m.audit
     try:
         m.get_snowluma_client = lambda: Client()
         m.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
         m.audit = audit
+        m._join_workflows_processed_status = lambda _flag: ('available', '')
 
         def decision(event: dict):
             handled.append(dict(event))
@@ -87,12 +89,18 @@ def run() -> dict:
         unavailable = m.poll_snowluma_system_join_requests_once()
         assert unavailable == {'ok': True, 'polled': 3, 'handled': 0, 'skipped': 3}, unavailable
         assert any(evt == 'join_request_system_poll_plugin_unavailable' and p.get('flag') == str(fresh_request_id) for evt, p in logs), logs
+        m._join_workflows_group_add_request_decision = decision
+        m._join_workflows_processed_status = lambda _flag: ('unavailable', '')
+        unavailable_lookup = m.poll_snowluma_system_join_requests_once()
+        assert unavailable_lookup == {'ok': True, 'polled': 3, 'handled': 0, 'skipped': 3}, unavailable_lookup
+        assert any(evt == 'join_request_system_poll_plugin_unavailable' and p.get('operation') == 'processed_status' and p.get('flag') == str(fresh_request_id) for evt, p in logs), logs
         source = Path(m.__file__).read_text(encoding='utf-8')
         start = source.index('def poll_snowluma_system_join_requests_once()')
         end = source.index('\n\ndef _system_request_poll_loop()', start)
         poll_source = source[start:end]
         assert "_plugin_route_service('join_workflows')" not in poll_source
         assert '.handle_group_add_request(' not in poll_source
+        assert 'processed_requests.json' not in poll_source
         out['tests_passed'] += 1
     except Exception as exc:
         out['tests_failed'] += 1
@@ -101,6 +109,7 @@ def run() -> dict:
         m.get_snowluma_client = orig_client
         m.is_feature_enabled = orig_enabled
         m._join_workflows_group_add_request_decision = orig_decision
+        m._join_workflows_processed_status = orig_status_lookup
         m.audit = orig_audit
     return out
 

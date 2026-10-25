@@ -96,6 +96,107 @@ def _append_history(payload: dict[str, Any]) -> None:
         f.write(json.dumps(payload, ensure_ascii=False) + '\n')
 
 
+def processed_status(flag: str) -> str:
+    """Return the canonical recorded status for a join-request flag."""
+    with PROCESSED_CLAIM_LOCK:
+        processed = _load_json(PROCESSED_PATH, {})
+        item = processed.get(str(flag or '').strip()) if isinstance(processed, dict) else None
+        return str(item.get('status') or '').strip() if isinstance(item, dict) else ''
+
+
+def cleanup_state(now_ts: float | None = None) -> dict[str, int]:
+    """Apply the single compatible retention policy for join workflow state."""
+    now = float(now_ts if now_ts is not None else time.time())
+    removed_processed = 0
+    removed_pending = 0
+    with PROCESSED_CLAIM_LOCK:
+        processed = _load_json(PROCESSED_PATH, {})
+        if isinstance(processed, dict):
+            for key, item in list(processed.items()):
+                value = item if isinstance(item, dict) else {}
+                timestamp = str(value.get('approved_at') or value.get('at') or '')
+                try:
+                    recorded_at = datetime.fromisoformat(timestamp).timestamp()
+                except Exception:
+                    recorded_at = now
+                if now - recorded_at > 30 * 86400:
+                    processed.pop(key, None)
+                    removed_processed += 1
+            _save_json(PROCESSED_PATH, processed)
+
+        pending = _load_json(PENDING_CARD_PATH, {})
+        if isinstance(pending, dict):
+            for key, item in list(pending.items()):
+                value = item if isinstance(item, dict) else {}
+                expires_at = value.get('expires_at')
+                if expires_at is not None:
+                    try:
+                        if now > float(expires_at):
+                            pending.pop(key, None)
+                            removed_pending += 1
+                            continue
+                    except Exception:
+                        pending.pop(key, None)
+                        removed_pending += 1
+                        continue
+                timestamp = str(value.get('created_at') or '')
+                try:
+                    recorded_at = datetime.fromisoformat(timestamp).timestamp()
+                except Exception:
+                    recorded_at = now
+                if now - recorded_at > 86400:
+                    pending.pop(key, None)
+                    removed_pending += 1
+            _save_json(PENDING_CARD_PATH, pending)
+    return {'removed_processed': removed_processed, 'removed_pending': removed_pending}
+
+
+def operator_command(command: str) -> dict[str, Any] | None:
+    """Render operator-facing join-review state from the canonical protocol."""
+    text = str(command or '').strip()
+    if text not in {'查看加群审核记录', '查看待设置名片', '清理过期加群记录'}:
+        return None
+    if text == '清理过期加群记录':
+        result = cleanup_state()
+        return {
+            'handled': True,
+            'reply': f"已清理过期记录：processed {result['removed_processed']} 条，pending {result['removed_pending']} 条。",
+        }
+    with PROCESSED_CLAIM_LOCK:
+        processed = _load_json(PROCESSED_PATH, {})
+        pending = _load_json(PENDING_CARD_PATH, {})
+    processed = processed if isinstance(processed, dict) else {}
+    pending = pending if isinstance(pending, dict) else {}
+    if text == '查看待设置名片':
+        rows = list(pending.values())[:10]
+        if not rows:
+            return {'handled': True, 'reply': '当前没有待设置名片记录喵。'}
+        lines = ['待设置名片（最多10条）：']
+        for row in rows:
+            item = row if isinstance(row, dict) else {}
+            lines.append(f"- 群{item.get('group_id', '')} 用户{item.get('user_id', '')}: {item.get('division', '')} {item.get('game_id', '')}")
+        return {'handled': True, 'reply': '\n'.join(lines)}
+    approved = manual = failed = 0
+    for value in processed.values():
+        status = str((value or {}).get('status') or '') if isinstance(value, dict) else ''
+        if status == 'approved':
+            approved += 1
+        elif status == 'manual_review':
+            manual += 1
+        elif status == 'failed':
+            failed += 1
+    return {
+        'handled': True,
+        'reply': (
+            '加群审核统计：\n'
+            f'- 自动通过：{approved}\n'
+            f'- 人工审核：{manual}\n'
+            f'- 自动处理失败：{failed}\n'
+            f'- 待设置名片：{len(pending)}'
+        ),
+    }
+
+
 def _cfg() -> dict[str, Any]:
     cfg = load_runtime_config()
     out = (cfg.get('join_request_review') or {}) if isinstance(cfg, dict) else {}

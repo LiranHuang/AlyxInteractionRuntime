@@ -1645,6 +1645,56 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
     assert '.handle_group_add_request(' not in group_request_source
 
 
+def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None:
+    from app import main
+    from plugins.join_workflows import review
+    from plugins.join_workflows.plugin import (
+        JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION,
+        JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
+        JoinWorkflowsPlugin,
+    )
+
+    plugin = JoinWorkflowsPlugin()
+    original_status = review.processed_status
+    original_cleanup = review.cleanup_state
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        review.processed_status = lambda flag: 'approved' if flag == 'known' else ''
+        review.cleanup_state = lambda: {'removed_processed': 2, 'removed_pending': 3}
+        status_result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION,
+            '_qqa_internal_payload': {'flag': 'known'},
+        })).to_legacy()
+        assert isinstance(status_result, dict) and status_result['join_workflows_operation'] == JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION
+        assert status_result['decision'] == {'status': 'approved'}
+        maintenance_result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
+            '_qqa_internal_payload': {},
+        })).to_legacy()
+        assert isinstance(maintenance_result, dict) and maintenance_result['join_workflows_operation'] == JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION
+        assert maintenance_result['decision'] == {'removed_processed': 2, 'removed_pending': 3}
+        main._dispatch_named_plugin = lambda name, content, extras: plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
+        assert main._join_workflows_processed_status('known') == ('available', 'approved')
+        assert main._join_workflows_maintain_state() is True
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'status': 1}}
+        assert main._join_workflows_processed_status('known') == ('unavailable', '')
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'removed_processed': 2}}
+        assert main._join_workflows_maintain_state() is False
+    finally:
+        review.processed_status = original_status
+        review.cleanup_state = original_cleanup
+        main._dispatch_named_plugin = original_dispatch
+
+    main_source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert 'JOIN_REQ_PROCESSED_PATH' not in main_source
+    assert 'JOIN_REQ_PENDING_CARD_PATH' not in main_source
+    assert 'def _cleanup_join_state' not in main_source
+    admin_source = (ROOT / 'plugins' / 'join_request_admin' / 'runtime.py').read_text(encoding='utf-8')
+    assert 'processed_requests.json' not in admin_source
+    assert 'pending_card_updates.json' not in admin_source
+    assert 'def _cleanup' not in admin_source
+
+
 def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:
     from app import main
     from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION, JoinWorkflowsPlugin
@@ -2846,6 +2896,7 @@ if __name__ == '__main__':
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
     test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_contract()
+    test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed()
     test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
     test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()

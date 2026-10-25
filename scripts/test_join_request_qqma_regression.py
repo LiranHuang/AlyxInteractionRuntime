@@ -8,6 +8,7 @@ import tempfile
 import inspect
 import asyncio
 import threading
+from datetime import datetime
 from pathlib import Path
 
 if 'httpx' not in sys.modules:
@@ -451,7 +452,36 @@ def run() -> dict:
             assert calls['thread_name'] == 'join-request-rendered-profile-fetch', calls
             assert any(e == 'join_request_rendered_profile_thread_offload_started' and p.get('nickname') == 'ZCWei' for e, p in logs)
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24)]
+        # 25 join-workflow state retention is canonical: legacy `at` entries
+        # and explicit pending expiry are both honored, and the legacy admin
+        # command delegates instead of maintaining a second cleanup policy.
+        def t25():
+            from plugins.join_request_admin import runtime as admin_runtime
+
+            now_text = datetime.now().isoformat()
+            m._save_json(m.PROCESSED_PATH, {
+                'legacy-old': {'status': 'approved', 'at': '2000-01-01T00:00:00'},
+                'active': {'status': 'manual_review', 'approved_at': now_text},
+            })
+            m._save_json(m.PENDING_CARD_PATH, {
+                'expires-now': {'expires_at': 0},
+                'created-old': {'created_at': '2000-01-01T00:00:00'},
+                'active': {'group_id': 'g', 'user_id': 'u', 'division': 'V团', 'game_id': 'player', 'created_at': now_text},
+            })
+            assert m.processed_status('active') == 'manual_review'
+            original_leader_check = admin_runtime.acl.is_leader_or_above
+            try:
+                admin_runtime.acl.is_leader_or_above = lambda _uid: True
+                result = admin_runtime.try_handle('清理过期加群记录', {'user_id': 'leader'})
+            finally:
+                admin_runtime.acl.is_leader_or_above = original_leader_check
+            assert result == {'handled': True, 'reply': '已清理过期记录：processed 1 条，pending 2 条。'}, result
+            assert m.processed_status('legacy-old') == ''
+            assert m.processed_status('active') == 'manual_review'
+            remaining_pending = m._load_json(m.PENDING_CARD_PATH, {})
+            assert set(remaining_pending) == {'active'}, remaining_pending
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25)]
         for n, fn in tests:
             test_case(n, fn)
 
