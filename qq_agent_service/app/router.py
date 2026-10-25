@@ -44,48 +44,27 @@ from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_r
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
-from qqa_core import PluginRuntime
-from qqa_plugin_sdk import PluginServices
-from qq_agent_service.app.audit_logger import audit as plugin_audit
-from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter
-from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
+from qq_agent_service.app.plugin_dispatch import (
+    dispatch_named_plugin_legacy,
+    emit_plugin_event as shared_emit_plugin_event,
+    plugin_runtime,
+    request_plugin_decision as shared_request_plugin_decision,
+)
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
 
 
-def _audit_plugin_event(event_type: str, payload: dict[str, Any]) -> None:
-    plugin_audit(event_type, **payload)
-
-
-_PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
-    logger=_audit_plugin_event,
-    economy=EconomyServiceAdapter(),
-    memory=MemoryServiceAdapter(),
-    multimodal=build_multimodal_service(),
-))
-
-
-def plugin_runtime() -> PluginRuntime:
-    return _PLUGIN_RUNTIME
-
-
 def _route_plugins(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    return _PLUGIN_RUNTIME.dispatch_legacy(content, context)
+    return plugin_runtime().dispatch_legacy(content, context)
 
 def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    return _PLUGIN_RUNTIME.dispatch_named_legacy(name, content, context)
+    return dispatch_named_plugin_legacy(name, content, context)
 
 
 def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _route_named_plugin(plugin, '', {
-        '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': dict(payload),
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    """Compatibility seam for legacy router callers and focused regression patches."""
+    return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
 
 
 def _project_qqma_wardrobe_metadata(
@@ -212,7 +191,7 @@ def _prompt_plugin_fragments(group_id: str | None) -> tuple[dict[str, Any] | Non
 
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
     """Broadcast a framework-neutral plugin event and return listener outcomes."""
-    return _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
+    return shared_emit_plugin_event(event_type, payload)
 
 
 def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]):
@@ -2426,7 +2405,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }
         gate = _wotb_chat_gate_decision(gate_context, content)
         if gate is None:
-            _PLUGIN_RUNTIME.services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
+            plugin_runtime().services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
             return '身份验证服务暂不可用，请稍后再试。', audit_events
         if not bool(gate.get('allowed', False)):
             reply_text = str(gate.get('reply') or '')
@@ -2436,7 +2415,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         elif str(gate.get('warn') or '').strip():
             audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
 
-    pre_all_members = _PLUGIN_RUNTIME.dispatch_named_legacy('all_members_counter', content, {
+    pre_all_members = _route_named_plugin('all_members_counter', content, {
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),

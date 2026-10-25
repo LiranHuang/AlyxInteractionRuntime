@@ -2970,12 +2970,11 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
     from types import SimpleNamespace
     from qq_agent_service.app import qqma_session_mirror as mirror
-    from qq_agent_service.app import router
 
     payloads: list[dict] = []
-    original = router.emit_plugin_event
+    original = mirror.emit_plugin_event
     try:
-        router.emit_plugin_event = lambda event_type, payload: payloads.append({'event_type': event_type, **payload}) or [
+        mirror.emit_plugin_event = lambda event_type, payload: payloads.append({'event_type': event_type, **payload}) or [
             SimpleNamespace(plugin='other', result=PluginResult.handoff(payload={'results': [{'wrong': True}]})),
             SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': [{'ok': True}]})),
         ]
@@ -2986,14 +2985,14 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
             'event_type': 'qqa.qqma_moderation_actions.v1', 'actions': [{'action': 'mute'}],
             'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'dry_run': True,
         }]
-        router.emit_plugin_event = lambda *_args, **_kwargs: [
+        mirror.emit_plugin_event = lambda *_args, **_kwargs: [
             SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': ['malformed']})),
         ]
         assert mirror._moderation_event_results(
             [{'action': 'mute'}], group_id='g1', source_user_id='u1', source_message_id='m1', dry_run=False,
         ) == []
     finally:
-        router.emit_plugin_event = original
+        mirror.emit_plugin_event = original
 
     source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
     assert "_plugin_service('moderation')" not in source

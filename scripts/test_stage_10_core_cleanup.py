@@ -140,10 +140,12 @@ def test_public_runtime_packages_stay_transport_neutral() -> None:
 
 def test_production_router_uses_core_directly() -> None:
     imports = _imports(ROOT / 'qq_agent_service/app/router.py')
-    assert 'qqa_core' in imports
+    assert 'qq_agent_service.app.plugin_dispatch' in imports
     assert 'qq_agent_service.skills.router' not in imports
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert source.count('_PLUGIN_RUNTIME = PluginRuntime') == 1
+    dispatch_source = (ROOT / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
+    assert '_PLUGIN_RUNTIME = PluginRuntime' not in source
+    assert dispatch_source.count('_PLUGIN_RUNTIME = PluginRuntime') == 1
     assert 'skill_route(' not in source
 
 

@@ -23,7 +23,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message, plugin_runtime, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
     CONSOLE_ROOT,
     load_preferences as load_admin_preferences,

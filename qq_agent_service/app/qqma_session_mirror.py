@@ -15,6 +15,7 @@ from qqa_plugin_sdk import PluginResultType
 
 from qq_agent_service.app import cat_feeding, arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
@@ -247,7 +248,6 @@ def _enqueue_memory_build_from_output(
     if not source:
         return
     try:
-        from qq_agent_service.app.router import _request_plugin_decision
         signal = {
             'source_kind': 'model_final',
             'subtype': source,
@@ -257,7 +257,7 @@ def _enqueue_memory_build_from_output(
             'route_scene': route_scene,
             'group_id': group_id,
         }
-        decision = _request_plugin_decision(
+        decision = request_plugin_decision(
             'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
         )
         if not isinstance(decision, dict):
@@ -301,8 +301,6 @@ def _moderation_event_results(
     The mirror owns delivery bookkeeping; moderation owns normalization and
     execution. Other event listeners must never alter delivery metadata.
     """
-    from qq_agent_service.app.router import emit_plugin_event
-
     outcomes = emit_plugin_event('qqa.qqma_moderation_actions.v1', {
         'actions': actions,
         'group_id': group_id,
