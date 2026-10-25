@@ -175,6 +175,17 @@ def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | N
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_catalog_start_decision(body: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.catalog_start.v1',
+        '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -555,12 +566,33 @@ async def internal_arsenal_catalog_start(request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        service = _plugin_route_service('arsenal')
-        if service is None:
-            raise RuntimeError('arsenal_plugin_unavailable')
-        result = service.start_catalog_update(body)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        decision = _arsenal_catalog_start_decision(body)
+    except Exception as exc:
+        unified_audit(
+            'internal_arsenal_catalog_start_failed',
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
+    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    if (
+        str((decision or {}).get('outcome') or '') == 'failed'
+        and isinstance((decision or {}).get('detail'), str)
+        and isinstance((decision or {}).get('error_type'), str)
+        and str(decision['error_type']).strip()
+    ):
+        detail = str(decision['detail'])[:300]
+        unified_audit(
+            'internal_arsenal_catalog_start_failed',
+            exception_type=str(decision['error_type'])[:120],
+            error_preview=detail,
+        )
+        raise HTTPException(status_code=500, detail=detail)
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_arsenal_catalog_start_failed', exception_type='plugin_decision_invalid')
+        raise HTTPException(status_code=500, detail='arsenal_catalog_start_failed')
     unified_audit(
         'internal_arsenal_catalog_start_finished',
         started=bool(result.get('started')),
