@@ -987,30 +987,6 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
     return bool(quoted_user_id and (quoted_user_id == sid or is_bot_user_id(quoted_user_id))), info
 
 
-def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id: str, message_id: str, text: str) -> None:
-    routed = _dispatch_named_plugin('proactive', '', {
-        '_qqa_internal_operation': 'proactive.inbound_activity_record.v1',
-        '_qqa_internal_payload': {
-            'activity': {
-                'route_scene': str(route_scene or ''),
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'message_id': str(message_id or ''),
-                'text': str(text or ''),
-            },
-        },
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not isinstance(decision, dict):
-        raise RuntimeError('proactive_plugin_unavailable')
-    if decision == {'outcome': 'recorded'}:
-        return
-    error = decision.get('error')
-    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error.strip()[:200])
-    raise RuntimeError('proactive_plugin_unavailable')
-
-
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
     routed = _dispatch_named_plugin('memory', '', {'_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': {
         'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''),

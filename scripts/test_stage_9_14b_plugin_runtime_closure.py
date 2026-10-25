@@ -340,6 +340,15 @@ def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
     assert 'def emit_plugin_event(' in source
 
 
+def test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources() -> None:
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
+    assert '_proactive_inbound_activity_record' not in main_source
+    assert 'proactive.inbound_activity_record.v1' not in main_source
+    assert 'proactive.inbound_activity_record.v1' not in plugin_source
+    assert 'INBOUND_ACTIVITY_RECORD_OPERATION' not in plugin_source
+
+
 def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
     from qq_agent_service.app import router
 
@@ -2590,59 +2599,6 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
     assert 'set_doubt_friends_add_request' not in adapter
 
 
-def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow() -> None:
-    from app import main
-    from plugins.proactive.plugin import INBOUND_ACTIVITY_RECORD_OPERATION, ProactivePlugin
-
-    plugin = ProactivePlugin()
-    activity = {'route_scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'ordinary'}
-    captured: dict = {}
-    plugin.record_inbound_activity = lambda **kwargs: captured.update(kwargs)
-    result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
-        '_qqa_internal_payload': {'activity': activity},
-    })).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'outcome': 'recorded'}
-    assert captured == activity
-    assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
-        '_qqa_internal_payload': {'activity': 'bad'},
-    })).to_legacy() is None
-    plugin.record_inbound_activity = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('activity failed'))
-    failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
-        '_qqa_internal_payload': {'activity': activity},
-    })).to_legacy()
-    assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed', 'error': 'RuntimeError:activity failed'}
-
-    original_dispatch = main._dispatch_named_plugin
-    try:
-        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'recorded'}}
-        assert main._proactive_inbound_activity_record(**activity) is None
-        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'recorded', 'extra': 'bad'}}, {'decision': {'outcome': 'failed'}}, {'decision': {'outcome': 'failed', 'error': ''}}, {'decision': {'outcome': 'failed', 'error': []}}):
-            main._dispatch_named_plugin = lambda _name, _content, _extras, routed=routed: routed
-            try:
-                main._proactive_inbound_activity_record(**activity)
-            except RuntimeError as exc:
-                assert str(exc) == 'proactive_plugin_unavailable'
-            else:
-                raise AssertionError('missing or malformed activity decision must preserve failure audit branch')
-        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:activity failed'}}
-        try:
-            main._proactive_inbound_activity_record(**activity)
-        except RuntimeError as exc:
-            assert str(exc) == 'RuntimeError:activity failed'
-        else:
-            raise AssertionError('complete plugin failure must preserve failure audit branch')
-    finally:
-        main._dispatch_named_plugin = original_dispatch
-
-    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    assert '_queue_observed_non_at_group_message' not in source
-
-
-
-
 def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract() -> None:
     from app import main
     from plugins.arsenal.plugin import ARSENAL_LIFECYCLE_STATUS_OPERATION, ArsenalPlugin
@@ -2846,7 +2802,7 @@ if __name__ == '__main__':
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_main_newcomer_followup_active_is_join_workflows_owned()
     test_join_workflows_friend_approval_is_strictly_plugin_owned()
-    test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
+    test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_join_workflows_owns_newcomer_followup_operations()
     test_session_mirror_uses_typed_moderation_event_results()

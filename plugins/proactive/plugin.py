@@ -6,7 +6,6 @@ from plugins.proactive import runtime as proactive_runtime
 
 MEMORY_BUILD_TRIGGER_OPERATION = 'proactive.memory_build_trigger.v1'
 GROUP_BATCH_RECORD_OPERATION = 'proactive.group_batch_record.v1'
-INBOUND_ACTIVITY_RECORD_OPERATION = 'proactive.inbound_activity_record.v1'
 LIFECYCLE_START_OPERATION = 'proactive.lifecycle_start.v1'
 LIFECYCLE_STOP_OPERATION = 'proactive.lifecycle_stop.v1'
 
@@ -43,29 +42,6 @@ class ProactivePlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'proactive_operation': operation,
                 'decision': {'outcome': outcome},
-            })
-        if operation == INBOUND_ACTIVITY_RECORD_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
-            payload = payload if isinstance(payload, dict) else {}
-            activity = payload.get('activity')
-            if not isinstance(activity, dict):
-                return PluginResult.pass_(plugin=self.name, reason='inbound_activity_record_invalid')
-            try:
-                self.record_inbound_activity(
-                    route_scene=str(activity.get('route_scene') or ''),
-                    group_id=str(activity.get('group_id') or ''),
-                    user_id=str(activity.get('user_id') or ''),
-                    message_id=str(activity.get('message_id') or ''),
-                    text=str(activity.get('text') or ''),
-                )
-            except Exception as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'proactive_operation': operation,
-                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
-                })
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'proactive_operation': operation,
-                'decision': {'outcome': 'recorded'},
             })
         if operation == GROUP_BATCH_RECORD_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
