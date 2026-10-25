@@ -78,6 +78,11 @@ def main() -> None:
         'status': 'template_only',
         'deployment_complete': False,
     }
+    assert openclaw_plan['bridge_config'] == {
+        'artifact': 'alyx-runtime.bridge.yaml',
+        'status': 'template_only',
+        'deployment_complete': False,
+    }
 
     api_plan = alyx_release.build_release_plan(
         capabilities,
@@ -95,15 +100,18 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         output_root = Path(temporary_directory) / 'release-plan'
         paths = alyx_release.render_release_plan(api_plan, output_root)
-        assert set(paths) == {'plan', 'environment', 'runtime_config'}
+        assert set(paths) == {'plan', 'environment', 'runtime_config', 'bridge_config'}
         assert all(path.parent == output_root.resolve() for path in paths.values())
         rendered_plan = json.loads(paths['plan'].read_text(encoding='utf-8'))
         environment = paths['environment'].read_text(encoding='utf-8')
         runtime_config_text = paths['runtime_config'].read_text(encoding='utf-8')
         runtime_config = yaml.safe_load(runtime_config_text)
+        bridge_config_text = paths['bridge_config'].read_text(encoding='utf-8')
+        bridge_config = yaml.safe_load(bridge_config_text)
         assert rendered_plan == api_plan
         assert 'ALYX_RUNTIME_PERSONA_PATH=state/persona/custom.md' in environment
         assert 'ALYX_RUNTIME_CONFIG_PATH=./alyx-runtime.runtime-config.yaml' in environment
+        assert 'ALYX_RUNTIME_BRIDGE_CONFIG_PATH=./alyx-runtime.bridge.yaml' in environment
         assert 'ALYX_RUNTIME_API_KEY=' not in environment
         assert 'TOKEN=' not in environment
         assert 'systemctl' not in environment.lower()
@@ -113,6 +121,9 @@ def main() -> None:
         assert runtime_config['acl']['allowed_groups'] == []
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:'):
             assert forbidden not in runtime_config_text.lower()
+        assert bridge_config == {'trigger': {'self_id': ''}}
+        for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:', 'server:', 'security:', 'openclaw:', 'audit:', 'routing:'):
+            assert forbidden not in bridge_config_text.lower()
 
         old_config_path = os.environ.get('ALYX_RUNTIME_CONFIG_PATH')
         os.environ['ALYX_RUNTIME_CONFIG_PATH'] = str(paths['runtime_config'])

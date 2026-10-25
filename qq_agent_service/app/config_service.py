@@ -17,6 +17,7 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
 DEFAULT_RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
+DEFAULT_BRIDGE_CONFIG_PATH = PROJECT_ROOT / 'config' / 'bridge.yaml'
 OPENCLAW_CLI_FALLBACK_PATH = Path('/home/leon/.nvm/versions/node/v24.18.0/bin/openclaw')
 
 
@@ -44,19 +45,29 @@ class RuntimeConfigError(RuntimeError):
     """The requested runtime configuration cannot be used safely."""
 
 
-def resolve_runtime_config_path() -> Path:
-    """Resolve the sole runtime configuration path without fallback on override errors."""
-    configured = os.getenv('ALYX_RUNTIME_CONFIG_PATH')
+def _resolve_config_path(env_name: str, default_path: Path, error_prefix: str) -> Path:
+    """Resolve one selected config file without falling back after an override error."""
+    configured = os.getenv(env_name)
     if not configured:
-        return DEFAULT_RUNTIME_CONFIG_PATH
+        return default_path
     candidate = Path(configured).expanduser()
     try:
         resolved = candidate.resolve(strict=True)
     except OSError as exc:
-        raise RuntimeConfigError('runtime_config_path_unavailable') from exc
+        raise RuntimeConfigError(f'{error_prefix}_path_unavailable') from exc
     if not resolved.is_file():
-        raise RuntimeConfigError('runtime_config_path_not_file')
+        raise RuntimeConfigError(f'{error_prefix}_path_not_file')
     return resolved
+
+
+def resolve_runtime_config_path() -> Path:
+    """Resolve the sole runtime configuration path without fallback on override errors."""
+    return _resolve_config_path('ALYX_RUNTIME_CONFIG_PATH', DEFAULT_RUNTIME_CONFIG_PATH, 'runtime_config')
+
+
+def resolve_bridge_config_path() -> Path:
+    """Resolve the bridge config used by the runtime entry point without fallback."""
+    return _resolve_config_path('ALYX_RUNTIME_BRIDGE_CONFIG_PATH', DEFAULT_BRIDGE_CONFIG_PATH, 'bridge_config')
 
 
 def get_qqbot_adapter_config_path() -> Path:

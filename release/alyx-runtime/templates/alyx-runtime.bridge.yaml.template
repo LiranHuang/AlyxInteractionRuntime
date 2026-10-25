@@ -1,0 +1,4 @@
+# Deployment-incomplete bridge configuration candidate.
+# A later installer must supply the selected inbound transport and identity.
+trigger:
+  self_id: ''

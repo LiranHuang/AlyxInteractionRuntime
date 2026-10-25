@@ -40,6 +40,22 @@ print(json.dumps({
     return __import__('json').loads(result.stdout.strip().splitlines()[-1])
 
 
+def run_bridge_probe(bridge_path: Path) -> dict:
+    probe = '''
+import json
+from qq_agent_service.app.config_service import resolve_bridge_config_path
+from app.main import BRIDGE_CFG
+print(json.dumps({'path': str(resolve_bridge_config_path()), 'bridge': BRIDGE_CFG}, ensure_ascii=False))
+'''
+    env = dict(os.environ)
+    env['ALYX_RUNTIME_BRIDGE_CONFIG_PATH'] = str(bridge_path)
+    env['PYTHONPATH'] = str(ROOT)
+    result = subprocess.run([PYTHON, '-c', probe], cwd=ROOT, env=env, text=True, capture_output=True)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return __import__('json').loads(result.stdout.strip().splitlines()[-1])
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory)
@@ -61,6 +77,11 @@ def main() -> None:
         assert all(observed[name] == 'external-config' for name in ('async', 'manager_client', 'manager_core', 'model_backend', 'persistent', 'router'))
         assert observed['refusal'] == 'external refusal'
 
+        bridge_path = root / 'bridge.yaml'
+        bridge_path.write_text(yaml.safe_dump({'trigger': {'self_id': ''}}), encoding='utf-8')
+        bridge_observed = run_bridge_probe(bridge_path)
+        assert bridge_observed == {'path': str(bridge_path.resolve()), 'bridge': {'trigger': {'self_id': ''}}}
+
         missing = root / 'missing.yaml'
         env = dict(os.environ)
         env['ALYX_RUNTIME_CONFIG_PATH'] = str(missing)
@@ -68,6 +89,14 @@ def main() -> None:
         result = subprocess.run([PYTHON, '-c', 'from qq_agent_service.app.config_service import load_runtime_config; load_runtime_config()'], cwd=ROOT, env=env, text=True, capture_output=True)
         assert result.returncode != 0
         assert 'runtime_config_path_unavailable' in result.stderr
+
+        for invalid_bridge_path, expected_error in ((root / 'missing-bridge.yaml', 'bridge_config_path_unavailable'), (root, 'bridge_config_path_not_file')):
+            env = dict(os.environ)
+            env['ALYX_RUNTIME_BRIDGE_CONFIG_PATH'] = str(invalid_bridge_path)
+            env['PYTHONPATH'] = str(ROOT)
+            result = subprocess.run([PYTHON, '-c', 'from qq_agent_service.app.config_service import resolve_bridge_config_path; resolve_bridge_config_path()'], cwd=ROOT, env=env, text=True, capture_output=True)
+            assert result.returncode != 0
+            assert expected_error in result.stderr
     print('OK: all runtime config consumers share the ALYX_RUNTIME_CONFIG_PATH authority')
 
 

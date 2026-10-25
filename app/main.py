@@ -37,7 +37,7 @@ from qq_agent_service.app.admin_console import (
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
-from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, group_message_access_decision, load_runtime_config  # type: ignore
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.snowluma_client import get_snowluma_client  # type: ignore
@@ -76,7 +76,7 @@ from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_t
 from bridge.envelope import normalize_snowluma_event
 
 CFG = load_runtime_config()
-BRIDGE_CFG = yaml.safe_load((BASE / 'config/bridge.yaml').read_text(encoding='utf-8')) or {}
+BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
 SNOWLUMA_CFG = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
