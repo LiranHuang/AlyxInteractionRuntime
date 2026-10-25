@@ -1072,6 +1072,7 @@ def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
 
 def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     from fastapi.testclient import TestClient
+    from plugins.moderation import group_recall_policy
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_image_recall_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
@@ -1089,7 +1090,8 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
         Patch(main, 'audit', lambda *args, **kwargs: None),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
-        Patch(main, 'get_snowluma_client', lambda: FakeSnowluma()),
+        Patch(group_recall_policy, 'get_snowluma_client', lambda: FakeSnowluma()),
+        Patch(group_recall_policy, 'message_transport', lambda *_args, **_kwargs: ('snowluma', FakeSnowluma())),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: (_ for _ in ()).throw(AssertionError('spam guard should not run after target image recall'))),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('group memory should not run after target image recall'))),
         Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('observed queue should not run after target image recall'))),
