@@ -1604,6 +1604,7 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
 def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
     from app import main
     from qq_agent_service.app import knowledge_base
+    from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 
     class Request:
         pass
@@ -1614,6 +1615,7 @@ def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
     assert 'ensure_admin_request(request)' in route_source
     assert 'read_knowledge_manifest_snapshot()' in route_source
     assert 'QQMA_BASE' not in route_source and 'manifest.json' not in route_source
+    assert knowledge_base.MANIFEST_PATH == get_qqmanager_memory_knowledge_root().resolve() / 'manifest.json'
     original_auth = main.ensure_admin_request
     original_path = knowledge_base.MANIFEST_PATH
     try:
