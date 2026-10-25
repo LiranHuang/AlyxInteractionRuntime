@@ -361,6 +361,7 @@ def run() -> dict:
     def t_non_at_injection_is_wotb_gated_before_local_command_route():
         old_enabled = app_main.is_feature_enabled
         old_plugin_route_service = app_main._plugin_route_service
+        old_dispatch = app_main._dispatch_named_plugin
 
         class FakeNiuniuService:
             @staticmethod
@@ -374,7 +375,8 @@ def run() -> dict:
 
         try:
             app_main.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate'
-            app_main._plugin_route_service = lambda name: FakeNiuniuService() if name == 'niuniu' else (FakeWotbService() if name == 'wotb' else None)
+            app_main._plugin_route_service = lambda name: FakeNiuniuService() if name == 'niuniu' else None
+            app_main._dispatch_named_plugin = lambda name, _content, payload: {'decision': {'gate': FakeWotbService.chat_gate_identity_check(payload['_qqa_internal_payload']['context'], payload['_qqa_internal_payload']['content'])}} if name == 'wotb' else None
             ret = app_main._wotb_gate_for_non_at_injection_command('注入', {
                 'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
             })
@@ -393,6 +395,7 @@ def run() -> dict:
         finally:
             app_main.is_feature_enabled = old_enabled
             app_main._plugin_route_service = old_plugin_route_service
+            app_main._dispatch_named_plugin = old_dispatch
 
     def t_mentions_and_resolved_targets_prefer_sender_card_over_nickname():
         parsed = n._extract_mentions({

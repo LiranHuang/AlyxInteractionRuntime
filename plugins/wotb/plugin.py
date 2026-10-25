@@ -122,7 +122,10 @@ class WotbPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         if operation == WOTB_CHAT_GATE_OPERATION:
             gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
-            decision = {'gate': self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))}
+            try:
+                decision = {'gate': self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))}
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}' }
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         if operation == WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION:
             candidates = self.service.extract_game_id_candidates_from_card(str(payload.get('text') or ''))
