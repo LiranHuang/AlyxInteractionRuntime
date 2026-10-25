@@ -1,0 +1,61 @@
+schema_version: 1
+product:
+  name: Alyx Runtime
+  release_bundle: alyx-runtime
+  planner_mode: dry-run-only
+persona_modes:
+  native_persona:
+    inject_persona: false
+    description: The selected integration owns its assistant persona lifecycle.
+  generic_persona_injection_required:
+    inject_persona: true
+    description: The runtime stores a user-supplied persona document and the provider adapter injects it.
+inbound:
+  snowluma:
+    maturity: implemented
+    production_deployable: true
+    requirements:
+      - Configure a SnowLuma account outside the tracked release bundle.
+      - Supply the inbound webhook URL and outbound account credentials through the deployment secret store.
+  napcat:
+    maturity: planned
+    production_deployable: false
+    requirements:
+      - Implement and contract-test the OneBot/NapCat inbound and outbound adapter.
+      - Add an isolated deployment template without changing the active SnowLuma runtime.
+llm:
+  openclaw:
+    maturity: implemented
+    production_deployable: true
+    persona_mode: native_persona
+    requirements:
+      - Install and authenticate OpenClaw separately.
+      - Configure the selected OpenClaw agent workspace before deployment.
+  codex_experimental:
+    maturity: experimental
+    production_deployable: false
+    persona_mode: native_persona
+    requirements:
+      - Codex app-server is experimental and is not a supported production transport.
+      - Do not generate a production deployment plan for this option.
+  deepseek_harness:
+    maturity: planned
+    production_deployable: false
+    persona_mode: generic_persona_injection_required
+    requirements:
+      - Implement the harness request, health, session, and output contract.
+      - Add secret-store integration and end-to-end provider tests.
+  workbuddy:
+    maturity: planned
+    production_deployable: false
+    persona_mode: native_persona
+    requirements:
+      - Define the WorkBuddy authentication, session, persona, and output contract.
+      - Implement and end-to-end test the adapter before production deployment.
+  generic_api:
+    maturity: planned
+    production_deployable: false
+    persona_mode: generic_persona_injection_required
+    requirements:
+      - Implement the provider request, health, retry, and output contract.
+      - Store persona text at the configured release-state path and inject it for every model request.
