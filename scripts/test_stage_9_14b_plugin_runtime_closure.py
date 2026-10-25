@@ -344,6 +344,7 @@ def test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sou
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
     assert '_proactive_inbound_activity_record' not in main_source
+    assert 'def _message_has_bot_mention(' not in main_source
     assert 'proactive.inbound_activity_record.v1' not in main_source
     assert 'proactive.inbound_activity_record.v1' not in plugin_source
     assert 'INBOUND_ACTIVITY_RECORD_OPERATION' not in plugin_source

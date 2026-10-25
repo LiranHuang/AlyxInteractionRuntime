@@ -909,29 +909,6 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
 
 
 
-def _message_has_bot_mention(raw_text: str, clean_content: str, message_segments: list[dict] | None, self_id: str) -> bool:
-    sid = str(self_id or '').strip()
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'at':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        if sid and str(data.get('qq') or '').strip() == sid:
-            return True
-    for text in (raw_text, clean_content):
-        value = str(text or '')
-        if not value:
-            continue
-        try:
-            hit, _, _, _ = _extract_textual_bot_mention(value)
-            if hit:
-                return True
-        except Exception:
-            pass
-        if re.search(r'@\s*alyx\b', value, flags=re.I):
-            return True
-    return False
-
-
 def _extract_reply_segment_id(message_segments: list[dict] | None) -> str:
     for seg in message_segments or []:
         if not isinstance(seg, dict) or str(seg.get('type') or '') != 'reply':
