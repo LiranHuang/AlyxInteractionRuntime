@@ -118,7 +118,7 @@ def _join_workflows_friend_request_approval_decision(event: dict[str, str], appr
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if not isinstance(decision, dict):
         return 'unavailable', None
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and bool(str(decision.get('error') or '').strip()):
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and bool(decision['error'].strip()):
         return 'failed', None
     if not (set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
         return 'unavailable', None

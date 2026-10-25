@@ -206,6 +206,10 @@ def run() -> dict:
                 {'decision': {'outcome': 'processed', 'result': {'accepted': False, 'handled': True, 'status': 'approved', 'result': {}}}},
                 {'decision': {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'unknown', 'result': {}}}},
                 {'decision': {'outcome': 'failed', 'error': ''}},
+                {'decision': {'outcome': 'failed', 'error': '  '}},
+                {'decision': {'outcome': 'failed', 'error': []}},
+                {'decision': {'outcome': 'failed', 'error': {}}},
+                {'decision': {'outcome': 'failed', 'error': 0}},
             ):
                 m._dispatch_named_plugin = lambda *_args, malformed=malformed, **_kwargs: malformed
                 assert m._join_workflows_friend_request_approval_decision(event, 'friend_request') == ('unavailable', None)
