@@ -1089,6 +1089,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     patches = [
         Patch(main, 'audit', lambda *args, **kwargs: None),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
+        Patch(main, 'should_suppress_duplicate_inbound', lambda *_args, **_kwargs: False),
         Patch(main, 'staging_outbound_dry_run', lambda: False),
         Patch(group_recall_policy, 'get_snowluma_client', lambda: FakeSnowluma()),
         Patch(group_recall_policy, 'message_transport', lambda *_args, **_kwargs: ('snowluma', FakeSnowluma())),
