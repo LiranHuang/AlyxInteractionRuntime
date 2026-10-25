@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
 
@@ -86,7 +88,12 @@ function groupSendToken(): string {
   return text(process.env.QQMA_GROUP_SEND_TOKEN);
 }
 
-function confirmedResult(result: JsonObject, groupId: string, idempotencyKey: string): GroupSendResult {
+function confirmedResult(
+  result: JsonObject,
+  groupId: string,
+  idempotencyKey: string,
+  expectedTextSha256: string,
+): GroupSendResult {
   const outcome = text(result.outcome);
   const deliveryStatus = text(result.delivery_status);
   const deduplicated = result.deduplicated === true;
@@ -101,6 +108,7 @@ function confirmedResult(result: JsonObject, groupId: string, idempotencyKey: st
   }
   const textSha256 = text(result.text_sha256);
   if (!/^[a-f0-9]{64}$/.test(textSha256)) throw new Error("qqa_group_send_response_hash_missing");
+  if (textSha256 !== expectedTextSha256) throw new Error("qqa_group_send_response_hash_mismatch");
   return {
     success: true,
     outcome: duplicate ? "deduplicated" : "sent",
@@ -171,7 +179,8 @@ export async function runGroupSend(
     const detail = result.reason ?? payload?.detail ?? payload?.error ?? `http_${response.status}`;
     throw new Error(`qqa_group_send_rejected:${sanitizedError(detail)}`);
   }
-  return confirmedResult(result, groupId, idempotencyKey);
+  const expectedTextSha256 = createHash("sha256").update(params.text, "utf8").digest("hex");
+  return confirmedResult(result, groupId, idempotencyKey, expectedTextSha256);
 }
 
 export default defineToolPlugin({

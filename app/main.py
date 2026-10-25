@@ -2612,10 +2612,16 @@ def _qqma_group_send_request(request: Request, body: dict[str, Any]) -> JSONResp
     foreign_fields = sorted(set(body) - QQMA_GROUP_SEND_ALLOWED_FIELDS)
     if foreign_fields:
         raise HTTPException(status_code=400, detail='qqma_group_send_foreign_fields')
-    group_id = str(body.get('group_id') or '').strip()
+    if not isinstance(body.get('group_id'), str):
+        raise HTTPException(status_code=400, detail='invalid_group_id')
+    if not isinstance(body.get('idempotency_key'), str):
+        raise HTTPException(status_code=400, detail='invalid_idempotency_key')
+    if not isinstance(body.get('authorization_reason'), str):
+        raise HTTPException(status_code=400, detail='invalid_authorization_reason')
+    group_id = body['group_id'].strip()
     text = body.get('text')
-    idempotency_key = str(body.get('idempotency_key') or '').strip()
-    authorization_reason = str(body.get('authorization_reason') or '').strip()
+    idempotency_key = body['idempotency_key'].strip()
+    authorization_reason = body['authorization_reason'].strip()
     if not re.fullmatch(r'[1-9]\d{4,19}', group_id):
         raise HTTPException(status_code=400, detail='invalid_group_id')
     if not isinstance(text, str) or not text.strip() or len(text) > 5000:

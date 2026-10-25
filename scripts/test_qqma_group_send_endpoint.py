@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import multiprocessing
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,8 @@ def test_exact_text_and_repeated_native_mentions_survive_without_reply_normaliza
     assert result['success'] is True
     assert result['outcome'] == 'sent'
     assert result['delivery_status'] == 'success'
+    assert result['group_id'] == '111840729'
+    assert result['text_sha256'] == hashlib.sha256(original.encode('utf-8')).hexdigest()
     assert len(exact_lane.calls) == 1
     mode, group_id, segments = exact_lane.calls[0]
     assert mode == 'segments'
@@ -132,6 +135,16 @@ def test_unknown_delivery_is_persisted_and_never_replayed(exact_lane: FakeGroupC
     assert second['success'] is False
     assert second['outcome'] == 'delivery_unknown'
     assert second['deduplicated'] is True
+
+
+def test_claim_never_expires_and_cannot_replay(exact_lane: FakeGroupClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _send(exact_lane)
+    monkeypatch.setattr(outbound.time, 'time', lambda: 9_999_999_999.0)
+    second = _send(exact_lane)
+
+    assert first['outcome'] == 'sent'
+    assert second['outcome'] == 'deduplicated'
+    assert len(exact_lane.calls) == 1
 
 
 def test_fresh_process_observes_persisted_claim(tmp_path: Path) -> None:
@@ -252,7 +265,7 @@ def test_controlled_endpoint_binds_and_returns_confirmed_result(monkeypatch: pyt
             'reason': '',
             'group_id': group_id,
             'idempotency_key': kwargs['idempotency_key'],
-            'text_sha256': 'a' * 64,
+            'text_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
             'deduplicated': False,
             'retry_safe': False,
             'message_id': 'msg-1',
@@ -282,6 +295,38 @@ def test_controlled_endpoint_binds_and_returns_confirmed_result(monkeypatch: pyt
         'idempotency_key': 'correction-111840729-20261025',
         'authorization_reason': 'verified owner request',
     }]
+
+
+@pytest.mark.parametrize(
+    ('field', 'value', 'detail'),
+    [
+        ('group_id', 111840729, 'invalid_group_id'),
+        ('idempotency_key', 1234567890123456, 'invalid_idempotency_key'),
+        ('authorization_reason', 123, 'invalid_authorization_reason'),
+    ],
+)
+def test_controlled_endpoint_rejects_non_string_schema_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: Any,
+    detail: str,
+) -> None:
+    monkeypatch.setenv('QQMA_GROUP_SEND_TOKEN', 'expected-secret')
+    payload: dict[str, Any] = {
+        'lane': 'qqma_group_send_v1',
+        'group_id': '111840729',
+        'text': 'message',
+        'idempotency_key': 'correction-111840729-20261025',
+        'authorization_reason': 'verified owner request',
+    }
+    payload[field] = value
+    response = TestClient(main.app).post(
+        '/api/v1/messages/send',
+        headers={'x-qqma-group-send-token': 'expected-secret'},
+        json=payload,
+    )
+    assert response.status_code == 400
+    assert response.json()['detail'] == detail
 
 
 def test_controlled_endpoint_rejects_media_directives(monkeypatch: pytest.MonkeyPatch) -> None:

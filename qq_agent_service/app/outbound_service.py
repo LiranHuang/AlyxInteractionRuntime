@@ -36,7 +36,6 @@ QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH = SERVICE_ROOT / 'state' / 'qqma_group_sen
 OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
 _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
-QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
@@ -411,35 +410,22 @@ def _save_qqma_group_send_state(data: dict[str, Any]) -> None:
             pass
 
 
-def _prune_qqma_group_send_state(data: dict[str, Any], now: float) -> bool:
-    changed = False
-    for storage_key in list(data):
-        entry = data.get(storage_key)
+def _validate_qqma_group_send_state(data: dict[str, Any]) -> None:
+    for entry in data.values():
         if not isinstance(entry, dict):
             raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
-        try:
-            expires_at = float(entry.get('expires_at') or 0)
-        except Exception as exc:
-            raise RuntimeError('qqma_group_send_idempotency_state_corrupt') from exc
-        if expires_at <= 0:
+        if not str(entry.get('group_id') or '') or not str(entry.get('text_sha256') or ''):
             raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
-        if now > expires_at:
-            data.pop(storage_key, None)
-            changed = True
-    return changed
 
 
 def _qqma_group_send_claim(
     group_id: str,
     text: str,
     idempotency_key: str,
-    *,
-    ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
 ) -> dict[str, Any]:
     storage_key = _qqma_group_send_storage_key(idempotency_key)
     text_sha256 = _exact_text_sha256(text)
     group = str(group_id or '').strip()
-    ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
     QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _OUTBOUND_DEDUPE_LOCK:
         with QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.open('a+b') as lock_handle:
@@ -447,11 +433,9 @@ def _qqma_group_send_claim(
             try:
                 data = _load_qqma_group_send_state()
                 now = time.time()
-                changed = _prune_qqma_group_send_state(data, now)
+                _validate_qqma_group_send_state(data)
                 existing = data.get(storage_key) if isinstance(data.get(storage_key), dict) else None
                 if existing:
-                    if changed:
-                        _save_qqma_group_send_state(data)
                     same_payload = (
                         str(existing.get('group_id') or '') == group
                         and str(existing.get('text_sha256') or '') == text_sha256
@@ -469,11 +453,9 @@ def _qqma_group_send_claim(
                         'text_sha256': text_sha256,
                         'status': str(existing.get('status') or 'pending'),
                         'result': dict(result),
-                        'expires_at': float(existing.get('expires_at') or 0),
                     }
                 data[storage_key] = {
                     'ts': now,
-                    'expires_at': now + ttl,
                     'status': 'pending',
                     'message_id': '',
                     'group_id': group,
@@ -485,7 +467,6 @@ def _qqma_group_send_claim(
                     'decision': 'claimed',
                     'idempotency_key': idempotency_key,
                     'text_sha256': text_sha256,
-                    'expires_at': now + ttl,
                 }
             finally:
                 fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
@@ -494,11 +475,8 @@ def _qqma_group_send_claim(
 def _qqma_group_send_finish(
     idempotency_key: str,
     result: dict[str, Any],
-    *,
-    ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
 ) -> None:
     storage_key = _qqma_group_send_storage_key(idempotency_key)
-    ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
     QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _OUTBOUND_DEDUPE_LOCK:
         with QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.open('a+b') as lock_handle:
@@ -506,14 +484,13 @@ def _qqma_group_send_finish(
             try:
                 data = _load_qqma_group_send_state()
                 now = time.time()
-                _prune_qqma_group_send_state(data, now)
+                _validate_qqma_group_send_state(data)
                 entry = data.get(storage_key) if isinstance(data.get(storage_key), dict) else {}
                 if not entry:
                     return
                 outcome = str(result.get('outcome') or 'failed')
                 entry.update({
                     'ts': now,
-                    'expires_at': max(float(entry.get('expires_at') or 0), now + ttl),
                     'status': outcome,
                     'message_id': str(result.get('message_id') or ''),
                     'result': dict(result),
@@ -1622,7 +1599,6 @@ def send_group_text_exact(
     *,
     idempotency_key: str,
     authorization_reason: str = '',
-    idempotency_ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
 ) -> dict[str, Any]:
     """Send one exact text message under durable caller idempotency.
 
@@ -1641,7 +1617,7 @@ def send_group_text_exact(
             'outcome': 'blocked',
             'delivery_status': 'blocked',
             'reason': str(deny_reason or 'group_not_allowed'),
-            'group_id': safe_group_id(group),
+            'group_id': group,
             'idempotency_key': key,
             'text_sha256': _exact_text_sha256(text) if isinstance(text, str) else '',
             'deduplicated': False,
@@ -1657,7 +1633,7 @@ def send_group_text_exact(
             'outcome': 'blocked',
             'delivery_status': 'blocked',
             'reason': 'empty_text',
-            'group_id': safe_group_id(group),
+            'group_id': group,
             'idempotency_key': key,
             'text_sha256': '',
             'deduplicated': False,
@@ -1666,12 +1642,7 @@ def send_group_text_exact(
             'transport': '',
         }
 
-    claim = _qqma_group_send_claim(
-        group,
-        text,
-        key,
-        ttl_seconds=idempotency_ttl_seconds,
-    )
+    claim = _qqma_group_send_claim(group, text, key)
     text_sha256 = str(claim.get('text_sha256') or _exact_text_sha256(text))
     if claim.get('decision') == 'conflict':
         return {
@@ -1679,7 +1650,7 @@ def send_group_text_exact(
             'outcome': 'blocked',
             'delivery_status': 'blocked',
             'reason': 'idempotency_conflict',
-            'group_id': safe_group_id(group),
+            'group_id': group,
             'idempotency_key': key,
             'text_sha256': text_sha256,
             'deduplicated': False,
@@ -1695,7 +1666,7 @@ def send_group_text_exact(
             **previous,
             'success': confirmed,
             'outcome': 'deduplicated' if confirmed else previous_outcome,
-            'group_id': safe_group_id(group),
+            'group_id': group,
             'idempotency_key': key,
             'text_sha256': text_sha256,
             'deduplicated': True,
@@ -1744,7 +1715,7 @@ def send_group_text_exact(
             'outcome': 'delivery_unknown',
             'delivery_status': 'unknown',
             'reason': 'transport_exception',
-            'group_id': safe_group_id(group),
+            'group_id': group,
             'idempotency_key': key,
             'text_sha256': text_sha256,
             'deduplicated': False,
@@ -1753,9 +1724,8 @@ def send_group_text_exact(
             'transport': transport_name,
             'status_code': 0,
             'retcode': None,
-            'idempotency_ttl_seconds': max(60, int(idempotency_ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS)),
         }
-        _qqma_group_send_finish(key, result, ttl_seconds=idempotency_ttl_seconds)
+        _qqma_group_send_finish(key, result)
         audit(
             'qqma_group_send_result',
             source=source,
@@ -1805,7 +1775,7 @@ def send_group_text_exact(
         'outcome': outcome,
         'delivery_status': delivery_status,
         'reason': reason_code,
-        'group_id': safe_group_id(group),
+        'group_id': group,
         'idempotency_key': key,
         'text_sha256': text_sha256,
         'deduplicated': False,
@@ -1814,9 +1784,8 @@ def send_group_text_exact(
         'transport': transport_name,
         'status_code': int(payload.get('status_code') or 0),
         'retcode': payload.get('retcode'),
-        'idempotency_ttl_seconds': max(60, int(idempotency_ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS)),
     }
-    _qqma_group_send_finish(key, result, ttl_seconds=idempotency_ttl_seconds)
+    _qqma_group_send_finish(key, result)
     audit(
         'qqma_group_send_result',
         source=source,

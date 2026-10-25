@@ -1,9 +1,15 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { QQA_GROUP_SEND_URL, runGroupSend } from "./index.js";
 
 const KEY = "correction-111840729-20261025";
 const HASH = "a".repeat(64);
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -14,6 +20,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe("runGroupSend", () => {
   it("sends exact text once to the fixed authenticated QQA lane", async () => {
+    const exactText = "@1990236739 找到了。\n\n第二段保持不变。";
     const fetchImpl = vi.fn(async () => jsonResponse({
       accepted: true,
       result: {
@@ -21,7 +28,7 @@ describe("runGroupSend", () => {
         outcome: "sent",
         group_id: "111840729",
         idempotency_key: KEY,
-        text_sha256: HASH,
+        text_sha256: sha256(exactText),
         delivery_status: "success",
         deduplicated: false,
         retry_safe: false,
@@ -30,7 +37,6 @@ describe("runGroupSend", () => {
         message_id: "msg-42",
       },
     }));
-    const exactText = "@1990236739 找到了。\n\n第二段保持不变。";
 
     const result = await runGroupSend(
       { group_id: "111840729", text: exactText, idempotency_key: KEY, reason: "user authorized correction" },
@@ -54,6 +60,7 @@ describe("runGroupSend", () => {
   });
 
   it("accepts only a confirmed canonical deduplication", async () => {
+    const exactText = "same message";
     const fetchImpl = vi.fn(async () => jsonResponse({
       accepted: true,
       result: {
@@ -61,7 +68,7 @@ describe("runGroupSend", () => {
         outcome: "deduplicated",
         group_id: "111840729",
         idempotency_key: KEY,
-        text_sha256: HASH,
+        text_sha256: sha256(exactText),
         delivery_status: "success",
         deduplicated: true,
         retry_safe: false,
@@ -71,13 +78,62 @@ describe("runGroupSend", () => {
       },
     }));
     const result = await runGroupSend(
-      { group_id: "111840729", text: "same message", idempotency_key: KEY, reason: "authorized retry" },
+      { group_id: "111840729", text: exactText, idempotency_key: KEY, reason: "authorized retry" },
       { allowedGroupIds: ["111840729"] },
       { fetchImpl, token: "secret-token" },
     );
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(result.outcome).toBe("deduplicated");
     expect(result.deduplicated).toBe(true);
+  });
+
+  it("rejects a confirmed response whose group is masked instead of exactly bound", async () => {
+    const exactText = "group binding";
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      accepted: true,
+      result: {
+        success: true,
+        outcome: "sent",
+        group_id: "840729",
+        idempotency_key: KEY,
+        text_sha256: sha256(exactText),
+        delivery_status: "success",
+        deduplicated: false,
+        retry_safe: false,
+        reason: "",
+        transport: "snowluma",
+        message_id: "msg-42",
+      },
+    }));
+    await expect(runGroupSend(
+      { group_id: "111840729", text: exactText, idempotency_key: KEY, reason: "test" },
+      { allowedGroupIds: ["111840729"] },
+      { fetchImpl, token: "secret-token" },
+    )).rejects.toThrow("qqa_group_send_response_binding_mismatch");
+  });
+
+  it("rejects a confirmed response whose text hash is not bound to the request", async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      accepted: true,
+      result: {
+        success: true,
+        outcome: "sent",
+        group_id: "111840729",
+        idempotency_key: KEY,
+        text_sha256: HASH,
+        delivery_status: "success",
+        deduplicated: false,
+        retry_safe: false,
+        reason: "",
+        transport: "snowluma",
+        message_id: "msg-42",
+      },
+    }));
+    await expect(runGroupSend(
+      { group_id: "111840729", text: "different hash", idempotency_key: KEY, reason: "test" },
+      { allowedGroupIds: ["111840729"] },
+      { fetchImpl, token: "secret-token" },
+    )).rejects.toThrow("qqa_group_send_response_hash_mismatch");
   });
 
   it("fails closed before network access for an unlisted group", async () => {
