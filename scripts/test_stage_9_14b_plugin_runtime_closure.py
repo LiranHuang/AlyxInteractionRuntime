@@ -1324,7 +1324,7 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
             '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u2', 'dry_run': True},
         })).to_legacy()
         assert isinstance(dry_run, dict) and dry_run['decision']['result'] == {
-            'handled': True, 'action': 'reply_poke', 'dry_run': True,
+            'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
         }
         assert calls == [('u1', 'g1')]
         main._dispatch_named_plugin = lambda name, content, extras: (

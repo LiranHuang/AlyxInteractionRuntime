@@ -68,17 +68,23 @@ def reply_user_poke(user_id: str, *, group_id: str = '', dry_run: bool = False) 
     target_user_id = str(user_id or '').strip()
     target_group_id = str(group_id or '').strip()
     if dry_run:
-        return {'handled': True, 'action': 'reply_poke', 'dry_run': True}
+        return {'success': True, 'dry_run': True, 'status_code': 0, 'error': '', 'error_type': ''}
     try:
         api_result = get_snowluma_client().send_poke(target_user_id, group_id=target_group_id or None)
     except Exception as exc:
-        return {'handled': True, 'action': 'reply_poke', 'success': False, 'error': exc.__class__.__name__}
+        return {'success': False, 'dry_run': False, 'status_code': 0, 'error': str(exc)[:160], 'error_type': exc.__class__.__name__}
     success = (
         bool(api_result.get('ok'))
         or str(api_result.get('status', '')).lower() == 'ok'
         or int(api_result.get('status_code') or 0) == 200
     ) if isinstance(api_result, dict) else False
-    return {'handled': True, 'action': 'reply_poke', 'success': success}
+    return {
+        'success': success,
+        'dry_run': False,
+        'status_code': int(api_result.get('status_code') or 0) if isinstance(api_result, dict) else 0,
+        'error': str(api_result.get('error') or '')[:120] if isinstance(api_result, dict) else '',
+        'error_type': '',
+    }
 
 
 def normalize_moderation_actions(value: Any) -> list[dict[str, Any]]:

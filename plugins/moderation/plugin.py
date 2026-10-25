@@ -51,13 +51,25 @@ class ModerationPlugin:
                 raw_sender_id=str(payload.get('raw_sender_id') or ''),
             )
             from plugins.moderation.actions import reply_user_poke
-            result = reply_user_poke(user_id, group_id=group_id, dry_run=payload.get('dry_run') is True)
-            if result.get('dry_run') is True:
+            execution = reply_user_poke(user_id, group_id=group_id, dry_run=payload.get('dry_run') is True)
+            if execution.get('dry_run') is True:
                 self.services.audit('inbound_user_poke_reply_dry_run', group_id=group_id, user_id=user_id)
-            elif result.get('success') is True:
-                self.services.audit('inbound_user_poke_reply_sent', group_id=group_id, user_id=user_id)
+                result = {'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': group_id, 'user_id': user_id}
+            elif execution.get('success') is True:
+                self.services.audit(
+                    'inbound_user_poke_reply_sent', group_id=group_id, user_id=user_id,
+                    success=True, status_code=int(execution.get('status_code') or 0), error=str(execution.get('error') or '')[:120],
+                )
+                result = {'handled': True, 'action': 'reply_poke', 'success': True}
             else:
-                self.services.audit('inbound_user_poke_reply_failed', group_id=group_id, user_id=user_id, error_type=str(result.get('error') or 'api_failed'))
+                error_type = str(execution.get('error_type') or 'api_failed')
+                self.services.audit(
+                    'inbound_user_poke_reply_failed', group_id=group_id, user_id=user_id,
+                    error_type=error_type, status_code=int(execution.get('status_code') or 0), error=str(execution.get('error') or '')[:120],
+                )
+                result = {'handled': True, 'action': 'reply_poke', 'success': False}
+                if execution.get('error_type'):
+                    result['error'] = error_type
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': operation,
                 'decision': {'outcome': 'processed', 'result': result},

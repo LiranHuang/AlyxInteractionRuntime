@@ -2596,7 +2596,7 @@ def _moderation_user_poke_reply_decision(body: dict[str, Any], *, group_id: str,
     result = decision['result']
     if result.get('handled') is not True or result.get('action') != 'reply_poke':
         return None
-    if result.get('dry_run') is True and set(result) == {'handled', 'action', 'dry_run'}:
+    if result.get('dry_run') is True and set(result) == {'handled', 'action', 'dry_run', 'group_id', 'user_id'} and result.get('group_id') == group_id and result.get('user_id') == user_id:
         return dict(result)
     if result.get('success') is True and set(result) == {'handled', 'action', 'success'}:
         return dict(result)
