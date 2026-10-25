@@ -63,6 +63,7 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
+from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 from app.adapters.qqbot_adapter import (
     QQBotUserIdentityUnresolved,
     is_qqbot_self,
@@ -524,33 +525,6 @@ QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
 QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
-
-
-def _snowluma_event_time_seconds(body: dict[str, Any]) -> float | None:
-    value = body.get('time')
-    if value is None or value == '':
-        return None
-    try:
-        event_ts = float(value)
-    except (TypeError, ValueError):
-        return None
-    if event_ts <= 0:
-        return None
-    return event_ts
-
-
-def _snowluma_stale_replay_age_seconds(body: dict[str, Any], *, now: float | None = None) -> float | None:
-    if str(body.get('post_type') or '') != 'message':
-        return None
-    event_ts = _snowluma_event_time_seconds(body)
-    if event_ts is None:
-        return None
-    return float(now if now is not None else time.time()) - event_ts
-
-
-def _is_snowluma_stale_replay_message(body: dict[str, Any], *, now: float | None = None, max_age_seconds: int = SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS) -> bool:
-    age = _snowluma_stale_replay_age_seconds(body, now=now)
-    return age is not None and age > max_age_seconds
 
 
 @app.post('/internal/qqma-recharge-action')
@@ -2091,8 +2065,11 @@ async def snowluma_webhook(request: Request):
     if not _join_workflows_maintain_state():
         audit('join_workflows_state_maintenance_unavailable', {})
     post_type = str(body.get('post_type', '') or '')
-    if ingress_transport == 'snowluma' and _is_snowluma_stale_replay_message(body):
-        age = _snowluma_stale_replay_age_seconds(body)
+    if ingress_transport == 'snowluma' and is_stale_replay_message(
+        body,
+        max_age_seconds=SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS,
+    ):
+        age = stale_replay_age_seconds(body)
         audit('inbound_snowluma_stale_replay_ignored', {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,

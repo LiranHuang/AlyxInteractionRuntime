@@ -71,10 +71,43 @@ def test_snowluma_stale_replay_message_is_ignored_before_routing() -> None:
 
 def test_snowluma_fresh_message_is_not_stale_replay() -> None:
     main = _load_main()
-    assert main._is_snowluma_stale_replay_message({
+    from app.snowluma_replay_guard import is_stale_replay_message
+
+    assert is_stale_replay_message({
         'post_type': 'message',
         'time': 1000,
-    }, now=1000 + main.SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS - 1) is False
+    }, now=1000 + main.SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS - 1,
+       max_age_seconds=main.SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS) is False
+
+
+def test_snowluma_replay_guard_boundaries_and_invalid_times() -> None:
+    from app.snowluma_replay_guard import event_time_seconds, is_stale_replay_message, stale_replay_age_seconds
+
+    message = {'post_type': 'message', 'time': 1000}
+    assert stale_replay_age_seconds(message, now=1300) == 300
+    assert is_stale_replay_message(message, now=1299, max_age_seconds=300) is False
+    assert is_stale_replay_message(message, now=1300, max_age_seconds=300) is False
+    assert is_stale_replay_message(message, now=1301, max_age_seconds=300) is True
+    for value in (None, '', 'not-a-timestamp', 0, -1):
+        body = {'post_type': 'message', 'time': value}
+        assert event_time_seconds(body) is None
+        assert is_stale_replay_message(body, now=1301, max_age_seconds=300) is False
+    assert is_stale_replay_message({'post_type': 'notice', 'time': 1000}, now=1301, max_age_seconds=300) is False
+
+
+def test_main_delegates_to_pure_replay_guard() -> None:
+    main_source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    guard_source = (ROOT / 'app' / 'snowluma_replay_guard.py').read_text(encoding='utf-8')
+    for legacy_definition in (
+        'def _snowluma_event_time_seconds',
+        'def _snowluma_stale_replay_age_seconds',
+        'def _is_snowluma_stale_replay_message',
+    ):
+        assert legacy_definition not in main_source
+    assert 'from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds' in main_source
+    assert 'app.main' not in guard_source
+    assert 'router' not in guard_source
+    assert 'plugin' not in guard_source
 
 
 def test_snowluma_envelope_preserves_original_event_time() -> None:
@@ -95,5 +128,7 @@ def test_snowluma_envelope_preserves_original_event_time() -> None:
 if __name__ == '__main__':
     test_snowluma_stale_replay_message_is_ignored_before_routing()
     test_snowluma_fresh_message_is_not_stale_replay()
+    test_snowluma_replay_guard_boundaries_and_invalid_times()
+    test_main_delegates_to_pure_replay_guard()
     test_snowluma_envelope_preserves_original_event_time()
     print('OK: snowluma stale replay guard verified')
