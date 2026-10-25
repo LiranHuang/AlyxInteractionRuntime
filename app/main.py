@@ -6,20 +6,17 @@ import ipaddress
 import json
 import os
 import re
-import contextlib
 import socket
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import asyncio
 import httpx
 import yaml
-from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
@@ -83,6 +80,30 @@ def _plugin_route_service(name: str):
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
     return plugin_runtime().dispatch_named_legacy(name, content, context)
+
+
+def _start_optional_plugin_lifecycle(plugin_name: str, operation: str) -> bool:
+    """Best-effort framework dispatch for optional plugin-owned startup work."""
+    try:
+        routed = _dispatch_named_plugin(plugin_name, '', {'_qqa_internal_operation': operation})
+    except Exception as exc:
+        audit('optional_plugin_lifecycle_start_unavailable', {
+            'plugin': plugin_name,
+            'operation': operation,
+            'error_type': exc.__class__.__name__,
+        })
+        return False
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in {'scheduled', 'disabled'}:
+        return True
+    error = decision.get('error') if isinstance(decision, dict) else None
+    audit('optional_plugin_lifecycle_start_unavailable', {
+        'plugin': plugin_name,
+        'operation': operation,
+        'reason': 'plugin_failed' if isinstance(error, str) and error.strip() else 'invalid_plugin_receipt',
+        'error_type': str(error)[:200] if isinstance(error, str) else '',
+    })
+    return False
 
 
 def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -1096,7 +1117,6 @@ async def _startup_weekly_auto_finalize() -> None:
         audit('weekly_report_plugin_background_start_failed', {
             'error': f'{exc.__class__.__name__}: {str(exc)[:240]}',
         })
-    wake_cfg = _startup_notice_cfg()
     mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
     persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
     if bool(mirror_cfg.get('enabled', True)):
@@ -1122,9 +1142,7 @@ async def _startup_weekly_auto_finalize() -> None:
             auth_token=str(snowluma_auth.get('token') or ''),
         )
     _wotb_news_watcher_start()
-    if bool(wake_cfg.get('enabled', False)):
-        delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
-        threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
+    _start_optional_plugin_lifecycle('startup_wake_notice', 'startup_wake_notice.lifecycle_start.v1')
 
 
 @app.on_event('shutdown')
@@ -1147,12 +1165,6 @@ SYSTEM_REQUEST_POLL_STOP = threading.Event()
 SYSTEM_REQUEST_POLL_INTERVAL_SECONDS = 30
 SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS = 60
 JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS = 72 * 60 * 60
-STARTUP_WAKE_STATE_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.json'
-STARTUP_WAKE_LOCK_PATH = BASE / 'qq_agent_service/state/startup_wake_notice.lock'
-
-
-def now_iso() -> str:
-    return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
 def staging_outbound_dry_run() -> bool:
@@ -1164,23 +1176,6 @@ def _system_poll_wait_seconds(result: dict[str, Any] | None, *, active_seconds: 
     if bool(payload.get('ok')) and (int(payload.get('polled') or 0) > 0 or int(payload.get('handled') or 0) > 0):
         return max(1, int(active_seconds or 1))
     return max(1, int(idle_seconds or active_seconds or 1))
-
-
-def _startup_notice_cfg() -> dict[str, Any]:
-    cfg = CFG.get('startup_wake_notice', {}) if isinstance(CFG, dict) else {}
-    return cfg if isinstance(cfg, dict) else {}
-
-
-def _is_primary_runtime_for_startup_notice() -> bool:
-    if staging_outbound_dry_run():
-        return False
-    staging_cfg = CFG.get('staging', {}) if isinstance(CFG, dict) else {}
-    if isinstance(staging_cfg, dict) and bool(staging_cfg.get('enabled', False)):
-        return False
-    outbound_url = str(((CFG.get('bridge') or {}) if isinstance(CFG, dict) else {}).get('outbound_url', '') or '')
-    if outbound_url and ':18910' not in outbound_url:
-        return False
-    return True
 
 
 def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
@@ -1196,99 +1191,6 @@ def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: 
     if has_audio:
         return '请听这段语音'
     return ''
-
-
-def _today_in_tz(tz_name: str) -> str:
-    try:
-        return datetime.now(ZoneInfo(str(tz_name or 'Asia/Shanghai'))).strftime('%Y-%m-%d')
-    except Exception:
-        return datetime.now().strftime('%Y-%m-%d')
-
-
-def _startup_notice_targets(cfg: dict[str, Any]) -> list[str]:
-    raw = list(cfg.get('groups', []) or [])
-    if raw:
-        return [str(x).strip() for x in raw if str(x).strip()]
-    return get_groups_for_feature('startup_wake_notice')
-
-
-def _startup_notice_run() -> None:
-    cfg = _startup_notice_cfg()
-    if not bool(cfg.get('enabled', False)):
-        return
-    if not _is_primary_runtime_for_startup_notice():
-        audit('startup_wake_notice_skipped_not_primary_runtime', {})
-        return
-
-    lock_fd: int | None = None
-    try:
-        STARTUP_WAKE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        lock_fd = os.open(str(STARTUP_WAKE_LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        audit('startup_wake_notice_lock_skip', {})
-        return
-    except Exception as exc:
-        audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
-        return
-
-    try:
-        tz_name = str(cfg.get('timezone', 'Asia/Shanghai') or 'Asia/Shanghai')
-        date_key = _today_in_tz(tz_name)
-        message = str(cfg.get('message', '') or '').strip()
-        targets = _startup_notice_targets(cfg)
-        audit('startup_wake_notice_started', {'date': date_key, 'timezone': tz_name, 'targets': targets})
-        if not message:
-            audit('startup_wake_notice_no_message', {'date': date_key, 'timezone': tz_name})
-            return
-        if not targets:
-            audit('startup_wake_notice_no_targets', {'date': date_key, 'timezone': tz_name})
-            return
-
-        state = _read_json(STARTUP_WAKE_STATE_PATH)
-        if not isinstance(state, dict):
-            state = {}
-        last_date = str(state.get('last_sent_date', '') or '')
-        sent_groups = state.get('sent_groups', {}) if isinstance(state.get('sent_groups'), dict) else {}
-        if last_date != date_key:
-            sent_groups = {}
-
-        updated = False
-        for gid in targets:
-            if not is_feature_enabled(gid, 'startup_wake_notice'):
-                audit('startup_wake_notice_skipped_group_disabled', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False})
-                continue
-            if isinstance(sent_groups.get(gid), dict):
-                audit('startup_wake_notice_skipped_already_sent', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': True})
-                continue
-            audit('startup_wake_notice_send_attempt', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False})
-            result = send_group_text(gid, message, source='startup_wake_notice', context={'date': date_key, 'timezone': tz_name})
-            success = bool(result.get('success', False))
-            retcode = result.get('retcode')
-            if success:
-                sent_groups[gid] = {'sent_at': now_iso(), 'retcode': retcode if retcode is not None else 0}
-                updated = True
-                audit('startup_wake_notice_sent', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': True, 'retcode': retcode if retcode is not None else 0})
-            else:
-                audit('startup_wake_notice_failed', {'date': date_key, 'timezone': tz_name, 'group_id': gid, 'success': False, 'retcode': retcode if retcode is not None else -1})
-
-        if updated:
-            state = {'last_sent_date': date_key, 'timezone': tz_name, 'sent_groups': sent_groups}
-            _write_json(STARTUP_WAKE_STATE_PATH, state)
-            audit('startup_wake_notice_state_written', {'date': date_key, 'timezone': tz_name, 'sent_group_count': len(sent_groups)})
-    finally:
-        if lock_fd is not None:
-            with contextlib.suppress(Exception):
-                os.close(lock_fd)
-        with contextlib.suppress(Exception):
-            STARTUP_WAKE_LOCK_PATH.unlink(missing_ok=True)
-
-
-def _startup_notice_thread_entry(delay_seconds: int) -> None:
-    try:
-        time.sleep(max(0, int(delay_seconds)))
-        _startup_notice_run()
-    except Exception as exc:
-        audit('startup_wake_notice_failed', {'error': str(exc)[:200]})
 
 
 def _snowluma_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:

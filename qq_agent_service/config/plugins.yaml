@@ -608,3 +608,12 @@ plugins:
   - moderation.qqma_actions
   state_dir: qq_agent_service/state
   config: {}
+- name: startup_wake_notice
+  module: plugins.startup_wake_notice.plugin
+  factory: create_plugin
+  priority: 61
+  enabled: true
+  permissions:
+  - startup_wake_notice.send
+  state_dir: qq_agent_service/state
+  config: {}

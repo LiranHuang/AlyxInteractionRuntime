@@ -2827,6 +2827,42 @@ def test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_
     assert '_proactive_lifecycle_stop()' in lifecycle_source
 
 
+def test_startup_wake_notice_lifecycle_is_plugin_owned_and_main_is_best_effort_only() -> None:
+    from app import main
+    from plugins.startup_wake_notice.plugin import LIFECYCLE_START_OPERATION, StartupWakeNoticePlugin
+
+    plugin = StartupWakeNoticePlugin()
+    original_start = plugin.__class__.__dict__['on_message']
+    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] in ({'outcome': 'scheduled'}, {'outcome': 'disabled'})
+    assert plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'other'})).type == PluginResultType.PASS
+    assert original_start is StartupWakeNoticePlugin.__dict__['on_message']
+
+    original_dispatch, original_audit = main._dispatch_named_plugin, main.audit
+    audits: list[tuple[str, dict]] = []
+    try:
+        main.audit = lambda event, payload: audits.append((event, payload))
+        main._dispatch_named_plugin = lambda name, content, extras: {'decision': {'outcome': 'scheduled'}}
+        assert main._start_optional_plugin_lifecycle('startup_wake_notice', LIFECYCLE_START_OPERATION) is True
+        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'scheduled', 'extra': True}}, {'decision': {'outcome': 'failed', 'error': 'failed'}}):
+            main._dispatch_named_plugin = lambda name, content, extras, routed=routed: routed
+            assert main._start_optional_plugin_lifecycle('startup_wake_notice', LIFECYCLE_START_OPERATION) is False
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('plugin unavailable'))
+        assert main._start_optional_plugin_lifecycle('startup_wake_notice', LIFECYCLE_START_OPERATION) is False
+    finally:
+        main._dispatch_named_plugin, main.audit = original_dispatch, original_audit
+    assert len(audits) == 6
+
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    retired = {'_startup_notice_cfg', '_is_primary_runtime_for_startup_notice', '_startup_notice_targets', '_startup_notice_run', '_startup_notice_thread_entry'}
+    defined = {node.name for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert not (retired & defined)
+    lifecycle_source = source[source.index('async def _startup_weekly_auto_finalize()'):source.index('WEEKLY_REPORTS_DIR =')]
+    assert lifecycle_source.index('_wotb_news_watcher_start()') < lifecycle_source.index("_start_optional_plugin_lifecycle('startup_wake_notice', 'startup_wake_notice.lifecycle_start.v1')")
+    assert 'send_group_text' not in lifecycle_source and 'threading.Thread' not in lifecycle_source
+    assert 'startup_wake_notice.json' not in source and 'startup_wake_notice.lock' not in source
+
+
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
     from types import SimpleNamespace
     from qq_agent_service.app import qqma_session_mirror as mirror
@@ -2917,5 +2953,6 @@ if __name__ == '__main__':
     test_join_workflows_owns_newcomer_followup_operations()
     test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
+    test_startup_wake_notice_lifecycle_is_plugin_owned_and_main_is_best_effort_only()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')
