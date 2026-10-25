@@ -10,7 +10,8 @@ from pathlib import Path
 
 import yaml
 
-from plugins.acestep_singing.plugin import AceStepSingingError, AceStepSingingService
+from plugins.acestep_singing.plugin import AceStepSingingError, AceStepSingingPlugin, AceStepSingingService
+from qqa_core import PluginRuntime
 
 ROOT = Path(__file__).resolve().parents[1]
 WAV = b'RIFF' + (b'\x00' * 4092)
@@ -248,7 +249,7 @@ def test_managed_runtime_switches_gpu_owners_and_restores_cosyvoice() -> None:
     }
 
 
-def test_one_plugin_and_one_internal_route_owner() -> None:
+def test_one_plugin_and_one_manifest_declared_http_capability_owner() -> None:
     config = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text())
     owners = [item for item in config['plugins'] if item.get('name') == 'acestep_singing']
     assert len(owners) == 1
@@ -273,29 +274,51 @@ def test_one_plugin_and_one_internal_route_owner() -> None:
         'qq_agent_service/state/plugins/acestep_singing/references',
         'qq_agent_service/state/plugins/cosyvoice_tts',
     ]
+    assert owners[0]['config']['internal_http_capabilities'] == {
+        'singing-generate': {'operation': 'acestep_singing.http_generate.v1'},
+    }
     manifest_config = yaml.safe_load((ROOT / 'plugins/acestep_singing/plugin.yaml').read_text())['config']
     assert manifest_config['max_reference_audio_bytes'] == owners[0]['config']['max_reference_audio_bytes']
     assert manifest_config['allowed_reference_audio_roots'] == owners[0]['config']['allowed_reference_audio_roots']
     source = (ROOT / 'app/main.py').read_text()
     tree = ast.parse(source)
-    routes = [
-        node for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == 'internal_singing_generate'
-    ]
+    routes = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_plugin_capability']
     assert len(routes) == 1
     calls = [node for node in ast.walk(routes[0]) if isinstance(node, ast.Call)]
     assert any(
-        isinstance(call.func, ast.Name)
-        and call.func.id == '_media_generation_decision'
-        and len(call.args) >= 2
-        and isinstance(call.args[0], ast.Constant)
-        and call.args[0].value == 'acestep_singing'
-        and isinstance(call.args[1], ast.Constant)
-        and call.args[1].value == 'acestep_singing.generate.v1'
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == 'dispatch_configured_http_capability_legacy'
         for call in calls
     )
     assert not any(isinstance(call.func, ast.Attribute) and call.func.attr == 'generate' for call in calls)
+    assert 'def internal_singing_generate' not in source
+    assert "_media_generation_decision('acestep_singing'" not in source
     assert 'from plugins.acestep_singing.plugin import AceStepSingingError' not in source
+
+
+def test_manifest_capability_dispatches_only_the_configured_acestep_plugin() -> None:
+    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service/config/plugins.yaml')
+    try:
+        host = runtime.host()
+        plugin = host.get_plugin('acestep_singing')
+        assert isinstance(plugin, AceStepSingingPlugin)
+        plugin.service.generate = lambda request: {
+            'ok': True,
+            'contract': request['contract'],
+            'audio_path': '/tmp/singing.wav',
+        }
+        routed = runtime.dispatch_configured_http_capability_legacy(
+            'singing-generate',
+            {'contract': 'qqma_alyx_singing', 'lyrics': 'song', 'style': 'pop'},
+        )
+        assert isinstance(routed, dict) and routed['decision'] == {
+            'outcome': 'http_success',
+            'status': 200,
+            'body': {'ok': True, 'contract': 'qqma_alyx_singing', 'audio_path': '/tmp/singing.wav'},
+        }
+        assert [loaded.name for loaded in host.plugins] == ['acestep_singing']
+    finally:
+        runtime.reset()
 
 
 def test_model_units_use_d_drive_payload_and_wsl_venvs() -> None:

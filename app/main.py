@@ -300,41 +300,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
     return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
 
 
-@app.post('/internal/singing-generate')
-async def internal_singing_generate(request: Request):
-    """QQMA's narrow bridge to the sole QQA-owned ACE-Step singing service."""
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    try:
-        decision = _media_generation_decision('acestep_singing', 'acestep_singing.generate.v1', body)
-    except Exception as exc:
-        unified_audit(
-            'internal_acestep_singing_failed',
-            contract=str(body.get('contract') or '')[:80],
-            error_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=502, detail='acestep_singing_generation_failed')
-    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
-        unified_audit('internal_acestep_singing_rejected', error_type='plugin_rejected')
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_acestep_singing_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
-        raise HTTPException(status_code=502, detail='acestep_singing_generation_failed')
-    unified_audit(
-        'internal_acestep_singing_finished',
-        contract=str(result.get('contract') or '')[:80],
-        task_id=str(result.get('task_id') or '')[:120],
-        audio_path=str(result.get('audio_path') or '')[:300],
-    )
-    return result
-
-
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
 
 QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60

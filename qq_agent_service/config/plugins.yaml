@@ -322,6 +322,9 @@ plugins:
   - acestep_singing.probe
   state_dir: qq_agent_service/state/plugins/acestep_singing
   config:
+    internal_http_capabilities:
+      singing-generate:
+        operation: acestep_singing.http_generate.v1
     base_url: http://127.0.0.1:8001
     model: acestep-v15-turbo
     lm_model: acestep-5Hz-lm-0.6B

@@ -2116,6 +2116,39 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_failed', 'status': 502, 'detail': 'cosyvoice_tts_generation_failed',
     }
+    singing_http = AceStepSingingPlugin()
+    singing_http.service.generate = lambda _request: {'audio_path': '/tmp/singing.wav', 'ok': True}
+    http_result = singing_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_success', 'status': 200, 'body': {'audio_path': '/tmp/singing.wav', 'ok': True},
+    }
+    singing_http.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('invalid request'))
+    http_result = singing_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request',
+    }
+    singing_http.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
+    http_result = singing_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_failed', 'status': 502, 'detail': 'acestep_singing_generation_failed',
+    }
+    singing_http.service.generate = lambda _request: 'malformed result'
+    http_result = singing_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_failed', 'status': 502, 'detail': 'acestep_singing_generation_failed',
+    }
 
 
 def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> None:
@@ -2126,34 +2159,6 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     class JsonRequest:
         async def json(self):
             return {'contract': 'test'}
-
-    endpoints = ((main.internal_singing_generate, 'acestep_singing_generation_failed'),)
-    original = main._media_generation_decision
-    try:
-        main._media_generation_decision = lambda *_args: {'outcome': 'success', 'result': {'media_path': '/tmp/ok'}}
-        for endpoint, _failure in endpoints:
-            assert asyncio.run(endpoint(JsonRequest())) == {'media_path': '/tmp/ok'}
-        for decision in (
-            None,
-            {'outcome': 'failed'},
-            {'outcome': 'success', 'result': 'malformed'},
-        ):
-            main._media_generation_decision = lambda *_args, decision=decision: decision
-            for endpoint, failure in endpoints:
-                try:
-                    asyncio.run(endpoint(JsonRequest()))
-                    raise AssertionError('non-success media decision must fail closed')
-                except HTTPException as exc:
-                    assert exc.status_code == 502 and exc.detail == failure
-        main._media_generation_decision = lambda *_args: {'outcome': 'rejected', 'detail': 'invalid request'}
-        for endpoint, _failure in endpoints:
-            try:
-                asyncio.run(endpoint(JsonRequest()))
-                raise AssertionError('rejected media decision must be a client error')
-            except HTTPException as exc:
-                assert exc.status_code == 400 and exc.detail == 'invalid request'
-    finally:
-        main._media_generation_decision = original
 
     class CapabilityRuntime:
         def __init__(self, capability, decision):
@@ -2167,7 +2172,7 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
 
     original_runtime = main.plugin_runtime
     try:
-        for capability in ('comfyui-wai-generate', 'cosyvoice-tts-generate'):
+        for capability in ('comfyui-wai-generate', 'cosyvoice-tts-generate', 'singing-generate'):
             main.plugin_runtime = lambda capability=capability: CapabilityRuntime(
                 capability,
                 {'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/ok'}},
@@ -2192,7 +2197,9 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert 'def internal_comfyui_wai_generate' not in source
     assert 'def internal_cosyvoice_tts_generate' not in source
+    assert 'def internal_singing_generate' not in source
     assert "_media_generation_decision('cosyvoice_tts'" not in source
+    assert "_media_generation_decision('acestep_singing'" not in source
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:
