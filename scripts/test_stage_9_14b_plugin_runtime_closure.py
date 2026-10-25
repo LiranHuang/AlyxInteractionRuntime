@@ -328,6 +328,7 @@ def test_meme_learning_management_operation_is_plugin_owned_and_fails_closed() -
 
 
 def test_wotb_soft_route_operations_are_plugin_owned() -> None:
+    from app import main
     from plugins.wotb.plugin import WotbPlugin
 
     plugin = WotbPlugin()
@@ -342,10 +343,38 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     for operation, payload, expected in cases:
         result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload})).to_legacy()
         assert isinstance(result, dict) and result['decision'] == expected
+
+    priority_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'content': '确认绑定'}
+    original_dispatch = main._dispatch_named_plugin
+    calls: list[tuple] = []
+    try:
+        main._dispatch_named_plugin = lambda name, content, payload: calls.append((name, content, payload)) or {'decision': {'result': {'handled': True, 'reply': '已确认'}}}
+        assert main._wotb_priority_handle('确认绑定', priority_context) == {'handled': True, 'reply': '已确认'}
+        assert calls == [('wotb', '', {
+            '_qqa_internal_operation': 'wotb.priority_handle.v1',
+            '_qqa_internal_payload': {'content': '确认绑定', 'context': priority_context},
+        })]
+        for returned in (None, {}, {'decision': {}}, {'decision': {'result': 'bad'}}, {'decision': {'result': []}}):
+            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
+            assert main._wotb_priority_handle('确认绑定', priority_context) is None
+        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('priority unavailable'))
+        try:
+            main._wotb_priority_handle('确认绑定', priority_context)
+            raise AssertionError('priority dispatch failures must reach the existing caller audit')
+        except RuntimeError as exc:
+            assert str(exc) == 'priority unavailable'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert '.binding_for_user(' not in source
     assert '.handle_priority(' not in source
     assert '.looks_like_command(' not in source
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    main_tree = ast.parse(main_source)
+    handler = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_wotb_priority_handle')
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'handle_priority' for node in ast.walk(handler))
+    inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_snowluma_message_async')
+    assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
 
 
 def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> None:

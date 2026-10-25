@@ -140,6 +140,19 @@ def _team_match_keyword_hit(text: str, context: dict[str, Any]) -> bool:
     return isinstance(decision, dict) and decision.get('keyword_hit') is True
 
 
+def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('wotb', '', {
+        '_qqa_internal_operation': 'wotb.priority_handle.v1',
+        '_qqa_internal_payload': {
+            'content': str(content or ''),
+            'context': dict(context),
+        },
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return dict(result) if isinstance(result, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -3127,8 +3140,7 @@ async def snowluma_webhook(request: Request):
                 })
                 return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
             try:
-                service = _plugin_route_service('wotb')
-                auto_bind_confirm = service.handle_priority(clean_content, tm_ctx) if service is not None else None
+                auto_bind_confirm = _wotb_priority_handle(clean_content, tm_ctx)
                 if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
                     audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
                     reply_text = str(auto_bind_confirm.get('reply') or '').strip()
