@@ -305,6 +305,13 @@ model_backend:
   fallback_to_cli: false
   gateway_debug: false
   cli_use_local: true
+generic_api:
+  enabled: false
+  endpoint: ''
+  model: ''
+  api_key_env: ''
+  timeout_seconds: 45
+  persona_path: state/persona/persona.md
 persistent_backend:
   enabled: true
   experimental: true

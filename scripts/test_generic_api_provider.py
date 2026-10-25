@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import generic_api_provider as provider
 from qq_agent_service.app import model_backend
@@ -63,6 +68,16 @@ def generic_request() -> dict:
 
 
 def main() -> None:
+    runtime_config = model_backend.load_config()
+    assert runtime_config['model_backend']['mode'] == 'persistent'
+    assert runtime_config['generic_api'] == {
+        'enabled': False,
+        'endpoint': '',
+        'model': '',
+        'api_key_env': '',
+        'timeout_seconds': 45,
+        'persona_path': 'state/persona/persona.md',
+    }
     original_root = provider.SERVICE_ROOT
     original_key = os.environ.get('ALYX_TEST_GENERIC_API_KEY')
     try:
