@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import json
 import multiprocessing
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,22 @@ def test_unknown_delivery_is_persisted_and_never_replayed(exact_lane: FakeGroupC
     assert second['deduplicated'] is True
 
 
+def test_confirmed_failure_is_persisted_and_never_replayed(exact_lane: FakeGroupClient) -> None:
+    exact_lane.responses.append({
+        'ok': False,
+        'status_code': 400,
+        'body': {'status': 'failed', 'retcode': 100, 'message': 'rejected'},
+    })
+    first = _send(exact_lane)
+    second = _send(exact_lane)
+
+    assert first['success'] is False
+    assert first['outcome'] == 'failed'
+    assert second['outcome'] == 'failed'
+    assert second['deduplicated'] is True
+    assert len(exact_lane.calls) == 1
+
+
 def test_claim_never_expires_and_cannot_replay(exact_lane: FakeGroupClient, monkeypatch: pytest.MonkeyPatch) -> None:
     first = _send(exact_lane)
     monkeypatch.setattr(outbound.time, 'time', lambda: 9_999_999_999.0)
@@ -198,6 +215,69 @@ def test_multiprocess_claim_is_atomic(tmp_path: Path) -> None:
 
 def test_corrupt_idempotency_state_fails_closed_without_send(exact_lane: FakeGroupClient) -> None:
     outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text('{broken', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
+        _send(exact_lane)
+    assert exact_lane.calls == []
+
+
+def test_structurally_corrupt_idempotency_state_fails_closed_without_send(exact_lane: FakeGroupClient) -> None:
+    storage_key = outbound._qqma_group_send_storage_key('correction-111840729-existing')
+    valid_pending = {
+        'ts': 1_700_000_000.0,
+        'status': 'pending',
+        'message_id': '',
+        'group_id': '111840729',
+        'text_sha256': hashlib.sha256(b'existing').hexdigest(),
+        'result': {},
+    }
+    corrupt_states = [
+        {'not-a-storage-key': dict(valid_pending)},
+        {storage_key: {**valid_pending, 'group_id': 'not-a-group'}},
+        {storage_key: {**valid_pending, 'text_sha256': 'not-a-sha256'}},
+        {storage_key: {**valid_pending, 'status': 'unknown-status'}},
+        {storage_key: {**valid_pending, 'result': {'unexpected': True}}},
+        {storage_key: {**valid_pending, 'extra': 'field'}},
+    ]
+    for state in corrupt_states:
+        outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text(
+            json.dumps(state),
+            encoding='utf-8',
+        )
+        with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
+            _send(exact_lane)
+    assert exact_lane.calls == []
+
+
+def test_finished_idempotency_result_must_bind_to_entry(exact_lane: FakeGroupClient) -> None:
+    key = 'correction-111840729-existing'
+    storage_key = outbound._qqma_group_send_storage_key(key)
+    text_sha256 = hashlib.sha256(b'existing').hexdigest()
+    result = {
+        'success': True,
+        'outcome': 'sent',
+        'delivery_status': 'success',
+        'reason': '',
+        'group_id': '222222222',
+        'idempotency_key': key,
+        'text_sha256': text_sha256,
+        'deduplicated': False,
+        'retry_safe': False,
+        'message_id': 'msg-1',
+        'transport': 'snowluma',
+        'status_code': 200,
+        'retcode': 0,
+    }
+    state = {
+        storage_key: {
+            'ts': 1_700_000_000.0,
+            'status': 'sent',
+            'message_id': 'msg-1',
+            'group_id': '111840729',
+            'text_sha256': text_sha256,
+            'result': result,
+        },
+    }
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text(json.dumps(state), encoding='utf-8')
     with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
         _send(exact_lane)
     assert exact_lane.calls == []

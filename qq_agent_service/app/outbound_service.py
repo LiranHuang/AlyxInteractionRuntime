@@ -4,6 +4,7 @@ import hashlib
 import base64
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
@@ -410,12 +411,70 @@ def _save_qqma_group_send_state(data: dict[str, Any]) -> None:
             pass
 
 
+def _qqma_group_send_state_corrupt() -> None:
+    raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
+
+
+def _validate_qqma_group_send_result(storage_key: str, entry: dict[str, Any]) -> None:
+    result = entry.get('result')
+    if not isinstance(result, dict):
+        _qqma_group_send_state_corrupt()
+    status = entry['status']
+    if status == 'pending':
+        if result or entry['message_id']:
+            _qqma_group_send_state_corrupt()
+        return
+    required_fields = {
+        'success', 'outcome', 'delivery_status', 'reason', 'group_id',
+        'idempotency_key', 'text_sha256', 'deduplicated', 'retry_safe',
+        'message_id', 'transport', 'status_code', 'retcode',
+    }
+    if set(result) != required_fields:
+        _qqma_group_send_state_corrupt()
+    if not isinstance(result['success'], bool):
+        _qqma_group_send_state_corrupt()
+    if result['outcome'] != status:
+        _qqma_group_send_state_corrupt()
+    expected_delivery = {'sent': 'success', 'delivery_unknown': 'unknown', 'failed': 'failed'}[status]
+    if result['delivery_status'] != expected_delivery or result['success'] != (status == 'sent'):
+        _qqma_group_send_state_corrupt()
+    if not isinstance(result['reason'], str) or not isinstance(result['transport'], str):
+        _qqma_group_send_state_corrupt()
+    if result['group_id'] != entry['group_id'] or result['text_sha256'] != entry['text_sha256']:
+        _qqma_group_send_state_corrupt()
+    if not isinstance(result['idempotency_key'], str) or _qqma_group_send_storage_key(result['idempotency_key']) != storage_key:
+        _qqma_group_send_state_corrupt()
+    if result['deduplicated'] is not False or result['retry_safe'] is not False:
+        _qqma_group_send_state_corrupt()
+    if result['message_id'] != entry['message_id']:
+        _qqma_group_send_state_corrupt()
+    if not isinstance(result['message_id'], str):
+        _qqma_group_send_state_corrupt()
+    if isinstance(result['status_code'], bool) or not isinstance(result['status_code'], int) or result['status_code'] < 0:
+        _qqma_group_send_state_corrupt()
+    if result['retcode'] is not None and isinstance(result['retcode'], (dict, list, bool)):
+        _qqma_group_send_state_corrupt()
+
+
 def _validate_qqma_group_send_state(data: dict[str, Any]) -> None:
-    for entry in data.values():
-        if not isinstance(entry, dict):
-            raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
-        if not str(entry.get('group_id') or '') or not str(entry.get('text_sha256') or ''):
-            raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
+    required_fields = {'ts', 'status', 'message_id', 'group_id', 'text_sha256', 'result'}
+    for storage_key, entry in data.items():
+        if not isinstance(storage_key, str) or not re.fullmatch(r'[a-f0-9]{64}', storage_key):
+            _qqma_group_send_state_corrupt()
+        if not isinstance(entry, dict) or set(entry) != required_fields:
+            _qqma_group_send_state_corrupt()
+        timestamp = entry['ts']
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp) or timestamp <= 0:
+            _qqma_group_send_state_corrupt()
+        if entry['status'] not in {'pending', 'sent', 'delivery_unknown', 'failed'}:
+            _qqma_group_send_state_corrupt()
+        if not isinstance(entry['message_id'], str):
+            _qqma_group_send_state_corrupt()
+        if not isinstance(entry['group_id'], str) or not re.fullmatch(r'[1-9]\d{4,19}', entry['group_id']):
+            _qqma_group_send_state_corrupt()
+        if not isinstance(entry['text_sha256'], str) or not re.fullmatch(r'[a-f0-9]{64}', entry['text_sha256']):
+            _qqma_group_send_state_corrupt()
+        _validate_qqma_group_send_result(storage_key, entry)
 
 
 def _qqma_group_send_claim(
