@@ -28,6 +28,7 @@ ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classificat
 ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_ADMIN_CATALOG_OPERATION = 'arsenal.admin_catalog.v1'
+ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION = 'arsenal.admin_product_delete.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
 ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
@@ -399,6 +400,36 @@ class ArsenalPlugin:
                 })
             if not isinstance(result, dict):
                 self.services.audit('arsenal_admin_catalog_failed', error_type='plugin_result_invalid')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
+            })
+        if operation == ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION:
+            request = payload.get('request')
+            sku = request.get('sku') if isinstance(request, dict) else ''
+            try:
+                result = self.service.delete_admin_product(str(sku or '').strip())
+            except ValueError as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
+                })
+            except Exception as exc:
+                self.services.audit('arsenal_admin_product_delete_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {
+                        'outcome': 'failed',
+                        'detail': str(exc)[:300],
+                        'error_type': exc.__class__.__name__,
+                    },
+                })
+            if not isinstance(result, dict):
+                self.services.audit('arsenal_admin_product_delete_failed', error_type='plugin_result_invalid')
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
                     'decision': {'outcome': 'failed'},

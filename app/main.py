@@ -185,6 +185,17 @@ def _arsenal_admin_catalog_decision() -> dict[str, Any] | None:
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_admin_product_delete_decision(sku: str) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_qqa_internal_payload': {'request': {'sku': str(sku or '').strip()}},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('arsenal', '', {
         '_qqa_internal_operation': 'arsenal.catalog_action.v1',
@@ -3741,10 +3752,20 @@ async def admin_arsenal_product_delete(sku: str, request: Request):
     key = str(sku or '').strip()
     if not key:
         raise HTTPException(status_code=400, detail='sku_required')
-    service = _plugin_route_service('arsenal')
-    if service is None:
+    decision = _arsenal_admin_product_delete_decision(key)
+    if decision is None:
         raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    result = service.delete_admin_product(key)
+    if str(decision.get('outcome') or '') == 'rejected' and isinstance(decision.get('detail'), str):
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
+    if (
+        not isinstance(result, dict)
+        or result.get('ok') is not True
+        or not isinstance(result.get('sku'), str)
+        or result['sku'] != key
+        or not isinstance(result.get('removed'), bool)
+    ):
+        raise HTTPException(status_code=500, detail='arsenal_admin_product_delete_failed')
     audit('admin_arsenal_product_deleted', {'sku': key, 'removed': result['removed']})
     return result
 

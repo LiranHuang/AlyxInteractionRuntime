@@ -847,6 +847,125 @@ def test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed() -> None:
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'admin_catalog' for node in ast.walk(endpoint))
 
 
+def test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    success_receipt = {'ok': True, 'sku': 'sku-1', 'removed': True}
+    plugin.service.delete_admin_product = lambda sku: success_receipt if sku == 'sku-1' else {'ok': True, 'sku': sku, 'removed': False}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': success_receipt}
+    plugin.service.delete_admin_product = lambda _sku: (_ for _ in ()).throw(ValueError('sku_required'))
+    rejected = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1', '_qqa_internal_payload': {'request': {}},
+    })).to_legacy()
+    assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'sku_required'}
+    plugin.service.delete_admin_product = lambda _sku: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+    plugin.service.delete_admin_product = lambda _sku: (_ for _ in ()).throw(RuntimeError('delete failure'))
+    service_failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+    })).to_legacy()
+    assert isinstance(service_failed, dict) and service_failed['decision'] == {
+        'outcome': 'failed', 'detail': 'delete failure', 'error_type': 'RuntimeError',
+    }
+
+    request = object()
+    original_dispatch = main._dispatch_named_plugin
+    original_ensure = main.ensure_admin_request
+    original_audit = main.audit
+    authorized: list[object] = []
+    audits: list[tuple[str, dict]] = []
+    try:
+        main.ensure_admin_request = lambda received: authorized.append(received)
+        boundary_plugin = ArsenalPlugin()
+        boundary_plugin.service.delete_admin_product = lambda sku: {
+            'ok': True, 'sku': sku, 'removed': sku == 'sku-1',
+        }
+        main._dispatch_named_plugin = lambda _name, _content, extras: boundary_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        main.audit = lambda event, payload: audits.append((event, payload))
+        assert asyncio.run(main.admin_arsenal_product_delete(' sku-1 ', request)) == {
+            'ok': True, 'sku': 'sku-1', 'removed': True,
+        }
+        assert asyncio.run(main.admin_arsenal_product_delete('sku-2', request)) == {
+            'ok': True, 'sku': 'sku-2', 'removed': False,
+        }
+        assert authorized == [request, request]
+        assert audits == [
+            ('admin_arsenal_product_deleted', {'sku': 'sku-1', 'removed': True}),
+            ('admin_arsenal_product_deleted', {'sku': 'sku-2', 'removed': False}),
+        ]
+
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('blank SKU must not dispatch'))
+        try:
+            asyncio.run(main.admin_arsenal_product_delete('  ', request))
+            raise AssertionError('blank SKU must retain the pre-dispatch validation')
+        except HTTPException as exc:
+            assert exc.status_code == 400 and exc.detail == 'sku_required'
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {}
+        try:
+            asyncio.run(main.admin_arsenal_product_delete('sku-1', request))
+            raise AssertionError('missing admin delete plugin must remain unavailable')
+        except HTTPException as exc:
+            assert exc.status_code == 503 and exc.detail == 'arsenal_plugin_unavailable'
+        for decision in (
+            {'outcome': 'failed'},
+            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': 'RuntimeError'},
+            {'outcome': 'rejected', 'detail': []},
+            {'outcome': 'success', 'result': 'malformed'},
+            {'outcome': 'success', 'result': {}},
+            {'outcome': 'success', 'result': {'ok': True, 'sku': 'wrong', 'removed': True}},
+            {'outcome': 'success', 'result': {'ok': True, 'sku': 'sku-1', 'removed': 1}},
+        ):
+            main._dispatch_named_plugin = lambda *_args, decision=decision, **_kwargs: {'decision': decision}
+            try:
+                asyncio.run(main.admin_arsenal_product_delete('sku-1', request))
+                raise AssertionError('invalid delete receipt must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_admin_product_delete_failed'
+        assert audits == [
+            ('admin_arsenal_product_deleted', {'sku': 'sku-1', 'removed': True}),
+            ('admin_arsenal_product_deleted', {'sku': 'sku-2', 'removed': False}),
+        ]
+
+        failing_plugin = ArsenalPlugin()
+        failing_plugin.service.delete_admin_product = lambda _sku: (_ for _ in ()).throw(RuntimeError('x' * 400))
+        main._dispatch_named_plugin = lambda _name, _content, extras: failing_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        try:
+            asyncio.run(main.admin_arsenal_product_delete('sku-1', request))
+            raise AssertionError('plugin failure must not expose delete exception details')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_admin_product_delete_failed'
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'rejected', 'detail': 'sku_required'}}
+        try:
+            asyncio.run(main.admin_arsenal_product_delete('sku-1', request))
+            raise AssertionError('complete domain rejection must preserve the bounded client error')
+        except HTTPException as exc:
+            assert exc.status_code == 400 and exc.detail == 'sku_required'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main.ensure_admin_request = original_ensure
+        main.audit = original_audit
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_arsenal_product_delete')
+    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'delete_admin_product' for node in ast.walk(endpoint))
+
+
 def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
     from fastapi import HTTPException
     from app import main
@@ -1951,6 +2070,7 @@ if __name__ == '__main__':
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed()
+    test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
