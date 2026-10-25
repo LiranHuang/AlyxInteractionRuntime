@@ -2666,7 +2666,12 @@ async def admin_weekly_report(request: Request):
         raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
     if not isinstance(decision, dict):
         raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed':
+    if (
+        set(decision) == {'outcome', 'error'}
+        and decision.get('outcome') == 'failed'
+        and isinstance(decision.get('error'), str)
+        and bool(decision['error'].strip())
+    ):
         raise HTTPException(status_code=502, detail='weekly_report_plugin_failed')
     result = decision.get('result') if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' else None
     if not (

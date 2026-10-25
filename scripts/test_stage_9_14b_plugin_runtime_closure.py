@@ -966,6 +966,12 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
         for decision, status, detail in (
             (None, 503, 'weekly_report_plugin_unavailable'),
             ({'outcome': 'failed', 'error': 'runtime_failed'}, 502, 'weekly_report_plugin_failed'),
+            ({'outcome': 'failed', 'error': ''}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': '  '}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': None}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': 1}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': []}, 503, 'weekly_report_plugin_unavailable'),
+            ({'outcome': 'failed', 'error': {}}, 503, 'weekly_report_plugin_unavailable'),
             ({'outcome': 'success', 'result': {'status': 'ready'}}, 503, 'weekly_report_plugin_unavailable'),
             ({'outcome': 'pass'}, 503, 'weekly_report_plugin_unavailable'),
         ):
