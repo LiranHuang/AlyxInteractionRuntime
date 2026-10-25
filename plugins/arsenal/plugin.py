@@ -13,6 +13,7 @@ from qq_agent_service.app import (
     arsenal_session_lifecycle,
     qqma_recharge_tool_runtime,
     qqma_recharge_session_lifecycle,
+    telegram_recharge_bot,
 )
 from qq_agent_service.app.arsenal_launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
@@ -33,6 +34,7 @@ ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION = 'arsenal.admin_product_delete.v1'
 ARSENAL_ADMIN_PRODUCT_SAVE_OPERATION = 'arsenal.admin_product_save.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_QQMA_RECHARGE_ACTION_OPERATION = 'arsenal.qqma_recharge_action.v1'
+ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION = 'arsenal.telegram_recharge_update.v1'
 ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
 ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
 ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
@@ -172,6 +174,9 @@ class ArsenalRouteService:
 
     def run_qqma_recharge_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return qqma_recharge_tool_runtime.run_recharge_tool_action(action, payload)
+
+    def handle_telegram_recharge_update(self, update: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
+        return telegram_recharge_bot.handle_telegram_update(update, dry_run=dry_run)
 
     def start_catalog_update(self, body: dict[str, Any]) -> dict[str, Any]:
         return arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
@@ -560,6 +565,21 @@ class ArsenalPlugin:
                         'detail': detail,
                         'error_type': exc.__class__.__name__,
                     },
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
+            })
+        if operation == ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION:
+            update = payload.get('update')
+            try:
+                result = self.service.handle_telegram_recharge_update(dict(update) if isinstance(update, dict) else {}, dry_run=payload.get('dry_run') is True)
+                if not isinstance(result, dict):
+                    raise TypeError('telegram_recharge_update_result_invalid')
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'failed', 'detail': str(exc)[:300] or exc.__class__.__name__, 'error_type': exc.__class__.__name__},
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,

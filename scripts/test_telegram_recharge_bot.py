@@ -28,6 +28,21 @@ def test_telegram_recharge_webhook_dry_run_route() -> None:
     assert payload["method"] == "sendMessage"
 
 
+def test_telegram_recharge_webhook_dispatches_through_arsenal_plugin() -> None:
+    from app import main
+    update = {'message': {'message_id': 1, 'text': '/start', 'chat': {'id': 123, 'type': 'private'}, 'from': {'id': 123}}}
+    original = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda name, content, extras: {
+            'decision': {'outcome': 'success', 'result': {'ok': True, 'handled': True, 'method': 'sendMessage', 'payload': {'chat_id': 123}}}
+        } if name == 'arsenal' else None
+        assert main._arsenal_telegram_recharge_update_decision(update, True) == {'outcome': 'success', 'result': {'ok': True, 'handled': True, 'method': 'sendMessage', 'payload': {'chat_id': 123}}}
+    finally:
+        main._dispatch_named_plugin = original
+    source = (main.__file__ and __import__('pathlib').Path(main.__file__).read_text(encoding='utf-8')) or ''
+    assert 'handle_telegram_update' not in source
+
+
 def test_telegram_recharge_start_private_renders_menu() -> None:
     result = bot.handle_telegram_update(
         {

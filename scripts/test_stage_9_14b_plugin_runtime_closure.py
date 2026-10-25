@@ -1233,6 +1233,27 @@ def test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed() -> None
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'run_recharge_tool_action' for node in ast.walk(endpoint))
 
 
+def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> None:
+    from plugins.arsenal.plugin import ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION, ArsenalPlugin
+    plugin = ArsenalPlugin()
+    seen: list[tuple[dict, bool]] = []
+    plugin.service.handle_telegram_recharge_update = lambda update, *, dry_run: seen.append((dict(update), dry_run)) or {'ok': True, 'handled': True}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
+        '_qqa_internal_payload': {'update': {'message': {'text': '/start'}}, 'dry_run': True},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'handled': True}}
+    assert seen == [({'message': {'text': '/start'}}, True)]
+    plugin.service.handle_telegram_recharge_update = lambda *_args, **_kwargs: 'bad'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
+        '_qqa_internal_payload': {'update': {}, 'dry_run': False},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision']['outcome'] == 'failed'
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update' not in source
+
+
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2669,6 +2690,7 @@ if __name__ == '__main__':
     test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
+    test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
