@@ -15,11 +15,17 @@ class FakeWAI:
 
 def main() -> None:
     fake = FakeWAI()
-    old_service = router._plugin_service
+    old_route = router._route_named_plugin
     old_profile = router.load_user_profile
     old_affinity = router.get_affinity_context
     try:
-        router._plugin_service = lambda name: fake if name == 'comfyui_wai' else None
+        def fake_route(name, _content, context):
+            assert name == 'comfyui_wai'
+            assert context['_qqa_internal_operation'] == 'comfyui_wai.generate.v1'
+            request = context['_qqa_internal_payload']['request']
+            return {'decision': {'generated': fake.generate(request)}}
+
+        router._route_named_plugin = fake_route
         router.load_user_profile = lambda _user_id: {}
         router.get_affinity_context = lambda _profile: {'storyline': {}}
         events: list[dict] = []
@@ -49,9 +55,18 @@ def main() -> None:
         started = next(event for event in events if event.get('event_type') == 'cutscene_generation_started')
         assert started['payload']['route'] == 'comfyui_wai_plugin'
         assert any(event.get('event_type') == 'cutscene_generation_succeeded' for event in events)
-        print('OK: cutscene uses the sole comfyui_wai plugin service')
+        events.clear()
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._try_force_cutscene_media(
+            target_user_id='u-cutscene',
+            affinity_meta={'event_type': 'relationship_positive', 'scene_id': 'cat_toy_teaser_wand'},
+            apply_ret={'updated': True, 'chapter_progress': 28, 'chapter_unlocked': True, 'scene_id': 'cat_toy_teaser_wand'},
+            group_id='g1', message_id='m2', audit_events=events,
+        ) == ''
+        assert any(event.get('event_type') == 'cutscene_generation_failed' for event in events)
+        print('OK: cutscene uses the sole comfyui_wai named plugin operation')
     finally:
-        router._plugin_service = old_service
+        router._route_named_plugin = old_route
         router.load_user_profile = old_profile
         router.get_affinity_context = old_affinity
 

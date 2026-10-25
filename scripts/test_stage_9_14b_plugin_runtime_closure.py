@@ -464,6 +464,32 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     assert '.private_main_menu(' not in source
 
 
+def test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed() -> None:
+    from qq_agent_service.app import router
+    from plugins.comfyui_wai.plugin import ComfyUIWAIPlugin
+
+    plugin = ComfyUIWAIPlugin()
+    seen: list[dict] = []
+    plugin.service.generate = lambda request: seen.append(dict(request)) or {'media_path': '/tmp/cutscene.png', 'ok': True}
+    request = {'contract': 'qqma_cutscene', 'profile': 'alyx_sfw', 'prompt': 'scene'}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'comfyui_wai.generate.v1', '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'generated': {'media_path': '/tmp/cutscene.png', 'ok': True}}
+    assert seen == [request]
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'generated': 'bad'}}
+        assert router._request_plugin_decision('comfyui_wai', 'comfyui_wai.generate.v1', {'request': request}) == {'generated': 'bad'}
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._request_plugin_decision('comfyui_wai', 'comfyui_wai.generate.v1', {'request': request}) is None
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('comfyui_wai')" not in source
+    assert 'wai.generate(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -655,6 +681,7 @@ if __name__ == '__main__':
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
+    test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

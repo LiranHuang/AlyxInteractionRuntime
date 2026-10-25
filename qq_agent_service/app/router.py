@@ -297,18 +297,18 @@ def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, A
             'route': 'comfyui_wai_plugin',
             'chapter_unlocked': is_chapter_unlock,
         }})
-        wai = _plugin_service('comfyui_wai')
-        if wai is None:
-            raise RuntimeError('comfyui_wai_plugin_unavailable')
-        generated = wai.generate({
+        generation_decision = _request_plugin_decision('comfyui_wai', 'comfyui_wai.generate.v1', {'request': {
             'contract': 'qqma_cutscene',
             'profile': 'alyx_sfw',
             'prompt': prompt,
             'output_dir': str(CUTSCENE_OUTPUT_DIR),
             'filename_prefix': 'alyx_chapter_cutscene',
             'timeout_seconds': max(30, int(CUTSCENE_TIMEOUT_MS / 1000)),
-        })
-        media_path = str(generated.get('media_path') or '').strip() if isinstance(generated, dict) else ''
+        }})
+        generated = generation_decision.get('generated') if isinstance(generation_decision, dict) else None
+        if not isinstance(generated, dict):
+            raise RuntimeError('comfyui_wai_plugin_unavailable')
+        media_path = str(generated.get('media_path') or '').strip()
         if not media_path:
             audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
                 'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),

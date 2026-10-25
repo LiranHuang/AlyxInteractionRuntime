@@ -240,6 +240,16 @@ class ComfyUIWAIPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation == 'comfyui_wai.generate.v1':
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            request = payload.get('request')
+            generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'comfyui_wai_operation': operation,
+                'decision': {'generated': dict(generated) if isinstance(generated, dict) else {}},
+            })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 
     def on_command(self, context: PluginContext) -> PluginResult:
