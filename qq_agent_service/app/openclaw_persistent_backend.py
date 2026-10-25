@@ -491,20 +491,25 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
         event_id = str(unlock.get('event_id') or '').strip()
         event_title = str(unlock.get('title') or '').strip()
         unlock_field = str(unlock.get('field') or '').strip()
-        lines[-1] += f'；解锁C{target_chapter_no}需好感{required_affinity}/信任{required_trust}/进度{chapter_boundary}%'
+        try:
+            relationship_ready = int(affinity_score) >= int(required_affinity) and int(trust_score) >= int(required_trust)
+            relationship_state = '关系数值已达' if relationship_ready else '关系数值未达'
+        except (TypeError, ValueError):
+            relationship_state = '关系数值未知'
+        try:
+            boundary_ready = int(chapter_progress) >= int(chapter_boundary)
+            boundary_state = '章节边界已达' if boundary_ready else '章节边界未达'
+        except (TypeError, ValueError):
+            boundary_state = '章节边界未知'
+        lines.append(f'下一章=C{target_chapter_no}；解锁状态={relationship_state}/{boundary_state}')
         lines.append(f'门槛={requirement[:180]}')
         if event_id or event_title or unlock_field:
             label = event_id or event_title
             if event_id and event_title:
                 label += f'《{event_title[:32]}》'
-            lines.append(
-                f'印象画={label}；触发用Alyx图片技能 alyx-image-character-template 本回合生成'
-            )
+            lines.append(f'印象画={label}')
         lines.append(
-            "回写 affinity.chapter_unlock:requested=true,"
-            f"target_chapter={target_chapter_no},field={unlock_field},event_id={event_id},"
-            "interaction_type∈specific_item|key_dialogue|promise|shared_activity,"
-            "evidence=门槛依据,image_prompt=Alyx+用户头像+当前语境,confidence=0.86-1.0"
+            f'解锁事件=target_chapter={target_chapter_no},field={unlock_field},event_id={event_id}'
         )
     key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]

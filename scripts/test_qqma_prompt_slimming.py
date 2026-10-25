@@ -104,13 +104,14 @@ def test_story_state_and_unlock_output_contract_remain_complete() -> None:
     }
     rendered = '\n'.join(_user_affinity_prompt_lines(payload, current_text='今晚一起兑现承诺'))
     for required in (
-        '剧情=C3《信任建立》@59%', '解锁C4需好感79/信任74/进度59%', '门槛=',
-        'Alyx图片技能 alyx-image-character-template 本回合生成',
-        'affinity.chapter_unlock:requested=true', 'field=chapter_3_to_4_unlock',
-        'event_id=chapter_3_trust_bridge', 'interaction_type∈', 'evidence=门槛依据',
-        'image_prompt=Alyx+用户头像+当前语境', 'confidence=0.86-1.0',
+        '剧情=C3《信任建立》@59%', '下一章=C4；解锁状态=', '门槛=',
+        '印象画=chapter_3_trust_bridge《建立羁绊》',
+        '解锁事件=target_chapter=4,field=chapter_3_to_4_unlock,event_id=chapter_3_trust_bridge',
     ):
         assert required in rendered
+    for skill_owned in ('chapter_progress_delta≤', 'affinity.chapter_unlock:requested=true', 'interaction_type∈', 'image_prompt='):
+        assert skill_owned not in rendered
+    assert '解锁C4需' not in rendered and '进度59%' not in rendered
     assert len(rendered) <= 480
 
 

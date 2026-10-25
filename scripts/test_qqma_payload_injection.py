@@ -325,6 +325,9 @@ def main() -> None:
     assert group_message.count('user_profile_path:') == 0, 'user profile path should not be injected'
     assert group_message.count('【用户画像】') == 0, 'user profile block should not be injected'
     assert group_message.count('【用户好感度】') == 1, 'affinity block missing or duplicated'
+    assert 'chapter_progress_delta≤' not in group_message, 'affinity delta policy belongs to the affinity skill, not dynamic state'
+    assert 'chapter_progress_delta≤' not in private_message, 'private dynamic state must not duplicate affinity skill policy'
+    assert 'chapter_progress_delta≤' not in private_sentinel_message, 'private sentinel state must not duplicate affinity skill policy'
     assert '关系=' in group_message, 'compact relationship line must be prompt-facing'
     assert '语气=' in group_message, 'relationship tone must be prompt-facing'
     assert '图片生成:' not in group_message, 'ordinary image generation must not be represented in affinity state'
@@ -427,8 +430,9 @@ def main() -> None:
     ordinary_story_payload['content'] = ordinary_story_payload['current_user_message']
     ordinary_story_message = _message_text_for_payload(ordinary_story_payload)
     assert '剧情=C3《信任建立》@40%' in ordinary_story_message, 'ordinary turns must inject the exact story progress percentage so Alyx can recognize trigger events'
-    assert '解锁C4需好感79/信任74/进度59%' in ordinary_story_message, 'ordinary turns must inject the active chapter caps'
-    assert 'field=chapter_3_to_4_unlock' in ordinary_story_message, 'ordinary turns must expose the canonical chapter-unlock output contract'
+    assert '下一章=C4；解锁状态=关系数值未达/章节边界未达' in ordinary_story_message, 'ordinary turns must expose readiness without an arithmetic target gap'
+    assert '进度59%' not in ordinary_story_message, 'dynamic state must not invite the model to fill the remaining progress gap'
+    assert '解锁事件=target_chapter=4,field=chapter_3_to_4_unlock,event_id=chapter_3_trust_bridge' in ordinary_story_message, 'ordinary turns must expose event-specific chapter identifiers'
     assert '关键记忆=' not in ordinary_story_message, 'ordinary turns should keep optional relationship memories demand-gated'
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
@@ -454,10 +458,11 @@ def main() -> None:
     assert '语气参考:' not in long_message, 'affinity summary should not leak mood/route through prompt-facing text'
     assert '心情=' not in long_message and '路线=' not in long_message, 'mood/route should not leak from affinity summary'
     assert '剧情=C3《信任建立》@40%' in long_message, 'compact story state should be prompt-facing input for the affinity/story skill'
-    assert '解锁C4需好感79/信任74/进度59%' in long_message, 'next chapter lock caps should be prompt-facing'
+    assert '下一章=C4；解锁状态=关系数值未达/章节边界未达' in long_message, 'next chapter readiness should be prompt-facing without arithmetic targets'
+    assert '解锁C4需' not in long_message and '进度59%' not in long_message, 'gap-filling unlock cue must be absent'
     assert '门槛=' in long_message, 'unlock interaction should trigger after current chapter caps'
     assert '印象画=chapter_3_trust_bridge《建立羁绊》' in long_message, 'impression image unlock event should be prompt-facing'
-    assert 'field=chapter_3_to_4_unlock' in long_message, 'chapter unlock field contract should be prompt-facing'
+    assert '解锁事件=target_chapter=4,field=chapter_3_to_4_unlock,event_id=chapter_3_trust_bridge' in long_message, 'event-specific chapter identifiers should be prompt-facing'
     assert '下一节点:' not in long_message, 'next story nodes should not duplicate chapter unlock guidance'
     assert '动画节点:' not in long_message, 'legacy animation-node line should be merged into unlock impression image'
     assert '剧情进度:' not in long_message, 'legacy galgame chapter progress label should not be injected'
@@ -587,6 +592,7 @@ def main() -> None:
     assert 'item_changes' in agent_prompt, 'cat-feeding item_changes contract missing from system layer'
     soul_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/SOUL.md').read_text(encoding='utf-8')
     alyx_image_skill = Path('/home/leon/.openclaw/skills/alyx-image-character-template/SKILL.md').read_text(encoding='utf-8')
+    affinity_story_skill = Path('/home/leon/.openclaw/skills/qqma-affinity-story-contract/SKILL.md').read_text(encoding='utf-8')
     project_agents = Path('/home/leon/OpenClawWorkspaces/QQAgent/AGENTS.md').read_text(encoding='utf-8')
     ledger_cli = Path('/home/leon/OpenClawWorkspaces/QQAgent/scripts/artifact_ledger.py').read_text(encoding='utf-8')
     identity_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/IDENTITY.md').read_text(encoding='utf-8')
@@ -655,6 +661,11 @@ def main() -> None:
     assert 'Mandatory image turns cannot escape through text-only' in agent_prompt, 'mandatory image trigger missing'
     assert 'skills/qqma-affinity-story-contract/SKILL.md' in agent_prompt, 'affinity/story skill reference missing'
     assert 'Chapter animation:' not in agent_prompt, 'chapter animation details should live in the affinity/story skill'
+    assert 'Key chapter node: `chapter_progress_delta=5`' in affinity_story_skill, 'affinity skill must own the per-turn key-node cap'
+    assert 'Never output the remaining distance to a chapter threshold' in affinity_story_skill, 'affinity skill must forbid arithmetic gap filling'
+    assert 'alyx-image-character-template' in affinity_story_skill, 'affinity skill must own the chapter-image generator choice'
+    for unlock_field in ('target_chapter', 'field', 'event_id', 'interaction_type', 'evidence', 'image_prompt', 'confidence'):
+        assert unlock_field in affinity_story_skill, f'affinity skill chapter-unlock schema missing: {unlock_field}'
     assert 'group_memory_context' not in worker_req, 'group memory context must remain owned by the memory assembler'
 
     required_adult_invariants = (
@@ -874,6 +885,7 @@ def test_prompt_plan_scene_contracts() -> None:
         assert tick_message.count('【QQMA群管上下文】') == 1
         assert '【猫娘道具库存】' not in tick_message
         assert '【用户好感度】' not in tick_message
+        assert 'chapter_progress_delta≤' not in tick_message, 'group tick without a speaker must not receive user-specific affinity policy'
         assert 'candidate_user' not in tick_message and '候选用户' not in tick_message
         assert tick_message.count('唯一Tick任务-5129') == 1
 
