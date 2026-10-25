@@ -2271,7 +2271,18 @@ def test_arsenal_async_lifecycle_operations_are_plugin_owned_and_preserve_framew
         else:
             raise AssertionError('startup cancellation must propagate')
 
-        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'started'}}, {'decision': {'outcome': 'started', 'result': 'bad'}}):
+        for routed in (
+            None,
+            {},
+            {'decision': 'bad'},
+            {'decision': {'outcome': 'started'}},
+            {'decision': {'outcome': 'started', 'result': 'bad'}},
+            {'decision': {'outcome': 'failed'}},
+            {'decision': {'outcome': 'failed', 'error': ''}},
+            {'decision': {'outcome': 'failed', 'error': 1}},
+            {'decision': {'outcome': 'failed', 'error': []}},
+            {'decision': {'outcome': 'failed', 'error': {}}},
+        ):
             async def malformed_dispatch(_name, _content, _extras, routed=routed):
                 return routed
             main._dispatch_named_plugin_async = malformed_dispatch

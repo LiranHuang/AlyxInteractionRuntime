@@ -103,8 +103,9 @@ async def _arsenal_lifecycle_start() -> dict[str, Any]:
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'started' and isinstance(decision.get('result'), dict):
         return dict(decision['result'])
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and str(decision.get('error') or ''):
-        raise RuntimeError(str(decision['error']))
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error)
     raise RuntimeError('arsenal_plugin_unavailable')
 
 
@@ -115,8 +116,9 @@ async def _arsenal_lifecycle_stop() -> bool:
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if decision == {'outcome': 'stopped'}:
         return True
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and str(decision.get('error') or ''):
-        raise RuntimeError(str(decision['error']))
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error)
     return False
 
 
