@@ -1254,6 +1254,45 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
     assert 'from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update' not in source
 
 
+def test_moderation_group_recall_policy_is_plugin_owned() -> None:
+    from plugins.moderation.plugin import GROUP_RECALL_POLICY_OPERATION, ModerationPlugin
+    from plugins.moderation import group_recall_policy
+    plugin = ModerationPlugin()
+    calls: list[tuple[str, dict]] = []
+    original_transport = group_recall_policy.message_transport
+    original_client = group_recall_policy.get_snowluma_client
+    original_state = group_recall_policy.STATE_PATH
+    import tempfile
+    from pathlib import Path
+    class Client:
+        def delete_msg(self, message_id):
+            calls.append((str(message_id), {})); return {'ok': True, 'status_code': 200}
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            group_recall_policy.STATE_PATH = Path(tmpdir) / 'group_message_recall_restrictions.json'
+            group_recall_policy.STATE_PATH.write_text('{"restricted_user_ids": ["1736651719"]}', encoding='utf-8')
+            group_recall_policy.message_transport = lambda *_args, **_kwargs: ('snowluma', Client())
+            group_recall_policy.get_snowluma_client = lambda: Client()
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
+                '_qqa_internal_payload': {'scene': 'group', 'group_id': '111840729', 'user_id': '1736651719', 'message_id': 'm1', 'dry_run': False},
+            })).to_legacy()
+            assert isinstance(result, dict) and result['decision']['group_result']['reason'] == 'target_group_message_recall'
+            assert calls == [('m1', {})]
+            unlock = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
+                '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
+            })).to_legacy()
+            assert isinstance(unlock, dict) and unlock['decision']['unlock_result']['unlocked'] is True
+    finally:
+        group_recall_policy.message_transport = original_transport
+        group_recall_policy.get_snowluma_client = original_client
+        group_recall_policy.STATE_PATH = original_state
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert '_recall_target_group_message' not in source
+    assert '_delete_msg_for_recall' not in source
+
+
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2691,6 +2730,7 @@ if __name__ == '__main__':
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
     test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
+    test_moderation_group_recall_policy_is_plugin_owned()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()

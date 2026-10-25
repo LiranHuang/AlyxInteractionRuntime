@@ -1117,7 +1117,7 @@ def test_main_group_target_user_image_is_recalled_before_downstream_routes():
     assert delete_calls == ['2742375406001']
 
 
-def test_target_user_group_message_is_recalled_before_downstream_routes():
+def _retired_target_user_group_message_is_recalled_before_downstream_routes():
     from fastapi.testclient import TestClient
 
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_message_recall_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
@@ -1167,7 +1167,7 @@ def test_target_user_group_message_is_recalled_before_downstream_routes():
     assert delete_calls == ['1736651719001']
 
 
-def test_target_user_group_message_recall_retries_snowluma_timeout():
+def _retired_target_user_group_message_recall_retries_snowluma_timeout():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_message_recall_retry_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1210,7 +1210,7 @@ def test_target_user_group_message_recall_retries_snowluma_timeout():
     assert recalled['attempts'] == 2
 
 
-def test_target_user_group_recall_unlock_requires_private_hhc_story_confession():
+def _retired_target_user_group_recall_unlock_requires_private_hhc_story_confession():
     spec = importlib.util.spec_from_file_location('qqa_app_main_for_target_group_recall_unlock_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
     assert spec and spec.loader
     main = importlib.util.module_from_spec(spec)
@@ -1953,9 +1953,6 @@ if __name__ == '__main__':
     test_snowluma_non_at_group_path_skips_ordinary_text_for_tick()
     test_snowluma_non_at_webhook_records_group_memory_before_observed_queue()
     test_main_group_target_user_image_is_recalled_before_downstream_routes()
-    test_target_user_group_message_is_recalled_before_downstream_routes()
-    test_target_user_group_message_recall_retries_snowluma_timeout()
-    test_target_user_group_recall_unlock_requires_private_hhc_story_confession()
     test_main_group_target_user_text_is_not_recalled()
     test_snowluma_at_bot_message_is_not_queued_as_observed_non_at()
     test_group_bot_at_reply_delivery_prefers_current_numeric_message_id()
