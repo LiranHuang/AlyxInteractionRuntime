@@ -61,8 +61,10 @@ def run_root_probe(config_root: Path, overrides: dict[str, Path] | None = None) 
 import json
 import runpy
 from app.main import BRIDGE_CFG, SNOWLUMA_CFG
+from qq_agent_service.app import router
 from qq_agent_service.app.config_service import get_qqbot_adapter_config_path, get_snowluma_adapter_config_path, resolve_bridge_config_path, resolve_runtime_config_path
 reconciler = runpy.run_path('scripts/reconcile_snowluma_account.py')
+router.active_snowluma_account_id = lambda: ''
 print(json.dumps({
   'runtime': str(resolve_runtime_config_path()),
   'bridge': str(resolve_bridge_config_path()),
@@ -71,6 +73,7 @@ print(json.dumps({
   'reconciler': str(reconciler['SNOWLUMA_CONFIG']),
   'bridge_mapping': BRIDGE_CFG,
   'snowluma_mapping': SNOWLUMA_CFG,
+  'router_self_id': router._bot_self_id(),
 }, ensure_ascii=False))
 '''
     env = dict(os.environ)
@@ -127,7 +130,7 @@ def main() -> None:
         root_qqbot = external_root / 'qqbot_adapter.yaml'
         root_runtime.write_text(config_path.read_text(encoding='utf-8'), encoding='utf-8')
         root_bridge.write_text(yaml.safe_dump({'trigger': {'self_id': ''}}), encoding='utf-8')
-        root_snowluma.write_text(yaml.safe_dump({'snowluma': {'webhook': {'enabled': True}, 'auth': {'token': ''}, 'accounts': {}}}), encoding='utf-8')
+        root_snowluma.write_text(yaml.safe_dump({'snowluma': {'webhook': {'enabled': True}, 'auth': {'token': ''}, 'accounts': {'default': {'self_id': 'external-root-bot'}}}}), encoding='utf-8')
         root_qqbot.write_text(yaml.safe_dump({'enabled': False, 'inbound': {'token': ''}, 'outbound': {}, 'identity': {}}), encoding='utf-8')
         root_observed = run_root_probe(external_root)
         expected_paths = {
@@ -140,6 +143,7 @@ def main() -> None:
         assert {key: root_observed[key] for key in expected_paths} == expected_paths
         assert root_observed['bridge_mapping'] == {'trigger': {'self_id': ''}}
         assert root_observed['snowluma_mapping'] == yaml.safe_load(root_snowluma.read_text(encoding='utf-8'))
+        assert root_observed['router_self_id'] == 'external-root-bot'
 
         override_runtime = root / 'override-runtime.yaml'
         override_bridge = root / 'override-bridge.yaml'
@@ -147,7 +151,7 @@ def main() -> None:
         override_qqbot = root / 'override-qqbot.yaml'
         override_runtime.write_text(root_runtime.read_text(encoding='utf-8'), encoding='utf-8')
         override_bridge.write_text(root_bridge.read_text(encoding='utf-8'), encoding='utf-8')
-        override_snowluma.write_text(root_snowluma.read_text(encoding='utf-8'), encoding='utf-8')
+        override_snowluma.write_text(yaml.safe_dump({'snowluma': {'accounts': {'default': {'self_id': 'explicit-override-bot'}}}}), encoding='utf-8')
         override_qqbot.write_text(root_qqbot.read_text(encoding='utf-8'), encoding='utf-8')
         overridden = run_root_probe(external_root, {
             'ALYX_RUNTIME_CONFIG_PATH': override_runtime,
@@ -159,6 +163,7 @@ def main() -> None:
         assert overridden['bridge'] == str(override_bridge.resolve())
         assert overridden['snowluma'] == str(override_snowluma.resolve())
         assert overridden['qqbot'] == str(override_qqbot.resolve())
+        assert overridden['router_self_id'] == 'explicit-override-bot'
 
         missing = root / 'missing.yaml'
         expect_failure({'ALYX_RUNTIME_CONFIG_PATH': str(missing)}, 'from qq_agent_service.app.config_service import load_runtime_config; load_runtime_config()', 'runtime_config_path_unavailable')
@@ -168,6 +173,7 @@ def main() -> None:
         incomplete_root = root / 'incomplete-root'
         incomplete_root.mkdir()
         expect_failure({'ALYX_RUNTIME_ROOT': str(incomplete_root)}, 'from qq_agent_service.app.config_service import get_snowluma_adapter_config_path; get_snowluma_adapter_config_path()', 'snowluma_config_path_unavailable')
+        expect_failure({'ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH': str(missing)}, 'from qq_agent_service.app import router; router.active_snowluma_account_id = lambda: \'\'; router._bot_self_id()', 'snowluma_config_path_unavailable')
     print('OK: all runtime config consumers share the ALYX_RUNTIME_CONFIG_PATH authority')
 
 

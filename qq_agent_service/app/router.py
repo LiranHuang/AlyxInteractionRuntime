@@ -20,6 +20,7 @@ import yaml
 from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
+from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
@@ -165,7 +166,6 @@ if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
 _MENTION_PARSE_MODULE = importlib.util.module_from_spec(_MENTION_PARSE_SPEC)
 _MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
 _shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
-SNOWLUMA_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
@@ -341,13 +341,15 @@ def _bot_self_id() -> str:
     if active_id:
         return active_id
     try:
-        cfg = yaml.safe_load(SNOWLUMA_CFG_PATH.read_text(encoding='utf-8')) or {}
+        cfg = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
         accounts = ((cfg.get('snowluma') or {}).get('accounts') or {}) if isinstance(cfg, dict) else {}
         default = accounts.get('default') if isinstance(accounts, dict) else {}
         self_id = str((default or {}).get('self_id') or '').strip() if isinstance(default, dict) else ''
         if self_id:
             return self_id
-    except Exception:
+    except RuntimeConfigError:
+        raise
+    except (OSError, UnicodeError, yaml.YAMLError):
         pass
     return '2267236706'
 
