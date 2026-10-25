@@ -145,15 +145,22 @@ export async function runGroupSend(
   pluginConfig: GroupSendPluginConfig,
   options: { fetchImpl?: FetchLike; signal?: AbortSignal; token?: string } = {},
 ): Promise<GroupSendResult> {
-  const groupId = text(params.group_id);
-  const allowedGroupIds = new Set((pluginConfig.allowedGroupIds ?? []).map(text).filter(Boolean));
+  const groupId = params.group_id;
+  if (typeof groupId !== "string" || !/^[1-9]\d{4,19}$/.test(groupId)) {
+    throw new Error("qqa_group_send_invalid_group_id");
+  }
+  const allowedGroupIds = new Set(pluginConfig.allowedGroupIds ?? []);
   if (!allowedGroupIds.has(groupId)) throw new Error("qqa_group_send_group_not_allowed");
   if (typeof params.text !== "string" || !params.text.trim()) throw new Error("qqa_group_send_empty_text");
   if (/^\s*(?:MEDIA|AUDIO)\s*:/im.test(params.text)) throw new Error("qqa_group_send_media_directives_not_allowed");
-  const idempotencyKey = text(params.idempotency_key);
-  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) throw new Error("qqa_group_send_invalid_idempotency_key");
-  const reason = text(params.reason);
-  if (!reason) throw new Error("qqa_group_send_reason_required");
+  const idempotencyKey = params.idempotency_key;
+  if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+    throw new Error("qqa_group_send_invalid_idempotency_key");
+  }
+  const reason = params.reason;
+  if (typeof reason !== "string" || !reason || reason !== reason.trim()) {
+    throw new Error("qqa_group_send_reason_required");
+  }
   const token = text(options.token) || groupSendToken();
   if (!token) throw new Error("qqa_group_send_token_not_configured");
 

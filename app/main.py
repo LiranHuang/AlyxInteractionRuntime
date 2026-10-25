@@ -2618,10 +2618,10 @@ def _qqma_group_send_request(request: Request, body: dict[str, Any]) -> JSONResp
         raise HTTPException(status_code=400, detail='invalid_idempotency_key')
     if not isinstance(body.get('authorization_reason'), str):
         raise HTTPException(status_code=400, detail='invalid_authorization_reason')
-    group_id = body['group_id'].strip()
+    group_id = body['group_id']
     text = body.get('text')
-    idempotency_key = body['idempotency_key'].strip()
-    authorization_reason = body['authorization_reason'].strip()
+    idempotency_key = body['idempotency_key']
+    authorization_reason = body['authorization_reason']
     if not re.fullmatch(r'[1-9]\d{4,19}', group_id):
         raise HTTPException(status_code=400, detail='invalid_group_id')
     if not isinstance(text, str) or not text.strip() or len(text) > 5000:
@@ -2630,7 +2630,11 @@ def _qqma_group_send_request(request: Request, body: dict[str, Any]) -> JSONResp
         raise HTTPException(status_code=400, detail='media_directives_not_allowed')
     if not QQMA_GROUP_SEND_IDEMPOTENCY_RE.fullmatch(idempotency_key):
         raise HTTPException(status_code=400, detail='invalid_idempotency_key')
-    if not authorization_reason or len(authorization_reason) > 500:
+    if (
+        not authorization_reason
+        or authorization_reason != authorization_reason.strip()
+        or len(authorization_reason) > 500
+    ):
         raise HTTPException(status_code=400, detail='invalid_authorization_reason')
     result = send_group_text_exact(
         group_id,

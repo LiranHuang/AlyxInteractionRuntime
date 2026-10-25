@@ -166,6 +166,27 @@ describe("runGroupSend", () => {
     )).rejects.toThrow("qqa_group_send_response_hash_mismatch");
   });
 
+  it.each([
+    ["group_id", " 111840729 ", "qqa_group_send_invalid_group_id"],
+    ["idempotency_key", ` ${KEY} `, "qqa_group_send_invalid_idempotency_key"],
+    ["reason", " authorized ", "qqa_group_send_reason_required"],
+  ])("rejects padded request field %s before network access", async (field, value, expectedError) => {
+    const fetchImpl = vi.fn();
+    const params = {
+      group_id: "111840729",
+      text: "message",
+      idempotency_key: KEY,
+      reason: "authorized",
+    };
+    (params as Record<string, string>)[String(field)] = String(value);
+    await expect(runGroupSend(
+      params,
+      { allowedGroupIds: ["111840729"] },
+      { fetchImpl, token: "secret-token" },
+    )).rejects.toThrow(expectedError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("fails closed before network access for an unlisted group", async () => {
     const fetchImpl = vi.fn();
     await expect(runGroupSend(

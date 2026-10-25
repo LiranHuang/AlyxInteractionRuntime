@@ -462,6 +462,38 @@ def test_controlled_endpoint_rejects_non_string_schema_fields(
     assert response.json()['detail'] == detail
 
 
+@pytest.mark.parametrize(
+    ('field', 'value', 'detail'),
+    [
+        ('group_id', ' 111840729 ', 'invalid_group_id'),
+        ('idempotency_key', ' correction-111840729-20261025 ', 'invalid_idempotency_key'),
+        ('authorization_reason', ' verified owner request ', 'invalid_authorization_reason'),
+    ],
+)
+def test_controlled_endpoint_rejects_padded_schema_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
+    detail: str,
+) -> None:
+    monkeypatch.setenv('QQMA_GROUP_SEND_TOKEN', 'expected-secret')
+    payload = {
+        'lane': 'qqma_group_send_v1',
+        'group_id': '111840729',
+        'text': 'message',
+        'idempotency_key': 'correction-111840729-20261025',
+        'authorization_reason': 'verified owner request',
+    }
+    payload[field] = value
+    response = TestClient(main.app).post(
+        '/api/v1/messages/send',
+        headers={'x-qqma-group-send-token': 'expected-secret'},
+        json=payload,
+    )
+    assert response.status_code == 400
+    assert response.json()['detail'] == detail
+
+
 def test_controlled_endpoint_rejects_media_directives(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('QQMA_GROUP_SEND_TOKEN', 'expected-secret')
     response = TestClient(main.app).post(
