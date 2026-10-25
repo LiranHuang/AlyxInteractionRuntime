@@ -11,6 +11,7 @@ from qq_agent_service.app import (
     arsenal_catalog_update_recording,
     arsenal_catalog_update_runner,
     arsenal_session_lifecycle,
+    qqma_recharge_tool_runtime,
     qqma_recharge_session_lifecycle,
 )
 from qq_agent_service.app.arsenal_launch_notice_gate import (
@@ -31,6 +32,7 @@ ARSENAL_ADMIN_CATALOG_OPERATION = 'arsenal.admin_catalog.v1'
 ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION = 'arsenal.admin_product_delete.v1'
 ARSENAL_ADMIN_PRODUCT_SAVE_OPERATION = 'arsenal.admin_product_save.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
+ARSENAL_QQMA_RECHARGE_ACTION_OPERATION = 'arsenal.qqma_recharge_action.v1'
 ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
 ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
 ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
@@ -167,6 +169,9 @@ class ArsenalRouteService:
                 'reason': str(exc),
                 'terminal': False,
             }
+
+    def run_qqma_recharge_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return qqma_recharge_tool_runtime.run_recharge_tool_action(action, payload)
 
     def start_catalog_update(self, body: dict[str, Any]) -> dict[str, Any]:
         return arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
@@ -529,6 +534,32 @@ class ArsenalPlugin:
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
                     'decision': {'outcome': 'failed'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
+            })
+        if operation == ARSENAL_QQMA_RECHARGE_ACTION_OPERATION:
+            action = str(payload.get('action') or '').strip()
+            request = payload.get('payload')
+            try:
+                if not action:
+                    raise ValueError('missing_action')
+                if not isinstance(request, dict):
+                    raise ValueError('invalid_payload')
+                result = self.service.run_qqma_recharge_action(action, dict(request))
+                if not isinstance(result, dict):
+                    raise TypeError('qqma_recharge_action_result_invalid')
+            except Exception as exc:
+                detail = str(exc)[:300] or exc.__class__.__name__
+                self.services.audit('arsenal_qqma_recharge_action_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {
+                        'outcome': 'failed',
+                        'detail': detail,
+                        'error_type': exc.__class__.__name__,
+                    },
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,

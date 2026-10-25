@@ -61,7 +61,6 @@ from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_q
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
-from qq_agent_service.app.qqma_recharge_tool_runtime import run_recharge_tool_action  # type: ignore
 from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
 from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update  # type: ignore
 from app.adapters.qqbot_adapter import (
@@ -272,6 +271,17 @@ def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | N
     routed = _dispatch_named_plugin('arsenal', '', {
         '_qqa_internal_operation': 'arsenal.catalog_action.v1',
         '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
+def _arsenal_qqma_recharge_action_decision(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.qqma_recharge_action.v1',
+        '_qqa_internal_payload': {'action': str(action or '').strip(), 'payload': dict(payload)},
     })
     if not isinstance(routed, dict):
         return None
@@ -544,16 +554,30 @@ async def internal_qqma_recharge_action(request: Request):
         arguments_keys=sorted(str(key) for key in (body.get('arguments') or {}).keys()) if isinstance(body.get('arguments'), dict) else [],
         normalized_payload_keys=sorted(str(key) for key in payload.keys()),
     )
-    try:
-        result = run_recharge_tool_action(action, payload)
-    except Exception as exc:
+    decision = _arsenal_qqma_recharge_action_decision(action, payload)
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' and isinstance(decision.get('result'), dict):
+        result = dict(decision['result'])
+    else:
+        detail = decision.get('detail') if isinstance(decision, dict) else None
+        error_type = decision.get('error_type') if isinstance(decision, dict) else None
+        if not (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'detail', 'error_type'}
+            and decision.get('outcome') == 'failed'
+            and isinstance(detail, str)
+            and detail.strip()
+            and isinstance(error_type, str)
+            and error_type.strip()
+        ):
+            detail = 'qqma_recharge_action_failed'
+            error_type = 'PluginRuntimeError'
         unified_audit(
             'internal_qqma_recharge_action_failed',
             action=action,
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
+            exception_type=error_type,
+            error_preview=detail[:300],
         )
-        raise HTTPException(status_code=500, detail=str(exc)[:300])
+        raise HTTPException(status_code=500, detail=detail[:300])
     unified_audit('internal_qqma_recharge_action_finished', action=action,
                   status=str(result.get('status') or ''), terminal=bool(result.get('terminal')),
                   ok=bool(result.get('ok')))

@@ -1165,6 +1165,74 @@ def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'run_catalog_action' for node in ast.walk(endpoint))
 
 
+def test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ARSENAL_QQMA_RECHARGE_ACTION_OPERATION, ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    action = 'waiting'
+    payload = {'page_type': 'loading_page', 'reason': 'transition'}
+    expected = {'ok': False, 'terminal': False, 'status': 'waiting'}
+    seen: list[tuple[str, dict]] = []
+    plugin.service.run_qqma_recharge_action = lambda received_action, received_payload: seen.append((received_action, dict(received_payload))) or expected
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_qqa_internal_payload': {'action': action, 'payload': payload},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
+    assert seen == [(action, payload)]
+    plugin.service.run_qqma_recharge_action = lambda *_args: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_qqa_internal_payload': {'action': action, 'payload': payload},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision'] == {
+        'outcome': 'failed', 'detail': 'qqma_recharge_action_result_invalid', 'error_type': 'TypeError',
+    }
+    plugin.service.run_qqma_recharge_action = lambda *_args: (_ for _ in ()).throw(RuntimeError('recharge failure'))
+    failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_qqa_internal_payload': {'action': action, 'payload': payload},
+    })).to_legacy()
+    assert isinstance(failed, dict) and failed['decision'] == {
+        'outcome': 'failed', 'detail': 'recharge failure', 'error_type': 'RuntimeError',
+    }
+
+    class JsonRequest:
+        async def json(self):
+            return {'action': action, **payload}
+
+    original = main._arsenal_qqma_recharge_action_decision
+    try:
+        main._arsenal_qqma_recharge_action_decision = lambda received_action, received_payload: {
+            'outcome': 'success', 'result': expected,
+        }
+        assert asyncio.run(main.internal_qqma_recharge_action(JsonRequest())) == {'ok': True, 'result': expected}
+        for decision in (None, {'outcome': 'failed'}, {'outcome': 'failed', 'detail': 'bad'}, {'outcome': 'failed', 'detail': 'bad', 'error_type': []}, {'outcome': 'success', 'result': 'bad'}):
+            main._arsenal_qqma_recharge_action_decision = lambda *_args, decision=decision: decision
+            try:
+                asyncio.run(main.internal_qqma_recharge_action(JsonRequest()))
+                raise AssertionError('invalid recharge decision must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'qqma_recharge_action_failed'
+        main._arsenal_qqma_recharge_action_decision = lambda *_args: {
+            'outcome': 'failed', 'detail': 'x' * 400, 'error_type': 'RuntimeError',
+        }
+        try:
+            asyncio.run(main.internal_qqma_recharge_action(JsonRequest()))
+            raise AssertionError('complete recharge failure must preserve bounded detail')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'x' * 300
+    finally:
+        main._arsenal_qqma_recharge_action_decision = original
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_qqma_recharge_action')
+    assert 'run_recharge_tool_action' not in source
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'run_recharge_tool_action' for node in ast.walk(endpoint))
+
+
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2600,6 +2668,7 @@ if __name__ == '__main__':
     test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
+    test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
