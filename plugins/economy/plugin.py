@@ -25,6 +25,7 @@ QQMA_GROUP_ACCESS_OPERATION = 'economy.qqma_group_access.v1'
 QQMA_PRIVATE_ACCESS_OPERATION = 'economy.qqma_private_access.v1'
 QQMA_EXTRA_USAGE_OPERATION = 'economy.qqma_extra_usage.v1'
 QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
+QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
@@ -275,6 +276,10 @@ class EconomyPlugin:
             }
         return get_daily_qqma_access_context(uid, '', quota_info={})
 
+    def qqma_cat_item_changes(self, *, user_id: str | None, item_changes: Any) -> dict[str, Any]:
+        from qq_agent_service.app import cat_feeding
+        return cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), item_changes, source='qqma_direct_reply')
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation_result = self._handle_qqma_operation(context)
         if operation_result is not None:
@@ -331,6 +336,13 @@ class EconomyPlugin:
             )
         elif operation == QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION:
             decision = self.qqma_private_access_context(user_id=payload.get('user_id'))
+        elif operation == QQMA_CAT_ITEM_CHANGES_OPERATION:
+            try:
+                result = self.qqma_cat_item_changes(user_id=payload.get('user_id'), item_changes=payload.get('item_changes'))
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
+            else:
+                decision = {'outcome': 'applied', 'result': dict(result)} if isinstance(result, dict) else {'outcome': 'failed', 'error': 'invalid_cat_item_projection_result'}
         else:
             return PluginResult.pass_(plugin=self.name, reason='unknown_internal_operation')
         # Named legacy dispatch serializes REPLY payloads, while HANDOFF is

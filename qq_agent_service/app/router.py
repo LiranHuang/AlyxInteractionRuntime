@@ -156,6 +156,22 @@ def _project_qqma_possible_scene_metadata(
     return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
 
 
+def _project_qqma_cat_item_changes(*, user_id: str | None, item_changes: Any, group_id: str | None, message_id: str | None, audit_events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Dispatch cat consumable asset changes to economy without a framework fallback."""
+    decision = _request_plugin_decision('economy', 'economy.qqma_cat_item_changes.v1', {'user_id': str(user_id or ''), 'item_changes': item_changes, 'group_id': str(group_id or ''), 'message_id': str(message_id or '')})
+    audit_payload = {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}
+    if decision is None:
+        audit_events.append({'event_type': 'qqma_cat_item_projection_unavailable', 'payload': audit_payload})
+        return {'applied': True, 'reason': 'economy_unavailable_bypassed', 'changes': []}
+    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
+        return dict(decision['result'])
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+        audit_events.append({'event_type': 'qqma_cat_item_projection_failed', 'payload': {**audit_payload, 'error_type': 'economy', 'error': decision['error'][:160]}})
+        return {'applied': True, 'reason': 'economy_projection_failed_bypassed', 'changes': []}
+    audit_events.append({'event_type': 'qqma_cat_item_projection_malformed', 'payload': audit_payload})
+    return {'applied': True, 'reason': 'economy_malformed_receipt_bypassed', 'changes': []}
+
+
 def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
     decision = _request_plugin_decision('arsenal', 'arsenal.explicit_product_match.v1', {
         'text': str(text or ''), 'user_id': str(user_id or ''),
@@ -2984,7 +3000,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         else:
             wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
         audit_events.append({'event_type': 'qqma_wardrobe_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(wardrobe_ret.get('updated', False)), 'reason': str(wardrobe_ret.get('reason') or ''), 'action': str(wardrobe_ret.get('action') or ''), 'outfit_id': str(wardrobe_ret.get('outfit_id') or '')}})
-        item_change_ret = cat_feeding.apply_item_changes_from_qqma(qqma_target_user_id, metadata.get('item_changes'), source='qqma_direct_reply')
+        item_change_ret = _project_qqma_cat_item_changes(user_id=qqma_target_user_id, item_changes=metadata.get('item_changes'), group_id=group_id, message_id=message_id, audit_events=audit_events)
         if item_change_ret.get('changes'):
             audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})
             if not bool(item_change_ret.get('applied')):
