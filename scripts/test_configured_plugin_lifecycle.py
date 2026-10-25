@@ -202,6 +202,26 @@ def test_real_configured_sync_and_async_operations() -> None:
     assert calls == ['arsenal', 'weekly']
 
 
+def test_real_configured_wotb_watcher_receipt() -> None:
+    from plugins.wotb import plugin as wotb_plugin
+
+    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
+    plugin = wotb_plugin.WotbPlugin(config=manifests['wotb'].config)
+    original_config = wotb_plugin.get_feature_config
+    calls: list[dict] = []
+    try:
+        wotb_plugin.get_feature_config = lambda feature: {'enabled': False, 'feature': feature}
+        plugin.service.start_news_watcher = lambda config: calls.append(dict(config)) or {'started': False, 'reason': 'disabled'}
+        host = PluginHost([manifests['wotb']])
+        host.plugins = [LoadedPlugin(manifests['wotb'], plugin)]
+        receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.post_history'))
+    finally:
+        wotb_plugin.get_feature_config = original_config
+    assert len(receipts) == 1 and receipts[0].classification == 'success'
+    assert receipts[0].decision == {'outcome': 'started', 'result': {'started': False, 'reason': 'disabled'}}
+    assert calls == [{'enabled': False, 'feature': 'wotb_news'}]
+
+
 if __name__ == '__main__':
     test_configured_lifecycle_orders_target_plugins_without_eager_loading()
     test_configured_lifecycle_validates_types_and_policy_classes()
@@ -209,4 +229,5 @@ if __name__ == '__main__':
     test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies()
     test_real_manifest_and_main_lifecycle_boundary()
     test_real_configured_sync_and_async_operations()
+    test_real_configured_wotb_watcher_receipt()
     print('OK: configured plugin lifecycle verified')

@@ -19,7 +19,7 @@ plugins:
         order: 10
         operation: wotb.news_watcher_start.v1
         dispatch: sync
-        success: {keys: [outcome], outcomes: [started], value_types: {}}
+        success: {keys: [outcome, result], outcomes: [started], value_types: {result: mapping}}
         failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
         on_missing: ignore
         on_invalid: ignore
