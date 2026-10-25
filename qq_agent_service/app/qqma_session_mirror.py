@@ -1451,7 +1451,11 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             delivery_status='unknown' if delivery_unknown else ('success' if success else 'failed'),
             dry_run=bool(dry_run),
         )
-    if history_batch_consumed and next_history_delta_cursor:
+    if (
+        history_batch_consumed
+        and next_history_delta_cursor
+        and next_history_delta_cursor != history_delta_cursor
+    ):
         update_route_cursor(route_key, history_delta_cursor=next_history_delta_cursor)
     remaining_typing_run_ids = [rid for rid in active_run_ids if rid not in terminal_run_ids]
     state = str(route.get('qqma_poll_state') or '').strip()

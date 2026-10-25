@@ -614,6 +614,35 @@ def test_mirror_commits_gateway_history_cursor_after_consumed_batch():
     assert cursor_calls == [(('private:1',), {'history_delta_cursor': 'cursor-after'})]
 
 
+def test_mirror_does_not_rewrite_unchanged_gateway_history_cursor():
+    old_post = mirror._post_json
+    old_cursor = mirror.update_route_cursor
+    cursor_calls = []
+    route = {
+        'route_key': 'private:1',
+        'session_id': 'sess-1',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_until_ms': 0,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'history_delta_cursor': 'cursor-current',
+        'active_run_ids': [],
+    }
+    try:
+        mirror._post_json = lambda *_a, **_k: {
+            'outputs': [],
+            'history_kind': 'delta',
+            'history_delta_cursor': 'cursor-current',
+        }
+        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
+        assert mirror._scan_route(route, worker_url='http://worker') == 0
+    finally:
+        mirror._post_json = old_post
+        mirror.update_route_cursor = old_cursor
+    assert cursor_calls == []
+
+
 def test_mirror_does_not_commit_gateway_history_cursor_after_send_failure():
     old_post = mirror._post_json
     old_send = mirror.send_private_reply
