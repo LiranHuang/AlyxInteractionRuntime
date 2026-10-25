@@ -156,6 +156,7 @@ def test_compact_conditional_l2_prompt_contract() -> None:
 
 
 def main() -> None:
+    test_compact_conditional_l2_prompt_contract()
     with tempfile.TemporaryDirectory() as tmp:
         orig_root = l2_builder.get_qqmanager_memory_root
         orig_pin = l2_builder._pin_summarizer_session_model
@@ -175,26 +176,28 @@ def main() -> None:
             stream_key='group:g1',
         )
         static_contract = prompt.partition('IN:')[0]
-        assert len(static_contract) < 1900, 'L2 summarizer static contract should stay compact after closed-loop maintenance was added'
-        assert len(prompt) < 2650, 'L2 summarizer prompt should stay bounded with sample context included'
+        assert len(static_contract) < 1600, 'group L2 contract without existing memories should stay compact'
+        assert len(prompt) < 2350, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
-        for required in ('facts', 'preferences', 'plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
+        for required in ('facts/preferences', 'committed/ongoing plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt
         for reusable_style in ('Alyx interaction', 'companionship', 'relationship', 'roleplay'):
             assert prompt.count(reusable_style) == 1
-        assert 'Preserve intent/intensity/direct or vulgar wording' in prompt
-        assert 'never sanitize/moralize/euphemize' in prompt
+        assert 'Preserve original intent/intensity/direct/vulgar wording' in prompt
+        assert 'no sanitizing/moralizing/euphemism' in prompt
         assert 'reported/inferred/disputed provenance' in prompt
         assert 'never promote third-party guesses' in prompt
         assert 'Strong short evidence qualifies' in prompt
-        assert 'Content must name uid/display' in prompt
-        for rejected in ('greetings', 'weak replies/questions', 'one-off commands/emotions/confirmations', 'wants/plans/incidents', 'unanchored guesses/trivia', 'missing subjects'):
+        assert 'Write uid/display third-person standalone' in prompt
+        assert 'One-off exceptional impact=>accepted salient_event' in prompt
+        assert 'Rhetorical ownership/consent/safety boundary=>user_fact' in prompt
+        for rejected in ('greetings', 'weak replies/questions/confirmations', 'transient commands/emotions/wants/plans/incidents', 'unanchored guesses/trivia', 'missing subjects'):
             assert rejected in prompt
         assert prompt.count('third-person') == 1
         assert prompt.count('standalone') == 1
-        assert 'faithful' in prompt
         assert 'before' in prompt and 'target' in prompt and 'after' in prompt
-        assert 'source_indices' in prompt and 'evidence_ids' in prompt
+        assert 'source_indices' in prompt and 'evidence_message_ids' in prompt
+        assert json.loads(static_contract.split('SHAPE:', 1)[1].strip()) == {'memories': []}
         assert 'l1_segments' not in prompt
         assert 'L1-1_latest_context' not in prompt
         assert 'L1-2_target_turns' not in prompt
@@ -208,7 +211,7 @@ def main() -> None:
         )
         assert age_plan['subject_user_ids'] == ['1558650100']
         assert {'年龄', '中考', '未成年'} & set(age_plan['expanded_terms'])
-        assert age_plan['subject_identity_rewrite'] is True
+        assert age_plan['subject_identity_rewrite'] is False, 'explicit @ user id is already resolved without identity rewrite'
         strong_short = l2_builder.SourceTurn(
             '2026-07-31T00:00:00+00:00',
             '534612161',
