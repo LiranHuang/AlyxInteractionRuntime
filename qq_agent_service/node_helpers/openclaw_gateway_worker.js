@@ -711,6 +711,16 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
   return out;
 }
 
+export async function fetchBoundedSessionHistory(caller, sessionKey, limit = 20, timeoutMs = 15000) {
+  if (typeof caller !== 'function') throw new Error('gateway_history_caller_required');
+  const key = String(sessionKey || '').trim();
+  if (!key) throw new Error('gateway_history_session_key_required');
+  const boundedLimit = Math.max(1, Math.min(50, Number(limit || 20)));
+  const history = await caller('chat.history', { sessionKey: key, limit: boundedLimit }, false, timeoutMs);
+  if (!history || !Array.isArray(history.messages)) throw new Error('gateway_chat_history_invalid_result');
+  return history;
+}
+
 export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 20, opts = {}) {
   const knownSourceReplies = Array.isArray(opts?.knownSourceReplies) ? opts.knownSourceReplies : eventOutputs;
   const sourceToolCallIds = new Set(
@@ -1232,7 +1242,7 @@ export async function runFlow(caller, req) {
     if (!reply) {
       try {
         emitPhase('worker_sync_session_fetch_started', { run_id: String(runId || '') });
-        const sess = await caller('sessions.get', { key: sessionKey, limit: 12 }, false, 15000);
+        const sess = await fetchBoundedSessionHistory(caller, sessionKey, 12, 15000);
         sessionsGetUsed = true;
         const outputs = collectAssistantOutputs(sess, agentSubmitStartedAt - 1000, { activeRunIds: runId ? [runId] : [] });
         const selected = outputs.filter((item) => !runId || !item.run_id || item.run_id === String(runId)).pop() || outputs.pop();

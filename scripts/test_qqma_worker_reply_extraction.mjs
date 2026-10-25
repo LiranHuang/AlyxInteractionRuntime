@@ -1,4 +1,21 @@
-import { collectAssistantOutputs, extractReply, mergeAssistantOutputs, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { collectAssistantOutputs, extractReply, fetchBoundedSessionHistory, mergeAssistantOutputs, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+
+const historyCalls = [];
+const boundedHistory = await fetchBoundedSessionHistory(async (method, params, expectFinal, timeoutMs) => {
+  historyCalls.push({ method, params, expectFinal, timeoutMs });
+  return { messages: [{ role: 'assistant', content: [{ type: 'text', text: '{"ok":true}' }] }] };
+}, 'agent:qqmanageragent:main', 500, 1234);
+if (
+  historyCalls.length !== 1 ||
+  historyCalls[0].method !== 'chat.history' ||
+  historyCalls[0].params.sessionKey !== 'agent:qqmanageragent:main' ||
+  historyCalls[0].params.limit !== 50 ||
+  historyCalls[0].expectFinal !== false ||
+  historyCalls[0].timeoutMs !== 1234 ||
+  !Array.isArray(boundedHistory.messages)
+) {
+  throw new Error(`bounded chat history contract failed: ${JSON.stringify({ historyCalls, boundedHistory })}`);
+}
 
 const interimAssistantWithToolCall = {
   messages: [{

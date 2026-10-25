@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { callInternalGateway, collectAssistantOutputs, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, collectAssistantOutputs, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr } from './openclaw_gateway_worker.js';
 
 const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
 const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
@@ -294,7 +294,7 @@ const server = http.createServer(async (req, res) => {
       const traceId = String(body.trace_id || activeRunContexts[0]?.trace_id || '').trim().slice(0, 120);
       const gatewayStarted = Date.now();
       logTrace('worker_session_outputs_gateway_started', { trace_id: traceId, session_key: sessionKey, active_run_ids: activeRunIds });
-      const sess = await callInternalGateway('sessions.get', { key: sessionKey, limit }, false, 15000);
+      const sess = await fetchBoundedSessionHistory(callInternalGateway, sessionKey, limit, 15000);
       const gatewayRpcMs = Date.now() - gatewayStarted;
       const transcriptOutputs = collectAssistantOutputs(sess, afterTimestampMs, { activeRunIds, activeRunContexts });
       const sourceReplyHistory = sourceReplyEventsForSession(sessionKey, 0, MAX_SOURCE_REPLY_EVENTS);
