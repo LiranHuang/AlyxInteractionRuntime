@@ -171,11 +171,11 @@ class PluginHost:
             return None
         return getattr(plugin, 'service', plugin)
 
-    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str] | None:
+    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str] | None:
         target = str(capability or '').strip()
         if not _HTTP_CAPABILITY.fullmatch(target):
             raise ConfiguredPluginHttpCapabilityError('internal_http_capability_name_invalid')
-        matches: list[tuple[PluginManifest, str, str]] = []
+        matches: list[tuple[PluginManifest, str, str, str]] = []
         for manifest in self.manifests:
             if not manifest.enabled:
                 continue
@@ -188,7 +188,7 @@ class PluginHost:
                 name = str(raw_name or '').strip()
                 if not _HTTP_CAPABILITY.fullmatch(name):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_name_invalid:{manifest.name}')
-                if not isinstance(raw_spec, dict) or set(raw_spec) not in ({'operation'}, {'operation', 'request_policy'}):
+                if not isinstance(raw_spec, dict) or set(raw_spec) not in ({'operation'}, {'operation', 'request_policy'}, {'operation', 'body_policy'}, {'operation', 'request_policy', 'body_policy'}):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_spec_invalid:{manifest.name}:{name}')
                 operation = str(raw_spec.get('operation') or '').strip()
                 if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
@@ -196,25 +196,31 @@ class PluginHost:
                 request_policy = str(raw_spec.get('request_policy') or '').strip()
                 if 'request_policy' in raw_spec and request_policy != 'strip_private_keys':
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_request_policy_invalid:{manifest.name}:{name}')
+                body_policy = str(raw_spec.get('body_policy') or '').strip()
+                if 'body_policy' in raw_spec and body_policy != 'nonmapping_to_empty_mapping':
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_body_policy_invalid:{manifest.name}:{name}')
                 if name == target:
-                    matches.append((manifest, operation, request_policy))
+                    matches.append((manifest, operation, request_policy, body_policy))
         if len(matches) > 1:
             raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
         return matches[0] if matches else None
 
-    def dispatch_configured_http_capability(self, capability: str, body: dict[str, Any]) -> PluginResult:
+    def dispatch_configured_http_capability(self, capability: str, body: Any) -> PluginResult:
         """Dispatch exactly one manifest-declared internal HTTP capability.
 
         Capabilities are a target-only transport contract.  They never use
         broadcast events and the framework owns no endpoint-to-plugin map.
         """
-        if not isinstance(body, dict):
-            raise TypeError('internal_http_capability_body_must_be_mapping')
         resolved = self._configured_http_capability(capability)
         if resolved is None:
             return PluginResult.pass_(reason='internal_http_capability_unavailable')
-        manifest, operation, request_policy = resolved
-        request = dict(body)
+        manifest, operation, request_policy, body_policy = resolved
+        if not isinstance(body, dict):
+            if body_policy != 'nonmapping_to_empty_mapping':
+                raise TypeError('internal_http_capability_body_must_be_mapping')
+            request: dict[str, Any] = {}
+        else:
+            request = dict(body)
         if request_policy == 'strip_private_keys':
             request = {key: value for key, value in request.items() if not str(key).startswith('_')}
         return self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {

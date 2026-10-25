@@ -138,6 +138,20 @@ def test_configured_http_capability_can_strip_only_top_level_private_keys():
         raise AssertionError('unknown request policy must fail closed')
 
 
+def test_configured_http_capability_can_normalize_nonmapping_body_only_when_declared():
+    class HttpPlugin:
+        name = 'http_plugin'
+        priority = 10
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_qqa_internal_payload']['request']})
+    manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={'internal_http_capabilities': {'empty-body': {'operation': 'http_plugin.handle.v1', 'body_policy': 'nonmapping_to_empty_mapping'}}})
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': HttpPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    for body in ([], 'scalar', None):
+        assert host.dispatch_configured_http_capability('empty-body', body).to_legacy()['request'] == {}
+    assert host.dispatch_configured_http_capability('empty-body', {'kept': True}).to_legacy()['request'] == {'kept': True}
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()

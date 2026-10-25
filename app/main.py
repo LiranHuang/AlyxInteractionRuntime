@@ -511,8 +511,6 @@ async def internal_arsenal_catalog_start(request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
     try:
         decision = _arsenal_catalog_start_decision(body)
     except Exception as exc:
