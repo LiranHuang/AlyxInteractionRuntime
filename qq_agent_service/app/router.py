@@ -82,6 +82,17 @@ def _plugin_service(name: str) -> Any | None:
     return _PLUGIN_RUNTIME.get_service(name)
 
 
+def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _route_named_plugin(plugin, '', {
+        '_qqa_internal_operation': operation,
+        '_qqa_internal_payload': dict(payload),
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]) -> None:
     outcomes = _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
     audit_events.append({'event_type': 'plugin_event_emitted', 'payload': {
@@ -1314,15 +1325,13 @@ def _charge_qqma_extra_usage_for_turn(
     audit_events: list[dict],
     meta: dict[str, Any] | None = None,
 ) -> tuple[bool, str | None]:
-    economy = _plugin_service('economy')
-    handler = getattr(economy, 'qqma_extra_usage', None) if economy is not None else None
-    if not callable(handler):
+    decision = _request_plugin_decision('economy', 'economy.qqma_extra_usage.v1', {
+        'charge_type': charge_type, 'label': label, 'scene': scene, 'user_id': user_id,
+        'group_id': group_id, 'message_id': message_id, 'meta': meta or {},
+    })
+    if decision is None:
         audit_events.append({'event_type': 'economy_qqma_extra_service_unavailable_bypassed', 'payload': {'charge_type': charge_type, 'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
         return True, None
-    decision = handler(
-        charge_type=charge_type, label=label, scene=scene, user_id=user_id,
-        group_id=group_id, message_id=message_id, meta=meta or {},
-    )
     audit_events.extend(list(decision.get('audit_events') or []))
     note = str(decision.get('billing_note') or '')
     if note:
@@ -1348,25 +1357,25 @@ def _qqma_result_used_image_generation(result: dict[str, Any], reply: str) -> bo
 
 
 def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
-    economy = _plugin_service('economy')
-    handler = getattr(economy, 'qqma_group_access', None) if economy is not None else None
-    if not callable(handler):
+    decision = _request_plugin_decision('economy', 'economy.qqma_group_access.v1', {
+        'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
+    })
+    if decision is None:
         quota_info = {'economy_enabled': False, 'service_unavailable': True}
         audit_events.append({'event_type': 'economy_qqma_group_service_unavailable_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
         return True, None, quota_info
-    decision = handler(group_id=group_id, user_id=user_id, content=content, message_id=message_id)
     audit_events.extend(list(decision.get('audit_events') or []))
     return bool(decision.get('allowed', True)), str(decision.get('reply') or '') or None, decision.get('quota_info') if isinstance(decision.get('quota_info'), dict) else {}
 
 
 def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
-    economy = _plugin_service('economy')
-    handler = getattr(economy, 'qqma_private_access', None) if economy is not None else None
-    if not callable(handler):
+    decision = _request_plugin_decision('economy', 'economy.qqma_private_access.v1', {
+        'user_id': user_id, 'content': content, 'message_id': message_id,
+    })
+    if decision is None:
         quota_info = {'economy_enabled': False, 'service_unavailable': True}
         audit_events.append({'event_type': 'economy_qqma_private_service_unavailable_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
         return True, None, quota_info
-    decision = handler(user_id=user_id, content=content, message_id=message_id)
     audit_events.extend(list(decision.get('audit_events') or []))
     return bool(decision.get('allowed', True)), str(decision.get('reply') or '') or None, decision.get('quota_info') if isinstance(decision.get('quota_info'), dict) else {}
 
@@ -1438,9 +1447,7 @@ def _submit_private_main_menu_proactive_qqma(
         'menu_already_sent': True,
         'digits_are_qqa_owned': True,
     }
-    economy = _plugin_service('economy')
-    access_context_handler = getattr(economy, 'qqma_private_access_context', None) if economy is not None else None
-    payload['qqma_access_context'] = access_context_handler(user_id=uid) if callable(access_context_handler) else {}
+    payload['qqma_access_context'] = _request_plugin_decision('economy', 'economy.qqma_private_access_context.v1', {'user_id': uid}) or {}
     payload['billing_note'] = ''
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=payload,

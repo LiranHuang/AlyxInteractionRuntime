@@ -101,16 +101,19 @@ def test_private_daily_access_is_owned_by_the_economy_plugin() -> None:
 def test_router_only_delegates_group_access_and_extra_charging_to_economy_service() -> None:
     calls: list[dict] = []
 
-    class Service:
-        def qqma_group_access(self, **kwargs):
-            calls.append({'access': kwargs})
-            return {'allowed': True, 'quota_info': {'economy_enabled': False}, 'audit_events': []}
+    def route_named(name, _content, context):
+        assert name == 'economy'
+        operation = context['_qqa_internal_operation']
+        payload = context['_qqa_internal_payload']
+        calls.append({'operation': operation, 'payload': payload})
+        decision = {'allowed': True, 'audit_events': []}
+        if operation == 'economy.qqma_group_access.v1':
+            decision['quota_info'] = {'economy_enabled': False}
+        else:
+            decision['billing_note'] = ''
+        return {'handled': True, 'decision': decision}
 
-        def qqma_extra_usage(self, **kwargs):
-            calls.append({'extra': kwargs})
-            return {'allowed': True, 'billing_note': '', 'audit_events': []}
-
-    with Patch(router, '_plugin_service', lambda name: Service() if name == 'economy' else None):
+    with Patch(router, '_route_named_plugin', route_named):
         allowed, reply, quota_info = router._handle_group_quota_for_qqma('g1', 'u1', 'chat', 'm1', [])
         extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
@@ -119,8 +122,53 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
     assert allowed is True and reply is None and quota_info == {'economy_enabled': False}
     assert extra_allowed is True and extra_reply is None
     assert calls == [
-        {'access': {'group_id': 'g1', 'user_id': 'u1', 'content': 'chat', 'message_id': 'm1'}},
-        {'extra': {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm2', 'meta': {}}},
+        {'operation': 'economy.qqma_group_access.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'content': 'chat', 'message_id': 'm1'}},
+        {'operation': 'economy.qqma_extra_usage.v1', 'payload': {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm2', 'meta': {}}},
+    ]
+
+
+def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -> None:
+    economy = _plugin([])
+    calls: list[tuple[str, dict]] = []
+    economy.qqma_group_access = lambda **kwargs: calls.append(('group', kwargs)) or {'allowed': True, 'audit_events': []}
+    economy.qqma_private_access = lambda **kwargs: calls.append(('private', kwargs)) or {'allowed': True, 'audit_events': []}
+    economy.qqma_extra_usage = lambda **kwargs: calls.append(('extra', kwargs)) or {'allowed': True, 'audit_events': []}
+    economy.qqma_private_access_context = lambda **kwargs: calls.append(('context', kwargs)) or {'wallet_available': 8}
+    for operation, payload in (
+        ('economy.qqma_group_access.v1', {'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1'}),
+        ('economy.qqma_private_access.v1', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
+        ('economy.qqma_extra_usage.v1', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
+        ('economy.qqma_private_access_context.v1', {'user_id': 'u1'}),
+    ):
+        result = economy.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload}))
+        legacy = result.to_legacy()
+        assert isinstance(legacy, dict) and legacy['economy_operation'] == operation and isinstance(legacy['decision'], dict)
+    assert calls == [
+        ('group', {'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1'}),
+        ('private', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
+        ('extra', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
+        ('context', {'user_id': 'u1'}),
+    ]
+
+
+def test_router_preserves_economy_unavailable_bypasses() -> None:
+    events: list[dict] = []
+    with Patch(router, '_route_named_plugin', lambda *_args, **_kwargs: None):
+        allowed, reply, quota_info = router._handle_group_quota_for_qqma('g1', 'u1', 'chat', 'm1', events)
+        extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
+            charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
+            group_id='g1', message_id='m2', quota_info={}, audit_events=events,
+        )
+        private_allowed, private_reply, private_quota = router._handle_private_qqma_access('u1', 'chat', 'm3', events)
+        context = router._request_plugin_decision('economy', 'economy.qqma_private_access_context.v1', {'user_id': 'u1'})
+    assert (allowed, reply, quota_info) == (True, None, {'economy_enabled': False, 'service_unavailable': True})
+    assert (extra_allowed, extra_reply) == (True, None)
+    assert (private_allowed, private_reply, private_quota) == (True, None, {'economy_enabled': False, 'service_unavailable': True})
+    assert context is None
+    assert [item['event_type'] for item in events] == [
+        'economy_qqma_group_service_unavailable_bypassed',
+        'economy_qqma_extra_service_unavailable_bypassed',
+        'economy_qqma_private_service_unavailable_bypassed',
     ]
 
 
@@ -131,6 +179,11 @@ def test_router_has_no_direct_group_quota_or_extra_wallet_imports() -> None:
     assert 'charge_daily_qqma_access(' not in source
     assert 'check_group_level_quota(' not in source
     assert 'increment_group_level_usage(' not in source
+    assert "_plugin_service('economy')" not in source
+    assert 'qqma_group_access(' not in source
+    assert 'qqma_private_access(' not in source
+    assert 'qqma_extra_usage(' not in source
+    assert 'qqma_private_access_context(' not in source
 
 
 if __name__ == '__main__':
@@ -140,5 +193,7 @@ if __name__ == '__main__':
     test_explicitly_enabled_group_retains_quota_increment()
     test_private_daily_access_is_owned_by_the_economy_plugin()
     test_router_only_delegates_group_access_and_extra_charging_to_economy_service()
+    test_economy_plugin_exposes_all_qqma_operations_through_internal_context()
+    test_router_preserves_economy_unavailable_bypasses()
     test_router_has_no_direct_group_quota_or_extra_wallet_imports()
     print('OK: economy QQMA group scope verified')

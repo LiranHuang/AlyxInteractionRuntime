@@ -21,6 +21,11 @@ MERIT_HANDLER_KEY = 'plugins.economy.runtime_merit.try_handle'
 ITEM_USAGE_HANDLER_KEY = 'plugins.economy.runtime_item_usage.try_handle'
 ECONOMY_HANDLER_KEYS = (MERIT_HANDLER_KEY, ITEM_USAGE_HANDLER_KEY)
 
+QQMA_GROUP_ACCESS_OPERATION = 'economy.qqma_group_access.v1'
+QQMA_PRIVATE_ACCESS_OPERATION = 'economy.qqma_private_access.v1'
+QQMA_EXTRA_USAGE_OPERATION = 'economy.qqma_extra_usage.v1'
+QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
+
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
 
@@ -271,6 +276,9 @@ class EconomyPlugin:
         return get_daily_qqma_access_context(uid, '', quota_info={})
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation_result = self._handle_qqma_operation(context)
+        if operation_result is not None:
+            return operation_result
         legacy_context = context.to_legacy()
         text = _strip(context.content)
         if not text:
@@ -298,6 +306,40 @@ class EconomyPlugin:
                 self._audit_claim(name, context, text)
                 return result
         return PluginResult.pass_(plugin=self.name, reason='no_economy_handler_matched')
+
+    def _handle_qqma_operation(self, context: PluginContext) -> PluginResult | None:
+        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if not operation:
+            return None
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == QQMA_GROUP_ACCESS_OPERATION:
+            decision = self.qqma_group_access(
+                group_id=payload.get('group_id'), user_id=payload.get('user_id'),
+                content=str(payload.get('content') or ''), message_id=payload.get('message_id'),
+            )
+        elif operation == QQMA_PRIVATE_ACCESS_OPERATION:
+            decision = self.qqma_private_access(
+                user_id=payload.get('user_id'), content=str(payload.get('content') or ''),
+                message_id=payload.get('message_id'),
+            )
+        elif operation == QQMA_EXTRA_USAGE_OPERATION:
+            decision = self.qqma_extra_usage(
+                charge_type=str(payload.get('charge_type') or ''), label=str(payload.get('label') or ''),
+                scene=payload.get('scene'), user_id=payload.get('user_id'), group_id=payload.get('group_id'),
+                message_id=payload.get('message_id'), meta=payload.get('meta') if isinstance(payload.get('meta'), dict) else {},
+            )
+        elif operation == QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION:
+            decision = self.qqma_private_access_context(user_id=payload.get('user_id'))
+        else:
+            return PluginResult.pass_(plugin=self.name, reason='unknown_internal_operation')
+        # Named legacy dispatch serializes REPLY payloads, while HANDOFF is
+        # intentionally transport-silent. This is an internal decision result,
+        # not user-facing text.
+        return PluginResult.reply_('', plugin=self.name, payload={
+            'economy_operation': operation,
+            'decision': decision,
+        })
 
     def _audit_claim(self, handler_name: str, context: PluginContext, text: str) -> None:
         self.services.audit(
