@@ -93,6 +93,20 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _prompt_plugin_fragments(group_id: str | None) -> tuple[dict[str, Any] | None, str]:
+    gid = str(group_id or '')
+    moderation_capability: dict[str, Any] | None = None
+    if gid:
+        moderation_decision = _request_plugin_decision('moderation', 'moderation.qqma_prompt_capability.v1', {})
+        candidate = moderation_decision.get('moderation_capability') if isinstance(moderation_decision, dict) else None
+        moderation_capability = dict(candidate) if isinstance(candidate, dict) else None
+    meme_decision = _request_plugin_decision('meme_learning', 'meme_learning.qqma_prompt_context.v1', {
+        'group_id': gid, 'limit': 8,
+    })
+    candidate = meme_decision.get('meme_learning_prompt_context') if isinstance(meme_decision, dict) else None
+    return moderation_capability, candidate if isinstance(candidate, str) else ''
+
+
 def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]) -> None:
     outcomes = _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
     audit_events.append({'event_type': 'plugin_event_emitted', 'payload': {
@@ -769,6 +783,7 @@ def _build_qqma_prompt_payload(
         nickname=nickname,
     )
 
+    moderation_capability, meme_learning_prompt_context = _prompt_plugin_fragments(group_id)
     payload.update({
         '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
         'task_type': effective_task_type,
@@ -797,7 +812,7 @@ def _build_qqma_prompt_payload(
         'recent': [],
         'cat_feeding_inventory': cat_feeding_ctx,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-        **({'moderation_capability': _plugin_service('moderation').moderation_capability()} if str(group_id or '').strip() and _plugin_service('moderation') is not None else {}),
+        **({'moderation_capability': moderation_capability} if moderation_capability is not None else {}),
         'billing_note': str(payload.get('billing_note') or ''),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
@@ -813,7 +828,7 @@ def _build_qqma_prompt_payload(
         },
         # One canonical, thresholded prompt block. QQMA owns proposal semantics;
         # the plugin only renders already-promoted reusable rules.
-        'meme_learning_prompt_context': _plugin_service('meme_learning').prompt_context(group_id=str(group_id or '')) if _plugin_service('meme_learning') is not None else '',
+        'meme_learning_prompt_context': meme_learning_prompt_context,
     })
     if arsenal_tool_context:
         payload['arsenal_qqa_tool'] = arsenal_tool_context

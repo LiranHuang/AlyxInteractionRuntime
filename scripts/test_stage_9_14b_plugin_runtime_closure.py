@@ -10,7 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qqa_core import PluginHost, PluginRuntime
-from qqa_plugin_sdk import PluginManifest, PluginResult, PluginResultType, PluginServices
+from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
 
 
 def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
@@ -203,6 +203,58 @@ def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
         assert event_type in source, event_type
 
 
+def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
+    from qq_agent_service.app import router
+
+    calls: list[tuple[str, str, dict]] = []
+    original = router._route_named_plugin
+
+    def fake_route(name, _content, context):
+        operation = context['_qqa_internal_operation']
+        payload = context['_qqa_internal_payload']
+        calls.append((name, operation, payload))
+        if operation == 'moderation.qqma_prompt_capability.v1':
+            return {'decision': {'moderation_capability': {'supported': True}}}
+        return {'decision': {'meme_learning_prompt_context': 'meme prompt'}}
+
+    router._route_named_plugin = fake_route
+    try:
+        capability, meme_context = router._prompt_plugin_fragments('g1')
+        assert capability == {'supported': True}
+        assert meme_context == 'meme prompt'
+        assert calls == [
+            ('moderation', 'moderation.qqma_prompt_capability.v1', {}),
+            ('meme_learning', 'meme_learning.qqma_prompt_context.v1', {'group_id': 'g1', 'limit': 8}),
+        ]
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'moderation_capability': 'bad', 'meme_learning_prompt_context': ['bad']}}
+        capability, meme_context = router._prompt_plugin_fragments('g1')
+        assert capability is None and meme_context == ''
+        calls.clear()
+        router._route_named_plugin = fake_route
+        capability, meme_context = router._prompt_plugin_fragments('')
+        assert capability is None and meme_context == 'meme prompt'
+        assert calls == [('meme_learning', 'meme_learning.qqma_prompt_context.v1', {'group_id': '', 'limit': 8})]
+    finally:
+        router._route_named_plugin = original
+
+
+def test_prompt_fragment_operations_are_plugin_owned() -> None:
+    from plugins.meme_learning.plugin import MemeLearningPlugin
+    from plugins.moderation.plugin import ModerationPlugin
+
+    moderation = ModerationPlugin()
+    moderation.moderation_capability = lambda: {'can_mute': True}
+    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_capability.v1'})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'moderation_capability': {'can_mute': True}}
+    meme = MemeLearningPlugin()
+    meme.prompt_context = lambda *, group_id, limit: f'{group_id}:{limit}'
+    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_context.v1', '_qqa_internal_payload': {'group_id': 'g1', 'limit': 8}})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'meme_learning_prompt_context': 'g1:8'}
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('moderation')" not in source
+    assert "_plugin_service('meme_learning')" not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -386,6 +438,8 @@ if __name__ == '__main__':
     test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
     test_domain_plugins_own_their_qqma_event_effects_and_audits()
     test_router_only_emits_generic_events_for_plugin_owned_effects()
+    test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()
+    test_prompt_fragment_operations_are_plugin_owned()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

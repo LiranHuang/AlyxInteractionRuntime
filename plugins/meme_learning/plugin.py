@@ -7,6 +7,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.meme_learning import runtime as meme_learning
 
 OWNER_USER_ID = meme_learning.OWNER_USER_ID
+QQMA_PROMPT_CONTEXT_OPERATION = 'meme_learning.qqma_prompt_context.v1'
 
 
 def _strip(text: str) -> str:
@@ -50,6 +51,15 @@ class MemeLearningPlugin:
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        if str(context.extras.get('_qqa_internal_operation') or '') == QQMA_PROMPT_CONTEXT_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'meme_learning_operation': QQMA_PROMPT_CONTEXT_OPERATION,
+                'decision': {'meme_learning_prompt_context': self.prompt_context(
+                    group_id=str(payload.get('group_id') or ''), limit=int(payload.get('limit') or 8),
+                )},
+            })
         text = _strip(context.content)
         management = text in {'梗学习状态', '梗学习列表', 'meme learning status', 'meme learning list'}
         if not management:

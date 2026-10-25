@@ -4,6 +4,9 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
+QQMA_PROMPT_CAPABILITY_OPERATION = 'moderation.qqma_prompt_capability.v1'
+
+
 class ModerationPlugin:
     """Canonical owner for pre-dispatch spam policy and QQMA moderation actions."""
 
@@ -18,6 +21,11 @@ class ModerationPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        if str(context.extras.get('_qqa_internal_operation') or '') == QQMA_PROMPT_CAPABILITY_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'moderation_operation': QQMA_PROMPT_CAPABILITY_OPERATION,
+                'decision': {'moderation_capability': self.moderation_capability()},
+            })
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
