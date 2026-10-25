@@ -8,7 +8,7 @@ from plugins.meme_learning import runtime as meme_learning
 
 OWNER_USER_ID = meme_learning.OWNER_USER_ID
 QQMA_PROMPT_CONTEXT_OPERATION = 'meme_learning.qqma_prompt_context.v1'
-MANAGEMENT_ACTION_OPERATION = 'meme_learning.management_action.v1'
+HTTP_MANAGEMENT_ACTION_OPERATION = 'meme_learning.http_management_action.v1'
 
 
 def _strip(text: str) -> str:
@@ -53,38 +53,31 @@ class MemeLearningPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
-        if operation == MANAGEMENT_ACTION_OPERATION:
+        if operation == HTTP_MANAGEMENT_ACTION_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             request = payload.get('request')
+            request = dict(request) if isinstance(request, dict) else {}
+            action = str(request.get('action') or '').strip()
+            if not action:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': 'missing_action'}})
             try:
-                result = self.run_action(dict(request) if isinstance(request, dict) else {})
+                result = self.run_action(request)
             except PermissionError as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'meme_learning_operation': operation,
-                    'decision': {'outcome': 'denied', 'detail': str(exc)[:120]},
-                })
+                self.services.audit('internal_leon_meme_action_denied', action=action, error=str(exc)[:120])
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_denied', 'status': 403, 'detail': str(exc)[:120]}})
             except ValueError as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'meme_learning_operation': operation,
-                    'decision': {'outcome': 'bad_request', 'detail': str(exc)[:200]},
-                })
+                self.services.audit('internal_leon_meme_action_bad_request', action=action, error=str(exc)[:200])
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': str(exc)[:200]}})
             except Exception as exc:
-                self.services.audit('meme_learning_management_action_failed', error_type=exc.__class__.__name__)
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'meme_learning_operation': operation,
-                    'decision': {'outcome': 'failed'},
-                })
+                self.services.audit('internal_leon_meme_action_failed', action=action, error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'meme_learning_action_failed'}})
             if not isinstance(result, dict):
-                self.services.audit('meme_learning_management_action_failed', error_type='plugin_result_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'meme_learning_operation': operation,
-                    'decision': {'outcome': 'failed'},
-                })
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'meme_learning_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
-            })
+                self.services.audit('internal_leon_meme_action_failed', action=action, error_type='plugin_result_invalid')
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'meme_learning_action_failed'}})
+            body = {'ok': bool(result.get('ok')), **result}
+            self.services.audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_success', 'status': 200, 'body': body}})
         if operation == QQMA_PROMPT_CONTEXT_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}

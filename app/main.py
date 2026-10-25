@@ -183,10 +183,6 @@ def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]
     return _named_plugin_mapping_decision(plugin, operation, {'request': dict(body)})
 
 
-def _meme_learning_management_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('meme_learning', 'meme_learning.management_action.v1', {'request': dict(body)})
-
-
 def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
 
@@ -380,44 +376,6 @@ async def internal_qqma_recharge_action(request: Request):
                   status=str(result.get('status') or ''), terminal=bool(result.get('terminal')),
                   ok=bool(result.get('ok')))
     return {'ok': True, 'result': result}
-
-
-@app.post('/internal/leon-meme-action')
-async def internal_leon_meme_action(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    action = str(body.get('action') or '').strip()
-    if not action:
-        raise HTTPException(status_code=400, detail='missing_action')
-    # HTTP owns the external trust boundary: private plugin fields are never
-    # forwarded. The plugin owns actions, including their authorization.
-    sanitized_body = {key: value for key, value in body.items() if not str(key).startswith('_')}
-    try:
-        decision = _meme_learning_management_decision(sanitized_body)
-    except Exception as exc:
-        unified_audit(
-            'internal_leon_meme_action_failed',
-            action=action,
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=500, detail='meme_learning_action_failed')
-    if str((decision or {}).get('outcome') or '') == 'denied' and isinstance((decision or {}).get('detail'), str):
-        unified_audit('internal_leon_meme_action_denied', action=action, error=str(decision['detail'])[:120])
-        raise HTTPException(status_code=403, detail=str(decision['detail'])[:120])
-    if str((decision or {}).get('outcome') or '') == 'bad_request' and isinstance((decision or {}).get('detail'), str):
-        unified_audit('internal_leon_meme_action_bad_request', action=action, error=str(decision['detail'])[:200])
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_leon_meme_action_failed', action=action, exception_type='plugin_decision_invalid')
-        raise HTTPException(status_code=500, detail='meme_learning_action_failed')
-    unified_audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
-    return {'ok': bool(result.get('ok')), **result}
 
 
 @app.post('/internal/qqma-source-reply-event')

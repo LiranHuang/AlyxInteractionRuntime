@@ -495,6 +495,10 @@ plugins:
   - meme_learning.manage
   state_dir: qq_agent_service/state/plugins/meme_learning
   config:
+    internal_http_capabilities:
+      leon-meme-action:
+        operation: meme_learning.http_management_action.v1
+        request_policy: strip_private_keys
     owner_user_ids:
     - '534612161'
     scope:
