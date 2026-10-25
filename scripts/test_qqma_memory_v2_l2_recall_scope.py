@@ -572,10 +572,12 @@ def main() -> None:
         _insert_l2(db_path, item_id='l2_u3_g2', user_id='u3', group_id='g2', content='raid 无关群资料')
 
         recalled = recall_l2_memory(user_id='u1', group_id='', query='raid', db_path=db_path, top_k=10, min_score=0.0)
-        recalled_ids = {item['id'] for item in recalled}
-        assert 'l2_u1_g1' in recalled_ids, 'user-only recall should include the current user L2'
-        assert 'l2_u2_g1' in recalled_ids, 'user-only recall should include L2 from groups where the user is active'
-        assert 'l2_u3_g2' not in recalled_ids, 'user-only recall must not include unrelated group L2'
+        assert recalled == [], 'private recall must not infer or import group-scoped memories'
+        group_u1 = recall_l2_memory(user_id='u1', group_id='g1', query='raid 项目偏好短报告', db_path=db_path, top_k=10, min_score=0.0)
+        group_u2 = recall_l2_memory(user_id='u1', group_id='g1', query='raid 群内协作规则', db_path=db_path, top_k=10, min_score=0.0)
+        assert any(item['id'] == 'l2_u1_g1' for item in group_u1), 'same-group current-user L2 should remain eligible'
+        assert any(item['id'] == 'l2_u2_g1' for item in group_u2), 'same-group other-speaker L2 should remain eligible'
+        assert all(item['id'] != 'l2_u3_g2' for item in [*group_u1, *group_u2]), 'group recall must exclude unrelated groups'
         unrelated = recall_l2_memory(user_id='u1', group_id='g1', query='天星是罪人', db_path=db_path, top_k=10, min_score=0.0)
         assert unrelated == [], 'L2 recall must not fill top_k with unrelated same-group memories'
 
@@ -587,7 +589,7 @@ def main() -> None:
                 item_id=f'l2_recent_{idx:03d}',
                 user_id='u1',
                 group_id='g1',
-                content=f'普通近期待办 {idx:03d} 和 phase11 无关',
+                content=f'普通近期待办 {idx:03d}，只涉及例行资料整理',
                 last_seen_at=f'2026-07-29T12:{idx // 60:02d}:{idx % 60:02d}+00:00',
             )
         indexed = rebuild_l2_vector_index(db_path=index_db)
@@ -673,7 +675,7 @@ def main() -> None:
             db_path=identity_anchor_db,
             top_k=4,
         )
-        assert identity_noise == [], 'subject user_id/name anchors must bind scope, not make unrelated same-user L2 content relevant'
+        assert {item['id'] for item in identity_noise} == {'l2_same_user_game_note'}, 'an explicit self-identity query may recall the current user private profile, but no other subject'
 
         prompt = assemble_front_prompt(
             user_id='u1',
@@ -710,11 +712,10 @@ def main() -> None:
             meta = {row['key']: row['value'] for row in con.execute("SELECT key, value FROM meta WHERE key LIKE 'dream_maintenance_%'").fetchall()}
         finally:
             con.close()
-        assert {statuses['l2_keep'], statuses['l2_dupe']} == {'active', 'archived_dream_duplicate_v1'}
-        assert statuses['l2_bad'] == 'archived_dream_quality_v1'
+        assert {statuses['l2_keep'], statuses['l2_dupe']} == {'active', 'retired_duplicate'}
+        assert statuses['l2_bad'] == 'retired_quality'
         assert meta['dream_maintenance_version'] == 'l2_dream_maintenance_v1'
 
 
 if __name__ == '__main__':
-    import pytest
-    raise SystemExit(pytest.main([__file__, '-q']))
+    main()
