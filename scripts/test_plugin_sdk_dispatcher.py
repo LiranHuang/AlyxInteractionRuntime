@@ -218,6 +218,40 @@ def test_configured_http_capability_unavailable_response_is_closed_and_host_owne
     assert PluginHost(manifests=[disabled]).dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
     }
+    enabled = PluginManifest(name='enabled_http_plugin', module='plugins.enabled_http_plugin', config={
+        'internal_http_capabilities': {'fallback-http': {'operation': 'enabled_http_plugin.handle.v1'}},
+    })
+    disabled_shadow = PluginManifest(name='disabled_http_plugin', module='plugins.disabled_http_plugin', enabled=False, config={
+        'internal_http_capabilities': {'fallback-http': {
+            'operation': 'disabled_http_plugin.handle.v1', 'unavailable_response': fallback,
+        }},
+    })
+
+    class EnabledPlugin:
+        name = 'enabled_http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'enabled': True}},
+            })
+
+    precedence_host = PluginHost(manifests=[enabled, disabled_shadow], services=PluginServices())
+    precedence_host.plugins = [type('Loaded', (), {'manifest': enabled, 'instance': EnabledPlugin(), 'name': enabled.name, 'priority': enabled.priority})()]
+    assert precedence_host.dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {
+        'outcome': 'http_success', 'status': 200, 'body': {'enabled': True},
+    }
+    second_disabled = PluginManifest(name='second_disabled_http_plugin', module='plugins.second_disabled_http_plugin', enabled=False, config={
+        'internal_http_capabilities': {'fallback-http': {
+            'operation': 'second_disabled_http_plugin.handle.v1', 'unavailable_response': fallback,
+        }},
+    })
+    try:
+        PluginHost(manifests=[disabled, second_disabled]).dispatch_configured_http_capability('fallback-http', {})
+    except ConfiguredPluginHttpCapabilityError as exc:
+        assert str(exc) == 'internal_http_capability_ambiguous:fallback-http'
+    else:
+        raise AssertionError('competing disabled fallback declarations must fail closed')
     unloadable = PluginManifest(name='http_plugin', module='plugins.this_module_does_not_exist', config={
         'internal_http_capabilities': {'fallback-http': {
             'operation': 'http_plugin.handle.v1', 'unavailable_response': fallback,

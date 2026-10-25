@@ -220,9 +220,13 @@ class PluginHost:
                     unavailable_detail = detail
                 if name == target:
                     matches.append((manifest, operation, request_policy, body_policy, failure_detail_policy, unavailable_detail, manifest.enabled))
-        if len(matches) > 1:
+        enabled_matches = [match for match in matches if match[-1]]
+        disabled_matches = [match for match in matches if not match[-1]]
+        if len(enabled_matches) > 1 or (not enabled_matches and len(disabled_matches) > 1):
             raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
-        return matches[0] if matches else None
+        if enabled_matches:
+            return enabled_matches[0]
+        return disabled_matches[0] if disabled_matches else None
 
     @staticmethod
     def _configured_http_capability_unavailable(detail: str) -> PluginResult:
