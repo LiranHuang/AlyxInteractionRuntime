@@ -76,7 +76,19 @@ class MemeLearningPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        return PluginResult.pass_(plugin=self.name)
+        if str(event.get('event_type') or '') != 'qqa.qqma_metadata_observed.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        metadata = payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {}
+        learned = self.observe_qqma_metadata(
+            metadata,
+            group_id=str(payload.get('group_id') or ''),
+            user_id=str(payload.get('user_id') or ''),
+            message_id=str(payload.get('message_id') or ''),
+            text=str(payload.get('text') or ''),
+        )
+        self.services.audit('meme_learning_qqma_metadata_observed', group_id=str(payload.get('group_id') or ''), message_id=str(payload.get('message_id') or ''), **learned)
+        return PluginResult.handoff(plugin=self.name, reason='qqma_metadata_observed', payload={'learning': learned})
 
     def on_tick(self) -> None:
         return None

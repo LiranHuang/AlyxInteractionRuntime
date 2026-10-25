@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import PluginHost
-from qqa_plugin_sdk import PluginManifest
+from qqa_core import PluginHost, PluginRuntime
+from qqa_plugin_sdk import PluginManifest, PluginResult, PluginResultType, PluginServices
 
 
 def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
@@ -113,6 +113,94 @@ def test_invalid_dependency_graph_fails_closed() -> None:
         assert str(exc).startswith('plugin_dependency_cycle:')
     else:
         raise AssertionError('dependency cycle must fail closed')
+
+
+def test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated() -> None:
+    import qqa_core.plugin_host as host_module
+
+    imported: list[str] = []
+    received: list[str] = []
+    audits: list[tuple[str, dict]] = []
+
+    class Module:
+        pass
+
+    class Plugin:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def on_event(self, event):
+            received.append(self.name)
+            assert event['event_type'] == 'test.event.v1'
+            if self.name == 'broken':
+                raise RuntimeError('expected listener failure')
+            return PluginResult.handoff(plugin=self.name, payload={'seen': self.name})
+
+    original = host_module.importlib.import_module
+
+    def fake_import(name: str):
+        assert name != 'disabled'
+        imported.append(name)
+        module = Module()
+        module.create_plugin = lambda _config, _services: Plugin(name)
+        return module
+
+    host_module.importlib.import_module = fake_import
+    try:
+        host = PluginHost([
+            PluginManifest(name='late', module='late', priority=30),
+            PluginManifest(name='broken', module='broken', priority=20),
+            PluginManifest(name='early', module='early', priority=10),
+            PluginManifest(name='disabled', module='disabled', priority=1, enabled=False),
+        ], services=PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload))))
+        runtime = PluginRuntime()
+        runtime._host = host
+        outcomes = runtime.emit_event({'event_type': 'test.event.v1'})
+        assert imported == ['early', 'broken', 'late']
+        assert received == ['early', 'broken', 'late']
+        assert [item.plugin for item in outcomes] == ['early', 'broken', 'late']
+        assert [item.result.type for item in outcomes] == [PluginResultType.HANDOFF, PluginResultType.ERROR, PluginResultType.HANDOFF]
+        assert any(event_type == 'plugin_event_error' and payload['plugin'] == 'broken' for event_type, payload in audits)
+    finally:
+        host_module.importlib.import_module = original
+
+
+def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
+    from plugins.meme_learning.plugin import MemeLearningPlugin
+    from plugins.moderation.plugin import ModerationPlugin
+    from plugins.proactive.plugin import ProactivePlugin
+
+    audits: list[tuple[str, dict]] = []
+    services = PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload)))
+
+    proactive = ProactivePlugin(services=services)
+    inbound: dict = {}
+    proactive.record_inbound_activity = lambda **kwargs: inbound.update(kwargs)
+    assert proactive.on_event({'event_type': 'qqa.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
+    assert inbound == {'route_scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}
+
+    meme = MemeLearningPlugin(services=services)
+    observed: dict = {}
+    meme.observe_qqma_metadata = lambda metadata, **kwargs: observed.update({'metadata': metadata, **kwargs}) or {'accepted': True}
+    result = meme.on_event({'event_type': 'qqa.qqma_metadata_observed.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello', 'metadata': {'x': 1}}})
+    assert result.type == PluginResultType.HANDOFF and result.payload == {'learning': {'accepted': True}}
+    assert observed == {'metadata': {'x': 1}, 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}
+
+    moderation = ModerationPlugin(services=services)
+    applied: dict = {}
+    moderation.apply_actions = lambda actions, **kwargs: applied.update({'actions': actions, **kwargs}) or [{'action': 'mute'}]
+    result = moderation.on_event({'event_type': 'qqa.qqma_moderation_actions.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'actions': [{'action': 'mute'}]}})
+    assert result.type == PluginResultType.HANDOFF and result.payload == {'results': [{'action': 'mute'}]}
+    assert applied == {'actions': [{'action': 'mute'}], 'group_id': 'g1', 'source_user_id': 'u1', 'source_message_id': 'm1'}
+    assert {event_type for event_type, _payload in audits} >= {'meme_learning_qqma_metadata_observed', 'qqma_moderation_actions_applied'}
+
+
+def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    for forbidden in ('record_inbound_activity(', 'observe_qqma_metadata(', '.apply_actions('):
+        assert forbidden not in source, forbidden
+    for event_type in ('qqa.inbound_activity.v1', 'qqa.qqma_metadata_observed.v1', 'qqa.qqma_moderation_actions.v1'):
+        assert event_type in source, event_type
 
 
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
@@ -295,6 +383,9 @@ if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()
+    test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
+    test_domain_plugins_own_their_qqma_event_effects_and_audits()
+    test_router_only_emits_generic_events_for_plugin_owned_effects()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

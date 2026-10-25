@@ -20,6 +20,20 @@ class ModerationPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        if str(event.get('event_type') or '') != 'qqa.qqma_moderation_actions.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        results = self.apply_actions(
+            payload.get('actions'),
+            group_id=str(payload.get('group_id') or ''),
+            source_user_id=str(payload.get('user_id') or ''),
+            source_message_id=str(payload.get('message_id') or ''),
+        )
+        if results:
+            self.services.audit('qqma_moderation_actions_applied', group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), results=results[:3])
+        return PluginResult.handoff(plugin=self.name, reason='qqma_moderation_actions_processed', payload={'results': results})
+
     def moderation_capability(self) -> dict[str, Any]:
         from plugins.moderation.actions import QQMA_GROUP_MODERATION_CAPABILITY
         return dict(QQMA_GROUP_MODERATION_CAPABILITY)

@@ -82,6 +82,15 @@ def _plugin_service(name: str) -> Any | None:
     return _PLUGIN_RUNTIME.get_service(name)
 
 
+def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]) -> None:
+    outcomes = _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
+    audit_events.append({'event_type': 'plugin_event_emitted', 'payload': {
+        'event_type': event_type,
+        'listener_count': len(outcomes),
+        'error_count': sum(item.result.type.value == 'ERROR' for item in outcomes),
+    }})
+
+
 def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:
     from qq_agent_service.app.newcomer_followup import active_item
     return active_item(group_id, user_id)
@@ -1091,10 +1100,10 @@ def _submit_observed_non_at_to_qqma(
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
         metadata = result.get('metadata', {}) if isinstance(result, dict) and isinstance(result.get('metadata'), dict) else {}
-        meme_service = _plugin_service('meme_learning')
-        if meme_service is not None:
-            learned = meme_service.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text)
-            events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **learned}})
+        _emit_plugin_event('qqa.qqma_metadata_observed.v1', {
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''), 'text': text, 'metadata': metadata,
+        }, events)
         events.append({'event_type': 'observed_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'reply_suppressed': bool(isinstance(result, dict) and result.get('reply_suppressed', False)), 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}})
         if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
             events.append({'event_type': 'observed_non_at_qqma_immediate_reply_ignored', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'reply_chars': len(reply)}})
@@ -2501,18 +2510,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return pre_all_members, audit_events
 
     if scene in {'group', 'private'} and str(user_id or '').strip():
-        try:
-            proactive_service = _plugin_service('proactive')
-            if proactive_service is not None:
-                proactive_service.record_inbound_activity(
-                    route_scene=scene,
-                    group_id=group_id,
-                    user_id=user_id,
-                    message_id=str(message_id or ''),
-                    text=str(raw_text or content or ''),
-                )
-        except Exception as exc:
-            audit_events.append({'event_type': 'qqma_proactive_activity_record_failed', 'payload': {'scene': scene, 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
+        _emit_plugin_event('qqa.inbound_activity.v1', {
+            'scene': scene, 'group_id': group_id, 'user_id': user_id,
+            'message_id': str(message_id or ''), 'text': str(raw_text or content or ''),
+        }, audit_events)
 
     if scene == 'group' and not has_bot_mention:
         recent = get_recent(user_id, group_id, limit=3)
@@ -3216,24 +3217,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
-        meme_service = _plugin_service('meme_learning')
-        if meme_service is not None:
-            meme_learning_result = meme_service.observe_qqma_metadata(
-                metadata, group_id=str(group_id or '') if scene == 'group' else '', user_id=str(user_id or ''),
-                message_id=str(message_id or ''), text=current_text if scene == 'group' else '',
-            )
-            audit_events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **meme_learning_result}})
-        moderation_results = []
+        _emit_plugin_event('qqa.qqma_metadata_observed.v1', {
+            'group_id': str(group_id or '') if scene == 'group' else '', 'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''), 'text': current_text if scene == 'group' else '', 'metadata': metadata,
+        }, audit_events)
         if scene == 'group':
-            moderation_service = _plugin_service('moderation')
-            moderation_results = moderation_service.apply_actions(
-                metadata.get('moderation_actions'),
-                group_id=str(group_id or ''),
-                source_user_id=str(user_id or ''),
-                source_message_id=str(message_id or ''),
-            ) if moderation_service is not None else []
-            if moderation_results:
-                audit_events.append({'event_type': 'qqma_moderation_actions_applied', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'results': moderation_results[:3]}})
+            _emit_plugin_event('qqa.qqma_moderation_actions.v1', {
+                'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+                'message_id': str(message_id or ''), 'actions': metadata.get('moderation_actions'),
+            }, audit_events)
         qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
         qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
         scene_ret = update_possible_scene(

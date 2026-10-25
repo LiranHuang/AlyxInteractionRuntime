@@ -22,6 +22,23 @@ class ProactivePlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')
 
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        if str(event.get('event_type') or '') != 'qqa.inbound_activity.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        try:
+            self.record_inbound_activity(
+                route_scene=str(payload.get('scene') or ''),
+                group_id=payload.get('group_id'),
+                user_id=payload.get('user_id'),
+                message_id=str(payload.get('message_id') or ''),
+                text=str(payload.get('text') or ''),
+            )
+        except Exception as exc:
+            self.services.audit('qqma_proactive_activity_record_failed', scene=str(payload.get('scene') or ''), group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), error_type=exc.__class__.__name__)
+            raise
+        return PluginResult.handoff(plugin=self.name, reason='inbound_activity_recorded')
+
     def start(self) -> None:
         proactive_runtime.start()
 

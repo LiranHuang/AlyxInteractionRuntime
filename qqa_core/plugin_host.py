@@ -26,6 +26,14 @@ class LoadedPlugin:
         return int(getattr(self.instance, 'priority', self.manifest.priority) or self.manifest.priority)
 
 
+@dataclass(slots=True)
+class PluginEventOutcome:
+    """One listener result from a non-short-circuiting plugin event broadcast."""
+
+    plugin: str
+    result: PluginResult
+
+
 @dataclass
 class PluginHost:
     manifests: list[PluginManifest]
@@ -138,6 +146,44 @@ class PluginHost:
         self.services.audit('plugin_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='no_plugin_handled')
         return PluginResult.pass_(reason='no_plugin_handled')
 
+    def emit_event(self, event: dict[str, Any]) -> list[PluginEventOutcome]:
+        """Broadcast an internal event to enabled configured plugins in priority order.
+
+        Events deliberately do not reuse message dispatch: every listener gets a
+        chance to observe the envelope, and a failed listener is isolated from
+        later listeners and from the inbound QQ route.
+        """
+        envelope = dict(event or {})
+        event_type = str(envelope.get('event_type') or '').strip()
+        outcomes: list[PluginEventOutcome] = []
+        manifests = sorted((item for item in self.manifests if item.enabled), key=lambda item: item.priority)
+        for manifest in manifests:
+            try:
+                plugin = self.get_plugin(manifest.name)
+            except Exception as exc:
+                result = PluginResult(PluginResultType.ERROR, plugin=manifest.name, reason='plugin_event_load_failed')
+                self.services.audit('plugin_event_error', plugin=manifest.name, emitted_event_type=event_type, stage='load', error_type=exc.__class__.__name__, error=str(exc)[:300])
+                outcomes.append(PluginEventOutcome(plugin=manifest.name, result=result))
+                continue
+            if plugin is None:
+                continue
+            handler = getattr(plugin, 'on_event', None)
+            if not callable(handler):
+                continue
+            try:
+                result = handler(envelope)
+            except Exception as exc:
+                result = PluginResult(PluginResultType.ERROR, plugin=manifest.name, reason='plugin_event_handler_failed')
+                self.services.audit('plugin_event_error', plugin=manifest.name, emitted_event_type=event_type, stage='handler', error_type=exc.__class__.__name__, error=str(exc)[:300])
+            else:
+                if not isinstance(result, PluginResult):
+                    result = PluginResult.from_legacy(result, plugin=manifest.name)
+                if not result.plugin:
+                    result.plugin = manifest.name
+            outcomes.append(PluginEventOutcome(plugin=manifest.name, result=result))
+        self.services.audit('plugin_event_emitted', emitted_event_type=event_type, listener_count=len(outcomes), error_count=sum(item.result.type == PluginResultType.ERROR for item in outcomes))
+        return outcomes
+
 
 @dataclass
 class PluginRuntime:
@@ -160,6 +206,9 @@ class PluginRuntime:
 
     def get_service(self, name: str) -> Any | None:
         return self.host().get_service(name)
+
+    def emit_event(self, event: dict[str, Any]) -> list[PluginEventOutcome]:
+        return self.host().emit_event(event)
 
     def dispatch_legacy(self, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_message(PluginContext.from_legacy(content, context))
