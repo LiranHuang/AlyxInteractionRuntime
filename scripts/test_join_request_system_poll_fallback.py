@@ -121,26 +121,11 @@ def run() -> dict:
         assert isinstance(start, dict) and start['decision'] == {'outcome': 'started'}, start
         assert isinstance(stop, dict) and stop['decision'] == {'outcome': 'stopped'}, stop
 
-        main = importlib.import_module('app.main')
-        original_dispatch = main._dispatch_named_plugin
-        original_audit = main.audit
-        lifecycle_audits: list[tuple[str, dict]] = []
-        try:
-            main._dispatch_named_plugin = lambda _name, _content, context: {'decision': {'outcome': 'started' if context['_qqa_internal_operation'].endswith('_start.v1') else 'stopped'}}
-            main.audit = lambda event, payload: lifecycle_audits.append((str(event), dict(payload)))
-            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, {'started', 'already_running'}) is True
-            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION, {'stopped', 'not_running'}) is True
-            main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'unexpected'}}
-            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, {'started', 'already_running'}) is False
-            assert lifecycle_audits[-1][0] == 'join_workflows_system_request_poll_lifecycle_unavailable'
-        finally:
-            main._dispatch_named_plugin = original_dispatch
-            main.audit = original_audit
-
         main_source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
         poll_source = Path(poll_module.__file__).read_text(encoding='utf-8')
         assert 'def _start_system_request_poll_thread()' not in main_source
         assert 'def poll_snowluma_system_join_requests_once()' not in main_source
+        assert '_join_workflows_system_request_poll_lifecycle' not in main_source
         assert 'from app.main' not in poll_source
         assert 'class SystemRequestPoller' in poll_source
         assert 'review.processed_status' in poll_source

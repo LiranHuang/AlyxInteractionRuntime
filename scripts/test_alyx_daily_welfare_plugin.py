@@ -158,9 +158,8 @@ def test_dependency_wait_does_not_consume_business_attempt() -> None:
 
 def test_startup_rebuilds_welfare_dependency_before_scheduler() -> None:
     source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
-    dependency_init = source.index('_alyx_daily_welfare_startup_readiness()')
-    scheduler_start = source.index('_proactive_lifecycle_start()')
-    assert dependency_init < scheduler_start
+    startup = source[source.index('async def _startup_weekly_auto_finalize()'):source.index("@app.on_event('shutdown')")]
+    assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup
 
 
 def test_startup_readiness_is_a_plugin_owned_no_side_effect_operation() -> None:

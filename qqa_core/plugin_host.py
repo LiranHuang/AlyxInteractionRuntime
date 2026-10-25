@@ -4,6 +4,7 @@ import asyncio
 import importlib
 import inspect
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,39 @@ from typing import Any
 import yaml
 
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+
+
+_LIFECYCLE_CHECKPOINTS = frozenset({
+    'startup.pre_mirror',
+    'startup.post_mirror',
+    'startup.post_history',
+    'shutdown.pre_history_stop',
+    'shutdown.pre_mirror_stop',
+    'shutdown.post_mirror_stop',
+})
+_LIFECYCLE_POLICIES = frozenset({'fatal', 'audit', 'ignore'})
+_LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})
+_VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$')
+
+
+class ConfiguredPluginLifecycleError(RuntimeError):
+    """A manifest-declared lifecycle operation failed under a fatal policy."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredPluginLifecycleReceipt:
+    plugin: str
+    phase: str
+    checkpoint: str
+    operation: str
+    classification: str
+    policy: str
+    decision: dict[str, Any] | None = None
+    error_type: str = ''
+
+
+def _lifecycle_error(message: str) -> ValueError:
+    return ValueError(f'configured_plugin_lifecycle_invalid: {message}')
 
 
 @dataclass(slots=True)
@@ -258,6 +292,184 @@ class PluginHost:
         self.services.audit('plugin_event_emitted', emitted_event_type=event_type, listener_count=len(outcomes), error_count=sum(item.result.type == PluginResultType.ERROR for item in outcomes))
         return outcomes
 
+    @staticmethod
+    def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
+        if expected_type == 'mapping':
+            return isinstance(value, dict)
+        if expected_type == 'nonempty_string':
+            return isinstance(value, str) and bool(value.strip())
+        return False
+
+    @classmethod
+    def _validate_lifecycle_schema(cls, plugin: str, label: str, raw: Any, *, failure: bool = False) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise _lifecycle_error(f'{plugin}.{label} must be a mapping')
+        keys = raw.get('keys')
+        if not isinstance(keys, list) or not keys or any(not isinstance(key, str) or not key for key in keys):
+            raise _lifecycle_error(f'{plugin}.{label}.keys must be a nonempty string list')
+        if len(set(keys)) != len(keys) or 'outcome' not in keys:
+            raise _lifecycle_error(f'{plugin}.{label}.keys must contain outcome exactly once')
+        outcomes = raw.get('outcomes')
+        if failure:
+            outcome = raw.get('outcome')
+            if not isinstance(outcome, str) or not outcome:
+                raise _lifecycle_error(f'{plugin}.{label}.outcome must be a nonempty string')
+            outcomes = [outcome]
+        if not isinstance(outcomes, list) or not outcomes or any(not isinstance(value, str) or not value for value in outcomes):
+            raise _lifecycle_error(f'{plugin}.{label}.outcomes must be a nonempty string list')
+        if len(set(outcomes)) != len(outcomes):
+            raise _lifecycle_error(f'{plugin}.{label}.outcomes must not contain duplicates')
+        value_types = raw.get('value_types') or {}
+        if not isinstance(value_types, dict):
+            raise _lifecycle_error(f'{plugin}.{label}.value_types must be a mapping')
+        normalized_types: dict[str, str] = {}
+        for field, expected_type in value_types.items():
+            if not isinstance(field, str) or field not in keys or field == 'outcome':
+                raise _lifecycle_error(f'{plugin}.{label}.value_types field is invalid')
+            if not isinstance(expected_type, str) or expected_type not in _LIFECYCLE_VALUE_TYPES:
+                raise _lifecycle_error(f'{plugin}.{label}.value_types has unsupported type')
+            normalized_types[field] = expected_type
+        return {'keys': frozenset(keys), 'outcomes': frozenset(outcomes), 'value_types': normalized_types}
+
+    @classmethod
+    def _validate_lifecycle_spec(cls, manifest: PluginManifest, phase: str) -> dict[str, Any] | None:
+        lifecycle = manifest.config.get('lifecycle') if isinstance(manifest.config, dict) else None
+        if lifecycle is None:
+            return None
+        if not isinstance(lifecycle, dict):
+            raise _lifecycle_error(f'{manifest.name}.lifecycle must be a mapping')
+        raw = lifecycle.get(phase)
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase} must be a mapping')
+        allowed = {
+            'checkpoint', 'order', 'operation', 'dispatch', 'success', 'failure',
+            'on_missing', 'on_invalid', 'on_failed', 'on_dispatch_error',
+        }
+        unknown = set(raw) - allowed
+        if unknown:
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase} has unknown keys: {sorted(unknown)}')
+        checkpoint = raw.get('checkpoint')
+        if not isinstance(checkpoint, str) or checkpoint not in _LIFECYCLE_CHECKPOINTS or not checkpoint.startswith(f'{phase}.'):
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase}.checkpoint is invalid')
+        order = raw.get('order')
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase}.order must be an integer')
+        operation = raw.get('operation')
+        if not isinstance(operation, str) or not _VERSIONED_OPERATION.fullmatch(operation):
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase}.operation must be versioned')
+        dispatch = raw.get('dispatch')
+        if dispatch not in {'sync', 'async'}:
+            raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase}.dispatch is invalid')
+        policies: dict[str, str] = {}
+        for classification in ('missing', 'invalid', 'failed', 'dispatch_error'):
+            policy = raw.get(f'on_{classification}')
+            if not isinstance(policy, str) or policy not in _LIFECYCLE_POLICIES:
+                raise _lifecycle_error(f'{manifest.name}.lifecycle.{phase}.on_{classification} is invalid')
+            policies[classification] = policy
+        return {
+            'plugin': manifest.name,
+            'checkpoint': checkpoint,
+            'order': order,
+            'operation': operation,
+            'dispatch': dispatch,
+            'success': cls._validate_lifecycle_schema(manifest.name, f'lifecycle.{phase}.success', raw.get('success')),
+            'failure': cls._validate_lifecycle_schema(manifest.name, f'lifecycle.{phase}.failure', raw.get('failure'), failure=True),
+            'policies': policies,
+        }
+
+    @classmethod
+    def _matches_lifecycle_schema(cls, decision: Any, schema: dict[str, Any]) -> bool:
+        if not isinstance(decision, dict) or set(decision) != schema['keys']:
+            return False
+        if decision.get('outcome') not in schema['outcomes']:
+            return False
+        return all(cls._lifecycle_value_matches(decision.get(field), expected_type) for field, expected_type in schema['value_types'].items())
+
+    def _configured_lifecycle_specs(self, phase: str, checkpoint: str) -> list[dict[str, Any]]:
+        if checkpoint not in _LIFECYCLE_CHECKPOINTS or not checkpoint.startswith(f'{phase}.'):
+            raise _lifecycle_error(f'checkpoint {checkpoint!r} does not belong to phase {phase!r}')
+        specs: dict[str, dict[str, Any]] = {}
+        for manifest in self.manifests:
+            if manifest.enabled:
+                spec = self._validate_lifecycle_spec(manifest, phase)
+                if spec is not None:
+                    specs[manifest.name] = spec
+        for manifest in self.manifests:
+            spec = specs.get(manifest.name)
+            if spec is None or spec['checkpoint'] != checkpoint:
+                continue
+            for dependency in manifest.depends_on:
+                dependency_spec = specs.get(dependency)
+                if dependency_spec is not None and dependency_spec['checkpoint'] == checkpoint and dependency_spec['order'] > spec['order']:
+                    raise _lifecycle_error(f'{manifest.name}.{phase} is ordered before lifecycle dependency {dependency}')
+        return sorted(
+            (spec for spec in specs.values() if spec['checkpoint'] == checkpoint),
+            key=lambda spec: (spec['order'], self._manifest_position(spec['plugin'])),
+        )
+
+    async def dispatch_configured_lifecycle(self, phase: str, checkpoint: str) -> list[ConfiguredPluginLifecycleReceipt]:
+        """Run opt-in plugin lifecycle operations at one framework checkpoint."""
+        if phase not in {'startup', 'shutdown'}:
+            raise _lifecycle_error(f'unsupported phase {phase!r}')
+        receipts: list[ConfiguredPluginLifecycleReceipt] = []
+        for spec in self._configured_lifecycle_specs(phase, checkpoint):
+            decision: dict[str, Any] | None = None
+            error_type = ''
+            try:
+                context = PluginContext.from_legacy('', {'_qqa_internal_operation': spec['operation']})
+                result = (
+                    await self.dispatch_named_async_message(spec['plugin'], context)
+                    if spec['dispatch'] == 'async'
+                    else self.dispatch_named_message(spec['plugin'], context)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                classification = 'dispatch_error'
+                error_type = exc.__class__.__name__
+            else:
+                if result.type in {PluginResultType.PASS, PluginResultType.ERROR}:
+                    classification = 'missing'
+                else:
+                    payload = result.payload if isinstance(result.payload, dict) else {}
+                    candidate = payload.get('decision')
+                    if self._matches_lifecycle_schema(candidate, spec['failure']):
+                        classification = 'failed'
+                        decision = dict(candidate)
+                    elif self._matches_lifecycle_schema(candidate, spec['success']):
+                        classification = 'success'
+                        decision = dict(candidate)
+                    else:
+                        classification = 'invalid'
+            policy = 'ignore' if classification == 'success' else spec['policies'][classification]
+            receipt = ConfiguredPluginLifecycleReceipt(
+                plugin=spec['plugin'], phase=phase, checkpoint=checkpoint,
+                operation=spec['operation'], classification=classification,
+                policy=policy, decision=decision, error_type=error_type,
+            )
+            receipts.append(receipt)
+            if classification != 'success' and policy == 'audit':
+                audit_payload: dict[str, Any] = {
+                    'plugin': receipt.plugin,
+                    'phase': receipt.phase,
+                    'checkpoint': receipt.checkpoint,
+                    'operation': receipt.operation,
+                    'classification': receipt.classification,
+                }
+                if receipt.error_type:
+                    audit_payload['error_type'] = receipt.error_type
+                if receipt.classification == 'failed' and receipt.decision is not None:
+                    audit_payload['error'] = str(receipt.decision['error'])[:300]
+                self.services.audit('plugin_lifecycle_nonfatal', **audit_payload)
+            if classification != 'success' and policy == 'fatal':
+                reason = error_type or classification
+                raise ConfiguredPluginLifecycleError(
+                    f'configured_plugin_lifecycle_{classification}:{spec["plugin"]}:{spec["operation"]}:{reason}'
+                )
+        return receipts
+
 
 @dataclass
 class PluginRuntime:
@@ -286,6 +498,9 @@ class PluginRuntime:
 
     def emit_event(self, event: dict[str, Any]) -> list[PluginEventOutcome]:
         return self.host().emit_event(event)
+
+    async def dispatch_configured_lifecycle(self, phase: str, checkpoint: str) -> list[ConfiguredPluginLifecycleReceipt]:
+        return await self.host().dispatch_configured_lifecycle(phase, checkpoint)
 
     def dispatch_legacy(self, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_message(PluginContext.from_legacy(content, context))

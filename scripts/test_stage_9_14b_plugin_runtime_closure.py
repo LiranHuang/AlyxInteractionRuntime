@@ -2480,7 +2480,7 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
         main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    adapter = source[source.index('def _join_workflows_friend_request_approval_decision'):source.index('\n\nasync def _dispatch_named_plugin_async')]
+    adapter = source[source.index('def _join_workflows_friend_request_approval_decision'):source.index('\n\ndef _arsenal_lifecycle_status_for_health')]
     assert 'set_friend_add_request' not in adapter
     assert 'set_doubt_friends_add_request' not in adapter
 
@@ -3061,12 +3061,7 @@ if __name__ == '__main__':
     test_main_newcomer_followup_active_is_join_workflows_owned()
     test_join_workflows_friend_approval_is_strictly_plugin_owned()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
-    test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
-    test_alyx_daily_welfare_startup_readiness_is_plugin_owned_and_fail_fast()
     test_join_workflows_owns_newcomer_followup_operations()
-    test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
-    test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
-    test_startup_wake_notice_lifecycle_is_plugin_owned_and_main_is_best_effort_only()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')

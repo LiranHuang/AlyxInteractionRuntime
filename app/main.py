@@ -115,55 +115,6 @@ def _named_plugin_mapping_decision(
     return dict(decision) if isinstance(decision, dict) else None
 
 
-def _start_optional_plugin_lifecycle(plugin_name: str, operation: str) -> bool:
-    """Best-effort framework dispatch for optional plugin-owned startup work."""
-    try:
-        routed = _dispatch_named_plugin(plugin_name, '', {'_qqa_internal_operation': operation})
-    except Exception as exc:
-        audit('optional_plugin_lifecycle_start_unavailable', {
-            'plugin': plugin_name,
-            'operation': operation,
-            'error_type': exc.__class__.__name__,
-        })
-        return False
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in {'scheduled', 'disabled'}:
-        return True
-    error = decision.get('error') if isinstance(decision, dict) else None
-    audit('optional_plugin_lifecycle_start_unavailable', {
-        'plugin': plugin_name,
-        'operation': operation,
-        'reason': 'plugin_failed' if isinstance(error, str) and error.strip() else 'invalid_plugin_receipt',
-        'error_type': str(error)[:200] if isinstance(error, str) else '',
-    })
-    return False
-
-
-def _join_workflows_system_request_poll_lifecycle(operation: str, success_outcomes: set[str]) -> bool:
-    """Best-effort framework lifecycle dispatch for plugin-owned request polling."""
-    try:
-        routed = _dispatch_named_plugin('join_workflows', '', {
-            '_qqa_internal_operation': operation,
-        })
-    except Exception as exc:
-        audit('join_workflows_system_request_poll_lifecycle_unavailable', {
-            'operation': operation,
-            'reason': 'dispatch_error',
-            'error_type': exc.__class__.__name__,
-        })
-        return False
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in success_outcomes:
-        return True
-    error = decision.get('error') if isinstance(decision, dict) else None
-    audit('join_workflows_system_request_poll_lifecycle_unavailable', {
-        'operation': operation,
-        'reason': 'plugin_failed' if isinstance(error, str) and error.strip() else 'invalid_plugin_receipt',
-        'error_type': str(error)[:200] if isinstance(error, str) else '',
-    })
-    return False
-
-
 def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('moderation', '', {
         '_qqa_internal_operation': 'moderation.group_recall_policy.v1',
@@ -211,36 +162,6 @@ def _join_workflows_friend_request_approval_decision(event: dict[str, str], appr
     return 'unavailable', None
 
 
-async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
-    return await plugin_runtime().dispatch_named_async_legacy(name, content, context)
-
-
-async def _arsenal_lifecycle_start() -> dict[str, Any]:
-    routed = await _dispatch_named_plugin_async('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.lifecycle_start.v1',
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'started' and isinstance(decision.get('result'), dict):
-        return dict(decision['result'])
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error)
-    raise RuntimeError('arsenal_plugin_unavailable')
-
-
-async def _arsenal_lifecycle_stop() -> bool:
-    routed = await _dispatch_named_plugin_async('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.lifecycle_stop.v1',
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if decision == {'outcome': 'stopped'}:
-        return True
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error)
-    return False
-
-
 def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     unavailable = {
         'arsenal_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
@@ -260,16 +181,6 @@ def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error)
     return unavailable
-
-
-def _alyx_daily_welfare_startup_readiness() -> None:
-    routed = _dispatch_named_plugin('alyx_daily_welfare', '', {
-        '_qqa_internal_operation': 'alyx_daily_welfare.startup_readiness.v1',
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if decision == {'outcome': 'ready'}:
-        return
-    raise RuntimeError('alyx_daily_welfare_plugin_unavailable')
 
 
 def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -919,14 +830,7 @@ def _mark_qqma_message_executing_once(message_id: str, *, group_id: str, user_id
 
 @app.on_event('startup')
 async def _startup_weekly_auto_finalize() -> None:
-    await _arsenal_lifecycle_start()
-    try:
-        weekly_result = _weekly_lifecycle_start()
-        audit('weekly_report_plugin_background_started', weekly_result)
-    except Exception as exc:
-        audit('weekly_report_plugin_background_start_failed', {
-            'error': f'{exc.__class__.__name__}: {str(exc)[:240]}',
-        })
+    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.pre_mirror')
     mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
     persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
     if bool(mirror_cfg.get('enabled', True)):
@@ -936,13 +840,7 @@ async def _startup_weekly_auto_finalize() -> None:
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         )
-    _alyx_daily_welfare_startup_readiness()
-    unified_audit('alyx_daily_welfare_dependencies_ready', plugin='alyx_daily_welfare', dependency='comfyui_wai')
-    _proactive_lifecycle_start()
-    _join_workflows_system_request_poll_lifecycle(
-        'join_workflows.system_request_poll_lifecycle_start.v1',
-        {'started', 'already_running'},
-    )
+    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_mirror')
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
         snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
@@ -954,23 +852,17 @@ async def _startup_weekly_auto_finalize() -> None:
             auth_header=str(snowluma_auth.get('header_name') or 'Authorization'),
             auth_token=str(snowluma_auth.get('token') or ''),
         )
-    _wotb_news_watcher_start()
-    _start_optional_plugin_lifecycle('startup_wake_notice', 'startup_wake_notice.lifecycle_start.v1')
+    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_history')
 
 
 @app.on_event('shutdown')
 async def _shutdown_weekly_auto_finalize() -> None:
-    await _arsenal_lifecycle_stop()
-    _weekly_lifecycle_stop()
-    _join_workflows_system_request_poll_lifecycle(
-        'join_workflows.system_request_poll_lifecycle_stop.v1',
-        {'stopped', 'not_running'},
-    )
+    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop')
     stop_private_history_reconciler()
-    _wotb_news_watcher_stop()
+    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop')
     stop_qqma_mirror_listener()
-    _proactive_lifecycle_stop()
-    audit('weekly_auto_finalize_stopped', {})
+    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')
+    audit('plugin_lifecycle_shutdown_complete', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
@@ -1140,78 +1032,6 @@ def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id:
     if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error.strip()[:200])
     raise RuntimeError('proactive_plugin_unavailable')
-
-
-def _wotb_news_watcher_start() -> None:
-    routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.news_watcher_start.v1'})
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not isinstance(decision, dict):
-        return
-    error = decision.get('error')
-    if decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error.strip()[:200])
-
-
-def _wotb_news_watcher_stop() -> None:
-    routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.news_watcher_stop.v1'})
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not isinstance(decision, dict):
-        return
-    error = decision.get('error')
-    if decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error.strip()[:200])
-
-
-def _weekly_lifecycle_start() -> dict[str, Any]:
-    routed = _dispatch_named_plugin('weekly_legion_report', '', {
-        '_qqa_internal_operation': 'weekly_legion_report.lifecycle_start.v1',
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    result = decision.get('result') if isinstance(decision, dict) and decision.get('outcome') == 'started' else None
-    if isinstance(result, dict):
-        return result
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if isinstance(error, str) and error.strip() and decision.get('outcome') == 'failed':
-        raise RuntimeError(error.strip()[:240])
-    raise RuntimeError('weekly_legion_report_plugin_unavailable')
-
-
-def _weekly_lifecycle_stop() -> None:
-    routed = _dispatch_named_plugin('weekly_legion_report', '', {
-        '_qqa_internal_operation': 'weekly_legion_report.lifecycle_stop.v1',
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if decision == {'outcome': 'stopped'}:
-        return
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if isinstance(error, str) and error.strip() and decision.get('outcome') == 'failed':
-        raise RuntimeError(error.strip()[:240])
-
-
-def _proactive_lifecycle_start() -> None:
-    routed = _dispatch_named_plugin('proactive', '', {'_qqa_internal_operation': 'proactive.lifecycle_start.v1'})
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if decision == {'outcome': 'started'}:
-        return
-    if not isinstance(decision, dict):
-        raise RuntimeError('proactive_plugin_unavailable')
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error.strip()[:200])
-    raise RuntimeError('proactive_plugin_unavailable')
-
-
-def _proactive_lifecycle_stop() -> bool:
-    routed = _dispatch_named_plugin('proactive', '', {'_qqa_internal_operation': 'proactive.lifecycle_stop.v1'})
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if decision == {'outcome': 'stopped'}:
-        return True
-    if not isinstance(decision, dict):
-        return False
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error.strip()[:200])
-    return False
 
 
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:

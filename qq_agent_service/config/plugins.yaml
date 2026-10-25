@@ -13,6 +13,29 @@ plugins:
     handler: plugins.wotb.runtime.try_handle
     query_provider: api_plus_frontend
     player_cache_ttl_seconds: 21600
+    lifecycle:
+      startup:
+        checkpoint: startup.post_history
+        order: 10
+        operation: wotb.news_watcher_start.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [started], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_mirror_stop
+        order: 10
+        operation: wotb.news_watcher_stop.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [stopped], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: economy
   module: plugins.economy.plugin
   factory: create_plugin
@@ -75,6 +98,29 @@ plugins:
       mode: custom
     orders:
       review_mode: legacy
+    lifecycle:
+      startup:
+        checkpoint: startup.pre_mirror
+        order: 10
+        operation: arsenal.lifecycle_start.v1
+        dispatch: async
+        success: {keys: [outcome, result], outcomes: [started], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 10
+        operation: arsenal.lifecycle_stop.v1
+        dispatch: async
+        success: {keys: [outcome], outcomes: [stopped], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: deer
   module: plugins.deer.plugin
   factory: create_plugin
@@ -375,6 +421,29 @@ plugins:
       disabled_groups: []
     generation:
       qqma_image_timeout_seconds: 180
+    lifecycle:
+      startup:
+        checkpoint: startup.pre_mirror
+        order: 20
+        operation: weekly_legion_report.lifecycle_start.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [started], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: audit
+        on_invalid: audit
+        on_failed: audit
+        on_dispatch_error: audit
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 20
+        operation: weekly_legion_report.lifecycle_stop.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [stopped], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: multimodal_companion
   module: plugins.multimodal_companion.plugin
   factory: create_plugin
@@ -548,7 +617,30 @@ plugins:
   - group.join_card
   - group.join_welcome
   state_dir: qq_agent_service/state/join_request
-  config: {}
+  config:
+    lifecycle:
+      startup:
+        checkpoint: startup.post_mirror
+        order: 30
+        operation: join_workflows.system_request_poll_lifecycle_start.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [started, already_running], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: audit
+        on_invalid: audit
+        on_failed: audit
+        on_dispatch_error: audit
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 30
+        operation: join_workflows.system_request_poll_lifecycle_stop.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [stopped, not_running], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: audit
+        on_invalid: audit
+        on_failed: audit
+        on_dispatch_error: audit
 - name: non_at_business
   module: plugins.non_at_business.plugin
   factory: create_plugin
@@ -569,6 +661,29 @@ plugins:
   state_dir: qq_agent_service/state
   config:
     pocket_palou_legendary_announcements_enabled: false
+    lifecycle:
+      startup:
+        checkpoint: startup.post_mirror
+        order: 20
+        operation: proactive.lifecycle_start.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [started], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.post_mirror_stop
+        order: 10
+        operation: proactive.lifecycle_stop.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [stopped], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: alyx_daily_welfare
   module: plugins.alyx_daily_welfare.plugin
   factory: create_plugin
@@ -598,6 +713,18 @@ plugins:
     max_attempts: 3
     generation_timeout_seconds: 240
     dedicated_session_suffix: alyx-daily-welfare
+    lifecycle:
+      startup:
+        checkpoint: startup.post_mirror
+        order: 10
+        operation: alyx_daily_welfare.startup_readiness.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [ready], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: moderation
   module: plugins.moderation.plugin
   factory: create_plugin
@@ -616,4 +743,16 @@ plugins:
   permissions:
   - startup_wake_notice.send
   state_dir: qq_agent_service/state
-  config: {}
+  config:
+    lifecycle:
+      startup:
+        checkpoint: startup.post_history
+        order: 20
+        operation: startup_wake_notice.lifecycle_start.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [scheduled, disabled], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: audit
+        on_invalid: audit
+        on_failed: audit
+        on_dispatch_error: audit

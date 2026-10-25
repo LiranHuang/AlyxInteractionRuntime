@@ -105,10 +105,9 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
     startup_start = source.index("async def _startup_weekly_auto_finalize()")
     startup_end = source.index("@app.on_event('shutdown')", startup_start)
     startup_source = source[startup_start:startup_end]
-    assert "_proactive_lifecycle_start()" in startup_source
-    assert startup_source.index("_proactive_lifecycle_start()") < startup_source.index('_join_workflows_system_request_poll_lifecycle(')
+    assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup_source
     shutdown_source = source[source.index("async def _shutdown_weekly_auto_finalize()"):]
-    assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index('_proactive_lifecycle_stop()') < shutdown_source.index("audit('weekly_auto_finalize_stopped'")
+    assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
 
 
 def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None:
