@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import sys
 from pathlib import Path
 
@@ -495,6 +496,11 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
             '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+        plugin.service.generate = lambda _request: 'malformed result'
+        malformed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
     original = router._route_named_plugin
     try:
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'generated': 'bad'}}
@@ -510,6 +516,47 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     assert 'ComfyUIWAIError' not in main_source
     assert 'CosyVoiceTTSError' not in main_source
     assert 'AceStepSingingError' not in main_source
+
+
+def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> None:
+    from fastapi import HTTPException
+    from app import main
+
+    class JsonRequest:
+        async def json(self):
+            return {'contract': 'test'}
+
+    endpoints = (
+        (main.internal_comfyui_wai_generate, 'comfyui_wai_generation_failed'),
+        (main.internal_cosyvoice_tts_generate, 'cosyvoice_tts_generation_failed'),
+        (main.internal_singing_generate, 'acestep_singing_generation_failed'),
+    )
+    original = main._media_generation_decision
+    try:
+        main._media_generation_decision = lambda *_args: {'outcome': 'success', 'result': {'media_path': '/tmp/ok'}}
+        for endpoint, _failure in endpoints:
+            assert asyncio.run(endpoint(JsonRequest())) == {'media_path': '/tmp/ok'}
+        for decision in (
+            None,
+            {'outcome': 'failed'},
+            {'outcome': 'success', 'result': 'malformed'},
+        ):
+            main._media_generation_decision = lambda *_args, decision=decision: decision
+            for endpoint, failure in endpoints:
+                try:
+                    asyncio.run(endpoint(JsonRequest()))
+                    raise AssertionError('non-success media decision must fail closed')
+                except HTTPException as exc:
+                    assert exc.status_code == 502 and exc.detail == failure
+        main._media_generation_decision = lambda *_args: {'outcome': 'rejected', 'detail': 'invalid request'}
+        for endpoint, _failure in endpoints:
+            try:
+                asyncio.run(endpoint(JsonRequest()))
+                raise AssertionError('rejected media decision must be a client error')
+            except HTTPException as exc:
+                assert exc.status_code == 400 and exc.detail == 'invalid request'
+    finally:
+        main._media_generation_decision = original
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:
@@ -850,6 +897,7 @@ if __name__ == '__main__':
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
+    test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()
     test_title_product_catalog_is_plugin_owned_and_fails_closed()
     test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()

@@ -258,9 +258,15 @@ class ComfyUIWAIPlugin:
                     'comfyui_wai_operation': operation,
                     'decision': {'outcome': 'failed'},
                 })
+            if not isinstance(generated, dict):
+                self.services.audit('comfyui_wai_generation_failed', error_type='plugin_result_invalid')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'comfyui_wai_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'comfyui_wai_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(generated) if isinstance(generated, dict) else {}},
+                'decision': {'outcome': 'success', 'result': dict(generated)},
             })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 

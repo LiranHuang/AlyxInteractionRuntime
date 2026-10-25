@@ -447,9 +447,15 @@ class AceStepSingingPlugin:
                     'acestep_singing_operation': operation,
                     'decision': {'outcome': 'failed'},
                 })
+            if not isinstance(generated, dict):
+                self.services.audit('acestep_singing_generation_failed', error_type='plugin_result_invalid')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'acestep_singing_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'acestep_singing_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(generated) if isinstance(generated, dict) else {}},
+                'decision': {'outcome': 'success', 'result': dict(generated)},
             })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 
