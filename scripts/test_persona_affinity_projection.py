@@ -101,6 +101,29 @@ def test_plugin_missing_input_is_a_noop_and_failures_are_typed() -> None:
         persona_progression.apply_affinity_delta = original_apply
 
 
+def test_router_explicit_empty_affinity_preserves_legacy_default_write() -> None:
+    plugin = persona_progression.PersonaProgressionPlugin()
+    original_apply = persona_progression.apply_affinity_delta
+    calls: list[dict] = []
+    try:
+        persona_progression.apply_affinity_delta = lambda **kwargs: calls.append(kwargs) or {'updated': True}
+        decision = plugin.on_message(_context({
+            'user_id': 'u-empty', 'group_id': 'g-empty',
+            'source': {'kind': 'router_direct_reply', 'message_id': 'inbound-empty'},
+            'affinity': {}, 'item_changes': [], 'reason': '',
+        })).payload['decision']
+        assert decision['outcome'] == 'applied' and decision['result'] == {'updated': True}
+        assert calls == [{
+            'user_id': 'u-empty', 'delta': 0, 'delta_affinity': 0, 'delta_trust': 0,
+            'event_type': 'casual', 'scene_id': '', 'branch_flag': '',
+            'chapter_progress_delta': None, 'confidence': 0.5, 'reason_tag': 'unclear',
+            'reason': '', 'key_memory': '', 'key_memories': [], 'item_changes': [],
+            'chapter_unlock': {}, 'group_id': 'g-empty', 'message_id': 'inbound-empty',
+        }]
+    finally:
+        persona_progression.apply_affinity_delta = original_apply
+
+
 def test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback() -> None:
     from qq_agent_service.app import qqma_session_mirror as mirror
     from qq_agent_service.app import router
@@ -156,9 +179,24 @@ def test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback() -
         mirror.request_plugin_decision = original_mirror
 
 
+def test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch() -> None:
+    from qq_agent_service.app import qqma_session_mirror as mirror
+
+    original = mirror.request_plugin_decision
+    try:
+        mirror.request_plugin_decision = lambda *_args: (_ for _ in ()).throw(AssertionError('must not dispatch'))
+        assert mirror._apply_output_affinity({'affinity': {}}, {'group_id': 'g-1'}, {'id': 'out-empty'}, 'u-1') == {
+            'updated': False, 'reason': 'missing_affinity_or_user',
+        }
+    finally:
+        mirror.request_plugin_decision = original
+
+
 if __name__ == '__main__':
     test_plugin_applies_router_and_mirror_sources_with_legacy_equivalent_arguments()
     test_plugin_suppresses_only_blocked_item_story_progress_without_mutating_input()
     test_plugin_missing_input_is_a_noop_and_failures_are_typed()
+    test_router_explicit_empty_affinity_preserves_legacy_default_write()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()
+    test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch()
     print('OK: persona affinity projection passed')

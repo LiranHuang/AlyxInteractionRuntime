@@ -61,7 +61,10 @@ class PersonaProgressionPlugin:
             'current_chapter': None,
             'current_progress': None,
         }
-        if not affinity or not user_id:
+        # Router intentionally dispatches an explicit empty mapping as a
+        # defaulted affinity event.  Only an absent/non-mapping payload is a
+        # no-op; mirror retains its own falsey-mapping early return upstream.
+        if affinity is None or not user_id:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'applied',
                 'result': {'updated': False, 'reason': 'missing_affinity_or_user'},
