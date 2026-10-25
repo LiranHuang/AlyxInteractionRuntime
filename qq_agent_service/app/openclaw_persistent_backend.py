@@ -619,11 +619,8 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
     if not source:
         return
     try:
-        from qq_agent_service.app.router import _plugin_service
-        proactive_service = _plugin_service('proactive')
-        if proactive_service is None:
-            return
-        proactive_service.evaluate_memory_build_trigger({
+        from qq_agent_service.app.router import _request_plugin_decision
+        signal = {
             'source_kind': 'model_final',
             'subtype': source,
             'evidence': evidence,
@@ -631,7 +628,15 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
             'task_type': task_type,
             'route_scene': 'private' if not gid else 'group',
             'group_id': gid,
-        })
+        }
+        decision = _request_plugin_decision(
+            'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
+        )
+        if not isinstance(decision, dict):
+            return
+        error = decision.get('error')
+        if isinstance(error, str) and error:
+            raise RuntimeError(error)
     except Exception as exc:
         _log('qqma_memory_build_enqueue_failed', {
             'task_type': task_type,

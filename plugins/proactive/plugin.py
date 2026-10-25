@@ -4,6 +4,8 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.proactive import runtime as proactive_runtime
 
+MEMORY_BUILD_TRIGGER_OPERATION = 'proactive.memory_build_trigger.v1'
+
 
 class ProactivePlugin:
     """Canonical owner for proactive scheduling and maintenance lifecycle."""
@@ -20,6 +22,26 @@ class ProactivePlugin:
         proactive_runtime.configure(self.config)
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == MEMORY_BUILD_TRIGGER_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            signal = payload.get('signal')
+            if not isinstance(signal, dict):
+                return PluginResult.pass_(plugin=self.name, reason='memory_build_trigger_signal_invalid')
+            try:
+                result = self.evaluate_memory_build_trigger(dict(signal))
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'proactive_operation': operation,
+                    'decision': {'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+                })
+            if not isinstance(result, dict):
+                return PluginResult.pass_(plugin=self.name, reason='memory_build_trigger_result_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'proactive_operation': operation,
+                'decision': {'result': dict(result)},
+            })
         return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:

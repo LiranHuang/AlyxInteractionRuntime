@@ -245,11 +245,8 @@ def _enqueue_memory_build_from_output(
     if not source:
         return
     try:
-        from qq_agent_service.app.router import _plugin_service
-        proactive_service = _plugin_service('proactive')
-        if proactive_service is None:
-            return
-        ret = proactive_service.evaluate_memory_build_trigger({
+        from qq_agent_service.app.router import _request_plugin_decision
+        signal = {
             'source_kind': 'model_final',
             'subtype': source,
             'evidence': metadata.get('memory_build_evidence'),
@@ -257,7 +254,18 @@ def _enqueue_memory_build_from_output(
             'task_type': task_type,
             'route_scene': route_scene,
             'group_id': group_id,
-        })
+        }
+        decision = _request_plugin_decision(
+            'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
+        )
+        if not isinstance(decision, dict):
+            return
+        error = decision.get('error')
+        if isinstance(error, str) and error:
+            raise RuntimeError(error)
+        ret = decision.get('result')
+        if not isinstance(ret, dict):
+            return
         audit(
             'qqma_mirror_memory_build_enqueue_checked',
             route_key=str(route.get('route_key') or ''),

@@ -751,6 +751,33 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     assert 'wotb_service_error_gate_closed' in events
 
 
+def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
+    from plugins.proactive.plugin import MEMORY_BUILD_TRIGGER_OPERATION, ProactivePlugin
+
+    plugin = ProactivePlugin()
+    captured: dict = {}
+    plugin.evaluate_memory_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': MEMORY_BUILD_TRIGGER_OPERATION,
+        '_qqa_internal_payload': {'signal': {'source_kind': 'model_final', 'subtype': 'private_direct_reply'}},
+    })).to_legacy()
+    assert isinstance(result, dict)
+    assert result['decision'] == {'result': {'enqueued': 1, 'reason': 'queued'}}
+    assert captured == {'signal': {'source_kind': 'model_final', 'subtype': 'private_direct_reply'}}
+    assert plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': MEMORY_BUILD_TRIGGER_OPERATION,
+        '_qqa_internal_payload': {'signal': 'bad'},
+    })).to_legacy() is None
+    for path in (
+        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
+        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
+    ):
+        source = path.read_text(encoding='utf-8')
+        assert "_plugin_service('proactive')" not in source
+        assert '.evaluate_memory_build_trigger(' not in source
+        assert "'proactive.memory_build_trigger.v1'" in source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
@@ -776,4 +803,5 @@ if __name__ == '__main__':
     test_arsenal_domain_operations_are_plugin_owned()
     test_arsenal_catalog_service_preserves_runner_result_contracts()
     test_injection_gate_service_exception_stays_closed_before_local_route()
+    test_proactive_memory_build_trigger_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')

@@ -670,6 +670,57 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
     assert calls == []
 
 
+def test_memory_build_framework_uses_named_proactive_operation() -> None:
+    from qq_agent_service.app import router
+
+    calls: list[tuple[str, str, dict]] = []
+    audits: list[tuple[str, dict]] = []
+    original_dispatch = router._request_plugin_decision
+
+    def dispatch(plugin: str, operation: str, payload: dict) -> dict:
+        calls.append((plugin, operation, payload))
+        return {'result': {'enqueued': 1, 'reason': 'queued'}}
+
+    evidence = {
+        'subject_user_id': '534612161',
+        'group_id': '',
+        'evidence_message_ids': ['1825072663'],
+        'confidence': 0.9,
+    }
+    router._request_plugin_decision = dispatch
+    try:
+        openclaw_persistent_backend._enqueue_memory_build_from_metadata(
+            {'memory_build_evidence': evidence},
+            {'current_speaker': {'user_id': '534612161', 'group_id': ''}, 'group': {'group_id': ''}},
+            reply_text='收到',
+        )
+        with Patch(qqma_session_mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
+            qqma_session_mirror._enqueue_memory_build_from_output(
+                {'memory_build_evidence': evidence},
+                {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
+                {}, reply_text='收到', output_is_interim=False,
+            )
+        assert [item[:2] for item in calls] == [
+            ('proactive', 'proactive.memory_build_trigger.v1'),
+            ('proactive', 'proactive.memory_build_trigger.v1'),
+        ]
+        assert all(item[2]['signal']['evidence'] == evidence for item in calls)
+        assert any(event == 'qqma_mirror_memory_build_enqueue_checked' and payload['enqueued'] == 1 and payload['reason'] == 'queued' for event, payload in audits)
+
+        calls.clear()
+        audits.clear()
+        router._request_plugin_decision = lambda *_args, **_kwargs: None
+        with Patch(qqma_session_mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
+            qqma_session_mirror._enqueue_memory_build_from_output(
+                {'memory_build_evidence': evidence},
+                {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
+                {}, reply_text='收到', output_is_interim=False,
+            )
+        assert not audits
+    finally:
+        router._request_plugin_decision = original_dispatch
+
+
 def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
     ctx = {
         'entries': [
@@ -1307,7 +1358,7 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 
 if __name__ == '__main__':
-    test_proactive_tick_uses_single_10_minute_window()
+    test_proactive_tick_uses_single_5_minute_window()
     test_pocket_palou_automatic_announcements_can_be_disabled()
     test_arsenal_catalog_update_runs_once_at_beijing_1510()
     test_arsenal_catalog_update_accepts_each_calendar_day()
@@ -1328,6 +1379,7 @@ if __name__ == '__main__':
     test_memory_build_evidence_normalizer_preserves_short_numeric_ids()
     test_private_direct_memory_build_contract_and_enqueue()
     test_proactive_tick_memory_build_contract_and_enqueue_are_disabled()
+    test_memory_build_framework_uses_named_proactive_operation()
     test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound()
     test_inbound_activity_enqueues_l1_candidate_every_five_group_messages()
     test_qqbot_opaque_message_ids_trigger_recent_memory_build()
