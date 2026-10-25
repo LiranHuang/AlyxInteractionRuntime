@@ -504,6 +504,27 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
     assert '.parse_group_card(' not in source and '.list_group_members(' not in source
 
 
+def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
+    from qq_agent_service.app import merit_products, router
+    from plugins.title.plugin import TitlePlugin
+    plugin = TitlePlugin()
+    catalog = plugin.product_catalog()
+    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'title.product_catalog.v1'})).to_legacy()
+    assert isinstance(result, dict) and result['decision']['products'] == catalog
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': [{'product_id': 'x'}]}}
+        assert merit_products._default_products() == [{'product_id': 'x'}]
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': ['bad']}}
+        assert merit_products._default_products() == []
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert merit_products._default_products() == []
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/merit_products.py').read_text(encoding='utf-8')
+    assert "_plugin_service('title')" not in source and '.product_catalog(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -697,6 +718,7 @@ if __name__ == '__main__':
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed()
     test_group_card_audit_operations_are_plugin_owned()
+    test_title_product_catalog_is_plugin_owned_and_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

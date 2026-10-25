@@ -21,6 +21,8 @@ class TitlePlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        if str(context.extras.get('_qqa_internal_operation') or '') == 'title.product_catalog.v1':
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'products': self.product_catalog()}})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not text:
