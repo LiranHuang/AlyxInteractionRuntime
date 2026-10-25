@@ -39,6 +39,7 @@ class MentionedImageTextPairer:
         if not sid:
             return False
         saw_image = False
+        saw_self_at = False
         sticker_markers = {
             'emoji_id', 'emojiId', 'emoji_package_id', 'emojiPackageId',
             'key', 'summary', 'face_id', 'faceId', 'template_id', 'templateId',
@@ -57,12 +58,13 @@ class MentionedImageTextPairer:
             elif segment_type == 'at':
                 if str(data.get('qq') or '').strip() != sid:
                     return False
+                saw_self_at = True
             elif segment_type == 'text':
                 if str(data.get('text') or '').strip():
                     return False
             else:
                 return False
-        return saw_image
+        return saw_self_at and saw_image
 
     @staticmethod
     def text_without_explicit_self_mentions(message_segments: list[dict] | None, self_id: str, fallback: str) -> str:

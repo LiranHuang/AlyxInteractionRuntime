@@ -1144,6 +1144,8 @@ def test_mentioned_image_text_pairer_preserves_isolation_ttl_and_media_contract(
     self_at = {'type': 'at', 'data': {'qq': '2267236706', 'name': 'Alyx'}}
     image = {'type': 'image', 'data': {'url': 'https://example.invalid/image.jpg'}}
     assert pairer.is_explicit_self_mention_image_only([self_at, image], '2267236706') is True
+    assert pairer.is_explicit_self_mention_image_only([image], '2267236706') is False
+    assert pairer.is_explicit_self_mention_image_only([{'type': 'text', 'data': {'text': ' '}}, image], '2267236706') is False
     assert pairer.is_explicit_self_mention_image_only([self_at, image, {'type': 'text', 'data': {'text': '说明'}}], '2267236706') is False
     assert pairer.is_explicit_self_mention_image_only([self_at, image, {'type': 'at', 'data': {'qq': 'other'}}], '2267236706') is False
     assert pairer.is_explicit_self_mention_image_only([self_at, {'type': 'image', 'data': {'summary': '[动画表情]'}}], '2267236706') is False
