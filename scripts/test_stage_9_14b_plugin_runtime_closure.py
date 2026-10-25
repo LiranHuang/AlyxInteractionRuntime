@@ -675,7 +675,6 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
     assert seen == [request]
     for producer in (
-        lambda _received: (_ for _ in ()).throw(RuntimeError('recording failure')),
         lambda _received: 'malformed result',
     ):
         plugin.service.record_catalog_product = producer
@@ -685,6 +684,15 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
         })).to_legacy()
         assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
 
+    plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError('recording failure'))
+    service_failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(service_failed, dict) and service_failed['decision'] == {
+        'outcome': 'failed', 'detail': 'recording failure', 'error_type': 'RuntimeError',
+    }
+
     class JsonRequest:
         def __init__(self, body):
             self.body = body
@@ -693,6 +701,7 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
             return self.body
 
     original = main._arsenal_record_catalog_product_decision
+    original_dispatch = main._dispatch_named_plugin
     captured: list[dict] = []
     try:
         main._arsenal_record_catalog_product_decision = lambda body: captured.append(dict(body)) or {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
@@ -713,8 +722,22 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
             raise AssertionError('dispatch errors must retain the endpoint failure path')
         except HTTPException as exc:
             assert exc.status_code == 500 and exc.detail == 'dispatch failure'
+
+        cross_boundary_plugin = ArsenalPlugin()
+        long_failure = 'x' * 400
+        cross_boundary_plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError(long_failure))
+        main._dispatch_named_plugin = lambda _name, _content, extras: cross_boundary_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        main._arsenal_record_catalog_product_decision = original
+        try:
+            asyncio.run(main.internal_recording_product(JsonRequest(request)))
+            raise AssertionError('real plugin recording failures must reach the bounded endpoint error path')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == long_failure[:300]
     finally:
         main._arsenal_record_catalog_product_decision = original
+        main._dispatch_named_plugin = original_dispatch
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_recording_product')
     assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)

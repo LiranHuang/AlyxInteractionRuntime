@@ -363,7 +363,11 @@ class ArsenalPlugin:
                 self.services.audit('arsenal_record_catalog_product_failed', error_type=exc.__class__.__name__)
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
+                    'decision': {
+                        'outcome': 'failed',
+                        'detail': str(exc)[:300],
+                        'error_type': exc.__class__.__name__,
+                    },
                 })
             if not isinstance(result, dict):
                 self.services.audit('arsenal_record_catalog_product_failed', error_type='plugin_result_invalid')
