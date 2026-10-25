@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
 
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
@@ -46,8 +45,6 @@ QQMA_IMAGE_TOOL_SOURCE_LIMIT = 10
 QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
-_CONFIG_LOCK = threading.RLock()
-_CONFIG_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
@@ -771,18 +768,8 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
 
 
 def load_config() -> dict:
-    global _CONFIG_CACHE
-    path = BASE / 'config/config.yaml'
-    stat = path.stat()
-    fingerprint = (int(stat.st_mtime_ns), int(stat.st_size))
-    with _CONFIG_LOCK:
-        if _CONFIG_CACHE and _CONFIG_CACHE[0] == fingerprint:
-            return _CONFIG_CACHE[1]
-        loaded = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-        if not isinstance(loaded, dict):
-            loaded = {}
-        _CONFIG_CACHE = (fingerprint, loaded)
-        return loaded
+    from qq_agent_service.app.config_service import load_runtime_config
+    return load_runtime_config()
 
 
 def _log(event_type: str, payload: dict) -> None:

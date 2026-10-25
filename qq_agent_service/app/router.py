@@ -1106,7 +1106,8 @@ def _is_private_qq_auto_reply(scene: str | None, content: str, raw_text: str = '
 
 
 def load_config() -> dict:
-    return yaml.safe_load((SERVICE_ROOT / 'config/config.yaml').read_text(encoding='utf-8')) or {}
+    from qq_agent_service.app.config_service import load_runtime_config
+    return load_runtime_config()
 
 
 

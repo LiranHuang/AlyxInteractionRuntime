@@ -9,22 +9,21 @@ from pathlib import Path
 from collections import defaultdict
 
 import httpx
-import yaml
 
 from qq_agent_service.app.manager_core import classify_task_type, generate_reply as generate_inprocess_reply, is_persona_question, _normalize_command_text
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply
 from qq_agent_service.app.state import append_turn, conversation_key, get_recent
+from qq_agent_service.app.config_service import load_runtime_config
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
-CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 _LOCK = threading.Lock()
 _RUNNING: dict[str, int] = defaultdict(int)
 _FUTURES: dict[str, Future] = {}
 
 
 def load_config() -> dict:
-    return yaml.safe_load(CONFIG_PATH.read_text(encoding='utf-8')) or {}
+    return load_runtime_config()
 
 
 def _log(event_type: str, payload: dict) -> None:

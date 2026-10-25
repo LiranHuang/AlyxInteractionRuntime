@@ -16,7 +16,7 @@ from qq_agent_service.app.snowluma_account_runtime import active_snowluma_accoun
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
-RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
+DEFAULT_RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 OPENCLAW_CLI_FALLBACK_PATH = Path('/home/leon/.nvm/versions/node/v24.18.0/bin/openclaw')
 
 
@@ -40,6 +40,25 @@ _RUNTIME_CONFIG_CACHE_KEY: tuple[str, int, int] | None = None
 _RUNTIME_CONFIG_CACHE_VALUE: dict[str, Any] = {}
 
 
+class RuntimeConfigError(RuntimeError):
+    """The requested runtime configuration cannot be used safely."""
+
+
+def resolve_runtime_config_path() -> Path:
+    """Resolve the sole runtime configuration path without fallback on override errors."""
+    configured = os.getenv('ALYX_RUNTIME_CONFIG_PATH')
+    if not configured:
+        return DEFAULT_RUNTIME_CONFIG_PATH
+    candidate = Path(configured).expanduser()
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimeConfigError('runtime_config_path_unavailable') from exc
+    if not resolved.is_file():
+        raise RuntimeConfigError('runtime_config_path_not_file')
+    return resolved
+
+
 def get_qqbot_adapter_config_path() -> Path:
     """Return the single QQBot adapter config path used by runtime callers."""
     return QQBOT_ADAPTER_CONFIG_PATH
@@ -54,16 +73,21 @@ def load_runtime_config() -> dict[str, Any]:
     """Load runtime YAML once per file version and isolate caller mutations."""
     global _RUNTIME_CONFIG_CACHE_KEY, _RUNTIME_CONFIG_CACHE_VALUE
     try:
-        stat = RUNTIME_CONFIG_PATH.stat()
-        cache_key = (str(RUNTIME_CONFIG_PATH), int(stat.st_mtime_ns), int(stat.st_size))
+        path = resolve_runtime_config_path()
+        stat = path.stat()
+        cache_key = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
         with _RUNTIME_CONFIG_CACHE_LOCK:
             if cache_key != _RUNTIME_CONFIG_CACHE_KEY:
-                data = yaml.safe_load(RUNTIME_CONFIG_PATH.read_text(encoding='utf-8')) or {}
-                _RUNTIME_CONFIG_CACHE_VALUE = data if isinstance(data, dict) else {}
+                data = yaml.safe_load(path.read_text(encoding='utf-8'))
+                if not isinstance(data, dict):
+                    raise RuntimeConfigError('runtime_config_not_mapping')
+                _RUNTIME_CONFIG_CACHE_VALUE = data
                 _RUNTIME_CONFIG_CACHE_KEY = cache_key
             return copy.deepcopy(_RUNTIME_CONFIG_CACHE_VALUE)
-    except Exception:
-        return {}
+    except RuntimeConfigError:
+        raise
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise RuntimeConfigError('runtime_config_unreadable') from exc
 
 
 def group_message_access_decision(group_id: str | int | None) -> tuple[bool, str]:

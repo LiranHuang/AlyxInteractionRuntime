@@ -9,14 +9,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-import yaml
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
 from qq_agent_service.app.knowledge_base_tools import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
-from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root, load_runtime_config
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_DIR = get_qqmanager_memory_root()
@@ -52,7 +51,7 @@ QQMA_JSON_REPLY_CONTRACT = '输出契约由 QQManagerAgent/AGENTS.md 和 persist
 
 
 def load_config() -> dict:
-    return yaml.safe_load((SERVICE_ROOT / 'config/config.yaml').read_text(encoding='utf-8')) or {}
+    return load_runtime_config()
 
 
 def _log(event_type: str, payload: dict) -> None:

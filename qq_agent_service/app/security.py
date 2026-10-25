@@ -4,19 +4,18 @@ import logging
 import os
 import re
 from pathlib import Path
-import yaml
+
+from qq_agent_service.app.config_service import load_runtime_config
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_SAFE_ROOT = BASE_DIR
-CONFIG_PATH = BASE_DIR / "config/config.yaml"
-CONFIG = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
 
 
 def _load_safe_root() -> str:
     configured = ""
     try:
-        configured = str((CONFIG or {}).get("safe_root", "") or "").strip()
+        configured = str(load_runtime_config().get("safe_root", "") or "").strip()
         if configured:
             candidate = Path(configured).expanduser().resolve()
             if candidate == DEFAULT_SAFE_ROOT.resolve() and candidate.is_dir():
@@ -46,7 +45,7 @@ def safe_join(*parts: str) -> str:
 
 def should_refuse(text: str) -> bool:
     lowered = (text or "").lower()
-    for pattern in CONFIG.get("deny_patterns", []):
+    for pattern in load_runtime_config().get("deny_patterns", []):
         if str(pattern).lower() in lowered:
             return True
     path_like = any(token in lowered for token in ('../', '/home/', '/etc/', '/proc/', '/var/', '.openclaw', '.ssh', '.env'))
@@ -58,4 +57,4 @@ def should_refuse(text: str) -> bool:
 
 
 def refusal_reply() -> str:
-    return str(CONFIG.get("refusal_reply", "我不能访问或透露本机环境信息。"))
+    return str(load_runtime_config().get("refusal_reply", "我不能访问或透露本机环境信息。"))

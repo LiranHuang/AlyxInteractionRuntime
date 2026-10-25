@@ -4,10 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from .openclaw_persistent_backend import generate_reply_via_persistent_session
 from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
+from .config_service import load_runtime_config
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
@@ -23,8 +22,7 @@ FALLBACK_REPLY = {
 
 
 def load_config() -> dict:
-    path = SERVICE_ROOT / 'config/config.yaml'
-    return yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+    return load_runtime_config()
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:

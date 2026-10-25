@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import httpx
-import yaml
+from qq_agent_service.app.config_service import load_runtime_config
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/manager_client.log'
@@ -38,7 +38,7 @@ def manager_settings() -> dict:
 
 
 def load_config() -> dict:
-    return yaml.safe_load((BASE / 'config/config.yaml').read_text(encoding='utf-8'))
+    return load_runtime_config()
 
 
 def _is_knowledge_query(content: str) -> bool:
