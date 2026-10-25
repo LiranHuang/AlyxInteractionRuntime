@@ -297,15 +297,16 @@ def test_chapter_threshold_lock_unlocks_with_chapter_unlock_field():
         assert ret['updated'] is True
         assert ret['chapter_unlocked'] is True
         assert ret['chapter'] == 2
-        assert ret['chapter_progress'] == 28
-        assert ret['scene_id'] == 'cat_toy_teaser_wand'
+        assert ret['chapter_progress'] == 23
+        assert ret['scene_id'] == 'noticed_regular_presence'
         assert ret['chapter_unlock_event']['field'] == 'chapter_1_to_2_unlock'
         profile_after = ups.load_user_profile('10005')
         aff_after = profile_after['affinity']
         assert aff_after['affinity_score'] == 61
         assert aff_after['trust_score'] == 56
         assert aff_after['chapter'] == 2
-        assert any(x.get('scene_id') == 'cat_toy_teaser_wand' for x in aff_after['memory_album'])
+        assert any(x.get('scene_id') == 'noticed_regular_presence' for x in aff_after['memory_album'])
+        assert not any(x.get('scene_id') == 'cat_toy_teaser_wand' for x in aff_after['memory_album'])
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
@@ -355,7 +356,8 @@ def test_chapter_threshold_lock_unlocks_from_capped_edge_with_unlock_field():
         assert ret['new_score'] == 60
         assert ret['new_trust'] == 55
         assert ret['chapter'] == 2
-        assert ret['chapter_progress'] == 28
+        assert ret['chapter_progress'] == 23
+        assert ret['scene_id'] == 'noticed_regular_presence'
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
