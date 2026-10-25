@@ -119,9 +119,16 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
         ROOT / 'qq_agent_service/app/router.py',
+        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
+        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
+        ROOT / 'qq_agent_service/app/group_identity_gate.py',
+        ROOT / 'qq_agent_service/app/asset_market.py',
+        ROOT / 'qq_agent_service/app/manager_core.py',
+        ROOT / 'qq_agent_service/app/merit_products.py',
+        ROOT / 'qq_agent_service/app/reply_normalizer.py',
         ROOT / 'plugins/non_at_business/runtime.py',
     ]
-    forbidden = ('plugins.wotb.runtime', 'plugins.team_match.runtime', 'plugins.arsenal.runtime')
+    forbidden = ('plugins.',)
     for path in targets:
         source = path.read_text(encoding='utf-8')
         tree = ast.parse(source)
@@ -130,8 +137,43 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
             for node in ast.walk(tree)
             if isinstance(node, ast.ImportFrom)
         ]
-        assert not any(name.startswith(forbidden) for name in imports), path
-        assert 'get_help_reply' not in source and 'parse_help_command' not in source, path
+        direct_plugin_imports = [name for name in imports if name.startswith(forbidden)]
+        typed_error_imports = {
+            'plugins.comfyui_wai.plugin', 'plugins.cosyvoice_tts.plugin', 'plugins.acestep_singing.plugin',
+        }
+        assert not [name for name in direct_plugin_imports if name not in typed_error_imports], path
+        if path in {ROOT / 'app/main.py', ROOT / 'qq_agent_service/app/router.py', ROOT / 'plugins/non_at_business/runtime.py'}:
+            assert 'get_help_reply' not in source and 'parse_help_command' not in source, path
+        assert 'runtime_action(' not in source, path
+        assert "'_list_group_members'" not in source, path
+
+
+def test_auxiliary_plugin_services_expose_only_typed_framework_contracts() -> None:
+    from qqa_core import PluginRuntime
+    from plugins.group_card_audit import runtime as group_card_runtime
+    from plugins.group_card_audit.plugin import GroupCardAuditPlugin
+    from plugins.pdf_reader.plugin import PdfReaderPlugin
+
+    assert callable(GroupCardAuditPlugin.parse_group_card)
+    assert callable(GroupCardAuditPlugin.list_group_members)
+    assert callable(PdfReaderPlugin.extract_context)
+    assert not hasattr(GroupCardAuditPlugin, 'runtime_action')
+    assert not hasattr(PdfReaderPlugin, 'runtime_action')
+
+    runtime = PluginRuntime()
+    original_list_group_members = group_card_runtime._list_group_members
+    try:
+        group_card_service = runtime.get_service('group_card_audit')
+        pdf_service = runtime.get_service('pdf_reader')
+        assert group_card_service is not None
+        assert pdf_service is not None
+        assert group_card_service.parse_group_card('')['valid'] is False
+        group_card_runtime._list_group_members = lambda _group_id, refresh=False: ([{'user_id': 'u1'}], '')
+        assert group_card_service.list_group_members('g1', refresh=True) == ([{'user_id': 'u1'}], '')
+        assert pdf_service.extract_context('ordinary text', {}) is None
+    finally:
+        group_card_runtime._list_group_members = original_list_group_members
+        runtime.reset()
 
 
 def test_injection_gate_service_exception_stays_closed_before_local_route() -> None:
@@ -151,8 +193,7 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     namespace = {
         'Any': object,
         'is_feature_enabled': lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate',
-        'niuniu_duel': InjectionClassifier(),
-        '_plugin_route_service': lambda name: RaisingWotbService() if name == 'wotb' else None,
+        '_plugin_route_service': lambda name: InjectionClassifier() if name == 'niuniu' else (RaisingWotbService() if name == 'wotb' else None),
         'audit': lambda event, payload: events.append(event),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(ROOT / 'app/main.py'), 'exec'), namespace)
@@ -172,5 +213,6 @@ if __name__ == '__main__':
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
+    test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     print('OK: Stage 9.14b PluginRuntime closure passed')

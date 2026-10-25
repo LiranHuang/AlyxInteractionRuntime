@@ -6,7 +6,6 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
-from plugins.moderation.actions import normalize_moderation_actions
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
@@ -58,6 +57,11 @@ def _default_message_confidence_meta() -> dict[str, Any]:
 
 def _default_scene_meta() -> dict[str, Any]:
     return dict(DEFAULT_SCENE_META)
+
+
+def _metadata_action_list(value: Any) -> list[dict[str, Any]]:
+    """Keep model action objects intact; moderation validates them at execution."""
+    return [dict(item) for item in value if isinstance(item, dict)][:8] if isinstance(value, list) else []
 
 
 def _jsonish_to_value(value: Any) -> Any:
@@ -397,7 +401,7 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                 found['item_changes'] = item_changes
             if 'moderation_actions' in current and not isinstance(found.get('moderation_actions'), list):
                 raw_actions = _jsonish_to_value(current.get('moderation_actions'))
-                moderation_actions = normalize_moderation_actions(raw_actions) if isinstance(raw_actions, list) else []
+                moderation_actions = _metadata_action_list(raw_actions)
                 found['moderation_actions'] = moderation_actions
             if 'memory_build_evidence' in current and 'memory_build_evidence' not in found:
                 memory_build_evidence = _normalize_memory_build_evidence_meta(current.get('memory_build_evidence'))
@@ -561,14 +565,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
     m = re.search(r'(?is)["\']moderation_actions["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
     if m:
         try:
-            moderation_actions = normalize_moderation_actions(json.loads(m.group(2)))
+            moderation_actions = _metadata_action_list(json.loads(m.group(2)))
         except Exception:
             moderation_actions = []
         found['moderation_actions'] = moderation_actions
     m = re.search(r'(?is)["\']moderation_actions["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
     if m:
         try:
-            moderation_actions = normalize_moderation_actions(json.loads(m.group(1)))
+            moderation_actions = _metadata_action_list(json.loads(m.group(1)))
         except Exception:
             moderation_actions = []
         if moderation_actions:
@@ -661,7 +665,7 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
     out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
     raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []
-    out['moderation_actions'] = normalize_moderation_actions(raw_moderation_actions) if isinstance(raw_moderation_actions, list) else []
+    out['moderation_actions'] = _metadata_action_list(raw_moderation_actions)
     # Emit one bounded safety binding; never pass model-private safety fields.
     safety_value = next((raw.get(key) for key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation') if key in raw), None)
     if isinstance(safety_value, (str, int, float, bool)):

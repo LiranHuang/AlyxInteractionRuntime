@@ -33,7 +33,6 @@ from qq_agent_service.app.model_backend import generate_reply as generate_model_
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command
 from qq_agent_service.app.outbound_service import send_private_reply
-from plugins.moderation.actions import apply_qqma_moderation_actions, QQMA_GROUP_MODERATION_CAPABILITY
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -46,9 +45,6 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
-from plugins.meme_learning import runtime as meme_learning
-from plugins.proactive.runtime import record_inbound_activity as record_qqma_inbound_activity
-from plugins.pdf_reader.runtime import extract_pdf_context
 from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
@@ -781,7 +777,7 @@ def _build_qqma_prompt_payload(
         'recent': [],
         'cat_feeding_inventory': cat_feeding_ctx,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-        **({'moderation_capability': QQMA_GROUP_MODERATION_CAPABILITY} if str(group_id or '').strip() else {}),
+        **({'moderation_capability': _plugin_service('moderation').moderation_capability()} if str(group_id or '').strip() and _plugin_service('moderation') is not None else {}),
         'billing_note': str(payload.get('billing_note') or ''),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
@@ -797,7 +793,7 @@ def _build_qqma_prompt_payload(
         },
         # One canonical, thresholded prompt block. QQMA owns proposal semantics;
         # the plugin only renders already-promoted reusable rules.
-        'meme_learning_prompt_context': meme_learning.prompt_context(group_id=str(group_id or ''), config=meme_learning.get_config()),
+        'meme_learning_prompt_context': _plugin_service('meme_learning').prompt_context(group_id=str(group_id or '')) if _plugin_service('meme_learning') is not None else '',
     })
     if arsenal_tool_context:
         payload['arsenal_qqa_tool'] = arsenal_tool_context
@@ -1095,8 +1091,10 @@ def _submit_observed_non_at_to_qqma(
         result = generate_model_reply(payload, timeout_seconds=20)
         reply = str((result or {}).get('reply') or '').strip() if isinstance(result, dict) else ''
         metadata = result.get('metadata', {}) if isinstance(result, dict) and isinstance(result.get('metadata'), dict) else {}
-        learned = meme_learning.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text, canonical_verdict=meme_learning.canonical_safety_verdict(metadata), config=meme_learning.get_config())
-        events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **learned}})
+        meme_service = _plugin_service('meme_learning')
+        if meme_service is not None:
+            learned = meme_service.observe_qqma_metadata(metadata, group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=text)
+            events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **learned}})
         events.append({'event_type': 'observed_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(text), 'reply_suppressed': bool(isinstance(result, dict) and result.get('reply_suppressed', False)), 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}})
         if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
             events.append({'event_type': 'observed_non_at_qqma_immediate_reply_ignored', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'reply_chars': len(reply)}})
@@ -2504,13 +2502,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     if scene in {'group', 'private'} and str(user_id or '').strip():
         try:
-            record_qqma_inbound_activity(
-                route_scene=scene,
-                group_id=group_id,
-                user_id=user_id,
-                message_id=str(message_id or ''),
-                text=str(raw_text or content or ''),
-            )
+            proactive_service = _plugin_service('proactive')
+            if proactive_service is not None:
+                proactive_service.record_inbound_activity(
+                    route_scene=scene,
+                    group_id=group_id,
+                    user_id=user_id,
+                    message_id=str(message_id or ''),
+                    text=str(raw_text or content or ''),
+                )
         except Exception as exc:
             audit_events.append({'event_type': 'qqma_proactive_activity_record_failed', 'payload': {'scene': scene, 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__}})
 
@@ -2788,7 +2788,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if handled_reset:
         return reset_reply, audit_events
 
-    pdf_context = extract_pdf_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content})
+    pdf_service = _plugin_service('pdf_reader')
+    pdf_context = pdf_service.extract_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content}) if pdf_service is not None else None
     if isinstance(pdf_context, dict) and pdf_context.get('prompt'):
         content = str(pdf_context.get('prompt') or content)
         audit_events.append({'event_type': 'pdf_context_injected', 'payload': {'source_name': pdf_context.get('source_name', ''), 'mode': pdf_context.get('mode', '')}})
@@ -3215,19 +3216,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
-        meme_learning_result = meme_learning.observe_qqma_metadata(
-            metadata, group_id=str(group_id or '') if scene == 'group' else '', user_id=str(user_id or ''),
-            message_id=str(message_id or ''), text=current_text if scene == 'group' else '', canonical_verdict=meme_learning.canonical_safety_verdict(metadata), config=meme_learning.get_config(),
-        )
-        audit_events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **meme_learning_result}})
+        meme_service = _plugin_service('meme_learning')
+        if meme_service is not None:
+            meme_learning_result = meme_service.observe_qqma_metadata(
+                metadata, group_id=str(group_id or '') if scene == 'group' else '', user_id=str(user_id or ''),
+                message_id=str(message_id or ''), text=current_text if scene == 'group' else '',
+            )
+            audit_events.append({'event_type': 'meme_learning_qqma_metadata_observed', 'payload': {'group_id': str(group_id or ''), 'message_id': str(message_id or ''), **meme_learning_result}})
         moderation_results = []
         if scene == 'group':
-            moderation_results = apply_qqma_moderation_actions(
+            moderation_service = _plugin_service('moderation')
+            moderation_results = moderation_service.apply_actions(
                 metadata.get('moderation_actions'),
                 group_id=str(group_id or ''),
                 source_user_id=str(user_id or ''),
                 source_message_id=str(message_id or ''),
-            )
+            ) if moderation_service is not None else []
             if moderation_results:
                 audit_events.append({'event_type': 'qqma_moderation_actions_applied', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'results': moderation_results[:3]}})
         qqma_reply_user_id = str(metadata.get('user_id') or '').strip()

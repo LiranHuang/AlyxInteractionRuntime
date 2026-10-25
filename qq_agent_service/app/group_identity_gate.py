@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_wotb_bindings_path
-from plugins.group_card_audit.runtime import _list_group_members, parse_group_card
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 STATE_DIR = SERVICE_ROOT / 'state' / 'group_identity_index'
@@ -56,7 +55,9 @@ def _entry_from_member(member: dict[str, Any], bindings: dict[str, Any]) -> tupl
     uid = str(member.get('user_id') or '').strip()
     card = str(member.get('card') or '').strip()
     nick = str(member.get('nickname') or '').strip()
-    parsed = parse_group_card(card)
+    from qq_agent_service.app.router import _plugin_service
+    service = _plugin_service('group_card_audit')
+    parsed = service.parse_group_card(card) if service is not None else {}
     game_id = str(parsed.get('game_id') or '').strip() if isinstance(parsed, dict) and parsed.get('valid') else ''
     norm = normalize_game_id_for_uniqueness(game_id)
     if not norm:
@@ -90,7 +91,11 @@ def build_group_card_identity_index(group_id: str, *, force_refresh: bool = Fals
                 return cached
     _log('group_identity_index_cache_miss', {'group_id': gid, 'force_refresh': bool(force_refresh)})
     _log('group_identity_index_build_started', {'group_id': gid})
-    members, err = _list_group_members(gid, refresh=force_refresh)
+    from qq_agent_service.app.router import _plugin_service
+    service = _plugin_service('group_card_audit')
+    if service is None:
+        return {'group_id': gid, 'fetched_at_ts': now, 'error': 'group_card_audit_plugin_unavailable', 'index': {}}
+    members, err = service.list_group_members(gid, refresh=force_refresh)
     if err:
         out = {'group_id': gid, 'fetched_at_ts': now, 'error': err, 'index': {}}
         cp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')

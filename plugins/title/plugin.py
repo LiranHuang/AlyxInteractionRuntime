@@ -46,6 +46,9 @@ class TitlePlugin:
     def on_command(self, context: PluginContext) -> PluginResult:
         return self.on_message(context)
 
+    def product_catalog(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in title_customization.TITLE_CARD_PRODUCTS.values()]
+
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         return PluginResult.pass_(plugin=self.name)
 

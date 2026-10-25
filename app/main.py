@@ -58,19 +58,11 @@ from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_fo
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_group_text_exact, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
-from plugins.meme_learning import runtime as meme_learning  # type: ignore
-from plugins.niuniu import runtime as niuniu_duel  # type: ignore
-from plugins.non_at_business.runtime import route as non_at_group_route  # type: ignore
-from plugins.join_workflows import review as join_request_review, card_rename as join_card_rename, welcome as join_welcome  # type: ignore
-from plugins.weekly_legion_report import runtime as weekly_legion_report  # type: ignore
 from plugins.comfyui_wai.plugin import ComfyUIWAIError
 from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
 from plugins.acestep_singing.plugin import AceStepSingingError
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
-from plugins.proactive import runtime as qqma_proactive_scheduler  # type: ignore
-# Kept import-compatible for diagnostics/tests; inbound routing intentionally does not call it.
-from plugins.moderation.spam_guard import check_and_apply_group_spam_guard  # type: ignore
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_catalog_update_runner, arsenal_session_lifecycle, qqma_recharge_session_lifecycle  # type: ignore
 
 
@@ -334,7 +326,10 @@ async def internal_leon_meme_action(request: Request):
         raise HTTPException(status_code=403, detail='capture_signal_plugin_only')
     sanitized_body = {key: value for key, value in body.items() if not str(key).startswith('_')}
     try:
-        result = meme_learning.run_action(sanitized_body)
+        service = _plugin_route_service('meme_learning')
+        if service is None:
+            raise RuntimeError('meme_learning_plugin_unavailable')
+        result = service.run_action(sanitized_body)
     except PermissionError as exc:
         unified_audit('internal_leon_meme_action_denied', action=action, error=str(exc)[:120])
         raise HTTPException(status_code=403, detail=str(exc)[:120])
@@ -906,7 +901,10 @@ async def _startup_weekly_auto_finalize() -> None:
     # the multi-minute proactive workflow.
     start_arsenal_launch_notice_timer()
     try:
-        weekly_result = weekly_legion_report.start_background_workflows()
+        weekly_service = _plugin_route_service('weekly_legion_report')
+        if weekly_service is None:
+            raise RuntimeError('weekly_legion_report_plugin_unavailable')
+        weekly_result = weekly_service.start_background_workflows()
         audit('weekly_report_plugin_background_started', weekly_result)
     except Exception as exc:
         audit('weekly_report_plugin_background_start_failed', {
@@ -929,7 +927,7 @@ async def _startup_weekly_auto_finalize() -> None:
     proactive_service = _plugin_route_service('proactive')
     if proactive_service is None:
         raise RuntimeError('proactive_plugin_unavailable')
-    qqma_proactive_scheduler.start()
+    proactive_service.start()
     _start_system_request_poll_thread()
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
@@ -956,14 +954,18 @@ async def _shutdown_weekly_auto_finalize() -> None:
     arsenal_session_lifecycle.stop_coordinator()
     qqma_recharge_session_lifecycle.stop_coordinator()
     await _stop_arsenal_expiry_sweeper()
-    weekly_legion_report.stop_background_workflows()
+    weekly_service = _plugin_route_service('weekly_legion_report')
+    if weekly_service is not None:
+        weekly_service.stop_background_workflows()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
     service = _plugin_route_service('wotb')
     if service is not None:
         service.stop_news_watcher()
     stop_qqma_mirror_listener()
-    qqma_proactive_scheduler.stop()
+    proactive_service = _plugin_route_service('proactive')
+    if proactive_service is not None:
+        proactive_service.stop()
     audit('weekly_auto_finalize_stopped', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
@@ -1302,7 +1304,12 @@ def poll_snowluma_system_join_requests_once() -> dict[str, Any]:
             audit('join_request_system_poll_group_disabled', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
             continue
         audit('join_request_system_poll_dispatch_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        join_request_review.handle_group_add_request(event, audit=audit)
+        service = _plugin_route_service('join_workflows')
+        if service is None:
+            audit('join_request_system_poll_plugin_unavailable', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+            skipped += 1
+            continue
+        service.handle_group_add_request(event, audit=audit)
         handled += 1
     if handled or saw_unchecked:
         audit('join_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
@@ -1683,7 +1690,9 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             )
         # The batch stream is downstream of the canonical safely-recorded capture,
         # so ordinary, plugin-handled, @, image, and sticker ingress share one hook.
-        qqma_proactive_scheduler.record_group_batch_message(group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=recent_text, source_facts=image_sources)
+        service = _plugin_route_service('proactive')
+        if service is not None:
+            service.record_group_batch_message(group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=recent_text, source_facts=image_sources)
         audit('group_recent_context_capture_written', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
@@ -2282,7 +2291,8 @@ def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[st
     group_id = str(context.get('group_id') or '').strip()
     if not group_id or not is_feature_enabled(group_id, 'chat_gate'):
         return None
-    if not niuniu_duel.is_injection_command_text(clean_content, context):
+    niuniu_service = _plugin_route_service('niuniu')
+    if niuniu_service is None or not niuniu_service.is_injection_command_text(clean_content, context):
         return None
     try:
         service = _plugin_route_service('wotb')
@@ -2892,7 +2902,10 @@ async def snowluma_webhook(request: Request):
             if not event.get('comment'):
                 event['comment'] = event.get('answer') or event.get('message') or ''
             audit('join_request_dispatch_started', {'group_id': str(event.get('group_id') or ''), 'user_id': str(event.get('user_id') or ''), 'flag': str(event.get('flag') or '')})
-            result = join_request_review.handle_group_add_request(event, audit=audit)
+            service = _plugin_route_service('join_workflows')
+            if service is None:
+                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
+            result = service.handle_group_add_request(event, audit=audit)
             return JSONResponse(result)
 
     if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
@@ -2902,9 +2915,11 @@ async def snowluma_webhook(request: Request):
         invite_guard_result = _handle_main_group_unauthorized_inviter(body)
         if bool(invite_guard_result.get('handled')):
             return JSONResponse({'accepted': True, 'handled': True, 'invite_guard_result': invite_guard_result})
-        rename_result = join_card_rename.handle_group_increase(body, audit=audit)
-        welcome_result = join_welcome.handle_group_increase(body, rename_result=rename_result, audit=audit)
-        return JSONResponse({'accepted': True, 'handled': True, 'rename_result': rename_result, 'welcome_result': welcome_result})
+        service = _plugin_route_service('join_workflows')
+        if service is None:
+            return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
+        result = service.handle_group_increase(body, audit=audit)
+        return JSONResponse({'accepted': True, 'handled': True, **result})
 
     if _is_user_poke_to_self(body):
         return JSONResponse(_handle_user_poke_to_self(body))
@@ -3259,7 +3274,8 @@ async def snowluma_webhook(request: Request):
             except Exception as exc:
                 audit('wotb_chat_gate_before_non_at_injection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'error': str(exc)[:300]})
             try:
-                local = non_at_group_route(clean_content, tm_ctx)
+                service = _plugin_route_service('non_at_business')
+                local = service.handle_non_at(clean_content, tm_ctx) if service is not None else None
                 if isinstance(local, dict) and local.get('handled'):
                     reply_text = str(local.get('reply') or '').strip()
                     source = str(local.get('source') or 'non_at_group_command')
@@ -3399,7 +3415,10 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         scheduler_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
         if effective_group_memory_recorded:
             try:
-                qqma_proactive_scheduler.record_inbound_activity(
+                service = _plugin_route_service('proactive')
+                if service is None:
+                    raise RuntimeError('proactive_plugin_unavailable')
+                service.record_inbound_activity(
                     route_scene='group',
                     group_id=str(group_id or ''),
                     user_id=str(user_id or ''),

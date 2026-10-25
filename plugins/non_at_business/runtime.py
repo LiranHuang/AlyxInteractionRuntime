@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit
@@ -10,137 +9,12 @@ from qq_agent_service.app.acl import acl_summary, parse_acl_command
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected
-from plugins.all_members_counter import runtime as all_members_counter
-from plugins.group_card_audit import runtime as group_card_audit
-from plugins.group_level import runtime as group_level
-from plugins.image_source_test import runtime as image_source_test
-from plugins.join_request_admin import runtime as join_request_admin
-from plugins.pdf_reader import runtime as pdf_reader
-from plugins.ping import runtime as ping
-from plugins.summarize import runtime as summarize
-from plugins.deer import runtime as deer_checkin
-from plugins.economy import runtime_item_usage as item_usage
-from plugins.economy import runtime_merit as merit_system
-from plugins.farm import runtime as ironblood_farm
-from plugins.niuniu import runtime as niuniu_duel
-from plugins.pocket_palou import runtime as pocket_palou
-from plugins.title import runtime as title_customization
-from plugins.weekly_legion_report import runtime as weekly_legion_report
-from plugins.zombie import runtime as zombie_base
-
-Handler = Callable[[str, dict[str, Any] | None], str | dict[str, Any] | None]
-
-
-def _economy_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.economy.plugin import EconomyPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = EconomyPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _deer_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.deer.plugin import DeerPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = DeerPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _niuniu_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.niuniu.plugin import NiuniuPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = NiuniuPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _pocket_palou_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.pocket_palou.plugin import PocketPalouPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = PocketPalouPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _zombie_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.zombie.plugin import ZombiePlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = ZombiePlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _farm_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.farm.plugin import FarmPlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = FarmPlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
-def _title_plugin_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    from plugins.title.plugin import TitlePlugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
-
-    def _audit(event_type: str, payload: dict[str, Any]) -> None:
-        audit(event_type, **payload)
-
-    plugin = TitlePlugin(services=PluginServices(logger=_audit))
-    return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
-
-
 
 def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     action, target = parse_acl_command(str(content or '').strip())
     if action != 'list':
         return None
     return {'handled': True, 'reply': acl_summary(target), 'action': 'acl_list'}
-
-
-def _safe_group_card_preview_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    text = str(content or '').strip()
-    if text not in group_card_audit.PREVIEW_COMMANDS:
-        return None
-    return group_card_audit.try_handle(text, context)
-
-
-def _safe_weekly_control_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    text = str(content or '').strip()
-    ctx = context or {}
-    weekly_controls = {'查看本周汇报状态', '生成本周汇报', '生成周报', '转发到主群', '转发周报到主群', *weekly_legion_report.WEEKLY_SETTLE_COMMANDS, *weekly_legion_report.WEEKLY_RESEND_IMAGE_COMMANDS}
-    images = weekly_legion_report._extract_images(ctx.get('media'), ctx.get('message_segments') or [])
-    if text in weekly_controls:
-        return weekly_legion_report.try_handle(text, context)
-    pending_image = weekly_legion_report.has_pending_weekly_upload_image(ctx)
-    image_only = bool(images and not text)
-    if not weekly_legion_report._has_explicit_weekly_mention(ctx) and not pending_image and not image_only:
-        return None
-    if (
-        not weekly_legion_report.is_direct_weekly_subgroup_upload_command(str(ctx.get('raw_text', '') or text), text, ctx.get('message_segments') or [])
-        and not (images and weekly_legion_report.has_pending_weekly_upload_intent(ctx))
-        and not image_only
-    ):
-        return None
-    return weekly_legion_report.try_handle(text, context)
 
 
 def _extract_affinity_target_mentions(context: dict[str, Any]) -> list[dict[str, str]]:
@@ -224,30 +98,13 @@ def _safe_affinity_self_try_handle(content: str, context: dict[str, Any] | None 
     return None
 
 
-def _safe_merit_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    text = str(content or '').strip()
-    exact_commands = {
-        '我的资产', '查看我的资产', '我的功勋', '查看我的功勋', '功勋账单', '我的功勋流水', '我的仓库',
-        '猫猫士多店', '猫娘道具', '猫娘道具商店', '投喂道具商店', '士多店',
-        '我的资产明细', '资产明细', '我的收支明细', '收支明细', '个人资产收支', '资产收支明细', '资产流水', '我的资产流水',
-        '查看军团基金流水', '军团基金流水', '查看军团基金每月流水', '军团基金每月流水', '军团基金收支', '查看军团基金收支',
-        '军团基金支出', '查看军团基金支出', '基金支出', '查看基金支出', '军团基金收入', '查看军团基金收入', '基金收入', '查看基金收入',
-        '查看军团基金', '军团基金', '查看分团账户', '分团账户', '查看军团经济', '军团经济',
-        '查看功勋排行榜', '查看军火库订单', '发放本周干部工资',
-    }
-    leader_prefixes = ('扣除功勋', '完成订单', '退款订单', '取消订单')
-    if text.startswith(('购买', '买', '出售', '卖')) or text.startswith('查看订单') or text.startswith(leader_prefixes) or text in exact_commands:
-        return merit_system.try_handle(text, context)
-    return None
-
-
 def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     dispatcher = (context or {}).get('_plugin_dispatch_named')
     return dispatcher(name, content, context) if callable(dispatcher) else None
 
 
-def _safe_arsenal_try_handle(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    return _configured_named_plugin('arsenal', content, context)
+def _named_handler(name: str):
+    return lambda content, context: _configured_named_plugin(name, content, context)
 
 
 _HANDLERS: tuple[dict[str, Any], ...] = (
@@ -260,56 +117,56 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'join_request_admin',
-        'handler': join_request_admin.try_handle,
+        'handler': _named_handler('join_request_admin'),
         'source': 'join_request_admin_non_at',
         'reason': 'join_request_admin',
         'mention_sender': True,
     },
     {
         'name': 'economy',
-        'handler': _economy_plugin_try_handle,
+        'handler': _named_handler('economy'),
         'source': 'economy_non_at',
         'reason': 'economy',
         'mention_sender': True,
     },
     {
         'name': 'arsenal',
-        'handler': _safe_arsenal_try_handle,
+        'handler': _named_handler('arsenal'),
         'source': 'arsenal_non_at',
         'reason': 'arsenal',
         'mention_sender': True,
     },
     {
         'name': 'deer',
-        'handler': _deer_plugin_try_handle,
+        'handler': _named_handler('deer'),
         'source': 'deer_non_at',
         'reason': 'deer',
         'extract_leading_mentions': True,
     },
     {
         'name': 'niuniu',
-        'handler': _niuniu_plugin_try_handle,
+        'handler': _named_handler('niuniu'),
         'source': 'niuniu_non_at',
         'reason': 'niuniu',
         'extract_leading_mentions': True,
     },
     {
         'name': 'pocket_palou',
-        'handler': _pocket_palou_plugin_try_handle,
+        'handler': _named_handler('pocket_palou'),
         'source': 'pocket_palou_non_at',
         'reason': 'pocket_palou',
         'extract_leading_mentions': True,
     },
     {
         'name': 'zombie',
-        'handler': _zombie_plugin_try_handle,
+        'handler': _named_handler('zombie'),
         'source': 'zombie_non_at',
         'reason': 'zombie',
         'extract_leading_mentions': True,
     },
     {
         'name': 'farm',
-        'handler': _farm_plugin_try_handle,
+        'handler': _named_handler('farm'),
         'source': 'farm_non_at',
         'reason': 'farm',
         'extract_leading_mentions': True,
@@ -323,14 +180,14 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'title',
-        'handler': _title_plugin_try_handle,
+        'handler': _named_handler('title'),
         'source': 'title_non_at',
         'reason': 'title',
         'extract_leading_mentions': True,
     },
     {
         'name': 'group_level',
-        'handler': group_level.try_handle,
+        'handler': _named_handler('group_level'),
         'source': 'group_level_non_at',
         'reason': 'group_level',
         'mention_sender': True,
@@ -343,13 +200,13 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'weekly_control',
-        'handler': _safe_weekly_control_try_handle,
+        'handler': _named_handler('weekly_legion_report'),
         'source': 'weekly_report_non_at',
         'reason': 'weekly_report',
     },
     {
         'name': 'group_card_preview',
-        'handler': _safe_group_card_preview_try_handle,
+        'handler': _named_handler('group_card_audit'),
         'source': 'group_card_audit_non_at',
         'reason': 'group_card_audit_preview',
     },
@@ -369,35 +226,35 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'pdf_reader',
-        'handler': pdf_reader.try_handle,
+        'handler': _named_handler('pdf_reader'),
         'source': 'pdf_reader_non_at',
         'reason': 'pdf_reader',
         'mention_sender': True,
     },
     {
         'name': 'summarize',
-        'handler': summarize.try_handle,
+        'handler': _named_handler('summarize'),
         'source': 'summarize_non_at',
         'reason': 'summarize',
         'mention_sender': True,
     },
     {
         'name': 'ping',
-        'handler': ping.try_handle,
+        'handler': _named_handler('ping'),
         'source': 'ping_non_at',
         'reason': 'ping',
         'mention_sender': True,
     },
     {
         'name': 'image_source_test',
-        'handler': image_source_test.try_handle,
+        'handler': _named_handler('image_source_test'),
         'source': 'image_source_test_non_at',
         'reason': 'image_source_test',
         'mention_sender': True,
     },
     {
         'name': 'all_members_counter',
-        'handler': all_members_counter.try_handle,
+        'handler': _named_handler('all_members_counter'),
         'source': 'all_members_counter',
         'reason': 'all_members_counter',
         'mention_sender': True,

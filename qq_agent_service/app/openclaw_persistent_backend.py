@@ -614,8 +614,11 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
     if not source:
         return
     try:
-        from plugins.proactive import runtime as qqma_proactive_scheduler
-        qqma_proactive_scheduler.evaluate_memory_build_trigger({
+        from qq_agent_service.app.router import _plugin_service
+        proactive_service = _plugin_service('proactive')
+        if proactive_service is None:
+            return
+        proactive_service.evaluate_memory_build_trigger({
             'source_kind': 'model_final',
             'subtype': source,
             'evidence': evidence,

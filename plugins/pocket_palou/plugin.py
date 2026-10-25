@@ -44,6 +44,12 @@ class PocketPalouPlugin:
     def on_command(self, context: PluginContext) -> PluginResult:
         return self.on_message(context)
 
+    def spend_palou_coins_for_purchase(self, user_id: str, amount: int, reason: str):
+        return pocket_palou.spend_palou_coins_for_purchase(user_id, amount, reason)
+
+    def help_text(self) -> str:
+        return pocket_palou.help_text()
+
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         return PluginResult.pass_(plugin=self.name)
 

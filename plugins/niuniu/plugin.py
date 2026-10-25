@@ -95,6 +95,9 @@ class NiuniuPlugin:
     def on_command(self, context: PluginContext) -> PluginResult:
         return self.on_message(context)
 
+    def is_injection_command_text(self, text: str, context: dict[str, Any] | None = None) -> bool:
+        return niuniu_duel.is_injection_command_text(text, context)
+
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         return PluginResult.pass_(plugin=self.name)
 

@@ -22,6 +22,21 @@ class ProactivePlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')
 
+    def start(self) -> None:
+        proactive_runtime.start()
+
+    def stop(self, timeout_seconds: float = 3.0) -> None:
+        proactive_runtime.stop(timeout_seconds=timeout_seconds)
+
+    def record_group_batch_message(self, **kwargs: Any) -> dict[str, Any]:
+        return proactive_runtime.record_group_batch_message(**kwargs)
+
+    def record_inbound_activity(self, **kwargs: Any) -> None:
+        proactive_runtime.record_inbound_activity(**kwargs)
+
+    def evaluate_memory_build_trigger(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return proactive_runtime.evaluate_memory_build_trigger(payload)
+
 
 def create_plugin(config=None, services=None):
     return ProactivePlugin(config=config, services=services)

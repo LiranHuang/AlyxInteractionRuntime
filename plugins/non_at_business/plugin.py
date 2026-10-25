@@ -20,6 +20,17 @@ class NonAtBusinessPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='dedicated_non_at_lane')
 
+    def handle_non_at(self, content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Run the plugin-owned ordered non-@ command lane.
+
+        The framework supplies its configured named-dispatch callback in the
+        legacy context.  This module owns the selector; it never imports or
+        constructs another plugin runtime itself.
+        """
+        from plugins.non_at_business.runtime import route
+
+        return route(content, context)
+
 
 def create_plugin(config=None, services=None):
     return NonAtBusinessPlugin(config=config, services=services)

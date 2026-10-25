@@ -66,7 +66,13 @@ class WeeklyLegionReportPlugin:
         return None
 
     def shutdown(self) -> None:
-        return None
+        weekly_legion_report.stop_background_workflows()
+
+    def start_background_workflows(self) -> dict[str, Any]:
+        return weekly_legion_report.start_background_workflows()
+
+    def stop_background_workflows(self) -> None:
+        weekly_legion_report.stop_background_workflows()
 
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}

@@ -20,6 +20,18 @@ class ModerationPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 
+    def moderation_capability(self) -> dict[str, Any]:
+        from plugins.moderation.actions import QQMA_GROUP_MODERATION_CAPABILITY
+        return dict(QQMA_GROUP_MODERATION_CAPABILITY)
+
+    def normalize_actions(self, value: Any) -> list[dict[str, Any]]:
+        from plugins.moderation.actions import normalize_moderation_actions
+        return normalize_moderation_actions(value)
+
+    def apply_actions(self, actions: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        from plugins.moderation.actions import apply_qqma_moderation_actions
+        return apply_qqma_moderation_actions(actions, **kwargs)
+
 
 def create_plugin(config=None, services=None):
     return ModerationPlugin(config=config, services=services)

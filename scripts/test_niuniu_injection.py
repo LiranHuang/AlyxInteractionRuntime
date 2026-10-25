@@ -83,9 +83,16 @@ def run() -> dict:
                     actor_state = data['groups'][n.GLOBAL_GROUP_ID]['users']['10001']
                     n._mark_user_action(actor_state, '2000-01-01T00:00:00+00:00')
                     n._save_unlocked(data)
-                local = non_at_group_route('注入', ctx)
+                named_calls = []
+
+                def dispatch_named(name, _content, _route_context):
+                    named_calls.append(name)
+                    return {'handled': True, 'reply': 'plugin-owned result'} if name == 'niuniu' else None
+
+                local = non_at_group_route('注入', {**ctx, '_plugin_dispatch_named': dispatch_named})
                 assert local and local.get('handled') is True
-                assert local.get('source') == 'niuniu_duel_non_at'
+                assert local.get('source') == 'niuniu_non_at'
+                assert named_calls[-1] == 'niuniu'
                 rank = n._inject_rank_reply('123456789')
                 assert '今日注入排行榜' in rank
                 assert '【输出榜】' in rank and '【吃货榜】' in rank
@@ -353,10 +360,21 @@ def run() -> dict:
 
     def t_non_at_injection_is_wotb_gated_before_local_command_route():
         old_enabled = app_main.is_feature_enabled
-        old_gate = app_main.wotb_stats.chat_gate_wotb_identity_check
+        old_plugin_route_service = app_main._plugin_route_service
+
+        class FakeNiuniuService:
+            @staticmethod
+            def is_injection_command_text(content, _context):
+                return content == '注入'
+
+        class FakeWotbService:
+            @staticmethod
+            def chat_gate_identity_check(_context, _content):
+                return {'allowed': False, 'reply': 'WOTB gate denied'}
+
         try:
             app_main.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate'
-            app_main.wotb_stats.chat_gate_wotb_identity_check = lambda context, content: {'allowed': False, 'reply': 'WOTB gate denied'}
+            app_main._plugin_route_service = lambda name: FakeNiuniuService() if name == 'niuniu' else (FakeWotbService() if name == 'wotb' else None)
             ret = app_main._wotb_gate_for_non_at_injection_command('注入', {
                 'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
             })
@@ -374,7 +392,7 @@ def run() -> dict:
             assert n._parse('注入排行', {'message_segments': []}) == {'kind': 'inject_rank', 'mentions': []}
         finally:
             app_main.is_feature_enabled = old_enabled
-            app_main.wotb_stats.chat_gate_wotb_identity_check = old_gate
+            app_main._plugin_route_service = old_plugin_route_service
 
     def t_mentions_and_resolved_targets_prefer_sender_card_over_nickname():
         parsed = n._extract_mentions({

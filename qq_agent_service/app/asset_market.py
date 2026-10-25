@@ -192,9 +192,12 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
     price = int(product['price']) * qty
     reason = f"商店购买：{product['store']} {product['name']}×{qty}"
     if str(product.get('kind') or '') == 'palou':
-        from plugins.pocket_palou import runtime as pocket_palou
         try:
-            wallet, tx = pocket_palou.spend_palou_coins_for_purchase(user_id, price, reason)
+            from qq_agent_service.app.router import _plugin_service
+            service = _plugin_service('pocket_palou')
+            if service is None:
+                raise RuntimeError('pocket_palou_plugin_unavailable')
+            wallet, tx = service.spend_palou_coins_for_purchase(user_id, price, reason)
         except Exception as exc:
             raise asset_service.AssetError(str(exc))
         product['currency'] = 'palou_coin'

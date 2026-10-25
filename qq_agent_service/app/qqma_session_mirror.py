@@ -20,7 +20,6 @@ from qq_agent_service.app.division_join_notice import maybe_notify_division_lead
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
-from plugins.moderation.actions import apply_qqma_moderation_actions
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
@@ -246,8 +245,11 @@ def _enqueue_memory_build_from_output(
     if not source:
         return
     try:
-        from plugins.proactive import runtime as qqma_proactive_scheduler
-        ret = qqma_proactive_scheduler.evaluate_memory_build_trigger({
+        from qq_agent_service.app.router import _plugin_service
+        proactive_service = _plugin_service('proactive')
+        if proactive_service is None:
+            return
+        ret = proactive_service.evaluate_memory_build_trigger({
             'source_kind': 'model_final',
             'subtype': source,
             'evidence': metadata.get('memory_build_evidence'),
@@ -1064,13 +1066,15 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             moderation_results = []
             if scene == 'group' and not output_is_interim:
                 group_id = str(route.get('group_id') or '').strip()
-                moderation_results = apply_qqma_moderation_actions(
+                from qq_agent_service.app.router import _plugin_service
+                moderation_service = _plugin_service('moderation')
+                moderation_results = moderation_service.apply_actions(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
                     source_user_id=speaker_user_id,
                     source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                     dry_run=dry_run,
-                )
+                ) if moderation_service is not None else []
                 if moderation_results:
                     audit('qqma_mirror_silence_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             _mark_terminal_output_seen(route_key, output_id, ts)
@@ -1209,13 +1213,15 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata, route, output, speaker_user_id,
                     str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                 )
-                moderation_results = apply_qqma_moderation_actions(
+                from qq_agent_service.app.router import _plugin_service
+                moderation_service = _plugin_service('moderation')
+                moderation_results = moderation_service.apply_actions(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
                     source_user_id=speaker_user_id,
                     source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                     dry_run=dry_run,
-                )
+                ) if moderation_service is not None else []
                 if moderation_results:
                     audit('qqma_mirror_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             observed_non_at = _is_observed_non_at_output(output, turn_context)

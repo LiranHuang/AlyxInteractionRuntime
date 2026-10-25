@@ -7,11 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.merit_ledger import STATE_DIR
-from plugins.title.runtime import TITLE_CARD_PRODUCTS
 
 PRODUCTS_PATH = STATE_DIR / 'products.json'
 
-DEFAULT_PRODUCTS: list[dict[str, Any]] = [dict(item) for item in TITLE_CARD_PRODUCTS.values()]
+def _default_products() -> list[dict[str, Any]]:
+    from qq_agent_service.app.router import _plugin_service
+    service = _plugin_service('title')
+    return service.product_catalog() if service is not None else []
 
 
 def _atomic_write(path: Path, data: dict[str, Any]) -> None:
@@ -30,11 +32,12 @@ def _atomic_write(path: Path, data: dict[str, Any]) -> None:
 
 def ensure_products() -> dict[str, Any]:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    default_products = _default_products()
     if PRODUCTS_PATH.exists():
         try:
             data = json.loads(PRODUCTS_PATH.read_text(encoding='utf-8'))
             if isinstance(data, dict) and isinstance(data.get('products'), list):
-                defaults = {str(p.get('product_id')): p for p in DEFAULT_PRODUCTS}
+                defaults = {str(p.get('product_id')): p for p in default_products}
                 cleaned: list[dict[str, Any]] = []
                 changed = False
                 seen: set[str] = set()
@@ -63,7 +66,7 @@ def ensure_products() -> dict[str, Any]:
                 return data
         except Exception:
             pass
-    data = {'version': 1, 'products': DEFAULT_PRODUCTS}
+    data = {'version': 1, 'products': default_products}
     _atomic_write(PRODUCTS_PATH, data)
     return data
 

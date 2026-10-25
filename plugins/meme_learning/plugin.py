@@ -37,6 +37,18 @@ class MemeLearningPlugin:
         self.services = services
         self.state_dir = Path(self.config.get('state_dir') or services.state_dir or meme_learning.DEFAULT_STATE_DIR)
 
+    def run_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return meme_learning.run_action(payload, state_dir=self.state_dir)
+
+    def prompt_context(self, *, group_id: str = '', limit: int = 8) -> str:
+        return meme_learning.prompt_context(group_id=group_id, limit=limit, config=self.config, state_dir=self.state_dir)
+
+    def observe_qqma_metadata(self, metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str) -> dict[str, Any]:
+        return meme_learning.observe_qqma_metadata(
+            metadata, group_id=group_id, user_id=user_id, message_id=message_id, text=text,
+            canonical_verdict=meme_learning.canonical_safety_verdict(metadata), config=self.config, state_dir=self.state_dir,
+        )
+
     def on_message(self, context: PluginContext) -> PluginResult:
         text = _strip(context.content)
         management = text in {'梗学习状态', '梗学习列表', 'meme learning status', 'meme learning list'}
