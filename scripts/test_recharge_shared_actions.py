@@ -513,6 +513,26 @@ def test_http_recharge_plugin_decisions_fail_closed(decision):
     assert error.value.detail == 'qqma_recharge_action_failed'
 
 
+def test_http_recharge_plugin_dispatch_exception_preserves_bounded_failure():
+    from fastapi import HTTPException
+    from app import main
+    class Request:
+        async def json(self):
+            return {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}
+    with patch.object(main, '_arsenal_qqma_recharge_action_decision', side_effect=RuntimeError('x' * 400)), patch.object(main, 'unified_audit') as audit:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(main.internal_qqma_recharge_action(Request()))
+    assert error.value.status_code == 500
+    assert error.value.detail == 'x' * 300
+    assert audit.call_count == 2
+    audit.assert_any_call(
+        'internal_qqma_recharge_action_failed',
+        action='waiting',
+        exception_type='RuntimeError',
+        error_preview='x' * 300,
+    )
+
+
 def test_failed_execution_is_not_rewritten_as_successful_observation():
     dispatch = {'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
     result = {'status': 'store_page_action_failed', 'action': 'coordinate_click', 'reason': 'blocked', 'blockers': ['current grid required']}

@@ -554,7 +554,16 @@ async def internal_qqma_recharge_action(request: Request):
         arguments_keys=sorted(str(key) for key in (body.get('arguments') or {}).keys()) if isinstance(body.get('arguments'), dict) else [],
         normalized_payload_keys=sorted(str(key) for key in payload.keys()),
     )
-    decision = _arsenal_qqma_recharge_action_decision(action, payload)
+    try:
+        decision = _arsenal_qqma_recharge_action_decision(action, payload)
+    except Exception as exc:
+        unified_audit(
+            'internal_qqma_recharge_action_failed',
+            action=action,
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
     if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' and isinstance(decision.get('result'), dict):
         result = dict(decision['result'])
     else:
