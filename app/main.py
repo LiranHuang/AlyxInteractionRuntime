@@ -153,6 +153,17 @@ def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, An
     return dict(result) if isinstance(result, dict) else None
 
 
+def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -438,10 +449,7 @@ async def internal_recording_product(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
     try:
-        service = _plugin_route_service('arsenal')
-        if service is None:
-            raise RuntimeError('arsenal_plugin_unavailable')
-        result = service.record_catalog_product(body if isinstance(body, dict) else {})
+        decision = _arsenal_record_catalog_product_decision(body if isinstance(body, dict) else {})
     except Exception as exc:
         unified_audit(
             'internal_recording_product_failed',
@@ -449,6 +457,10 @@ async def internal_recording_product(request: Request):
             error_preview=str(exc)[:300],
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_recording_product_failed', exception_type='plugin_decision_invalid')
+        raise HTTPException(status_code=500, detail='arsenal_recording_product_failed')
     unified_audit(
         'internal_recording_product_finished',
         ok=bool(result.get('ok')),

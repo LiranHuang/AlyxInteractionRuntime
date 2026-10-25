@@ -659,6 +659,68 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     assert '.private_main_menu(' not in source
 
 
+def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    request = {'sku': 'sku-1', 'name': '商品'}
+    seen: list[dict] = []
+    plugin.service.record_catalog_product = lambda received: seen.append(dict(received)) or {'ok': True, 'recorded': True, 'run_id': 'r1'}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
+    assert seen == [request]
+    for producer in (
+        lambda _received: (_ for _ in ()).throw(RuntimeError('recording failure')),
+        lambda _received: 'malformed result',
+    ):
+        plugin.service.record_catalog_product = producer
+        failed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
+            '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+
+    class JsonRequest:
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    original = main._arsenal_record_catalog_product_decision
+    captured: list[dict] = []
+    try:
+        main._arsenal_record_catalog_product_decision = lambda body: captured.append(dict(body)) or {'outcome': 'success', 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
+        assert asyncio.run(main.internal_recording_product(JsonRequest(request))) == {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
+        assert captured == [request]
+        assert asyncio.run(main.internal_recording_product(JsonRequest(['not-an-object']))) == {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
+        assert captured[-1] == {}
+        for decision in (None, {'outcome': 'failed'}, {'outcome': 'success', 'result': 'malformed'}):
+            main._arsenal_record_catalog_product_decision = lambda _body, decision=decision: decision
+            try:
+                asyncio.run(main.internal_recording_product(JsonRequest(request)))
+                raise AssertionError('invalid Arsenal recording decision must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_recording_product_failed'
+        main._arsenal_record_catalog_product_decision = lambda _body: (_ for _ in ()).throw(RuntimeError('dispatch failure'))
+        try:
+            asyncio.run(main.internal_recording_product(JsonRequest(request)))
+            raise AssertionError('dispatch errors must retain the endpoint failure path')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'dispatch failure'
+    finally:
+        main._arsenal_record_catalog_product_decision = original
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_recording_product')
+    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'record_catalog_product' for node in ast.walk(endpoint))
+
+
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
     from plugins.acestep_singing.plugin import AceStepSingingPlugin
@@ -1092,6 +1154,7 @@ if __name__ == '__main__':
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
+    test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()

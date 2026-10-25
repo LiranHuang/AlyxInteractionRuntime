@@ -26,6 +26,7 @@ ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
 ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classification.v1'
 ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
+ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_PRIVATE_SESSION_STEPS = {
     'arsenal_menu',
     'shop_front',
@@ -353,6 +354,26 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'menu': dict(menu) if isinstance(menu, dict) else None},
+            })
+        if operation == ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION:
+            request = payload.get('request')
+            try:
+                result = self.service.record_catalog_product(dict(request) if isinstance(request, dict) else {})
+            except Exception as exc:
+                self.services.audit('arsenal_record_catalog_product_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
+            if not isinstance(result, dict):
+                self.services.audit('arsenal_record_catalog_product_failed', error_type='plugin_result_invalid')
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'arsenal_operation': operation,
+                    'decision': {'outcome': 'failed'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
             })
         legacy_context = context.to_legacy()
         text = _strip(context.content)
