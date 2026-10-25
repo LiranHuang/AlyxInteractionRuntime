@@ -1798,6 +1798,30 @@ def _proactive_group_batch_record(group_id: str, user_id: str, message_id: str, 
     raise RuntimeError(error.strip()[:200])
 
 
+def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id: str, message_id: str, text: str) -> None:
+    routed = _dispatch_named_plugin('proactive', '', {
+        '_qqa_internal_operation': 'proactive.inbound_activity_record.v1',
+        '_qqa_internal_payload': {
+            'activity': {
+                'route_scene': str(route_scene or ''),
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(message_id or ''),
+                'text': str(text or ''),
+            },
+        },
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        raise RuntimeError('proactive_plugin_unavailable')
+    if decision == {'outcome': 'recorded'}:
+        return
+    error = decision.get('error')
+    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error.strip()[:200])
+    raise RuntimeError('proactive_plugin_unavailable')
+
+
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
     image_sources, image_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='group_context_memory')
     if image_audit:
@@ -3441,16 +3465,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
         scheduler_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
         if effective_group_memory_recorded:
             try:
-                service = _plugin_route_service('proactive')
-                if service is None:
-                    raise RuntimeError('proactive_plugin_unavailable')
-                service.record_inbound_activity(
-                    route_scene='group',
-                    group_id=str(group_id or ''),
-                    user_id=str(user_id or ''),
-                    message_id=scheduler_message_id,
-                    text=text,
-                )
+                _proactive_inbound_activity_record('group', group_id, user_id, scheduler_message_id, text)
                 audit('qqma_proactive_activity_recorded', {
                     'group_id': str(group_id or ''),
                     'user_id': str(user_id or ''),

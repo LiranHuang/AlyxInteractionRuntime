@@ -1689,6 +1689,63 @@ def test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_fail
     assert capture_source.index('except Exception as exc:') < capture_source.index('append_group_memory(')
 
 
+def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow() -> None:
+    from app import main
+    from plugins.proactive.plugin import INBOUND_ACTIVITY_RECORD_OPERATION, ProactivePlugin
+
+    plugin = ProactivePlugin()
+    activity = {'route_scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'ordinary'}
+    captured: dict = {}
+    plugin.record_inbound_activity = lambda **kwargs: captured.update(kwargs)
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
+        '_qqa_internal_payload': {'activity': activity},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'recorded'}
+    assert captured == activity
+    assert plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
+        '_qqa_internal_payload': {'activity': 'bad'},
+    })).to_legacy() is None
+    plugin.record_inbound_activity = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('activity failed'))
+    failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': INBOUND_ACTIVITY_RECORD_OPERATION,
+        '_qqa_internal_payload': {'activity': activity},
+    })).to_legacy()
+    assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed', 'error': 'RuntimeError:activity failed'}
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'recorded'}}
+        assert main._proactive_inbound_activity_record(**activity) is None
+        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'recorded', 'extra': 'bad'}}, {'decision': {'outcome': 'failed'}}, {'decision': {'outcome': 'failed', 'error': ''}}, {'decision': {'outcome': 'failed', 'error': []}}):
+            main._dispatch_named_plugin = lambda _name, _content, _extras, routed=routed: routed
+            try:
+                main._proactive_inbound_activity_record(**activity)
+            except RuntimeError as exc:
+                assert str(exc) == 'proactive_plugin_unavailable'
+            else:
+                raise AssertionError('missing or malformed activity decision must preserve failure audit branch')
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:activity failed'}}
+        try:
+            main._proactive_inbound_activity_record(**activity)
+        except RuntimeError as exc:
+            assert str(exc) == 'RuntimeError:activity failed'
+        else:
+            raise AssertionError('complete plugin failure must preserve failure audit branch')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    route_start = source.index('if not (newcomer_active or team_match_keyword_hit or has_forward_card):')
+    route_end = source.index("audit('non_at_group_observed_queue_skipped_tick_owned'", route_start)
+    route_source = source[route_start:route_end]
+    assert "_plugin_route_service('proactive')" not in route_source
+    assert '.record_inbound_activity(' not in route_source
+    assert "_proactive_inbound_activity_record('group', group_id, user_id, scheduler_message_id, text)" in route_source
+    assert "audit('non_at_group_observed_queue_skipped_tick_owned'" in source[route_end:]
+
+
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
     from types import SimpleNamespace
     from qq_agent_service.app import qqma_session_mirror as mirror
@@ -1762,5 +1819,6 @@ if __name__ == '__main__':
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
+    test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')
