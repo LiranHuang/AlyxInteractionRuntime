@@ -159,4 +159,5 @@ if __name__ == '__main__':
     test_configured_http_capability_targets_only_its_manifest_plugin()
     test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations()
     test_configured_http_capability_can_strip_only_top_level_private_keys()
+    test_configured_http_capability_can_normalize_nonmapping_body_only_when_declared()
     print('OK: plugin SDK dispatcher verified')

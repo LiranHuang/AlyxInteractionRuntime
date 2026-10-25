@@ -511,6 +511,8 @@ async def internal_arsenal_catalog_start(request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
     try:
         decision = _arsenal_catalog_start_decision(body)
     except Exception as exc:
@@ -639,10 +641,13 @@ async def internal_plugin_capability(capability: str, request: Request):
         body = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
     try:
         routed = plugin_runtime().dispatch_configured_http_capability_legacy(capability, body)
+    except TypeError as exc:
+        if str(exc) == 'internal_http_capability_body_must_be_mapping':
+            raise HTTPException(status_code=400, detail='invalid_json')
+        unified_audit('internal_plugin_capability_dispatch_failed', capability=str(capability or '')[:80], error_type=exc.__class__.__name__)
+        raise HTTPException(status_code=502, detail='plugin_capability_unavailable')
     except Exception as exc:
         unified_audit(
             'internal_plugin_capability_dispatch_failed',
