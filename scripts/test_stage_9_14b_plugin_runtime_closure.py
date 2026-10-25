@@ -1612,6 +1612,9 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     namespace['_dispatch_named_plugin'] = lambda *_args: {'decision': {'gate': {'allowed': 'true'}}}
     malformed = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
     assert malformed == {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
+    namespace['_dispatch_named_plugin'] = lambda *_args: {'decision': {'outcome': 'failed', 'error': 'dependency unavailable', 'gate': {'allowed': True}}}
+    contradictory = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
+    assert contradictory and contradictory['handled'] is True and contradictory['reason'] == 'wotb_service_error_gate_closed'
 
 
 def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
