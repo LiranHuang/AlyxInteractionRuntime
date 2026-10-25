@@ -1122,6 +1122,81 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
     assert '.handle_group_add_request(' not in group_request_source
 
 
+def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:
+    from app import main
+    from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION, JoinWorkflowsPlugin
+
+    plugin = JoinWorkflowsPlugin()
+    downstream: list[dict] = []
+    terminal = {'handled': True, 'status': 'kicked_unauthorized_inviter', 'success': True}
+    plugin.handle_unauthorized_inviter = lambda _event, *, audit: terminal
+    plugin.handle_group_increase = lambda event, *, audit: downstream.append(dict(event)) or {'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
+    operation = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+        '_qqa_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1'}},
+    })).to_legacy()
+    assert isinstance(operation, dict) and operation['decision'] == {'kind': 'invite_guard', 'invite_guard_result': terminal}
+    assert not downstream
+    plugin.handle_unauthorized_inviter = lambda _event, *, audit: {'handled': False, 'status': 'allowed_inviter'}
+    ordinary = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+        '_qqa_internal_payload': {'event': {'group_id': 'g2', 'user_id': 'u2'}},
+    })).to_legacy()
+    assert isinstance(ordinary, dict) and ordinary['decision']['kind'] == 'group_increase'
+    assert downstream == [{'group_id': 'g2', 'user_id': 'u2'}]
+
+    class JsonRequest:
+        def __init__(self, body: dict):
+            self.body = body
+            self.headers = {
+                str(main.SNOWLUMA_CFG['snowluma']['auth']['header_name']): str(main.SNOWLUMA_CFG['snowluma']['auth']['token']),
+                'x-qqagent-transport': 'qqbot',
+            }
+            self.query_params = {}
+
+        async def json(self):
+            return self.body
+
+    original_dispatch = main._dispatch_named_plugin
+    original_gate = main._message_user_reception_gate
+    original_dedupe = main.should_suppress_duplicate_inbound
+    try:
+        main._message_user_reception_gate = lambda _user_id: (True, '')
+        main.should_suppress_duplicate_inbound = lambda **_kwargs: False
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
+        )
+        plugin.handle_unauthorized_inviter = lambda _event, *, audit: terminal
+        terminal_response = asyncio.run(main.snowluma_webhook(JsonRequest({
+            'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 'g3', 'user_id': 'u3',
+        })))
+        assert terminal_response.status_code == 200
+        assert terminal_response.body == b'{"accepted":true,"handled":true,"invite_guard_result":{"handled":true,"status":"kicked_unauthorized_inviter","success":true}}'
+        plugin.handle_unauthorized_inviter = lambda _event, *, audit: {'handled': False}
+        ordinary_response = asyncio.run(main.snowluma_webhook(JsonRequest({
+            'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 'g4', 'user_id': 'u4',
+        })))
+        assert ordinary_response.status_code == 200
+        assert ordinary_response.body == b'{"accepted":true,"handled":true,"rename_result":{"handled":true},"welcome_result":{"handled":true}}'
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
+        unavailable = asyncio.run(main.snowluma_webhook(JsonRequest({
+            'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 'g5', 'user_id': 'u5',
+        })))
+        assert unavailable.body == b'{"accepted":true,"handled":false,"reason":"join_workflows_plugin_unavailable"}'
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main._message_user_reception_gate = original_gate
+        main.should_suppress_duplicate_inbound = original_dedupe
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
+    inbound_source = ast.get_source_segment(source, inbound)
+    notice_source = inbound_source[inbound_source.index("if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase'"):inbound_source.index("if _is_user_poke_to_self(body)")]
+    assert '_handle_main_group_unauthorized_inviter(' not in notice_source
+    assert "_plugin_route_service('join_workflows')" not in notice_source
+    assert '.handle_group_increase(' not in notice_source
+
+
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
     from plugins.acestep_singing.plugin import AceStepSingingPlugin
@@ -1561,6 +1636,7 @@ if __name__ == '__main__':
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
     test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_contract()
+    test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()

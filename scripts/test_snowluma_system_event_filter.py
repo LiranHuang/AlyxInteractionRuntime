@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from app import main as app_main
-from app.main import _handle_main_group_unauthorized_inviter, _is_system_event_ignored_for_chat
+from app.main import _is_system_event_ignored_for_chat
+from plugins.join_workflows import plugin as join_workflows_plugin
+from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION, JoinWorkflowsPlugin
+from qqa_plugin_sdk import PluginContext, PluginServices
 
 
 def assert_ignored(body: dict, expected_prefix: str) -> None:
@@ -17,64 +19,91 @@ def assert_not_ignored(body: dict) -> None:
 
 def assert_main_group_invite_guard() -> None:
     calls: list[tuple[str, dict, int]] = []
+    downstream: list[dict] = []
+    plugin = JoinWorkflowsPlugin(services=PluginServices())
 
     class FakeSnowlumaClient:
         def call_api(self, api: str, params: dict, timeout: int = 0) -> dict:
             calls.append((api, dict(params), timeout))
             return {'ok': True, 'status_code': 200}
 
-    orig_client = app_main.get_snowluma_client
-    orig_dry_run = app_main.staging_outbound_dry_run
+    orig_client = join_workflows_plugin.get_snowluma_client
+    orig_dry_run = join_workflows_plugin._outbound_dry_run
+    orig_downstream = plugin.handle_group_increase
     try:
-        app_main.get_snowluma_client = lambda: FakeSnowlumaClient()
-        app_main.staging_outbound_dry_run = lambda: False
-        result = _handle_main_group_unauthorized_inviter({
+        join_workflows_plugin.get_snowluma_client = lambda: FakeSnowlumaClient()
+        join_workflows_plugin._outbound_dry_run = lambda: False
+        plugin.handle_group_increase = lambda event, *, audit: downstream.append(dict(event)) or {'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+            '_qqa_internal_payload': {'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
             'group_id': '111840729',
             'user_id': '2598066179',
             'operator_id': '123456789',
-        })
-        assert result.get('handled') is True and result.get('status') == 'kicked_unauthorized_inviter', result
+            }},
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision']['kind'] == 'invite_guard', result
+        assert result['decision']['invite_guard_result'].get('status') == 'kicked_unauthorized_inviter', result
         assert calls == [('set_group_kick', {'group_id': 111840729, 'user_id': 2598066179, 'reject_add_request': False}, 12)], calls
+        assert not downstream, downstream
 
         calls.clear()
-        allowed = _handle_main_group_unauthorized_inviter({
+        allowed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+            '_qqa_internal_payload': {'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
             'group_id': '111840729',
             'user_id': '2598066179',
             'operator_id': '534612161',
-        })
-        assert allowed.get('handled') is False and allowed.get('status') == 'allowed_inviter', allowed
+            }},
+        })).to_legacy()
+        assert isinstance(allowed, dict) and allowed['decision']['kind'] == 'group_increase', allowed
         assert not calls, calls
+        assert len(downstream) == 1, downstream
 
-        approved = _handle_main_group_unauthorized_inviter({
+        approved = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+            '_qqa_internal_payload': {'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'approve',
             'group_id': '111840729',
             'user_id': '2598066179',
             'operator_id': '123456789',
-        })
-        assert approved.get('handled') is False and approved.get('status') == 'not_invite_increase', approved
+            }},
+        })).to_legacy()
+        assert isinstance(approved, dict) and approved['decision']['kind'] == 'group_increase', approved
         assert not calls, calls
 
-        external = _handle_main_group_unauthorized_inviter({
+        external = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+            '_qqa_internal_payload': {'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
             'group_id': '894271601',
             'user_id': '2598066179',
             'operator_id': '123456789',
-        })
-        assert external.get('handled') is False and external.get('status') == 'not_main_group', external
+            }},
+        })).to_legacy()
+        assert isinstance(external, dict) and external['decision']['kind'] == 'group_increase', external
+        assert not calls, calls
+        join_workflows_plugin._outbound_dry_run = lambda: True
+        dry_run = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+            '_qqa_internal_payload': {'event': {'group_id': '111840729', 'user_id': '2598066179', 'sub_type': 'invite', 'operator_id': '123456789'}},
+        })).to_legacy()
+        assert isinstance(dry_run, dict) and dry_run['decision']['invite_guard_result'].get('status') == 'dry_run_kicked_unauthorized_inviter', dry_run
         assert not calls, calls
     finally:
-        app_main.get_snowluma_client = orig_client
-        app_main.staging_outbound_dry_run = orig_dry_run
+        join_workflows_plugin.get_snowluma_client = orig_client
+        join_workflows_plugin._outbound_dry_run = orig_dry_run
+        plugin.handle_group_increase = orig_downstream
 
 
 def main() -> None:

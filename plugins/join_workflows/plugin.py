@@ -2,9 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.app.config_service import load_runtime_config
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
 JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION = 'join_workflows.group_add_request.v1'
+JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION = 'join_workflows.group_increase.v1'
+MAIN_GROUP_ID = '111840729'
+MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
+
+
+def _outbound_dry_run() -> bool:
+    config = load_runtime_config()
+    return bool((config.get('staging', {}) or {}).get('outbound_dry_run', False) or (config.get('outbound', {}) or {}).get('dry_run', False))
 
 
 class JoinWorkflowsPlugin:
@@ -20,6 +30,41 @@ class JoinWorkflowsPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
 
+    def _workflow_audit(self, event_type: str, details: dict[str, Any]) -> None:
+        self.services.audit(str(event_type), **(dict(details) if isinstance(details, dict) else {}))
+
+    def handle_unauthorized_inviter(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
+        group_id = str(event.get('group_id') or '').strip()
+        user_id = str(event.get('user_id') or '').strip()
+        operator_id = next((str(event.get(key) or '').strip() for key in ('operator_id', 'inviter_id', 'invitor_uin') if str(event.get(key) or '').strip()), '')
+        if group_id != MAIN_GROUP_ID:
+            return {'handled': False, 'status': 'not_main_group'}
+        if str(event.get('sub_type') or '').strip().lower() != 'invite':
+            audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'not_invite_increase', 'sub_type': str(event.get('sub_type') or ''), 'operator_id': operator_id})
+            return {'handled': False, 'status': 'not_invite_increase', 'operator_id': operator_id}
+        if not user_id:
+            audit('main_group_invite_guard_skipped', {'group_id': group_id, 'reason': 'missing_user_id', 'operator_id': operator_id})
+            return {'handled': False, 'status': 'missing_user_id'}
+        if not operator_id:
+            audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'missing_operator_id'})
+            return {'handled': False, 'status': 'missing_operator_id'}
+        if operator_id == MAIN_GROUP_ALLOWED_INVITER_ID:
+            audit('main_group_invite_guard_allowed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+            return {'handled': False, 'status': 'allowed_inviter', 'operator_id': operator_id}
+
+        audit('main_group_invite_guard_kick_started', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+        if _outbound_dry_run():
+            audit('main_group_invite_guard_kick_dry_run', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
+            return {'handled': True, 'status': 'dry_run_kicked_unauthorized_inviter', 'operator_id': operator_id, 'success': True}
+        try:
+            result = get_snowluma_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
+        except Exception as exc:
+            audit('main_group_invite_guard_kick_failed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
+            return {'handled': True, 'status': 'kick_failed', 'operator_id': operator_id, 'success': False, 'error': exc.__class__.__name__}
+        success = bool(result.get('ok')) or str(result.get('status', '')).lower() == 'ok' or int(result.get('status_code') or 0) == 200
+        audit('main_group_invite_guard_kick_finished', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'success': success, 'status_code': int(result.get('status_code') or 0), 'error': str(result.get('error') or '')[:120]})
+        return {'handled': True, 'status': 'kicked_unauthorized_inviter' if success else 'kick_failed', 'operator_id': operator_id, 'success': success}
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
@@ -29,11 +74,8 @@ class JoinWorkflowsPlugin:
             if not isinstance(event, dict):
                 return PluginResult.pass_(plugin=self.name, reason='invalid_group_add_request_event')
 
-            def review_audit(event_type: str, details: dict[str, Any]) -> None:
-                self.services.audit(str(event_type), **(dict(details) if isinstance(details, dict) else {}))
-
             try:
-                result = self.handle_group_add_request(dict(event), audit=review_audit)
+                result = self.handle_group_add_request(dict(event), audit=self._workflow_audit)
             except Exception as exc:
                 self.services.audit(
                     'join_workflows_group_add_request_failed',
@@ -45,6 +87,27 @@ class JoinWorkflowsPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'join_workflows_operation': operation,
                 'decision': {'result': dict(result)},
+            })
+        if operation == JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION:
+            event = payload.get('event')
+            if not isinstance(event, dict):
+                return PluginResult.pass_(plugin=self.name, reason='invalid_group_increase_event')
+            try:
+                invite_guard_result = self.handle_unauthorized_inviter(dict(event), audit=self._workflow_audit)
+                if isinstance(invite_guard_result, dict) and invite_guard_result.get('handled') is True:
+                    return PluginResult.reply_('', plugin=self.name, payload={
+                        'join_workflows_operation': operation,
+                        'decision': {'kind': 'invite_guard', 'invite_guard_result': dict(invite_guard_result)},
+                    })
+                result = self.handle_group_increase(dict(event), audit=self._workflow_audit)
+            except Exception as exc:
+                self.services.audit('join_workflows_group_increase_failed', error_type=exc.__class__.__name__)
+                return PluginResult.pass_(plugin=self.name, reason='group_increase_failed')
+            if not isinstance(result, dict):
+                return PluginResult.pass_(plugin=self.name, reason='invalid_group_increase_result')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'join_workflows_operation': operation,
+                'decision': {'kind': 'group_increase', 'result': dict(result)},
             })
         return PluginResult.pass_(plugin=self.name, reason='event_workflow_only')
 

@@ -219,6 +219,27 @@ def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[st
     return dict(result) if isinstance(result, dict) else None
 
 
+def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('join_workflows', '', {
+        '_qqa_internal_operation': 'join_workflows.group_increase.v1',
+        '_qqa_internal_payload': {'event': dict(event)},
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        return None
+    kind = str(decision.get('kind') or '')
+    if kind == 'invite_guard':
+        invite_guard_result = decision.get('invite_guard_result')
+        if isinstance(invite_guard_result, dict) and invite_guard_result.get('handled') is True:
+            return {'kind': kind, 'result': dict(invite_guard_result)}
+        return None
+    if kind == 'group_increase':
+        result = decision.get('result')
+        if isinstance(result, dict):
+            return {'kind': kind, 'result': dict(result)}
+    return None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -337,7 +358,6 @@ QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 MAIN_GROUP_ID = '111840729'
-MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
 TARGET_GROUP_MESSAGE_RECALL_USER_ID = '1736651719'
 GROUP_MESSAGE_RECALL_DEFAULT_USER_IDS: set[str] = set()
@@ -2661,58 +2681,6 @@ def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
     return True, ''
 
 
-def _group_increase_operator_id(body: dict[str, Any]) -> str:
-    for key in ('operator_id', 'inviter_id', 'invitor_uin'):
-        candidate = str(body.get(key) or '').strip()
-        if candidate:
-            return candidate
-    return ''
-
-
-def _group_increase_is_invite(body: dict[str, Any]) -> bool:
-    return str(body.get('sub_type') or '').strip().lower() == 'invite'
-
-
-def _handle_main_group_unauthorized_inviter(body: dict[str, Any]) -> dict[str, Any]:
-    group_id = str(body.get('group_id') or '').strip()
-    user_id = str(body.get('user_id') or '').strip()
-    operator_id = _group_increase_operator_id(body)
-    if group_id != MAIN_GROUP_ID:
-        return {'handled': False, 'status': 'not_main_group'}
-    if not _group_increase_is_invite(body):
-        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'not_invite_increase', 'sub_type': str(body.get('sub_type') or ''), 'operator_id': operator_id})
-        return {'handled': False, 'status': 'not_invite_increase', 'operator_id': operator_id}
-    if not user_id:
-        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'reason': 'missing_user_id', 'operator_id': operator_id})
-        return {'handled': False, 'status': 'missing_user_id'}
-    if not operator_id:
-        audit('main_group_invite_guard_skipped', {'group_id': group_id, 'user_id': user_id, 'reason': 'missing_operator_id'})
-        return {'handled': False, 'status': 'missing_operator_id'}
-    if operator_id == MAIN_GROUP_ALLOWED_INVITER_ID:
-        audit('main_group_invite_guard_allowed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
-        return {'handled': False, 'status': 'allowed_inviter', 'operator_id': operator_id}
-
-    audit('main_group_invite_guard_kick_started', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
-    if staging_outbound_dry_run():
-        audit('main_group_invite_guard_kick_dry_run', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
-        return {'handled': True, 'status': 'dry_run_kicked_unauthorized_inviter', 'operator_id': operator_id, 'success': True}
-    try:
-        result = get_snowluma_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
-    except Exception as exc:
-        audit('main_group_invite_guard_kick_failed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
-        return {'handled': True, 'status': 'kick_failed', 'operator_id': operator_id, 'success': False, 'error': exc.__class__.__name__}
-    success = bool(result.get('ok')) or str(result.get('status', '')).lower() == 'ok' or int(result.get('status_code') or 0) == 200
-    audit('main_group_invite_guard_kick_finished', {
-        'group_id': group_id,
-        'user_id': user_id,
-        'operator_id': operator_id,
-        'success': success,
-        'status_code': int(result.get('status_code') or 0),
-        'error': str(result.get('error') or '')[:120],
-    })
-    return {'handled': True, 'status': 'kicked_unauthorized_inviter' if success else 'kick_failed', 'operator_id': operator_id, 'success': success}
-
-
 @app.post('/api/v1/messages/send')
 async def send_message(request: Request):
     body = await request.json()
@@ -2949,13 +2917,12 @@ async def snowluma_webhook(request: Request):
         group_id = str(body.get('group_id') or '')
         user_id = str(body.get('user_id') or '')
         audit('join_notice_dispatch_started', {'group_id': group_id, 'user_id': user_id})
-        invite_guard_result = _handle_main_group_unauthorized_inviter(body)
-        if bool(invite_guard_result.get('handled')):
-            return JSONResponse({'accepted': True, 'handled': True, 'invite_guard_result': invite_guard_result})
-        service = _plugin_route_service('join_workflows')
-        if service is None:
+        decision = _join_workflows_group_increase_decision(body)
+        if decision is None:
             return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
-        result = service.handle_group_increase(body, audit=audit)
+        result = decision['result']
+        if decision['kind'] == 'invite_guard':
+            return JSONResponse({'accepted': True, 'handled': True, 'invite_guard_result': result})
         return JSONResponse({'accepted': True, 'handled': True, **result})
 
     if _is_user_poke_to_self(body):
