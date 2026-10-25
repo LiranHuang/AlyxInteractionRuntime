@@ -26,14 +26,8 @@ def get_openclaw_cli_path() -> Path:
     return Path(os.getenv('OPENCLAW_BIN') or OPENCLAW_CLI_FALLBACK_PATH).expanduser()
 
 
-QQBOT_ADAPTER_CONFIG_PATH = Path(
-    os.getenv('QQAGENT_QQBOT_CONFIG_PATH')
-    or PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'
-).expanduser().resolve()
-SNOWLUMA_ADAPTER_CONFIG_PATH = Path(
-    os.getenv('QQAGENT_SNOWLUMA_CONFIG_PATH')
-    or PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
-).expanduser().resolve()
+DEFAULT_QQBOT_ADAPTER_CONFIG_PATH = PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'
+DEFAULT_SNOWLUMA_ADAPTER_CONFIG_PATH = PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
 _RUNTIME_CONFIG_CACHE_LOCK = threading.RLock()
@@ -45,12 +39,8 @@ class RuntimeConfigError(RuntimeError):
     """The requested runtime configuration cannot be used safely."""
 
 
-def _resolve_config_path(env_name: str, default_path: Path, error_prefix: str) -> Path:
-    """Resolve one selected config file without falling back after an override error."""
-    configured = os.getenv(env_name)
-    if not configured:
-        return default_path
-    candidate = Path(configured).expanduser()
+def _resolve_regular_file(candidate: Path, error_prefix: str) -> Path:
+    """Resolve a selected configuration file without a fallback on errors."""
     try:
         resolved = candidate.resolve(strict=True)
     except OSError as exc:
@@ -60,24 +50,49 @@ def _resolve_config_path(env_name: str, default_path: Path, error_prefix: str) -
     return resolved
 
 
+def resolve_runtime_root() -> Path | None:
+    """Return the optional external configuration root selected for Alyx Runtime."""
+    configured = str(os.getenv('ALYX_RUNTIME_ROOT') or '').strip()
+    if not configured:
+        return None
+    try:
+        root = Path(configured).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise RuntimeConfigError('runtime_root_unavailable') from exc
+    if not root.is_dir():
+        raise RuntimeConfigError('runtime_root_not_directory')
+    return root
+
+
+def _resolve_config_path(env_name: str, root_filename: str, default_path: Path, error_prefix: str) -> Path:
+    """Resolve one config selection: explicit file, selected root, then default."""
+    configured = str(os.getenv(env_name) or '').strip()
+    if configured:
+        return _resolve_regular_file(Path(configured).expanduser(), error_prefix)
+    root = resolve_runtime_root()
+    if root is not None:
+        return _resolve_regular_file(root / root_filename, error_prefix)
+    return default_path
+
+
 def resolve_runtime_config_path() -> Path:
     """Resolve the sole runtime configuration path without fallback on override errors."""
-    return _resolve_config_path('ALYX_RUNTIME_CONFIG_PATH', DEFAULT_RUNTIME_CONFIG_PATH, 'runtime_config')
+    return _resolve_config_path('ALYX_RUNTIME_CONFIG_PATH', 'alyx-runtime.runtime-config.yaml', DEFAULT_RUNTIME_CONFIG_PATH, 'runtime_config')
 
 
 def resolve_bridge_config_path() -> Path:
     """Resolve the bridge config used by the runtime entry point without fallback."""
-    return _resolve_config_path('ALYX_RUNTIME_BRIDGE_CONFIG_PATH', DEFAULT_BRIDGE_CONFIG_PATH, 'bridge_config')
+    return _resolve_config_path('ALYX_RUNTIME_BRIDGE_CONFIG_PATH', 'alyx-runtime.bridge.yaml', DEFAULT_BRIDGE_CONFIG_PATH, 'bridge_config')
 
 
 def get_qqbot_adapter_config_path() -> Path:
     """Return the single QQBot adapter config path used by runtime callers."""
-    return QQBOT_ADAPTER_CONFIG_PATH
+    return _resolve_config_path('ALYX_RUNTIME_QQBOT_CONFIG_PATH', 'qqbot_adapter.yaml', DEFAULT_QQBOT_ADAPTER_CONFIG_PATH, 'qqbot_config')
 
 
 def get_snowluma_adapter_config_path() -> Path:
     """Return the single Snowluma config path used by runtime callers."""
-    return SNOWLUMA_ADAPTER_CONFIG_PATH
+    return _resolve_config_path('ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH', 'snowluma.yaml', DEFAULT_SNOWLUMA_ADAPTER_CONFIG_PATH, 'snowluma_config')
 
 
 def load_runtime_config() -> dict[str, Any]:
@@ -390,7 +405,7 @@ def get_bot_identity() -> dict[str, str]:
     active_id = active_snowluma_account_id()
     if active_id:
         return {'self_id': active_id, 'name': 'Alyx'}
-    for path in (PROJECT_ROOT / 'config' / 'bridge.yaml', PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'):
+    for path in (resolve_bridge_config_path(), get_snowluma_adapter_config_path()):
         try:
             data = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
             if not isinstance(data, dict):

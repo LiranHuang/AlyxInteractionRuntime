@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import subprocess
 import tempfile
 import time
@@ -14,13 +13,11 @@ from typing import Any
 
 import httpx
 import yaml
+from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SNOWLUMA_CONFIG = Path(
-    os.getenv('QQAGENT_SNOWLUMA_CONFIG_PATH')
-    or ROOT / 'config' / 'adapters' / 'snowluma.yaml'
-).expanduser().resolve()
+SNOWLUMA_CONFIG = get_snowluma_adapter_config_path()
 STATE_PATH = ROOT / 'qq_agent_service' / 'state' / 'snowluma_active_account.json'
 CONTAINER = 'snowluma'
 CONTAINER_CONFIG_DIR = '/app/snowluma/config'

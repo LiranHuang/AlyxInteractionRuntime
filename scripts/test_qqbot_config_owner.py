@@ -18,9 +18,10 @@ def test_qqbot_config_template_has_no_token_literal() -> None:
 
 def test_qqbot_config_path_has_one_environment_owner(tmp_path: Path) -> None:
     external = tmp_path / "qqbot-adapter.yaml"
+    external.write_text("enabled: false\n", encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
-    env["QQAGENT_QQBOT_CONFIG_PATH"] = str(external)
+    env["ALYX_RUNTIME_QQBOT_CONFIG_PATH"] = str(external)
     result = subprocess.run(
         [
             sys.executable,
@@ -39,3 +40,5 @@ def test_qqbot_config_path_has_one_environment_owner(tmp_path: Path) -> None:
         text=True,
     )
     assert Path(result.stdout.strip()) == external.resolve()
+    config_service_source = (ROOT / "qq_agent_service/app/config_service.py").read_text(encoding="utf-8")
+    assert "QQAGENT_QQBOT_CONFIG_PATH" not in config_service_source
