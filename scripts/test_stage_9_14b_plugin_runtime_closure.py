@@ -709,7 +709,14 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
         assert captured == [request]
         assert asyncio.run(main.internal_recording_product(JsonRequest(['not-an-object']))) == {'ok': True, 'result': {'ok': True, 'recorded': True, 'run_id': 'r1'}}
         assert captured[-1] == {}
-        for decision in (None, {'outcome': 'failed'}, {'outcome': 'success', 'result': 'malformed'}):
+        for decision in (
+            None,
+            {'outcome': 'failed'},
+            {'outcome': 'failed', 'detail': 'arbitrary'},
+            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': ''},
+            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': []},
+            {'outcome': 'success', 'result': 'malformed'},
+        ):
             main._arsenal_record_catalog_product_decision = lambda _body, decision=decision: decision
             try:
                 asyncio.run(main.internal_recording_product(JsonRequest(request)))

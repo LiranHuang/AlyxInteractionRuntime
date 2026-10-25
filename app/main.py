@@ -457,11 +457,16 @@ async def internal_recording_product(request: Request):
             error_preview=str(exc)[:300],
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
-    if str((decision or {}).get('outcome') or '') == 'failed' and isinstance((decision or {}).get('detail'), str):
+    if (
+        str((decision or {}).get('outcome') or '') == 'failed'
+        and isinstance((decision or {}).get('detail'), str)
+        and isinstance((decision or {}).get('error_type'), str)
+        and str(decision['error_type']).strip()
+    ):
         detail = str(decision['detail'])[:300]
         unified_audit(
             'internal_recording_product_failed',
-            exception_type=str((decision or {}).get('error_type') or 'arsenal_plugin_error')[:120],
+            exception_type=str(decision['error_type'])[:120],
             error_preview=detail,
         )
         raise HTTPException(status_code=500, detail=detail)
