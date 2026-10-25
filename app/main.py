@@ -197,6 +197,18 @@ def _arsenal_catalog_resume_decision(body: dict[str, Any]) -> dict[str, Any] | N
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1',
+        '_qqa_internal_payload': {'event': dict(event)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    gate_result = decision.get('gate_result') if isinstance(decision, dict) else None
+    return dict(gate_result) if isinstance(gate_result, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -2999,11 +3011,9 @@ async def snowluma_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
 
-        arsenal_service = _plugin_route_service('arsenal')
-        if arsenal_service is not None:
-            gate_result = arsenal_service.handle_launch_notice(body)
-            if bool(gate_result.get('handled')):
-                return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
+        gate_result = _arsenal_launch_notice_gate_decision(body)
+        if isinstance(gate_result, dict) and gate_result.get('handled') is True:
+            return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
 
     route_key = SNOWLUMA_CFG['snowluma']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else SNOWLUMA_CFG['snowluma']['mapping']['private_scene_route']
     envelope = normalize_snowluma_event(body, route_key)

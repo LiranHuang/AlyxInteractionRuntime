@@ -30,6 +30,7 @@ ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
 ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
+ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
 ARSENAL_PRIVATE_SESSION_STEPS = {
     'arsenal_menu',
     'shop_front',
@@ -463,6 +464,15 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'outcome': 'success', 'result': dict(result)},
+            })
+        if operation == ARSENAL_LAUNCH_NOTICE_GATE_OPERATION:
+            event = payload.get('event')
+            result = self.service.handle_launch_notice(dict(event) if isinstance(event, dict) else {})
+            if not isinstance(result, dict):
+                return PluginResult.pass_(plugin=self.name, reason='launch_notice_result_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'gate_result': dict(result)},
             })
         legacy_context = context.to_legacy()
         text = _strip(context.content)

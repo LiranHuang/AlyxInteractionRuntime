@@ -983,6 +983,68 @@ def test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract() 
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'resume_catalog_session' for node in ast.walk(endpoint))
 
 
+def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -> None:
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    event = {'post_type': 'message', 'message_type': 'private', 'user_id': 'u1', 'message_id': 'm1'}
+    seen: list[dict] = []
+    plugin.service.handle_launch_notice = lambda received: seen.append(dict(received)) or {'handled': True, 'reason': 'approved'}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1', '_qqa_internal_payload': {'event': event},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'gate_result': {'handled': True, 'reason': 'approved'}}
+    assert seen == [event]
+    plugin.service.handle_launch_notice = lambda _received: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1', '_qqa_internal_payload': {'event': event},
+    })).to_legacy()
+    assert not isinstance(malformed, dict) or not isinstance(malformed.get('decision'), dict)
+
+    class JsonRequest:
+        def __init__(self, body: dict):
+            self.body = body
+            self.headers = {
+                str(main.SNOWLUMA_CFG['snowluma']['auth']['header_name']): str(main.SNOWLUMA_CFG['snowluma']['auth']['token']),
+                'x-qqagent-transport': 'qqbot',
+            }
+            self.query_params = {}
+
+        async def json(self):
+            return self.body
+
+    original = main._arsenal_launch_notice_gate_decision
+    original_gate = main._message_user_reception_gate
+    original_dedupe = main.should_suppress_duplicate_inbound
+    original_normalize = main.normalize_snowluma_event
+    try:
+        main._message_user_reception_gate = lambda _user_id: (True, '')
+        main.should_suppress_duplicate_inbound = lambda **_kwargs: False
+        main._arsenal_launch_notice_gate_decision = lambda _event: {'handled': True, 'reason': 'approved'}
+        response = asyncio.run(main.snowluma_webhook(JsonRequest(event)))
+        assert response.status_code == 200
+        assert response.body == b'{"accepted":true,"handled":true,"arsenal_launch_notice_gate":{"handled":true,"reason":"approved"}}'
+        for gate_result in (None, {}, {'handled': False}, {'handled': 1}, {'handled': 'true'}):
+            main._arsenal_launch_notice_gate_decision = lambda _event, gate_result=gate_result: gate_result
+            main.normalize_snowluma_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('ordinary_ingress_reached'))
+            try:
+                asyncio.run(main.snowluma_webhook(JsonRequest({**event, 'message_id': f"m-{str(gate_result)}"})))
+                raise AssertionError('unhandled launch-notice result must reach ordinary ingress')
+            except RuntimeError as exc:
+                assert str(exc) == 'ordinary_ingress_reached'
+    finally:
+        main._arsenal_launch_notice_gate_decision = original
+        main._message_user_reception_gate = original_gate
+        main.should_suppress_duplicate_inbound = original_dedupe
+        main.normalize_snowluma_event = original_normalize
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
+    inbound_source = ast.get_source_segment(source, inbound)
+    assert "_plugin_route_service('arsenal')" not in inbound_source
+    assert '.handle_launch_notice(' not in inbound_source
+
+
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
     from plugins.acestep_singing.plugin import AceStepSingingPlugin
@@ -1420,6 +1482,7 @@ if __name__ == '__main__':
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
+    test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()
