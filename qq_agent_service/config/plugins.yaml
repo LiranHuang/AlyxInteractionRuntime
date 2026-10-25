@@ -103,6 +103,12 @@ plugins:
         unavailable_response:
           status: 500
           detail: arsenal_catalog_action_failed
+      arsenal-catalog-start:
+        operation: arsenal.catalog_start.v1
+        failure_detail_policy: failed_500_detail_300
+        unavailable_response:
+          status: 500
+          detail: arsenal_catalog_start_failed
     legacy_handler: plugins.arsenal.runtime.try_handle
     scope:
       default: enabled
