@@ -1193,6 +1193,20 @@ def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: 
     return ''
 
 
+def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
+    """Return whether the inbound envelope structurally carries an image.
+
+    This deliberately precedes media-transfer policy: image placeholder handling
+    and mention pairing depend on what arrived, not whether QQMA can later use
+    the image as a tool source.
+    """
+    media_obj = media if isinstance(media, dict) else {}
+    return bool(media_obj.get('images')) or any(
+        isinstance(segment, dict) and str(segment.get('type') or '') == 'image'
+        for segment in (message_segments or [])
+    )
+
+
 def _snowluma_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     data = body.get('data') if isinstance(body, dict) else {}
     if not isinstance(data, dict):

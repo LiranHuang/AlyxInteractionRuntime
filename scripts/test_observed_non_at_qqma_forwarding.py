@@ -869,8 +869,8 @@ def test_snowluma_non_at_webhook_records_group_memory_before_observed_queue():
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', fake_capture),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main, '_team_match_keyword_hit', lambda *args, **kwargs: False),
         Patch(main, '_queue_observed_non_at_group_message', fake_queue),
     ]
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
@@ -905,7 +905,7 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
 
     dispatched: list[dict] = []
 
-    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at):
+    def fake_process(envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, user_id, group_id, display_name, sender_card, nickname, sender_title, sender_role, ingress_started_at, observed_non_at=False, reply_to_bot_mention=False):
         dispatched.append({
             'envelope': envelope,
             'raw_text': raw_text,
@@ -928,12 +928,13 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
     events: list[tuple[str, dict]] = []
     patches = [
         Patch(main, 'audit', lambda event_type, payload=None: events.append((event_type, payload or {}))),
+        Patch(main, 'should_suppress_duplicate_inbound', lambda *args, **kwargs: False),
         Patch(main, 'group_message_access_decision', lambda group_id: (True, '')),
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main, '_team_match_keyword_hit', lambda *args, **kwargs: False),
         Patch(main.threading, 'Thread', FakeThread),
         Patch(main, '_process_snowluma_message_async', fake_process),
     ]
@@ -982,9 +983,9 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
         })
 
     assert image_response.status_code == 200, image_response.text
-    assert image_response.json().get('reason') == 'non_at_image_tick_owned'
+    assert image_response.json().get('reason') == 'non_at_image_tick_owned', image_response.text
     assert second_image_response.status_code == 200, second_image_response.text
-    assert second_image_response.json().get('reason') == 'non_at_image_tick_owned'
+    assert second_image_response.json().get('reason') == 'non_at_image_tick_owned', second_image_response.text
     assert text_response.status_code == 200, text_response.text
     assert len(dispatched) == 1
     media = dispatched[0]['envelope'].get('media')
@@ -993,6 +994,18 @@ def test_snowluma_non_at_image_does_not_feed_later_mentioned_text():
     assert any(name == 'non_at_image_not_paired_with_later_mention' for name, _ in events)
     assert not any(name == 'mentioned_image_paired_with_text' for name, _ in events)
     assert not any(name == 'observed_non_at_image_listening_path_archived' for name, _ in events)
+
+
+def test_main_inbound_image_predicate_is_structural_before_media_transfer_policy():
+    spec = importlib.util.spec_from_file_location('qqa_app_main_for_inbound_image_predicate_test', Path(__file__).resolve().parents[1] / 'app' / 'main.py')
+    assert spec and spec.loader
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+
+    assert main._has_inbound_image({'images': [{'url': 'https://example.invalid/image.jpg'}]}, []) is True
+    assert main._has_inbound_image({}, [{'type': 'image', 'data': {}}]) is True
+    assert main._has_inbound_image(None, [{'type': 'text', 'data': {'text': 'not an image'}}, 'malformed']) is False
+    assert main._has_inbound_image({'images': []}, None) is False
 
 
 def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
@@ -1025,8 +1038,8 @@ def test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text():
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main, '_team_match_keyword_hit', lambda *args, **kwargs: False),
         Patch(main.threading, 'Thread', FakeThread),
         Patch(main, '_process_snowluma_message_async', fake_process),
     ]
@@ -1292,8 +1305,8 @@ def test_main_group_target_user_text_is_not_recalled():
         Patch(main, 'check_and_apply_group_spam_guard', lambda **kwargs: {'handled': False}),
         Patch(main, '_capture_group_memory', lambda *args, **kwargs: True),
         Patch(main, 'non_at_group_route', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'maybe_process_team_match_due_tasks', lambda *args, **kwargs: None),
-        Patch(main.team_match, 'is_team_match_keyword_message', lambda *args, **kwargs: False),
+        Patch(main, '_process_team_match_due_tasks', lambda *args, **kwargs: None),
+        Patch(main, '_team_match_keyword_hit', lambda *args, **kwargs: False),
         Patch(main, '_queue_observed_non_at_group_message', lambda *args, **kwargs: queue_calls.append({'args': args, 'kwargs': kwargs}) or True),
     ]
     with contextlib.ExitStack() as stack:
@@ -1966,6 +1979,7 @@ if __name__ == '__main__':
     test_snowluma_non_at_group_path_skips_reply_only_short_text()
     test_snowluma_non_at_group_path_skips_eleven_chars_text_for_tick()
     test_snowluma_non_at_image_does_not_feed_later_mentioned_text()
+    test_main_inbound_image_predicate_is_structural_before_media_transfer_policy()
     test_snowluma_non_at_sticker_does_not_feed_later_mentioned_text()
     test_router_expands_forward_card_text_before_qqma_payload()
     test_snowluma_newcomer_non_at_group_path_queues_short_text()
