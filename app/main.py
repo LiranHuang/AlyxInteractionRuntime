@@ -773,11 +773,6 @@ async def telegram_recharge_webhook(request: Request):
     return result
 
 
-def _wotb_news_cfg() -> dict[str, Any]:
-    cfg = CFG.get('wotb_news', {}) if isinstance(CFG, dict) else {}
-    return cfg if isinstance(cfg, dict) else {}
-
-
 def _prune_qqma_executed_message_ids(now: float | None = None) -> None:
     ts = float(now if now is not None else time.time())
     expired = [mid for mid, seen_at in QQMA_EXECUTED_MESSAGE_IDS.items() if ts - float(seen_at or 0) > QQMA_EXECUTED_MESSAGE_TTL_SECONDS]
@@ -1119,9 +1114,7 @@ async def _startup_weekly_auto_finalize() -> None:
             auth_header=str(snowluma_auth.get('header_name') or 'Authorization'),
             auth_token=str(snowluma_auth.get('token') or ''),
         )
-    service = _plugin_route_service('wotb')
-    if service is not None:
-        service.start_news_watcher(_wotb_news_cfg())
+    _wotb_news_watcher_start()
     if bool(wake_cfg.get('enabled', False)):
         delay = int(wake_cfg.get('send_after_startup_seconds', 10) or 10)
         threading.Thread(target=_startup_notice_thread_entry, args=(delay,), name='startup-wake-notice', daemon=True).start()
@@ -1135,9 +1128,7 @@ async def _shutdown_weekly_auto_finalize() -> None:
     _weekly_lifecycle_stop()
     SYSTEM_REQUEST_POLL_STOP.set()
     stop_private_history_reconciler()
-    service = _plugin_route_service('wotb')
-    if service is not None:
-        service.stop_news_watcher()
+    _wotb_news_watcher_stop()
     stop_qqma_mirror_listener()
     _proactive_lifecycle_stop()
     audit('weekly_auto_finalize_stopped', {})
@@ -1852,6 +1843,26 @@ def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id:
     if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error.strip()[:200])
     raise RuntimeError('proactive_plugin_unavailable')
+
+
+def _wotb_news_watcher_start() -> None:
+    routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.news_watcher_start.v1'})
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        return
+    error = decision.get('error')
+    if decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error.strip()[:200])
+
+
+def _wotb_news_watcher_stop() -> None:
+    routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.news_watcher_stop.v1'})
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        return
+    error = decision.get('error')
+    if decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error.strip()[:200])
 
 
 def _weekly_lifecycle_start() -> dict[str, Any]:

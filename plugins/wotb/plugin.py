@@ -4,6 +4,7 @@ import copy
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
 
@@ -16,6 +17,8 @@ WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
 WOTB_IDENTITY_BYPASS_OPERATION = 'wotb.identity_bypass_classification.v1'
 WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
 WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates.v1'
+WOTB_NEWS_WATCHER_START_OPERATION = 'wotb.news_watcher_start.v1'
+WOTB_NEWS_WATCHER_STOP_OPERATION = 'wotb.news_watcher_stop.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -58,8 +61,8 @@ class WotbRouteService:
     def extract_game_id_candidates_from_card(self, text: str) -> list[str]:
         return wotb_runtime.extract_game_id_candidates_from_card(text)
 
-    def start_news_watcher(self, config: dict[str, Any]) -> None:
-        wotb_runtime.start_news_watcher(config)
+    def start_news_watcher(self, config: dict[str, Any]) -> dict[str, Any]:
+        return wotb_runtime.start_news_watcher(config)
 
     def stop_news_watcher(self) -> None:
         wotb_runtime.stop_news_watcher()
@@ -108,6 +111,20 @@ class WotbPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == WOTB_NEWS_WATCHER_START_OPERATION:
+            try:
+                result = self.service.start_news_watcher(get_feature_config('wotb_news'))
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
+            if not isinstance(result, dict):
+                return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'failed', 'error': 'plugin_result_invalid'}})
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'started', 'result': dict(result)}})
+        if operation == WOTB_NEWS_WATCHER_STOP_OPERATION:
+            try:
+                self.service.stop_news_watcher()
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'stopped'}})
         if operation == WOTB_BINDING_LOOKUP_OPERATION:
             decision = {'binding': self.service.binding_for_user(payload.get('user_id'))}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
