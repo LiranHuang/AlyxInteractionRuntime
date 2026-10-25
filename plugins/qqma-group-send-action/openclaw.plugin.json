@@ -8,10 +8,6 @@
   "configSchema": {
     "type": "object",
     "properties": {
-      "qqaUrl": {
-        "type": "string",
-        "default": "http://127.0.0.1:18910/api/v1/messages/send"
-      },
       "allowedGroupIds": {
         "type": "array",
         "items": {

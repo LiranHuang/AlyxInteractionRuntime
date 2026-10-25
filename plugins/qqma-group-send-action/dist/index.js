@@ -2,27 +2,30 @@ import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
 export const PLUGIN_ID = "qqma-group-send-action";
 export const TOOL_NAME = "qqa_group_send";
-export const DEFAULT_QQA_URL = "http://127.0.0.1:18910/api/v1/messages/send";
+export const QQA_GROUP_SEND_URL = "http://127.0.0.1:18910/api/v1/messages/send";
 export const DEFAULT_TIMEOUT_MS = 10_000;
 export const configSchema = Type.Object({
-    qqaUrl: Type.Optional(Type.String({ default: DEFAULT_QQA_URL })),
     allowedGroupIds: Type.Array(Type.String({ pattern: "^[1-9]\\d{4,19}$" }), { minItems: 1 }),
     timeoutMs: Type.Optional(Type.Number({ minimum: 100, maximum: 60_000, default: DEFAULT_TIMEOUT_MS })),
 }, { additionalProperties: false });
 export const GROUP_SEND_PARAMETERS = Type.Object({
     group_id: Type.String({
         pattern: "^[1-9]\\d{4,19}$",
-        description: "Exact QQ group ID. The configured plugin allowlist must also authorize it.",
+        description: "Exact QQ group ID. The configured plugin allowlist and QQA's canonical group ACL must both authorize it.",
     }),
     text: Type.String({
         minLength: 1,
-        maxLength: 12_000,
-        description: "Exact message body to send through QQA. Keep wording and line breaks unchanged. Plain @QQ-number tokens are converted by QQA into native mentions.",
+        maxLength: 5_000,
+        description: "Exact text to send through QQA. Keep wording and line breaks unchanged. Valid plain @QQ-number tokens become native mentions; media directives are not allowed.",
+    }),
+    idempotency_key: Type.String({
+        pattern: "^[A-Za-z0-9._:-]{16,128}$",
+        description: "Stable key for this intended send. Reuse the same key only when retrying the exact same group and text.",
     }),
     reason: Type.String({
         minLength: 1,
         maxLength: 500,
-        description: "Concise user authorization and purpose for this external group send.",
+        description: "Concise user authorization and purpose recorded by QQA for this external group send.",
     }),
 }, { additionalProperties: false });
 function record(value) {
@@ -42,17 +45,41 @@ function sanitizedError(value) {
         .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
         .replace(/(authorization\s*[:=]\s*)[^\s,}]+/gi, "$1[REDACTED]")
         .replace(/(cookie\s*[:=]\s*)[^,}]+/gi, "$1[REDACTED]")
+        .replace(/(token\s*[:=]\s*)[^\s,}]+/gi, "$1[REDACTED]")
         .slice(0, 500);
 }
-function responseMessageId(adapter) {
-    const body = record(adapter.body);
-    const data = record(body?.data);
-    for (const value of [adapter.message_id, data?.message_id, data?.message_seq, body?.message_id]) {
-        const candidate = text(value);
-        if (candidate)
-            return candidate;
+function groupSendToken() {
+    return text(process.env.QQMA_GROUP_SEND_TOKEN);
+}
+function confirmedResult(result, groupId, idempotencyKey) {
+    const outcome = text(result.outcome);
+    const deliveryStatus = text(result.delivery_status);
+    const deduplicated = result.deduplicated === true;
+    const sent = outcome === "sent" && !deduplicated;
+    const duplicate = outcome === "deduplicated" && deduplicated && text(result.reason) === "duplicate_suppressed";
+    if (result.success !== true || deliveryStatus !== "success" || (!sent && !duplicate)) {
+        const reason = text(result.reason) || "delivery_not_confirmed";
+        throw new Error(`qqa_group_send_not_confirmed:${sanitizedError(`${outcome}:${deliveryStatus}:${reason}`)}`);
     }
-    return "";
+    if (text(result.group_id) !== groupId || text(result.idempotency_key) !== idempotencyKey) {
+        throw new Error("qqa_group_send_response_binding_mismatch");
+    }
+    const textSha256 = text(result.text_sha256);
+    if (!/^[a-f0-9]{64}$/.test(textSha256))
+        throw new Error("qqa_group_send_response_hash_missing");
+    return {
+        success: true,
+        outcome: duplicate ? "deduplicated" : "sent",
+        group_id: groupId,
+        idempotency_key: idempotencyKey,
+        text_sha256: textSha256,
+        delivery_status: "success",
+        deduplicated: duplicate,
+        retry_safe: false,
+        reason: text(result.reason),
+        transport: text(result.transport),
+        message_id: text(result.message_id),
+    };
 }
 export async function runGroupSend(params, pluginConfig, options = {}) {
     const groupId = text(params.group_id);
@@ -61,23 +88,38 @@ export async function runGroupSend(params, pluginConfig, options = {}) {
         throw new Error("qqa_group_send_group_not_allowed");
     if (typeof params.text !== "string" || !params.text.trim())
         throw new Error("qqa_group_send_empty_text");
+    if (/^\s*(?:MEDIA|AUDIO)\s*:/im.test(params.text))
+        throw new Error("qqa_group_send_media_directives_not_allowed");
+    const idempotencyKey = text(params.idempotency_key);
+    if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey))
+        throw new Error("qqa_group_send_invalid_idempotency_key");
+    const reason = text(params.reason);
+    if (!reason)
+        throw new Error("qqa_group_send_reason_required");
+    const token = text(options.token) || groupSendToken();
+    if (!token)
+        throw new Error("qqa_group_send_token_not_configured");
     const fetchImpl = options.fetchImpl ?? globalThis.fetch;
     if (typeof fetchImpl !== "function")
         throw new Error("qqa_group_send_fetch_unavailable");
-    const qqaUrl = text(pluginConfig.qqaUrl) || DEFAULT_QQA_URL;
     const timeoutSignal = AbortSignal.timeout(boundedTimeout(pluginConfig.timeoutMs));
     const signal = options.signal && typeof AbortSignal.any === "function"
         ? AbortSignal.any([options.signal, timeoutSignal])
         : options.signal ?? timeoutSignal;
     let response;
     try {
-        response = await fetchImpl(qqaUrl, {
+        response = await fetchImpl(QQA_GROUP_SEND_URL, {
             method: "POST",
-            headers: { "content-type": "application/json; charset=utf-8" },
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "x-qqma-group-send-token": token,
+            },
             body: JSON.stringify({
-                channel: "qq_group_default",
-                target: { id: groupId },
-                content: { text: params.text },
+                lane: "qqma_group_send_v1",
+                group_id: groupId,
+                text: params.text,
+                idempotency_key: idempotencyKey,
+                authorization_reason: reason,
             }),
             signal,
         });
@@ -86,21 +128,16 @@ export async function runGroupSend(params, pluginConfig, options = {}) {
         throw new Error(`qqa_group_send_delivery_outcome_unknown:${sanitizedError(error)}`);
     }
     const payload = record(await response.json().catch(() => null));
-    const adapter = record(payload?.adapter_response);
-    if (!response.ok || payload?.accepted !== true || !adapter || adapter.success !== true) {
-        const detail = adapter?.reason ?? payload?.detail ?? payload?.error ?? `http_${response.status}`;
+    const result = record(payload?.result);
+    if (!result) {
+        const detail = payload?.detail ?? payload?.error ?? `http_${response.status}`;
         throw new Error(`qqa_group_send_rejected:${sanitizedError(detail)}`);
     }
-    return {
-        accepted: true,
-        success: true,
-        group_id: groupId,
-        delivery_status: text(adapter.delivery_status) || (adapter.skipped === true ? "duplicate_suppressed" : "success"),
-        skipped: adapter.skipped === true,
-        reason: text(adapter.reason),
-        transport: text(adapter.transport),
-        message_id: responseMessageId(adapter),
-    };
+    if (!response.ok || payload?.accepted !== true) {
+        const detail = result.reason ?? payload?.detail ?? payload?.error ?? `http_${response.status}`;
+        throw new Error(`qqa_group_send_rejected:${sanitizedError(detail)}`);
+    }
+    return confirmedResult(result, groupId, idempotencyKey);
 }
 export default defineToolPlugin({
     id: PLUGIN_ID,
@@ -111,14 +148,14 @@ export default defineToolPlugin({
         tool({
             name: TOOL_NAME,
             label: "QQA Group Send",
-            description: "Send one exact, user-authorized QQ group message through QQA. QQA owns mention conversion, transport selection, deduplication, auditing, and delivery validation.",
+            description: "Send one exact, user-authorized QQ group message through QQA. QQA owns native mention conversion, transport selection, durable idempotency, auditing, and delivery validation.",
             parameters: GROUP_SEND_PARAMETERS,
             optional: true,
             factory: ({ config }) => ({
                 name: TOOL_NAME,
                 label: "QQA Group Send",
                 catalogMode: "direct-only",
-                description: "Send one exact, user-authorized QQ group message through QQA. QQA owns mention conversion, transport selection, deduplication, auditing, and delivery validation.",
+                description: "Send one exact, user-authorized QQ group message through QQA. QQA owns native mention conversion, transport selection, durable idempotency, auditing, and delivery validation.",
                 parameters: GROUP_SEND_PARAMETERS,
                 execute: async (_toolCallId, params, signal) => {
                     const result = await runGroupSend(params, config, { signal });

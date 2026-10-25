@@ -32,6 +32,7 @@ OUTBOUND_DEDUPE_LOCK_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.lock'
 OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
 _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
+QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
@@ -285,8 +286,16 @@ def _dedupe_state(ttl_seconds: int = DEFAULT_TTL_SECONDS) -> tuple[dict[str, Any
     data = data if isinstance(data, dict) else {}
     changed = False
     for k in list(data.keys()):
-        ts = _dedupe_entry_ts(data.get(k))
-        if now - ts > max(1, ttl_seconds):
+        entry = data.get(k)
+        expires_at = 0.0
+        if isinstance(entry, dict):
+            try:
+                expires_at = float(entry.get('expires_at', 0) or 0)
+            except Exception:
+                expires_at = 0.0
+        ts = _dedupe_entry_ts(entry)
+        expired = now > expires_at if expires_at > 0 else now - ts > max(1, ttl_seconds)
+        if expired:
             data.pop(k, None)
             changed = True
     if changed:
@@ -352,6 +361,92 @@ def _dedupe_mark_delivery_unknown(target_id: str, source: str, text: str, key: s
         if isinstance(entry, dict) and str(entry.get('status') or '') in {'pending', 'delivery_unknown'}:
             data[expected] = {'ts': now, 'status': 'delivery_unknown', 'message_id': str(entry.get('message_id') or '')}
             _save_json(OUTBOUND_DEDUPE_PATH, data)
+
+
+def _exact_text_sha256(text: str) -> str:
+    return hashlib.sha256(str(text).encode('utf-8')).hexdigest()
+
+
+def _qqma_group_send_storage_key(idempotency_key: str) -> str:
+    digest = hashlib.sha256(str(idempotency_key).encode('utf-8')).hexdigest()
+    return f'qqma_group_send:{digest}'
+
+
+def _qqma_group_send_claim(
+    group_id: str,
+    text: str,
+    idempotency_key: str,
+    *,
+    ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
+) -> dict[str, Any]:
+    storage_key = _qqma_group_send_storage_key(idempotency_key)
+    text_sha256 = _exact_text_sha256(text)
+    group = str(group_id or '').strip()
+    ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(DEFAULT_TTL_SECONDS)
+        existing = data.get(storage_key) if isinstance(data.get(storage_key), dict) else None
+        if existing:
+            same_payload = (
+                str(existing.get('group_id') or '') == group
+                and str(existing.get('text_sha256') or '') == text_sha256
+            )
+            if not same_payload:
+                return {
+                    'decision': 'conflict',
+                    'idempotency_key': idempotency_key,
+                    'text_sha256': text_sha256,
+                }
+            result = existing.get('result') if isinstance(existing.get('result'), dict) else {}
+            return {
+                'decision': 'duplicate',
+                'idempotency_key': idempotency_key,
+                'text_sha256': text_sha256,
+                'status': str(existing.get('status') or 'pending'),
+                'result': dict(result),
+                'expires_at': float(existing.get('expires_at') or 0),
+            }
+        data[storage_key] = {
+            'ts': now,
+            'expires_at': now + ttl,
+            'status': 'pending',
+            'message_id': '',
+            'group_id': group,
+            'text_sha256': text_sha256,
+            'result': {},
+        }
+        _save_json(OUTBOUND_DEDUPE_PATH, data)
+    return {
+        'decision': 'claimed',
+        'idempotency_key': idempotency_key,
+        'text_sha256': text_sha256,
+        'expires_at': now + ttl,
+    }
+
+
+def _qqma_group_send_finish(
+    idempotency_key: str,
+    result: dict[str, Any],
+    *,
+    ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
+) -> None:
+    storage_key = _qqma_group_send_storage_key(idempotency_key)
+    ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, now = _dedupe_state(DEFAULT_TTL_SECONDS)
+        entry = data.get(storage_key) if isinstance(data.get(storage_key), dict) else {}
+        if not entry:
+            return
+        outcome = str(result.get('outcome') or 'failed')
+        entry.update({
+            'ts': now,
+            'expires_at': max(float(entry.get('expires_at') or 0), now + ttl),
+            'status': outcome,
+            'message_id': str(result.get('message_id') or ''),
+            'result': dict(result),
+        })
+        data[storage_key] = entry
+        _save_json(OUTBOUND_DEDUPE_PATH, data)
 
 
 def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
@@ -1425,6 +1520,221 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload
+
+
+def send_group_text_exact(
+    group_id: str,
+    text: str,
+    *,
+    idempotency_key: str,
+    authorization_reason: str = '',
+    idempotency_ttl_seconds: int = QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS,
+) -> dict[str, Any]:
+    """Send one exact text message under durable caller idempotency.
+
+    This controlled lane intentionally skips reply normalization, affinity
+    manipulation, and plain-@ prefix stripping. Valid @QQ tokens still become
+    native mention segments, and this module remains the sole transport owner.
+    """
+    source = 'qqma_group_send_tool'
+    group = str(group_id or '').strip()
+    key = str(idempotency_key or '').strip()
+    reason = str(authorization_reason or '').strip()
+    allowed, deny_reason = group_message_access_decision(group)
+    if not allowed:
+        result = {
+            'success': False,
+            'outcome': 'blocked',
+            'delivery_status': 'blocked',
+            'reason': str(deny_reason or 'group_not_allowed'),
+            'group_id': safe_group_id(group),
+            'idempotency_key': key,
+            'text_sha256': _exact_text_sha256(text) if isinstance(text, str) else '',
+            'deduplicated': False,
+            'retry_safe': False,
+            'message_id': '',
+            'transport': '',
+        }
+        audit('qqma_group_send_blocked', source=source, group_id=safe_group_id(group), reason=result['reason'])
+        return result
+    if not isinstance(text, str) or not text.strip():
+        return {
+            'success': False,
+            'outcome': 'blocked',
+            'delivery_status': 'blocked',
+            'reason': 'empty_text',
+            'group_id': safe_group_id(group),
+            'idempotency_key': key,
+            'text_sha256': '',
+            'deduplicated': False,
+            'retry_safe': False,
+            'message_id': '',
+            'transport': '',
+        }
+
+    claim = _qqma_group_send_claim(
+        group,
+        text,
+        key,
+        ttl_seconds=idempotency_ttl_seconds,
+    )
+    text_sha256 = str(claim.get('text_sha256') or _exact_text_sha256(text))
+    if claim.get('decision') == 'conflict':
+        return {
+            'success': False,
+            'outcome': 'blocked',
+            'delivery_status': 'blocked',
+            'reason': 'idempotency_conflict',
+            'group_id': safe_group_id(group),
+            'idempotency_key': key,
+            'text_sha256': text_sha256,
+            'deduplicated': False,
+            'retry_safe': False,
+            'message_id': '',
+            'transport': '',
+        }
+    if claim.get('decision') == 'duplicate':
+        previous = claim.get('result') if isinstance(claim.get('result'), dict) else {}
+        previous_outcome = str(previous.get('outcome') or claim.get('status') or 'delivery_unknown')
+        confirmed = previous_outcome in {'sent', 'deduplicated'} and str(previous.get('delivery_status') or '') == 'success'
+        duplicate = {
+            **previous,
+            'success': confirmed,
+            'outcome': 'deduplicated' if confirmed else previous_outcome,
+            'group_id': safe_group_id(group),
+            'idempotency_key': key,
+            'text_sha256': text_sha256,
+            'deduplicated': True,
+            'retry_safe': False,
+            'reason': 'duplicate_suppressed' if confirmed else str(previous.get('reason') or 'prior_outcome_not_confirmed'),
+        }
+        audit(
+            'qqma_group_send_deduplicated',
+            source=source,
+            group_id=safe_group_id(group),
+            outcome=str(duplicate.get('outcome') or ''),
+            delivery_status=str(duplicate.get('delivery_status') or ''),
+            message_id=str(duplicate.get('message_id') or ''),
+        )
+        return duplicate
+
+    segments: list[dict[str, Any]] = []
+    text_mentions = _append_text_with_group_at_directives(segments, text, set())
+    use_segments = bool(text_mentions)
+    context = {
+        'qqma_group_send': True,
+        'authorization_reason': reason[:500],
+        'suppress_affinity_display': True,
+        'suppress_quote': True,
+    }
+    audit(
+        'qqma_group_send_attempt',
+        source=source,
+        group_id=safe_group_id(group),
+        idempotency_key_hash=hashlib.sha256(key.encode('utf-8')).hexdigest()[:16],
+        text_sha256=text_sha256,
+        message_chars=len(text),
+        mention_user_ids=text_mentions[:8],
+        authorization_reason=preview_text(reason, 200),
+    )
+    outbound_started_at = time.time()
+    transport_name, client = _outbound_message_transport(group, is_group=True, context=context)
+    try:
+        if use_segments:
+            response = client.send_group_segments(group, segments, expected_generation=_snowluma_expected_generation(context)) if transport_name != 'qqbot' else client.send_group_segments(group, segments, reply_to_id='')
+        else:
+            response = client.send_group_msg(group, text, expected_generation=_snowluma_expected_generation(context)) if transport_name != 'qqbot' else client.send_group_msg(group, text, reply_to_id='')
+    except Exception as exc:
+        result = {
+            'success': False,
+            'outcome': 'delivery_unknown',
+            'delivery_status': 'unknown',
+            'reason': 'transport_exception',
+            'group_id': safe_group_id(group),
+            'idempotency_key': key,
+            'text_sha256': text_sha256,
+            'deduplicated': False,
+            'retry_safe': False,
+            'message_id': '',
+            'transport': transport_name,
+            'status_code': 0,
+            'retcode': None,
+            'idempotency_ttl_seconds': max(60, int(idempotency_ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS)),
+        }
+        _qqma_group_send_finish(key, result, ttl_seconds=idempotency_ttl_seconds)
+        audit(
+            'qqma_group_send_result',
+            source=source,
+            group_id=safe_group_id(group),
+            outcome='delivery_unknown',
+            delivery_status='unknown',
+            message_id='',
+            transport=transport_name,
+            error_type=exc.__class__.__name__,
+        )
+        return result
+    elapsed_ms = int((time.time() - outbound_started_at) * 1000)
+    body = response.get('body') if isinstance(response.get('body'), dict) else {}
+    payload = _normalize_delivery_payload(_result_payload(
+        source,
+        bool(response.get('ok')),
+        body,
+        int(response.get('status_code') or 0),
+        group,
+        True,
+        text,
+        context=context,
+        transport=transport_name,
+        outbound_elapsed_ms=elapsed_ms,
+        transport_duration_ms=int(response.get('duration_ms') or 0),
+    ))
+    if transport_name != 'qqbot' and _snowluma_delivery_status_unknown(response, is_group=True):
+        payload['success'] = False
+        payload['delivery_status'] = 'unknown'
+        payload['delivery_status_unknown'] = True
+        payload['delivery_status_reason'] = 'snowluma_delivery_outcome_unknown'
+    delivery_status = str(payload.get('delivery_status') or 'failed')
+    if delivery_status == 'success' and bool(payload.get('success')):
+        outcome = 'sent'
+        confirmed_success = True
+        reason_code = ''
+    elif delivery_status == 'unknown' or bool(payload.get('delivery_status_unknown')):
+        outcome = 'delivery_unknown'
+        confirmed_success = False
+        reason_code = str(payload.get('delivery_status_reason') or 'delivery_unknown')
+    else:
+        outcome = 'failed'
+        confirmed_success = False
+        reason_code = str(payload.get('error') or payload.get('wording') or payload.get('message') or 'delivery_failed')
+    result = {
+        'success': confirmed_success,
+        'outcome': outcome,
+        'delivery_status': delivery_status,
+        'reason': reason_code,
+        'group_id': safe_group_id(group),
+        'idempotency_key': key,
+        'text_sha256': text_sha256,
+        'deduplicated': False,
+        'retry_safe': False,
+        'message_id': str(payload.get('message_id') or ''),
+        'transport': transport_name,
+        'status_code': int(payload.get('status_code') or 0),
+        'retcode': payload.get('retcode'),
+        'idempotency_ttl_seconds': max(60, int(idempotency_ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS)),
+    }
+    _qqma_group_send_finish(key, result, ttl_seconds=idempotency_ttl_seconds)
+    audit(
+        'qqma_group_send_result',
+        source=source,
+        group_id=safe_group_id(group),
+        outcome=outcome,
+        delivery_status=delivery_status,
+        message_id=str(result.get('message_id') or ''),
+        transport=transport_name,
+    )
+    if confirmed_success:
+        _write_group_outbound_memory(group, text, body=body, source=source, context=context)
+    return result
 
 
 def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, strip_affinity_display: bool = True) -> dict[str, Any]:

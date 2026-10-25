@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_QQA_URL, runGroupSend } from "./index.js";
+import { QQA_GROUP_SEND_URL, runGroupSend } from "./index.js";
+
+const KEY = "correction-111840729-20261025";
+const HASH = "a".repeat(64);
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -10,67 +13,79 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("runGroupSend", () => {
-  it("sends the exact message through the canonical QQA endpoint", async () => {
+  it("sends exact text once to the fixed authenticated QQA lane", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({
       accepted: true,
-      adapter_response: {
+      result: {
         success: true,
+        outcome: "sent",
+        group_id: "111840729",
+        idempotency_key: KEY,
+        text_sha256: HASH,
         delivery_status: "success",
+        deduplicated: false,
+        retry_safe: false,
+        reason: "",
         transport: "snowluma",
-        body: { data: { message_id: "msg-42" } },
+        message_id: "msg-42",
       },
     }));
     const exactText = "@1990236739 找到了。\n\n第二段保持不变。";
 
     const result = await runGroupSend(
-      { group_id: "111840729", text: exactText, reason: "user authorized correction" },
+      { group_id: "111840729", text: exactText, idempotency_key: KEY, reason: "user authorized correction" },
       { allowedGroupIds: ["111840729"] },
-      { fetchImpl },
+      { fetchImpl, token: "secret-token" },
     );
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe(DEFAULT_QQA_URL);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(QQA_GROUP_SEND_URL);
     const init = fetchImpl.mock.calls[0]?.[1] as RequestInit;
+    expect((init.headers as Record<string, string>)["x-qqma-group-send-token"]).toBe("secret-token");
     expect(JSON.parse(String(init.body))).toEqual({
-      channel: "qq_group_default",
-      target: { id: "111840729" },
-      content: { text: exactText },
-    });
-    expect(result).toEqual({
-      accepted: true,
-      success: true,
+      lane: "qqma_group_send_v1",
       group_id: "111840729",
-      delivery_status: "success",
-      skipped: false,
-      reason: "",
-      transport: "snowluma",
-      message_id: "msg-42",
+      text: exactText,
+      idempotency_key: KEY,
+      authorization_reason: "user authorized correction",
     });
+    expect(result.outcome).toBe("sent");
+    expect(result.message_id).toBe("msg-42");
   });
 
-  it("reports canonical duplicate suppression without replaying", async () => {
+  it("accepts only a confirmed canonical deduplication", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({
       accepted: true,
-      adapter_response: { success: true, skipped: true, reason: "duplicate_suppressed" },
+      result: {
+        success: true,
+        outcome: "deduplicated",
+        group_id: "111840729",
+        idempotency_key: KEY,
+        text_sha256: HASH,
+        delivery_status: "success",
+        deduplicated: true,
+        retry_safe: false,
+        reason: "duplicate_suppressed",
+        transport: "snowluma",
+        message_id: "msg-42",
+      },
     }));
-
     const result = await runGroupSend(
-      { group_id: "111840729", text: "same message", reason: "authorized retry" },
+      { group_id: "111840729", text: "same message", idempotency_key: KEY, reason: "authorized retry" },
       { allowedGroupIds: ["111840729"] },
-      { fetchImpl },
+      { fetchImpl, token: "secret-token" },
     );
-
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(result.delivery_status).toBe("duplicate_suppressed");
-    expect(result.skipped).toBe(true);
+    expect(result.outcome).toBe("deduplicated");
+    expect(result.deduplicated).toBe(true);
   });
 
   it("fails closed before network access for an unlisted group", async () => {
     const fetchImpl = vi.fn();
     await expect(runGroupSend(
-      { group_id: "222222222", text: "blocked", reason: "test" },
+      { group_id: "222222222", text: "blocked", idempotency_key: KEY, reason: "test" },
       { allowedGroupIds: ["111840729"] },
-      { fetchImpl },
+      { fetchImpl, token: "secret-token" },
     )).rejects.toThrow("qqa_group_send_group_not_allowed");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -78,19 +93,56 @@ describe("runGroupSend", () => {
   it("does not retry when transport outcome is unknown", async () => {
     const fetchImpl = vi.fn(async () => { throw new Error("socket timeout"); });
     await expect(runGroupSend(
-      { group_id: "111840729", text: "one attempt", reason: "test" },
+      { group_id: "111840729", text: "one attempt", idempotency_key: KEY, reason: "test" },
       { allowedGroupIds: ["111840729"] },
-      { fetchImpl },
+      { fetchImpl, token: "secret-token" },
     )).rejects.toThrow("qqa_group_send_delivery_outcome_unknown");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects non-accepted QQA responses", async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({ detail: "transport_failed" }, 502));
+  it.each(["unknown", "failed", "blocked"])("rejects a non-confirmed %s delivery result", async (status) => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      accepted: true,
+      result: {
+        success: status === "unknown",
+        outcome: status === "unknown" ? "delivery_unknown" : status,
+        group_id: "111840729",
+        idempotency_key: KEY,
+        text_sha256: HASH,
+        delivery_status: status,
+        deduplicated: false,
+        reason: status,
+      },
+    }));
     await expect(runGroupSend(
-      { group_id: "111840729", text: "not accepted", reason: "test" },
+      { group_id: "111840729", text: "not confirmed", idempotency_key: KEY, reason: "test" },
       { allowedGroupIds: ["111840729"] },
-      { fetchImpl },
-    )).rejects.toThrow("qqa_group_send_rejected:transport_failed");
+      { fetchImpl, token: "secret-token" },
+    )).rejects.toThrow("qqa_group_send_not_confirmed");
+  });
+
+  it("rejects media directives before network access", async () => {
+    const fetchImpl = vi.fn();
+    await expect(runGroupSend(
+      { group_id: "111840729", text: "MEDIA:/tmp/image.png", idempotency_key: KEY, reason: "test" },
+      { allowedGroupIds: ["111840729"] },
+      { fetchImpl, token: "secret-token" },
+    )).rejects.toThrow("qqa_group_send_media_directives_not_allowed");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("requires an internal token before network access", async () => {
+    vi.stubEnv("QQMA_GROUP_SEND_TOKEN", "");
+    const fetchImpl = vi.fn();
+    try {
+      await expect(runGroupSend(
+        { group_id: "111840729", text: "token required", idempotency_key: KEY, reason: "test" },
+        { allowedGroupIds: ["111840729"] },
+        { fetchImpl, token: "" },
+      )).rejects.toThrow("qqa_group_send_token_not_configured");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

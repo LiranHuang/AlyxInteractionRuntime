@@ -2,11 +2,11 @@
 
 `qqa_group_send` is the controlled OpenClaw-to-QQA group-message action for QQManagerAgent.
 
-The plugin does not talk to SnowLuma or QQBot directly. It posts one exact message to QQA's canonical `/api/v1/messages/send` endpoint. QQA remains the sole owner of group allowlisting, textual `@QQ` conversion, transport selection, deduplication, audit records, outbound memory, and delivery-result normalization.
+The plugin cannot select an endpoint or transport. It makes one authenticated request to the fixed loopback QQA `/api/v1/messages/send` controlled lane. QQA remains the sole owner of group ACL enforcement, exact-text handling, textual `@QQ` conversion, transport selection, durable 24-hour idempotency, audit records, outbound memory, and delivery-result normalization.
 
 ## Configuration
 
-Configure the plugin with an explicit group allowlist and expose the optional tool only to the authorized QQManagerAgent:
+Configure an explicit group allowlist and expose the optional tool only to the authorized QQManagerAgent:
 
 ```json5
 {
@@ -15,7 +15,6 @@ Configure the plugin with an explicit group allowlist and expose the optional to
       "qqma-group-send-action": {
         enabled: true,
         config: {
-          qqaUrl: "http://127.0.0.1:18910/api/v1/messages/send",
           allowedGroupIds: ["111840729"],
           timeoutMs: 10000
         }
@@ -25,11 +24,12 @@ Configure the plugin with an explicit group allowlist and expose the optional to
 }
 ```
 
-The agent tool allowlist must separately include `qqa_group_send`. Keep both allowlists narrow.
+The agent tool allowlist must separately include `qqa_group_send`. Keep both allowlists narrow. Both the OpenClaw gateway and `qqagent.service` must receive the same `QQMA_GROUP_SEND_TOKEN` from the protected runtime environment; it is never a tool argument or source value.
 
 ## Result semantics
 
-- `delivery_status: "success"` means QQA returned a validated successful transport result.
-- `skipped: true` with `reason: "duplicate_suppressed"` means QQA's canonical dedupe owner suppressed a replay; the plugin does not resend it.
-- A request timeout is reported as an unknown outcome and is never automatically replayed.
-- Any non-accepted QQA response fails the tool call.
+- `outcome: "sent"` with `delivery_status: "success"` is a confirmed QQA transport result.
+- `outcome: "deduplicated"` is accepted only when the same key/group/text previously reached confirmed success; QQA returns the original message ID when available.
+- `delivery_unknown`, `failed`, `blocked`, malformed responses, and request timeouts fail the tool call and are never automatically replayed.
+- Reusing a key with different text or a different group fails closed as `idempotency_conflict`.
+- Media directives, private targets, caller-selected transports/endpoints, and arbitrary request fields are unavailable.
