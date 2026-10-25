@@ -178,10 +178,6 @@ def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     return unavailable
 
 
-def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision(plugin, operation, {'request': dict(body)})
-
-
 def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
 

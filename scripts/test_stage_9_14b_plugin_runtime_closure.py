@@ -2309,6 +2309,7 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     assert 'def internal_comfyui_wai_generate' not in source
     assert 'def internal_cosyvoice_tts_generate' not in source
     assert 'def internal_singing_generate' not in source
+    assert 'def _media_generation_decision(' not in source
     assert "_media_generation_decision('cosyvoice_tts'" not in source
     assert "_media_generation_decision('acestep_singing'" not in source
 
