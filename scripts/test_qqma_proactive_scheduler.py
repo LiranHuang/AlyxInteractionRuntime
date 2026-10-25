@@ -106,7 +106,7 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
     startup_end = source.index("@app.on_event('shutdown')", startup_start)
     startup_source = source[startup_start:startup_end]
     assert "_proactive_lifecycle_start()" in startup_source
-    assert startup_source.index("_proactive_lifecycle_start()") < startup_source.index('_start_system_request_poll_thread()')
+    assert startup_source.index("_proactive_lifecycle_start()") < startup_source.index('_join_workflows_system_request_poll_lifecycle(')
     shutdown_source = source[source.index("async def _shutdown_weekly_auto_finalize()"):]
     assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index('_proactive_lifecycle_stop()') < shutdown_source.index("audit('weekly_auto_finalize_stopped'")
 

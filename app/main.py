@@ -106,6 +106,31 @@ def _start_optional_plugin_lifecycle(plugin_name: str, operation: str) -> bool:
     return False
 
 
+def _join_workflows_system_request_poll_lifecycle(operation: str, success_outcomes: set[str]) -> bool:
+    """Best-effort framework lifecycle dispatch for plugin-owned request polling."""
+    try:
+        routed = _dispatch_named_plugin('join_workflows', '', {
+            '_qqa_internal_operation': operation,
+        })
+    except Exception as exc:
+        audit('join_workflows_system_request_poll_lifecycle_unavailable', {
+            'operation': operation,
+            'reason': 'dispatch_error',
+            'error_type': exc.__class__.__name__,
+        })
+        return False
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in success_outcomes:
+        return True
+    error = decision.get('error') if isinstance(decision, dict) else None
+    audit('join_workflows_system_request_poll_lifecycle_unavailable', {
+        'operation': operation,
+        'reason': 'plugin_failed' if isinstance(error, str) and error.strip() else 'invalid_plugin_receipt',
+        'error_type': str(error)[:200] if isinstance(error, str) else '',
+    })
+    return False
+
+
 def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('moderation', '', {
         '_qqa_internal_operation': 'moderation.group_recall_policy.v1',
@@ -394,20 +419,6 @@ def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[st
     decision = routed.get('decision') if isinstance(routed, dict) else None
     result = decision.get('result') if isinstance(decision, dict) else None
     return dict(result) if isinstance(result, dict) else None
-
-
-def _join_workflows_processed_status(flag: str) -> tuple[str, str]:
-    try:
-        routed = _dispatch_named_plugin('join_workflows', '', {
-            '_qqa_internal_operation': 'join_workflows.processed_status.v1',
-            '_qqa_internal_payload': {'flag': str(flag or '').strip()},
-        })
-    except Exception:
-        return 'unavailable', ''
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not (isinstance(decision, dict) and set(decision) == {'status'} and isinstance(decision.get('status'), str)):
-        return 'unavailable', ''
-    return 'available', str(decision['status']).strip()
 
 
 def _join_workflows_maintain_state() -> bool:
@@ -1129,7 +1140,10 @@ async def _startup_weekly_auto_finalize() -> None:
     _alyx_daily_welfare_startup_readiness()
     unified_audit('alyx_daily_welfare_dependencies_ready', plugin='alyx_daily_welfare', dependency='comfyui_wai')
     _proactive_lifecycle_start()
-    _start_system_request_poll_thread()
+    _join_workflows_system_request_poll_lifecycle(
+        'join_workflows.system_request_poll_lifecycle_start.v1',
+        {'started', 'already_running'},
+    )
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
         snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
@@ -1149,7 +1163,10 @@ async def _startup_weekly_auto_finalize() -> None:
 async def _shutdown_weekly_auto_finalize() -> None:
     await _arsenal_lifecycle_stop()
     _weekly_lifecycle_stop()
-    SYSTEM_REQUEST_POLL_STOP.set()
+    _join_workflows_system_request_poll_lifecycle(
+        'join_workflows.system_request_poll_lifecycle_stop.v1',
+        {'stopped', 'not_running'},
+    )
     stop_private_history_reconciler()
     _wotb_news_watcher_stop()
     stop_qqma_mirror_listener()
@@ -1160,22 +1177,10 @@ AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
 OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
-SYSTEM_REQUEST_POLL_THREAD: threading.Thread | None = None
-SYSTEM_REQUEST_POLL_STOP = threading.Event()
-SYSTEM_REQUEST_POLL_INTERVAL_SECONDS = 30
-SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS = 60
-JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS = 72 * 60 * 60
 
 
 def staging_outbound_dry_run() -> bool:
     return bool((CFG.get('staging', {}) or {}).get('outbound_dry_run', False) or (CFG.get('outbound', {}) or {}).get('dry_run', False))
-
-
-def _system_poll_wait_seconds(result: dict[str, Any] | None, *, active_seconds: int, idle_seconds: int) -> int:
-    payload = result if isinstance(result, dict) else {}
-    if bool(payload.get('ok')) and (int(payload.get('polled') or 0) > 0 or int(payload.get('handled') or 0) > 0):
-        return max(1, int(active_seconds or 1))
-    return max(1, int(idle_seconds or active_seconds or 1))
 
 
 def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
@@ -1207,54 +1212,6 @@ def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict
     )
 
 
-def _snowluma_system_join_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
-    data = body.get('data') if isinstance(body, dict) else {}
-    if not isinstance(data, dict):
-        return []
-    rows = data.get('join_requests') or data.get('JoinRequest') or []
-    return [row for row in list(rows or []) if isinstance(row, dict)]
-
-
-def _system_join_request_to_event(row: dict[str, Any]) -> dict[str, Any] | None:
-    request_id = str(row.get('request_id') or row.get('flag') or '').strip()
-    group_id = str(row.get('group_id') or '').strip()
-    user_id = str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '').strip()
-    comment = str(row.get('comment') or row.get('answer') or row.get('message') or '').strip()
-    if not request_id or not group_id or not user_id:
-        return None
-    return {
-        'post_type': 'request',
-        'request_type': 'group',
-        'sub_type': 'add',
-        'group_id': group_id,
-        'user_id': user_id,
-        'flag': request_id,
-        'comment': comment,
-        'message': comment,
-    }
-
-
-def _join_request_id_timestamp_seconds(flag: str) -> float:
-    raw = str(flag or '').strip()
-    if not raw.isdigit():
-        return 0.0
-    value = int(raw)
-    if value >= 10**15:
-        return value / 1_000_000.0
-    if value >= 10**12:
-        return value / 1_000.0
-    if value >= 10**9:
-        return float(value)
-    return 0.0
-
-
-def _join_request_system_row_stale(row: dict[str, Any], now_ts: float | None = None) -> bool:
-    ts = _join_request_id_timestamp_seconds(str(row.get('request_id') or row.get('flag') or ''))
-    if ts <= 0:
-        return False
-    return float(now_ts if now_ts is not None else time.time()) - ts > JOIN_REQ_SYSTEM_POLL_MAX_AGE_SECONDS
-
-
 def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> dict[str, str] | None:
     flag = str(payload.get('flag') or payload.get('request_id') or '').strip()
     user_id = str(payload.get('user_id') or payload.get('requester_uin') or '').strip()
@@ -1269,139 +1226,6 @@ def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> 
         'nickname': nickname,
         'source': source,
     }
-
-
-def _snowluma_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
-    data = body.get('data') if isinstance(body, dict) else []
-    if isinstance(data, list):
-        return [row for row in data if isinstance(row, dict)]
-    if isinstance(data, dict):
-        rows = data.get('requests') or data.get('friend_requests') or data.get('items') or []
-        return [row for row in list(rows or []) if isinstance(row, dict)]
-    return []
-
-
-def poll_snowluma_doubt_friend_requests_once() -> dict[str, Any]:
-    client = get_snowluma_client()
-    res = client.get_doubt_friends_add_request(count=20)
-    body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    if not bool(res.get('ok', False)):
-        audit('friend_request_system_poll_failed', {'status_code': int(res.get('status_code') or 0), 'message': str(body.get('message') or body.get('wording') or '')[:160]})
-        return {'ok': False, 'polled': 0, 'handled': 0, 'skipped': 0}
-
-    handled = 0
-    skipped = 0
-    rows = _snowluma_doubt_friend_rows(body)
-    for row in rows:
-        event = _friend_request_event_from_payload(row, 'doubt_poll')
-        if event is None:
-            skipped += 1
-            audit('friend_request_system_poll_row_skipped', {'reason': 'missing_flag', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
-            continue
-        outcome, _result = _join_workflows_friend_request_approval_decision(event, 'doubt_friend_request')
-        if outcome == 'failed':
-            audit('friend_request_system_poll_plugin_failed', {'flag': str(event.get('flag') or '')})
-            return {'ok': False, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
-        if outcome != 'processed':
-            skipped += 1
-            audit('friend_request_system_poll_row_skipped', {'reason': 'plugin_unavailable', 'flag': str(event.get('flag') or '')})
-            continue
-        handled += 1
-    if rows:
-        audit('friend_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
-    return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
-
-
-def poll_snowluma_system_join_requests_once() -> dict[str, Any]:
-    client = get_snowluma_client()
-    res = client.call_background_api('get_group_system_msg', {}, timeout=12)
-    body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    if not bool(res.get('ok', False)):
-        audit('join_request_system_poll_failed', {'status_code': int(res.get('status_code') or 0), 'message': str(body.get('message') or body.get('wording') or '')[:160]})
-        return {'ok': False, 'polled': 0, 'handled': 0, 'skipped': 0}
-
-    handled = 0
-    skipped = 0
-    saw_unchecked = False
-    rows = _snowluma_system_join_rows(body)
-    for row in rows:
-        if bool(row.get('checked', False)):
-            skipped += 1
-            continue
-        request_id = str(row.get('request_id') or row.get('flag') or '').strip()
-        if _join_request_system_row_stale(row):
-            skipped += 1
-            audit('join_request_system_poll_row_skipped', {'reason': 'stale_request_id', 'flag': request_id, 'group_id': str(row.get('group_id') or ''), 'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '')})
-            continue
-        status_lookup, existing_status = _join_workflows_processed_status(request_id)
-        if status_lookup != 'available':
-            skipped += 1
-            audit('join_request_system_poll_plugin_unavailable', {
-                'group_id': str(row.get('group_id') or ''),
-                'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or ''),
-                'flag': request_id,
-                'operation': 'processed_status',
-            })
-            continue
-        if existing_status:
-            skipped += 1
-            audit('join_request_system_poll_row_skipped', {'reason': 'already_processed', 'flag': request_id, 'existing_status': existing_status, 'group_id': str(row.get('group_id') or ''), 'user_id': str(row.get('user_id') or row.get('requester_uin') or row.get('invitor_uin') or '')})
-            continue
-        saw_unchecked = True
-        event = _system_join_request_to_event(row)
-        if event is None:
-            skipped += 1
-            audit('join_request_system_poll_row_skipped', {'reason': 'missing_required_fields', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
-            continue
-        group_id = str(event.get('group_id') or '')
-        user_id = str(event.get('user_id') or '')
-        flag = str(event.get('flag') or '')
-        if not (is_feature_enabled(group_id, 'join_request_review') or is_feature_enabled(group_id, 'join_request_auto_approve')):
-            skipped += 1
-            audit('join_request_system_poll_group_disabled', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-            continue
-        audit('join_request_system_poll_dispatch_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        result = _join_workflows_group_add_request_decision(event)
-        if result is None:
-            audit('join_request_system_poll_plugin_unavailable', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-            skipped += 1
-            continue
-        handled += 1
-    if handled or saw_unchecked:
-        audit('join_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
-    return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
-
-
-def _system_request_poll_loop() -> None:
-    poll_join_next = False
-    while not SYSTEM_REQUEST_POLL_STOP.is_set():
-        result: dict[str, Any] = {'ok': False}
-        kind = 'join' if poll_join_next else 'friend'
-        try:
-            if kind == 'join':
-                cfg = (CFG.get('join_request_review') or {}) if isinstance(CFG, dict) else {}
-                result = poll_snowluma_system_join_requests_once() if bool(cfg.get('enabled', False)) else {'ok': True, 'polled': 0, 'handled': 0}
-            else:
-                result = poll_snowluma_doubt_friend_requests_once()
-        except Exception as exc:
-            audit('system_request_poll_error', {'kind': kind, 'error': str(exc)[:200]})
-        poll_join_next = not poll_join_next
-        wait_seconds = SYSTEM_REQUEST_POLL_INTERVAL_SECONDS if bool(result.get('ok')) else SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS
-        SYSTEM_REQUEST_POLL_STOP.wait(wait_seconds)
-
-
-def _start_system_request_poll_thread() -> None:
-    global SYSTEM_REQUEST_POLL_THREAD
-    if SYSTEM_REQUEST_POLL_THREAD and SYSTEM_REQUEST_POLL_THREAD.is_alive():
-        return
-    SYSTEM_REQUEST_POLL_STOP.clear()
-    SYSTEM_REQUEST_POLL_THREAD = threading.Thread(target=_system_request_poll_loop, name='system-request-poll', daemon=True)
-    SYSTEM_REQUEST_POLL_THREAD.start()
-    audit('system_request_poll_started', {
-        'interval_seconds': SYSTEM_REQUEST_POLL_INTERVAL_SECONDS,
-        'failure_interval_seconds': SYSTEM_REQUEST_POLL_FAILURE_INTERVAL_SECONDS,
-        'mode': 'serialized_alternating',
-    })
 
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:

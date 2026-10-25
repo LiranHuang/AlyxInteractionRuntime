@@ -125,11 +125,13 @@ def test_history_and_realtime_ingress_share_atomic_dedupe() -> None:
 
 
 def test_system_request_polling_has_one_serial_owner() -> None:
-    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    assert 'def _start_system_request_poll_thread()' in source
-    assert 'serialized_alternating' in source
-    assert 'def _start_join_request_system_poll_thread()' not in source
-    assert 'def _start_friend_request_system_poll_thread()' not in source
+    main_source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    poll_source = (ROOT / 'plugins' / 'join_workflows' / 'system_request_poll.py').read_text(encoding='utf-8')
+    assert 'def _start_system_request_poll_thread()' not in main_source
+    assert 'join_workflows.system_request_poll_lifecycle_start.v1' in main_source
+    assert 'serialized_alternating' in poll_source
+    assert 'def _start_join_request_system_poll_thread()' not in poll_source
+    assert 'def _start_friend_request_system_poll_thread()' not in poll_source
 
 
 def test_inbound_dedupe_is_atomic_under_race() -> None:

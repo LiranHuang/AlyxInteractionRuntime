@@ -3,76 +3,54 @@ from __future__ import annotations
 
 import importlib
 import json
+import sys
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
+    while path in sys.path:
+        sys.path.remove(path)
+sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(ROOT / 'qq_agent_service'))
+
+from qqa_plugin_sdk import PluginContext, PluginServices
+
 
 def run() -> dict:
-    m = importlib.import_module('app.main')
+    poll_module = importlib.import_module('plugins.join_workflows.system_request_poll')
+    join_plugin = importlib.import_module('plugins.join_workflows.plugin')
+    review = importlib.import_module('plugins.join_workflows.review')
     out = {'tests_passed': 0, 'tests_failed': 0, 'failed_tests': []}
     logs: list[tuple[str, dict]] = []
     handled: list[dict] = []
     fresh_request_id = int(time.time() * 1_000_000)
     stale_request_id = int((time.time() - 14 * 24 * 60 * 60) * 1_000_000)
 
-    def audit(evt: str, payload: dict) -> None:
-        logs.append((str(evt), dict(payload or {})))
-
     class Client:
         def call_background_api(self, action: str, payload: dict, timeout: int = 12) -> dict:
             assert action == 'get_group_system_msg'
-            return {
-                'ok': True,
-                'status_code': 200,
-                'body': {
-                    'status': 'ok',
-                    'retcode': 0,
-                    'data': {
-                        'join_requests': [
-                            {
-                                'request_id': fresh_request_id,
-                                'invitor_uin': 2598066179,
-                                'group_id': 111840729,
-                                'message': '问题：所在分团+游戏昵称\n答案：hhc goddeity',
-                                'checked': False,
-                                'requester_nick': '探路者',
-                            },
-                            {
-                                'request_id': 1779000000000,
-                                'invitor_uin': 743269882,
-                                'group_id': 894271601,
-                                'message': '答案：old checked request',
-                                'checked': True,
-                            },
-                            {
-                                'request_id': stale_request_id,
-                                'invitor_uin': 2922134687,
-                                'group_id': 111840729,
-                                'message': '问题：所在分团+游戏昵称\n答案：HHC\nm1z_1m',
-                                'checked': False,
-                            },
-                        ]
-                    },
-                },
-            }
+            return {'ok': True, 'status_code': 200, 'body': {'status': 'ok', 'retcode': 0, 'data': {'join_requests': [
+                {'request_id': fresh_request_id, 'invitor_uin': 2598066179, 'group_id': 111840729, 'message': '问题：所在分团+游戏昵称\n答案：hhc goddeity', 'checked': False, 'requester_nick': '探路者'},
+                {'request_id': 1779000000000, 'invitor_uin': 743269882, 'group_id': 894271601, 'message': '答案：old checked request', 'checked': True},
+                {'request_id': stale_request_id, 'invitor_uin': 2922134687, 'group_id': 111840729, 'message': '问题：所在分团+游戏昵称\n答案：HHC\nm1z_1m', 'checked': False},
+            ]}}}
 
-    orig_client = m.get_snowluma_client
-    orig_enabled = m.is_feature_enabled
-    orig_decision = m._join_workflows_group_add_request_decision
-    orig_status_lookup = m._join_workflows_processed_status
-    orig_audit = m.audit
+    original_client = poll_module.get_snowluma_client
+    original_enabled = poll_module.is_feature_enabled
+    original_status = review.processed_status
     try:
-        m.get_snowluma_client = lambda: Client()
-        m.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
-        m.audit = audit
-        m._join_workflows_processed_status = lambda _flag: ('available', '')
+        poll_module.get_snowluma_client = lambda: Client()
+        poll_module.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
+        review.processed_status = lambda _flag: ''
+        plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(logger=lambda event, payload: logs.append((str(event), dict(payload)))))
 
-        def decision(event: dict):
+        def decision(event: dict, *, audit) -> dict:
             handled.append(dict(event))
             return {'accepted': True, 'handled': True, 'status': 'approved'}
 
-        m._join_workflows_group_add_request_decision = decision
-        result = m.poll_snowluma_system_join_requests_once()
+        plugin.handle_group_add_request = decision
+        result = plugin._system_request_poller.poll_group_join_once()
         assert result == {'ok': True, 'polled': 3, 'handled': 1, 'skipped': 2}, result
         assert len(handled) == 1, handled
         event = handled[0]
@@ -84,33 +62,96 @@ def run() -> dict:
         assert event['flag'] == str(fresh_request_id)
         assert 'hhc goddeity' in event['comment']
         assert any(evt == 'join_request_system_poll_dispatch_started' for evt, _ in logs), logs
-        assert any(evt == 'join_request_system_poll_row_skipped' and p.get('reason') == 'stale_request_id' and p.get('flag') == str(stale_request_id) for evt, p in logs), logs
-        m._join_workflows_group_add_request_decision = lambda _event: None
-        unavailable = m.poll_snowluma_system_join_requests_once()
+        assert any(evt == 'join_request_system_poll_row_skipped' and payload.get('reason') == 'stale_request_id' and payload.get('flag') == str(stale_request_id) for evt, payload in logs), logs
+
+        plugin.handle_group_add_request = lambda _event, *, audit: None
+        unavailable = plugin._system_request_poller.poll_group_join_once()
         assert unavailable == {'ok': True, 'polled': 3, 'handled': 0, 'skipped': 3}, unavailable
-        assert any(evt == 'join_request_system_poll_plugin_unavailable' and p.get('flag') == str(fresh_request_id) for evt, p in logs), logs
-        m._join_workflows_group_add_request_decision = decision
-        m._join_workflows_processed_status = lambda _flag: ('unavailable', '')
-        unavailable_lookup = m.poll_snowluma_system_join_requests_once()
-        assert unavailable_lookup == {'ok': True, 'polled': 3, 'handled': 0, 'skipped': 3}, unavailable_lookup
-        assert any(evt == 'join_request_system_poll_plugin_unavailable' and p.get('operation') == 'processed_status' and p.get('flag') == str(fresh_request_id) for evt, p in logs), logs
-        source = Path(m.__file__).read_text(encoding='utf-8')
-        start = source.index('def poll_snowluma_system_join_requests_once()')
-        end = source.index('\n\ndef _system_request_poll_loop()', start)
-        poll_source = source[start:end]
-        assert "_plugin_route_service('join_workflows')" not in poll_source
-        assert '.handle_group_add_request(' not in poll_source
-        assert 'processed_requests.json' not in poll_source
+        assert any(evt == 'join_request_system_poll_plugin_unavailable' and payload.get('flag') == str(fresh_request_id) for evt, payload in logs), logs
+
+        review.processed_status = lambda _flag: 'approved'
+        processed = plugin._system_request_poller.poll_group_join_once()
+        assert processed == {'ok': True, 'polled': 3, 'handled': 0, 'skipped': 3}, processed
+        assert any(evt == 'join_request_system_poll_row_skipped' and payload.get('reason') == 'already_processed' and payload.get('flag') == str(fresh_request_id) for evt, payload in logs), logs
+
+        class StopAfterTwoPolls:
+            def __init__(self) -> None:
+                self.waits: list[int] = []
+
+            def is_set(self) -> bool:
+                return len(self.waits) >= 2
+
+            def wait(self, seconds: int) -> None:
+                self.waits.append(int(seconds))
+
+        original_runtime_config = poll_module.load_runtime_config
+        try:
+            scheduler = poll_module.SystemRequestPoller(plugin)
+            scheduler._stop = StopAfterTwoPolls()
+            dispatch_order: list[str] = []
+            scheduler.poll_doubt_friend_once = lambda: dispatch_order.append('friend') or {'ok': True}
+            poll_module.load_runtime_config = lambda: {'join_request_review': {'enabled': True}}
+            review.processed_status = lambda _flag: ''
+
+            def fail_scheduled_review(_event: dict, *, audit) -> dict:
+                dispatch_order.append('join')
+                raise RuntimeError('review_transport_failed')
+
+            lifecycle_log_start = len(logs)
+            plugin.handle_group_add_request = fail_scheduled_review
+            scheduler._run()
+            assert dispatch_order == ['friend', 'join'], dispatch_order
+            assert scheduler._stop.waits == [30, 60], scheduler._stop.waits
+            lifecycle_logs = logs[lifecycle_log_start:]
+            assert any(event == 'system_request_poll_error' and payload.get('kind') == 'join' for event, payload in lifecycle_logs), lifecycle_logs
+            assert not any(event == 'join_request_system_poll_plugin_unavailable' for event, _payload in lifecycle_logs), lifecycle_logs
+        finally:
+            poll_module.load_runtime_config = original_runtime_config
+
+        class Poller:
+            def start(self) -> str:
+                return 'started'
+
+            def stop(self) -> str:
+                return 'stopped'
+
+        plugin._system_request_poller = Poller()
+        start = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION})).to_legacy()
+        stop = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION})).to_legacy()
+        assert isinstance(start, dict) and start['decision'] == {'outcome': 'started'}, start
+        assert isinstance(stop, dict) and stop['decision'] == {'outcome': 'stopped'}, stop
+
+        main = importlib.import_module('app.main')
+        original_dispatch = main._dispatch_named_plugin
+        original_audit = main.audit
+        lifecycle_audits: list[tuple[str, dict]] = []
+        try:
+            main._dispatch_named_plugin = lambda _name, _content, context: {'decision': {'outcome': 'started' if context['_qqa_internal_operation'].endswith('_start.v1') else 'stopped'}}
+            main.audit = lambda event, payload: lifecycle_audits.append((str(event), dict(payload)))
+            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, {'started', 'already_running'}) is True
+            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION, {'stopped', 'not_running'}) is True
+            main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'unexpected'}}
+            assert main._join_workflows_system_request_poll_lifecycle(join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, {'started', 'already_running'}) is False
+            assert lifecycle_audits[-1][0] == 'join_workflows_system_request_poll_lifecycle_unavailable'
+        finally:
+            main._dispatch_named_plugin = original_dispatch
+            main.audit = original_audit
+
+        main_source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+        poll_source = Path(poll_module.__file__).read_text(encoding='utf-8')
+        assert 'def _start_system_request_poll_thread()' not in main_source
+        assert 'def poll_snowluma_system_join_requests_once()' not in main_source
+        assert 'from app.main' not in poll_source
+        assert 'class SystemRequestPoller' in poll_source
+        assert 'review.processed_status' in poll_source
         out['tests_passed'] += 1
     except Exception as exc:
         out['tests_failed'] += 1
-        out['failed_tests'].append({'name': 'system_poll_fallback_dispatch', 'error': str(exc)})
+        out['failed_tests'].append({'name': 'system_poll_plugin_ownership', 'error': str(exc)})
     finally:
-        m.get_snowluma_client = orig_client
-        m.is_feature_enabled = orig_enabled
-        m._join_workflows_group_add_request_decision = orig_decision
-        m._join_workflows_processed_status = orig_status_lookup
-        m.audit = orig_audit
+        poll_module.get_snowluma_client = original_client
+        poll_module.is_feature_enabled = original_enabled
+        review.processed_status = original_status
     return out
 
 

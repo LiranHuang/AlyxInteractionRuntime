@@ -11,8 +11,9 @@ JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION = 'join_workflows.group_increase.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION = 'join_workflows.newcomer_followup_active.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION = 'join_workflows.newcomer_followup_submit.v1'
 JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION = 'join_workflows.friend_request_approval.v1'
-JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION = 'join_workflows.processed_status.v1'
 JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION = 'join_workflows.state_maintenance.v1'
+JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION = 'join_workflows.system_request_poll_lifecycle_start.v1'
+JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION = 'join_workflows.system_request_poll_lifecycle_stop.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -31,6 +32,8 @@ class JoinWorkflowsPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        from plugins.join_workflows.system_request_poll import SystemRequestPoller
+        self._system_request_poller = SystemRequestPoller(self)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
@@ -74,15 +77,12 @@ class JoinWorkflowsPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
-        if operation == JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION:
-            flag = str(payload.get('flag') or '').strip()
-            if not flag:
-                return PluginResult.pass_(plugin=self.name, reason='invalid_processed_status_flag')
-            from plugins.join_workflows import review
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'join_workflows_operation': operation,
-                'decision': {'status': review.processed_status(flag)},
-            })
+        if operation in {JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION}:
+            try:
+                outcome = self._system_request_poller.start() if operation == JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION else self._system_request_poller.stop()
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
+            return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': outcome}})
         if operation == JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION:
             from plugins.join_workflows import review
             result = review.cleanup_state()
@@ -104,25 +104,7 @@ class JoinWorkflowsPlugin:
             channel = str(payload.get('approval_channel') or '')
             if channel not in {'friend_request', 'doubt_friend_request'}:
                 return PluginResult.pass_(plugin=self.name, reason='friend_request_approval_channel_invalid')
-            flag = str(event.get('flag') or '').strip()
-            user_id = str(event.get('user_id') or '').strip()
-            verification = str(event.get('verification') or '')
-            source = str(event.get('source') or ('doubt_poll' if channel == 'doubt_friend_request' else 'webhook'))
-            self.services.audit('friend_request_auto_approve_started', source=source, user_id=user_id, flag=flag, verification_preview=verification[:120], verification_empty=not bool(verification))
-            if not flag:
-                self.services.audit('friend_request_auto_approve_failed', source=source, user_id=user_id, reason='missing_flag')
-                result = {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}
-                return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'processed', 'result': result}})
-            try:
-                client = get_snowluma_client()
-                result = client.set_doubt_friends_add_request(flag, approve=True) if channel == 'doubt_friend_request' else client.set_friend_add_request(flag, approve=True, remark='')
-                if not isinstance(result, dict):
-                    raise TypeError('friend_request_approval_result_invalid')
-            except Exception as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
-            self.services.audit('friend_request_auto_approve_response', source=source, user_id=user_id, flag=flag, ok=bool(result.get('ok')), status_code=result.get('status_code'), error=str(result.get('error') or '')[:160])
-            mapped = {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}
-            return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'processed', 'result': mapped}})
+            return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': self.approve_friend_request(event, channel)})
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION:
             try:
                 from qq_agent_service.app import newcomer_followup
@@ -191,6 +173,25 @@ class JoinWorkflowsPlugin:
     def handle_group_add_request(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
         from plugins.join_workflows import review
         return review.handle_group_add_request(event, audit=audit)
+
+    def approve_friend_request(self, event: dict[str, Any], channel: str) -> dict[str, Any]:
+        flag = str(event.get('flag') or '').strip()
+        user_id = str(event.get('user_id') or '').strip()
+        verification = str(event.get('verification') or '')
+        source = str(event.get('source') or ('doubt_poll' if channel == 'doubt_friend_request' else 'webhook'))
+        self.services.audit('friend_request_auto_approve_started', source=source, user_id=user_id, flag=flag, verification_preview=verification[:120], verification_empty=not bool(verification))
+        if not flag:
+            self.services.audit('friend_request_auto_approve_failed', source=source, user_id=user_id, reason='missing_flag')
+            return {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}}
+        try:
+            client = get_snowluma_client()
+            result = client.set_doubt_friends_add_request(flag, approve=True) if channel == 'doubt_friend_request' else client.set_friend_add_request(flag, approve=True, remark='')
+            if not isinstance(result, dict):
+                raise TypeError('friend_request_approval_result_invalid')
+        except Exception as exc:
+            return {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
+        self.services.audit('friend_request_auto_approve_response', source=source, user_id=user_id, flag=flag, ok=bool(result.get('ok')), status_code=result.get('status_code'), error=str(result.get('error') or '')[:160])
+        return {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}}
 
     def handle_group_increase(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
         from plugins.join_workflows import card_rename, welcome

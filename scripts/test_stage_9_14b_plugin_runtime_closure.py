@@ -1645,24 +1645,15 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
     from app import main
     from plugins.join_workflows import review
     from plugins.join_workflows.plugin import (
-        JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION,
         JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
         JoinWorkflowsPlugin,
     )
 
     plugin = JoinWorkflowsPlugin()
-    original_status = review.processed_status
     original_cleanup = review.cleanup_state
     original_dispatch = main._dispatch_named_plugin
     try:
-        review.processed_status = lambda flag: 'approved' if flag == 'known' else ''
         review.cleanup_state = lambda: {'removed_processed': 2, 'removed_pending': 3}
-        status_result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION,
-            '_qqa_internal_payload': {'flag': 'known'},
-        })).to_legacy()
-        assert isinstance(status_result, dict) and status_result['join_workflows_operation'] == JOIN_WORKFLOWS_PROCESSED_STATUS_OPERATION
-        assert status_result['decision'] == {'status': 'approved'}
         maintenance_result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
             '_qqa_internal_payload': {},
@@ -1670,14 +1661,10 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
         assert isinstance(maintenance_result, dict) and maintenance_result['join_workflows_operation'] == JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION
         assert maintenance_result['decision'] == {'removed_processed': 2, 'removed_pending': 3}
         main._dispatch_named_plugin = lambda name, content, extras: plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
-        assert main._join_workflows_processed_status('known') == ('available', 'approved')
         assert main._join_workflows_maintain_state() is True
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'status': 1}}
-        assert main._join_workflows_processed_status('known') == ('unavailable', '')
         main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'removed_processed': 2}}
         assert main._join_workflows_maintain_state() is False
     finally:
-        review.processed_status = original_status
         review.cleanup_state = original_cleanup
         main._dispatch_named_plugin = original_dispatch
 
@@ -2490,7 +2477,8 @@ def test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_fai
     assert "_plugin_route_service('weekly_legion_report')" not in lifecycle_source
     assert 'weekly_service' not in lifecycle_source
     assert lifecycle_source.index('await _arsenal_lifecycle_start()') < lifecycle_source.index('_weekly_lifecycle_start()') < lifecycle_source.index('start_qqma_mirror_listener(')
-    assert lifecycle_source.index('await _arsenal_lifecycle_stop()') < lifecycle_source.index('_weekly_lifecycle_stop()') < lifecycle_source.index('SYSTEM_REQUEST_POLL_STOP.set()')
+    shutdown_source = lifecycle_source[lifecycle_source.index("async def _shutdown_weekly_auto_finalize()"):]
+    assert shutdown_source.index('await _arsenal_lifecycle_stop()') < shutdown_source.index('_weekly_lifecycle_stop()') < shutdown_source.index('_join_workflows_system_request_poll_lifecycle(')
 
 
 def test_arsenal_async_lifecycle_operations_are_plugin_owned_and_preserve_framework_contracts() -> None:
