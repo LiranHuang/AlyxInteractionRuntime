@@ -257,6 +257,76 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert "_plugin_service('meme_learning')" not in source
 
 
+def test_meme_learning_management_operation_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.meme_learning.plugin import MemeLearningPlugin
+
+    plugin = MemeLearningPlugin()
+    request = {'action': 'list', 'actor_user_id': 'owner'}
+    plugin.run_action = lambda received: {'ok': True, 'action': received['action']}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'meme_learning.management_action.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'action': 'list'}}
+    plugin.run_action = lambda _received: (_ for _ in ()).throw(PermissionError('owner_required'))
+    denied = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'meme_learning.management_action.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(denied, dict) and denied['decision'] == {'outcome': 'denied', 'detail': 'owner_required'}
+    plugin.run_action = lambda _received: (_ for _ in ()).throw(ValueError('bad action'))
+    bad_request = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'meme_learning.management_action.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(bad_request, dict) and bad_request['decision'] == {'outcome': 'bad_request', 'detail': 'bad action'}
+    for producer in (
+        lambda _received: (_ for _ in ()).throw(RuntimeError('state failure')),
+        lambda _received: 'malformed result',
+    ):
+        plugin.run_action = producer
+        failed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'meme_learning.management_action.v1',
+            '_qqa_internal_payload': {'request': request},
+        })).to_legacy()
+        assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+
+    class JsonRequest:
+        def __init__(self, body: dict):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    original = main._meme_learning_management_decision
+    captured: list[dict] = []
+    try:
+        main._meme_learning_management_decision = lambda received: captured.append(dict(received)) or {'outcome': 'success', 'result': {'ok': True, 'action': 'list'}}
+        assert asyncio.run(main.internal_leon_meme_action(JsonRequest({'action': 'list', '_private': 'must_not_reach_plugin'}))) == {'ok': True, 'action': 'list'}
+        assert captured == [{'action': 'list'}]
+        for decision, code, detail in (
+            ({'outcome': 'denied', 'detail': 'capture_signal_plugin_only'}, 403, 'capture_signal_plugin_only'),
+            ({'outcome': 'bad_request', 'detail': 'unsupported_action:nope'}, 400, 'unsupported_action:nope'),
+            (None, 500, 'meme_learning_action_failed'),
+            ({'outcome': 'failed'}, 500, 'meme_learning_action_failed'),
+            ({'outcome': 'success', 'result': 'malformed'}, 500, 'meme_learning_action_failed'),
+        ):
+            main._meme_learning_management_decision = lambda _received, decision=decision: decision
+            try:
+                asyncio.run(main.internal_leon_meme_action(JsonRequest({'action': 'list'})))
+                raise AssertionError('non-success meme-learning decision must not reach HTTP success')
+            except HTTPException as exc:
+                assert exc.status_code == code and exc.detail == detail
+    finally:
+        main._meme_learning_management_decision = original
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert "_plugin_route_service('meme_learning')" not in source
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'internal_leon_meme_action')
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'run_action' for node in ast.walk(endpoint))
+
+
 def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     from plugins.wotb.plugin import WotbPlugin
 
@@ -890,6 +960,7 @@ if __name__ == '__main__':
     test_router_only_emits_generic_events_for_plugin_owned_effects()
     test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()
     test_prompt_fragment_operations_are_plugin_owned()
+    test_meme_learning_management_operation_is_plugin_owned_and_fails_closed()
     test_wotb_soft_route_operations_are_plugin_owned()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()

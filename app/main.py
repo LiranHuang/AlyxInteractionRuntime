@@ -103,6 +103,17 @@ def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _meme_learning_management_decision(body: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('meme_learning', '', {
+        '_qqa_internal_operation': 'meme_learning.management_action.v1',
+        '_qqa_internal_payload': {'request': dict(body)},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -320,23 +331,11 @@ async def internal_leon_meme_action(request: Request):
     action = str(body.get('action') or '').strip()
     if not action:
         raise HTTPException(status_code=400, detail='missing_action')
-    # HTTP is the owner-gated management surface; private plugin trust fields
-    # are never forwarded and capture is process-internal only.
-    if action == 'capture_signal':
-        unified_audit('internal_leon_meme_action_denied', action=action, error='capture_signal_plugin_only')
-        raise HTTPException(status_code=403, detail='capture_signal_plugin_only')
+    # HTTP owns the external trust boundary: private plugin fields are never
+    # forwarded. The plugin owns actions, including their authorization.
     sanitized_body = {key: value for key, value in body.items() if not str(key).startswith('_')}
     try:
-        service = _plugin_route_service('meme_learning')
-        if service is None:
-            raise RuntimeError('meme_learning_plugin_unavailable')
-        result = service.run_action(sanitized_body)
-    except PermissionError as exc:
-        unified_audit('internal_leon_meme_action_denied', action=action, error=str(exc)[:120])
-        raise HTTPException(status_code=403, detail=str(exc)[:120])
-    except ValueError as exc:
-        unified_audit('internal_leon_meme_action_bad_request', action=action, error=str(exc)[:200])
-        raise HTTPException(status_code=400, detail=str(exc)[:200])
+        decision = _meme_learning_management_decision(sanitized_body)
     except Exception as exc:
         unified_audit(
             'internal_leon_meme_action_failed',
@@ -344,6 +343,16 @@ async def internal_leon_meme_action(request: Request):
             exception_type=exc.__class__.__name__,
             error_preview=str(exc)[:300],
         )
+        raise HTTPException(status_code=500, detail='meme_learning_action_failed')
+    if str((decision or {}).get('outcome') or '') == 'denied' and isinstance((decision or {}).get('detail'), str):
+        unified_audit('internal_leon_meme_action_denied', action=action, error=str(decision['detail'])[:120])
+        raise HTTPException(status_code=403, detail=str(decision['detail'])[:120])
+    if str((decision or {}).get('outcome') or '') == 'bad_request' and isinstance((decision or {}).get('detail'), str):
+        unified_audit('internal_leon_meme_action_bad_request', action=action, error=str(decision['detail'])[:200])
+        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
+    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        unified_audit('internal_leon_meme_action_failed', action=action, exception_type='plugin_decision_invalid')
         raise HTTPException(status_code=500, detail='meme_learning_action_failed')
     unified_audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
     return {'ok': bool(result.get('ok')), **result}
