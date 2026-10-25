@@ -1248,13 +1248,10 @@ def _observed_quote_reply_context(
     return context
 
 
-def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, observed_non_at: bool = False, reply_to_bot_mention: bool = False) -> None:
+def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, reply_to_bot_mention: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
     inbound_message_id = str(envelope.get('message_id', '') or '')
     audit('perf_marker', {'stage': 'snowluma_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
-    if observed_non_at and not _mark_qqma_message_executing_once(inbound_message_id, group_id=group_id, user_id=user_id, reason='observed_non_at'):
-        audit('perf_marker', {'stage': 'qqma_duplicate_suppressed', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
-        return
     reply, audit_events = handle_message(
         scene,
         user_id,
@@ -1275,7 +1272,6 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
         timestamp=str(envelope.get('timestamp', '') or ''),
         debug_skip_rate_limit=allow_debug_skip_rate_limit,
         dry_run=staging_outbound_dry_run(),
-        observed_non_at=observed_non_at,
         raw_message_id=str(metadata.get('raw_message_id') or ''),
         ingress_started_at=ingress_started_at,
         trusted_identity=bool(metadata.get('identity_trusted', False)),
@@ -2324,11 +2320,7 @@ async def snowluma_webhook(request: Request):
                     audit('team_match_non_at_forwarding_to_qqma', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:120]})
             except Exception as exc:
                 audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-        if scene == 'group' and str(user_id or '') != str(self_id or ''):
-            queued = _queue_observed_non_at_group_message(envelope, body, False, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, group_memory_recorded=group_memory_recorded)
-            if queued:
-                return JSONResponse({'accepted': True, 'queued': True, 'reason': 'observed_non_at_qqma'})
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'not_mentioned'})
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
     header_skip_rl = str(request.headers.get('X-QQAgent-Debug-Skip-RateLimit', '') or '').lower() == 'true'
@@ -2361,6 +2353,16 @@ async def snowluma_webhook(request: Request):
 
 
 def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, *, group_memory_recorded: bool) -> bool:
+    # Kept as a temporary compatibility seam while the dead observed-route
+    # implementation below is removed in the next cleanup slice.  It must not
+    # enqueue, thread, or assemble an immediate QQMA payload.
+    audit('observed_non_at_queue_retired_tick_owned', {
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(envelope.get('message_id', '') or ''),
+    })
+    return False
+
     if scene != 'group':
         return False
     self_id = str(envelope.get('account_ref', {}).get('self_id') or '')

@@ -1004,6 +1004,41 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
     assert '_weekly_legion_report_admin_status_decision()' in endpoint_source
 
 
+def test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma() -> None:
+    from app import main
+    from qq_agent_service.app import router
+
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert main_source.count('_queue_observed_non_at_group_message(') == 1
+    assert 'observed_non_at=True' not in main_source
+    assert "'reason': 'non_at_tick_owned'" in main_source
+    assert "if scene == 'group' and not has_bot_mention:" in router_source
+    assert "'event_type': 'non_at_group_router_tick_owned'" in router_source
+
+    submitted: list[dict] = []
+    original_generate = router.generate_model_reply
+    try:
+        router.generate_model_reply = lambda payload, **_kwargs: submitted.append(dict(payload)) or {'reply': 'must not run'}
+        reply, events = router.handle_message(
+            'group', 'u1', 'g1', '普通群聊消息', message_id='non-at-direct', raw_text='普通群聊消息',
+        )
+        assert reply == '__NO_REPLY__'
+        assert submitted == []
+        assert any(event.get('event_type') == 'non_at_group_router_tick_owned' for event in events)
+
+        reply, events = router.handle_message(
+            'group', 'u1', 'g1', '组队', message_id='non-at-team-match', raw_text='组队', observed_non_at=True,
+        )
+        assert reply == '__NO_REPLY__'
+        assert submitted == []
+        assert events == [{'event_type': 'observed_non_at_retired_tick_owned', 'payload': {
+            'group_id': 'g1', 'user_id': 'u1', 'message_id': 'non-at-team-match',
+        }}]
+    finally:
+        router.generate_model_reply = original_generate
+
+
 def test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2832,6 +2867,7 @@ if __name__ == '__main__':
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract()
+    test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma()
     test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed()
     test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed()

@@ -2375,6 +2375,13 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
 
 def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', observed_non_at: bool = False, raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'snowluma', reply_to_bot_mention: bool = False, account_id: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
+    if observed_non_at:
+        audit_events.append({'event_type': 'observed_non_at_retired_tick_owned', 'payload': {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+        }})
+        return '__NO_REPLY__', audit_events
     inbound_transport = str(transport or 'snowluma').strip().lower()
     if inbound_transport not in {'snowluma', 'qqbot'}:
         inbound_transport = 'snowluma'
@@ -2394,6 +2401,17 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if has_bot_mention and observed_non_at:
         observed_non_at = False
         audit_events.append({'event_type': 'observed_non_at_overridden_by_bot_mention', 'payload': {'message_id': str(message_id or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'mention_source': mention_source}})
+
+    # Ordinary group traffic is captured by the inbound memory/proactive path
+    # and may reach QQMA only from a later sealed proactive tick.  Do not let
+    # direct callers recreate the retired observed-message model lane.
+    if scene == 'group' and not has_bot_mention:
+        audit_events.append({'event_type': 'non_at_group_router_tick_owned', 'payload': {
+            'group_id': str(group_id or ''),
+            'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+        }})
+        return '__NO_REPLY__', audit_events
 
     if scene == 'group' and not qq_at_segment_hit:
         if textual_hit:
