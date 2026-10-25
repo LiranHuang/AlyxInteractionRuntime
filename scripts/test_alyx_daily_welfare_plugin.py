@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from plugins.alyx_daily_welfare import runtime
-from plugins.alyx_daily_welfare.plugin import AlyxDailyWelfarePlugin
+from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION, AlyxDailyWelfarePlugin
+from qqa_plugin_sdk import PluginContext
 
 
 class Patch:
@@ -157,9 +158,17 @@ def test_dependency_wait_does_not_consume_business_attempt() -> None:
 
 def test_startup_rebuilds_welfare_dependency_before_scheduler() -> None:
     source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
-    dependency_init = source.index("_plugin_route_service('alyx_daily_welfare')")
-    scheduler_start = source.index('qqma_proactive_scheduler.start()')
+    dependency_init = source.index('_alyx_daily_welfare_startup_readiness()')
+    scheduler_start = source.index('_proactive_lifecycle_start()')
     assert dependency_init < scheduler_start
+
+
+def test_startup_readiness_is_a_plugin_owned_no_side_effect_operation() -> None:
+    plugin = AlyxDailyWelfarePlugin(config=_cfg())
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION,
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'ready'}
 
 
 def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:

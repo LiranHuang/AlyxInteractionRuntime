@@ -6,6 +6,9 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.alyx_daily_welfare import runtime
 
 
+ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION = 'alyx_daily_welfare.startup_readiness.v1'
+
+
 class AlyxDailyWelfarePlugin:
     """Plugin-owned configuration and status for scheduled Alyx lifestyle posts."""
 
@@ -26,6 +29,11 @@ class AlyxDailyWelfarePlugin:
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        if str(context.extras.get('_qqa_internal_operation') or '') == ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'welfare_operation': ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION,
+                'decision': {'outcome': 'ready'},
+            })
         return PluginResult.pass_(plugin=self.name, reason='scheduled_lifecycle_only')
 
     def on_command(self, context: PluginContext) -> PluginResult:

@@ -143,6 +143,16 @@ def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     return unavailable
 
 
+def _alyx_daily_welfare_startup_readiness() -> None:
+    routed = _dispatch_named_plugin('alyx_daily_welfare', '', {
+        '_qqa_internal_operation': 'alyx_daily_welfare.startup_readiness.v1',
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if decision == {'outcome': 'ready'}:
+        return
+    raise RuntimeError('alyx_daily_welfare_plugin_unavailable')
+
+
 def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin(plugin, '', {
         '_qqa_internal_operation': operation,
@@ -1145,9 +1155,7 @@ async def _startup_weekly_auto_finalize() -> None:
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         )
-    welfare_service = _plugin_route_service('alyx_daily_welfare')
-    if welfare_service is None:
-        raise RuntimeError('alyx_daily_welfare_plugin_unavailable')
+    _alyx_daily_welfare_startup_readiness()
     unified_audit('alyx_daily_welfare_dependencies_ready', plugin='alyx_daily_welfare', dependency='comfyui_wai')
     _proactive_lifecycle_start()
     _start_system_request_poll_thread()

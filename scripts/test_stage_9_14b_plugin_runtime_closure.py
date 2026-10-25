@@ -2392,6 +2392,37 @@ def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_co
     assert '.lifecycle_status(' not in source
 
 
+def test_alyx_daily_welfare_startup_readiness_is_plugin_owned_and_fail_fast() -> None:
+    from app import main
+    from plugins.alyx_daily_welfare.plugin import AlyxDailyWelfarePlugin
+
+    plugin = AlyxDailyWelfarePlugin()
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'alyx_daily_welfare.startup_readiness.v1',
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'ready'}
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda name, _content, extras: plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy() if name == 'alyx_daily_welfare' else None
+        assert main._alyx_daily_welfare_startup_readiness() is None
+        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'ready', 'extra': True}}):
+            main._dispatch_named_plugin = lambda *_args, routed=routed: routed
+            try:
+                main._alyx_daily_welfare_startup_readiness()
+            except RuntimeError as exc:
+                assert str(exc) == 'alyx_daily_welfare_plugin_unavailable'
+            else:
+                raise AssertionError('missing or malformed readiness must fail startup')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    lifecycle_source = source[source.index("async def _startup_weekly_auto_finalize() "):source.index('WEEKLY_REPORTS_DIR =')]
+    assert "_plugin_route_service('alyx_daily_welfare')" not in source
+    assert lifecycle_source.index('_alyx_daily_welfare_startup_readiness()') < lifecycle_source.index('_proactive_lifecycle_start()')
+
+
 def test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts() -> None:
     from app import main
     from plugins.wotb import plugin as wotb_plugin
@@ -2557,6 +2588,7 @@ if __name__ == '__main__':
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
+    test_alyx_daily_welfare_startup_readiness_is_plugin_owned_and_fail_fast()
     test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()
