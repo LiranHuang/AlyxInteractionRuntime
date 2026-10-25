@@ -63,7 +63,6 @@ def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
     assert 'def _plugin_route_service(' not in source
     assert '.get_service(' not in source
     assert 'def _dispatch_named_plugin(' in source
-
     original = main._dispatch_named_plugin
     calls: list[tuple[str, str, dict]] = []
     decision = {'result': {'handled': True}}
@@ -98,6 +97,12 @@ def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
             assert str(exc) == 'dispatch unavailable'
     finally:
         main._dispatch_named_plugin = original
+
+
+def test_main_has_no_retired_unowned_helpers() -> None:
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    for helper in ('_guess_task_type', '_read_json', '_write_json'):
+        assert f'def {helper}(' not in source
 
 
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
@@ -2791,6 +2796,7 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
+    test_main_has_no_retired_unowned_helpers()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

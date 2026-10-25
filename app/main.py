@@ -1396,37 +1396,6 @@ def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str 
     return f'@{mention} {text}'
 
 
-def _guess_task_type(content: str) -> str:
-    text = str(content or '')
-    if any(x in text for x in ['路线', '怎么走', '公交', '地铁', '火车', '换乘', 'Bühl', 'Karlsruhe']):
-        return 'route'
-    if any(x in text for x in ['最近', '最新', '电影', '新闻', '上映', '查一下', '搜一下', '联网']):
-        return 'search'
-    if any(x in text for x in ['解释', '是什么', '什么意思', '区别', '为什么']):
-        return 'explain'
-    if any(x in text for x in ['分析', '建议', '怎么看']):
-        return 'analysis'
-    if any(x in text for x in ['你是谁', '你叫什么', '你记得我吗', '关系']):
-        return 'persona'
-    return 'chat'
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-
-
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    tmp.replace(path)
-
-
 def _normalize_dedupe_content(reply_text: str) -> str:
     return ' '.join(str(reply_text or '').split())
 
