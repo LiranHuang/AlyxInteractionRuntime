@@ -1758,8 +1758,10 @@ def _is_group_card_audit_command(content: str, message_segments: list[dict] | No
 
 
 def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
-    service = _plugin_service('help')
-    return bool(service is not None and service.is_help_command(_strip_mentions(content, message_segments).strip()))
+    decision = _request_plugin_decision('help', 'help.command_classification.v1', {
+        'text': _strip_mentions(content, message_segments).strip(),
+    })
+    return bool(isinstance(decision, dict) and decision.get('is_help') is True)
 
 
 def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> bool:

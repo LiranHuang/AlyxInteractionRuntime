@@ -338,6 +338,37 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     assert "_plugin_service('wotb')" not in source
 
 
+def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
+    from qq_agent_service.app import router
+    from plugins.help.plugin import HelpPlugin
+
+    plugin = HelpPlugin()
+    seen_text: list[str] = []
+    plugin.service.is_help_command = lambda text: seen_text.append(text) or text == 'help'
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'help.command_classification.v1',
+        '_qqa_internal_payload': {'text': 'help'},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'is_help': True}
+    assert seen_text == ['help']
+
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': 'true'}}
+        assert router._is_help_command('help', []) is False
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': True}}
+        assert router._is_help_command('help', []) is True
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': 1}}
+        assert router._is_help_command('help', []) is False
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._is_help_command('help', []) is False
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('help')" not in source
+    assert '.is_help_command(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -525,6 +556,7 @@ if __name__ == '__main__':
     test_prompt_fragment_operations_are_plugin_owned()
     test_wotb_soft_route_operations_are_plugin_owned()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
+    test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
