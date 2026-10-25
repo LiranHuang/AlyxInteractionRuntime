@@ -1601,6 +1601,34 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
     assert 'inbound_user_poke_reply_' not in handler
 
 
+def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
+    from app import main
+    from qq_agent_service.app import knowledge_base
+
+    class Request:
+        pass
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    route = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_knowledge')
+    route_source = ast.get_source_segment(source, route)
+    assert 'ensure_admin_request(request)' in route_source
+    assert 'read_knowledge_manifest_snapshot()' in route_source
+    assert 'QQMA_BASE' not in route_source and 'manifest.json' not in route_source
+    original_auth = main.ensure_admin_request
+    original_path = knowledge_base.MANIFEST_PATH
+    try:
+        main.ensure_admin_request = lambda _request: None
+        with tempfile.TemporaryDirectory() as tmpdir:
+            knowledge_base.MANIFEST_PATH = Path(tmpdir) / 'manifest.json'
+            knowledge_base.MANIFEST_PATH.write_text('{"version": 1}', encoding='utf-8')
+            assert asyncio.run(main.admin_knowledge(Request())) == {'manifest': {'version': 1}}
+            knowledge_base.MANIFEST_PATH.write_text('[]', encoding='utf-8')
+            assert asyncio.run(main.admin_knowledge(Request())) == {'manifest': {}}
+    finally:
+        main.ensure_admin_request = original_auth
+        knowledge_base.MANIFEST_PATH = original_path
+
+
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:
     from fastapi import HTTPException
     from app import main

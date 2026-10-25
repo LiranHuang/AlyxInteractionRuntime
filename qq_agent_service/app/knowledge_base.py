@@ -46,6 +46,12 @@ def _load_json(path: Path) -> Any:
         return None
 
 
+def read_knowledge_manifest_snapshot() -> dict[str, Any]:
+    """Return the configured knowledge manifest without rebuilding or writing it."""
+    manifest = _load_json(MANIFEST_PATH)
+    return dict(manifest) if isinstance(manifest, dict) else {}
+
+
 def _save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
