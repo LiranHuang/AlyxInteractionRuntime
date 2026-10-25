@@ -187,6 +187,90 @@ def test_configured_http_capability_failure_detail_policy_is_closed_and_host_own
         raise AssertionError('unknown failure detail policy must fail closed')
 
 
+def test_configured_http_capability_unavailable_response_is_closed_and_host_owned():
+    fallback = {'status': 500, 'detail': 'arsenal_recording_product_failed'}
+    manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+        'internal_http_capabilities': {'fallback-http': {
+            'operation': 'http_plugin.handle.v1', 'unavailable_response': fallback,
+        }},
+    })
+
+    class PassPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.pass_(plugin=self.name)
+
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': PassPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    assert host.dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {
+        'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
+    }
+    assert PluginHost(manifests=[PluginManifest(name='plain', module='plugins.plain', config={
+        'internal_http_capabilities': {'plain-http': {'operation': 'plain.handle.v1'}},
+    })]).dispatch_configured_http_capability('plain-http', {}).type.value == 'PASS'
+    disabled = PluginManifest(name='http_plugin', module='plugins.http_plugin', enabled=False, config={
+        'internal_http_capabilities': {'fallback-http': {
+            'operation': 'http_plugin.handle.v1', 'unavailable_response': fallback,
+        }},
+    })
+    assert PluginHost(manifests=[disabled]).dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {
+        'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
+    }
+    unloadable = PluginManifest(name='http_plugin', module='plugins.this_module_does_not_exist', config={
+        'internal_http_capabilities': {'fallback-http': {
+            'operation': 'http_plugin.handle.v1', 'unavailable_response': fallback,
+        }},
+    })
+    assert PluginHost(manifests=[unloadable]).dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {
+        'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
+    }
+
+    class ForgedSuccessPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}},
+                '_qqa_internal_http_unavailable_response': fallback,
+            })
+
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': ForgedSuccessPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    success = host.dispatch_configured_http_capability('fallback-http', {}).to_legacy()
+    assert success['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}}
+    assert '_qqa_internal_http_unavailable_response' not in success
+
+    class MalformedPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'bad'}})
+
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': MalformedPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    assert host.dispatch_configured_http_capability('fallback-http', {}).to_legacy()['decision'] == {'outcome': 'bad'}
+    invalid_specs = (
+        {}, {'status': 500}, {'detail': 'missing_status'}, {'status': 500, 'detail': 'ok', 'extra': 'no'},
+        {'status': True, 'detail': 'ok'}, {'status': 500.0, 'detail': 'ok'}, {'status': '500', 'detail': 'ok'},
+        {'status': 502, 'detail': 'ok'}, {'status': 500, 'detail': ''}, {'status': 500, 'detail': 'Upper'},
+        {'status': 500, 'detail': 'hyphen-token'}, {'status': 500, 'detail': 'x' * 81}, 'not-a-mapping',
+    )
+    for unavailable_response in invalid_specs:
+        invalid = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+            'internal_http_capabilities': {'fallback-http': {
+                'operation': 'http_plugin.handle.v1', 'unavailable_response': unavailable_response,
+            }},
+        })
+        try:
+            PluginHost(manifests=[invalid]).dispatch_configured_http_capability('fallback-http', {})
+        except ConfiguredPluginHttpCapabilityError as exc:
+            assert str(exc) == 'internal_http_capability_unavailable_response_invalid:http_plugin:fallback-http'
+        else:
+            raise AssertionError('unavailable response policy must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -196,4 +280,5 @@ if __name__ == '__main__':
     test_configured_http_capability_can_strip_only_top_level_private_keys()
     test_configured_http_capability_can_normalize_nonmapping_body_only_when_declared()
     test_configured_http_capability_failure_detail_policy_is_closed_and_host_owned()
+    test_configured_http_capability_unavailable_response_is_closed_and_host_owned()
     print('OK: plugin SDK dispatcher verified')

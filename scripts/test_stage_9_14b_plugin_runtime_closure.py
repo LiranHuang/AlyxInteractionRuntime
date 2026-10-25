@@ -2202,6 +2202,8 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     assert 'def internal_singing_generate' not in source
     assert "_media_generation_decision('cosyvoice_tts'" not in source
     assert "_media_generation_decision('acestep_singing'" not in source
+    plugin_config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'unavailable_response:' not in plugin_config
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:

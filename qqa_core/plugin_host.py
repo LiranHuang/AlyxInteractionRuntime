@@ -27,6 +27,7 @@ _LIFECYCLE_POLICIES = frozenset({'fatal', 'audit', 'ignore'})
 _LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})
 _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$')
 _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
+_HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -171,14 +172,12 @@ class PluginHost:
             return None
         return getattr(plugin, 'service', plugin)
 
-    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str, str] | None:
+    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str, str, str, bool] | None:
         target = str(capability or '').strip()
         if not _HTTP_CAPABILITY.fullmatch(target):
             raise ConfiguredPluginHttpCapabilityError('internal_http_capability_name_invalid')
-        matches: list[tuple[PluginManifest, str, str, str, str]] = []
+        matches: list[tuple[PluginManifest, str, str, str, str, str, bool]] = []
         for manifest in self.manifests:
-            if not manifest.enabled:
-                continue
             raw_capabilities = manifest.config.get('internal_http_capabilities') if isinstance(manifest.config, dict) else None
             if raw_capabilities is None:
                 continue
@@ -188,7 +187,7 @@ class PluginHost:
                 name = str(raw_name or '').strip()
                 if not _HTTP_CAPABILITY.fullmatch(name):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_name_invalid:{manifest.name}')
-                allowed_keys = {'operation', 'request_policy', 'body_policy', 'failure_detail_policy'}
+                allowed_keys = {'operation', 'request_policy', 'body_policy', 'failure_detail_policy', 'unavailable_response'}
                 if not isinstance(raw_spec, dict) or 'operation' not in raw_spec or set(raw_spec) - allowed_keys:
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_spec_invalid:{manifest.name}:{name}')
                 operation = str(raw_spec.get('operation') or '').strip()
@@ -203,11 +202,35 @@ class PluginHost:
                 failure_detail_policy = str(raw_spec.get('failure_detail_policy') or '').strip()
                 if 'failure_detail_policy' in raw_spec and failure_detail_policy != 'failed_500_detail_300':
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_failure_detail_policy_invalid:{manifest.name}:{name}')
+                unavailable_detail = ''
+                if 'unavailable_response' in raw_spec:
+                    unavailable_response = raw_spec['unavailable_response']
+                    if not isinstance(unavailable_response, dict) or set(unavailable_response) != {'status', 'detail'}:
+                        raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_unavailable_response_invalid:{manifest.name}:{name}')
+                    status = unavailable_response.get('status')
+                    detail = unavailable_response.get('detail')
+                    if (
+                        not isinstance(status, int)
+                        or isinstance(status, bool)
+                        or status != 500
+                        or not isinstance(detail, str)
+                        or not _HTTP_ERROR_TOKEN.fullmatch(detail)
+                    ):
+                        raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_unavailable_response_invalid:{manifest.name}:{name}')
+                    unavailable_detail = detail
                 if name == target:
-                    matches.append((manifest, operation, request_policy, body_policy, failure_detail_policy))
+                    matches.append((manifest, operation, request_policy, body_policy, failure_detail_policy, unavailable_detail, manifest.enabled))
         if len(matches) > 1:
             raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
         return matches[0] if matches else None
+
+    @staticmethod
+    def _configured_http_capability_unavailable(detail: str) -> PluginResult:
+        if not detail:
+            return PluginResult.pass_(reason='internal_http_capability_unavailable')
+        return PluginResult.reply_('', payload={
+            'decision': {'outcome': 'http_failed', 'status': 500, 'detail': detail},
+        })
 
     def dispatch_configured_http_capability(self, capability: str, body: Any) -> PluginResult:
         """Dispatch exactly one manifest-declared internal HTTP capability.
@@ -218,7 +241,9 @@ class PluginHost:
         resolved = self._configured_http_capability(capability)
         if resolved is None:
             return PluginResult.pass_(reason='internal_http_capability_unavailable')
-        manifest, operation, request_policy, body_policy, failure_detail_policy = resolved
+        manifest, operation, request_policy, body_policy, failure_detail_policy, unavailable_detail, enabled = resolved
+        if not enabled:
+            return self._configured_http_capability_unavailable(unavailable_detail)
         if not isinstance(body, dict):
             if body_policy != 'nonmapping_to_empty_mapping':
                 raise TypeError('internal_http_capability_body_must_be_mapping')
@@ -227,11 +252,18 @@ class PluginHost:
             request = dict(body)
         if request_policy == 'strip_private_keys':
             request = {key: value for key, value in request.items() if not str(key).startswith('_')}
-        result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
-            '_qqa_internal_operation': operation,
-            '_qqa_internal_payload': {'request': request, 'capability': str(capability or '').strip()},
-        }))
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': operation,
+                '_qqa_internal_payload': {'request': request, 'capability': str(capability or '').strip()},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_http_capability_dispatch_error', capability=str(capability or '').strip(), error_type=exc.__class__.__name__)
+            return self._configured_http_capability_unavailable(unavailable_detail)
+        if result.type == PluginResultType.PASS:
+            return self._configured_http_capability_unavailable(unavailable_detail)
         result.payload['_qqa_internal_http_failure_detail_policy'] = failure_detail_policy
+        result.payload.pop('_qqa_internal_http_unavailable_response', None)
         return result
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
