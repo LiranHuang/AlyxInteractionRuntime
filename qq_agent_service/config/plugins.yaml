@@ -109,6 +109,12 @@ plugins:
         unavailable_response:
           status: 500
           detail: arsenal_catalog_start_failed
+      arsenal-catalog-resume:
+        operation: arsenal.catalog_resume.v1
+        failure_detail_policy: failed_500_detail_300
+        unavailable_response:
+          status: 500
+          detail: arsenal_catalog_resume_failed
     legacy_handler: plugins.arsenal.runtime.try_handle
     scope:
       default: enabled

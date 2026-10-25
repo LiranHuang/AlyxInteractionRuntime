@@ -648,29 +648,29 @@ class ArsenalPlugin:
             try:
                 result = self.service.resume_catalog_session(dict(request) if isinstance(request, dict) else {})
             except ValueError as exc:
+                detail = str(exc).strip() or 'invalid_catalog_resume'
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
+                    'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': detail},
                 })
             except Exception as exc:
-                self.services.audit('arsenal_catalog_resume_failed', error_type=exc.__class__.__name__)
+                detail = str(exc).strip() or exc.__class__.__name__
+                self.services.audit('internal_arsenal_catalog_resume_failed', exception_type=exc.__class__.__name__, error_preview=detail[:300])
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
-                    },
+                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': detail},
                 })
             if not isinstance(result, dict):
-                self.services.audit('arsenal_catalog_resume_failed', error_type='plugin_result_invalid')
+                self.services.audit('internal_arsenal_catalog_resume_failed', exception_type='plugin_decision_invalid')
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
+                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_resume_failed'},
                 })
+            result = dict(result)
+            self.services.audit('internal_arsenal_catalog_resume_finished', submitted=bool(result.get('submitted')), run_id=str(result.get('run_id') or ''), reason=str(result.get('reason') or ''))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
+                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': bool(result.get('submitted')), 'result': result}},
             })
         if operation == ARSENAL_LAUNCH_NOTICE_GATE_OPERATION:
             event = payload.get('event')
