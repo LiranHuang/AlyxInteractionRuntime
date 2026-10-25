@@ -209,6 +209,16 @@ def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any
     return dict(gate_result) if isinstance(gate_result, dict) else None
 
 
+def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('join_workflows', '', {
+        '_qqa_internal_operation': 'join_workflows.group_add_request.v1',
+        '_qqa_internal_payload': {'event': dict(event)},
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return dict(result) if isinstance(result, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -2931,10 +2941,9 @@ async def snowluma_webhook(request: Request):
             if not event.get('comment'):
                 event['comment'] = event.get('answer') or event.get('message') or ''
             audit('join_request_dispatch_started', {'group_id': str(event.get('group_id') or ''), 'user_id': str(event.get('user_id') or ''), 'flag': str(event.get('flag') or '')})
-            service = _plugin_route_service('join_workflows')
-            if service is None:
+            result = _join_workflows_group_add_request_decision(event)
+            if result is None:
                 return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
-            result = service.handle_group_add_request(event, audit=audit)
             return JSONResponse(result)
 
     if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
