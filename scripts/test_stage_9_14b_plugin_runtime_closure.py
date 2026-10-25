@@ -2423,6 +2423,41 @@ def test_alyx_daily_welfare_startup_readiness_is_plugin_owned_and_fail_fast() ->
     assert lifecycle_source.index('_alyx_daily_welfare_startup_readiness()') < lifecycle_source.index('_proactive_lifecycle_start()')
 
 
+def test_join_workflows_owns_newcomer_followup_operations() -> None:
+    from plugins.join_workflows.plugin import JoinWorkflowsPlugin
+    from qq_agent_service.app import newcomer_followup
+
+    plugin = JoinWorkflowsPlugin()
+    original_active = newcomer_followup.active_item
+    original_submit = newcomer_followup.submit_newcomer_non_at_message
+    try:
+        newcomer_followup.active_item = lambda group_id, user_id: {'group_id': group_id, 'user_id': user_id} if group_id == 'g1' else None
+        active = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1'},
+        })).to_legacy()
+        inactive = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+            '_qqa_internal_payload': {'group_id': 'g2', 'user_id': 'u1'},
+        })).to_legacy()
+        assert isinstance(active, dict) and active['decision'] == {'active': True}
+        assert isinstance(inactive, dict) and inactive['decision'] == {'active': False}
+        submitted: list[dict] = []
+        newcomer_followup.submit_newcomer_non_at_message = lambda **kwargs: submitted.append(kwargs) or {'submitted': True, 'reason': 'active_newcomer_followup'}
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'join_workflows.newcomer_followup_submit.v1',
+            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'text': 'hello', 'message_id': 'm1', 'recent': [], 'current_speaker': {'name': 'n'}},
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == {'result': {'submitted': True, 'reason': 'active_newcomer_followup'}}
+        assert submitted == [{'group_id': 'g1', 'user_id': 'u1', 'text': 'hello', 'message_id': 'm1', 'recent': [], 'current_speaker': {'name': 'n'}}]
+    finally:
+        newcomer_followup.active_item = original_active
+        newcomer_followup.submit_newcomer_non_at_message = original_submit
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'def active_newcomer_followup(' not in source
+    assert 'def submit_newcomer_non_at_message(' not in source
+
+
 def test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts() -> None:
     from app import main
     from plugins.wotb import plugin as wotb_plugin
@@ -2589,6 +2624,7 @@ if __name__ == '__main__':
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_alyx_daily_welfare_startup_readiness_is_plugin_owned_and_fail_fast()
+    test_join_workflows_owns_newcomer_followup_operations()
     test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()

@@ -20,7 +20,7 @@ def run() -> dict:
             out['tests_passed'] += 1
         except Exception as exc:
             out['tests_failed'] += 1
-            out['failed_tests'].append({'name': name, 'error': str(exc)})
+            out['failed_tests'].append({'name': name, 'error': f'{exc.__class__.__name__}: {exc}'})
 
     def t_newcomer_payload_uses_group_session():
         with tempfile.TemporaryDirectory() as td:
@@ -36,12 +36,11 @@ def run() -> dict:
                 result = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='我是新人，刚进群', message_id='m1', recent=[])
                 assert result.get('submitted') is True, result
                 payload = captured[-1]
-                assert payload['task_type'] == 'newcomer_group_chat'
-                assert payload['group']['group_id'] == '111840729'
-                assert payload['current_speaker']['user_id'] == '2598066179'
-                assert payload['user_profile_context']['user_id'] == '2598066179'
-                assert 'group_recent_context' in payload and payload['group_recent_context']['group_id'] == '111840729'
-                assert 'user_recent_context' in payload and payload['user_recent_context']['user_id'] == '2598066179'
+                assert payload['task_type'] == 'newcomer_group_chat', payload
+                assert payload['group']['group_id'] == '111840729', payload
+                assert payload['current_speaker']['user_id'] == '2598066179', payload
+                assert payload['user_profile_context']['user_id'] == '2598066179', payload
+                assert payload['conversation_context'] == {'recent': [], 'summary': ''}, payload
                 assert payload.get('user_input_with_ids'), 'newcomer route must use canonical QQMA payload builder identity block'
                 assert _conversation_lane_for_payload(payload).startswith('observed_newcomer_')
                 assert build_conversation_id(payload['group']['group_id'], payload['user']['user_id'], _conversation_lane_for_payload(payload)).startswith('group:111840729:observed_newcomer_')
@@ -219,15 +218,12 @@ def run() -> dict:
         orig_get_recent = router.get_recent
         orig_update_user_seen = router.update_user_seen
         orig_append_group_memory = router.append_group_memory
-        orig_skill_route = router.skill_route
-        orig_help = router.get_help_reply
-        orig_active = router.active_newcomer_followup
-        orig_submit = router.submit_newcomer_non_at_message
+        orig_skill_route = router._route_plugins
+        orig_active = router._newcomer_followup_active
+        orig_submit = router._submit_newcomer_followup_non_at_message
         orig_observed = router._submit_observed_non_at_to_qqma
         orig_quota = router._handle_group_quota_for_qqma
         orig_append_turn = router._append_conversation_turn
-        orig_record_activity = router.record_qqma_group_activity
-        orig_wotb = router.wotb_stats._looks_like_wotb_command
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
@@ -235,15 +231,12 @@ def run() -> dict:
             router.get_recent = lambda *a, **k: []
             router.update_user_seen = lambda *a, **k: None
             router.append_group_memory = lambda *a, **k: True
-            router.skill_route = lambda *a, **k: None
-            router.get_help_reply = lambda *a, **k: ('', '')
-            router.active_newcomer_followup = lambda group_id, user_id: {'group_id': str(group_id), 'user_id': str(user_id)}
-            router.submit_newcomer_non_at_message = lambda **kw: submitted.append(dict(kw)) or {'submitted': True, 'session_key': 'agent:qqmanageragent:conv:group'}
+            router._route_plugins = lambda *a, **k: None
+            router._newcomer_followup_active = lambda group_id, user_id: True
+            router._submit_newcomer_followup_non_at_message = lambda **kw: submitted.append(dict(kw)) or {'submitted': True, 'session_key': 'agent:qqmanageragent:conv:group'}
             router._submit_observed_non_at_to_qqma = lambda **kw: (_ for _ in ()).throw(AssertionError('observed lane should not be used for active newcomer'))
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router._append_conversation_turn = lambda *a, **k: None
-            router.record_qqma_group_activity = lambda **kw: None
-            router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
             assert reply == '__NO_REPLY__'
             assert submitted and submitted[0]['group_id'] == '111840729' and submitted[0]['user_id'] == '2598066179'
@@ -255,15 +248,12 @@ def run() -> dict:
             router.get_recent = orig_get_recent
             router.update_user_seen = orig_update_user_seen
             router.append_group_memory = orig_append_group_memory
-            router.skill_route = orig_skill_route
-            router.get_help_reply = orig_help
-            router.active_newcomer_followup = orig_active
-            router.submit_newcomer_non_at_message = orig_submit
+            router._route_plugins = orig_skill_route
+            router._newcomer_followup_active = orig_active
+            router._submit_newcomer_followup_non_at_message = orig_submit
             router._submit_observed_non_at_to_qqma = orig_observed
             router._handle_group_quota_for_qqma = orig_quota
             router._append_conversation_turn = orig_append_turn
-            router.record_qqma_group_activity = orig_record_activity
-            router.wotb_stats._looks_like_wotb_command = orig_wotb
 
     def t_router_newcomer_direct_mention_bypasses_quota_gate():
         captured: list[dict] = []
@@ -274,14 +264,11 @@ def run() -> dict:
         orig_get_recent = router.get_recent
         orig_update_user_seen = router.update_user_seen
         orig_append_group_memory = router.append_group_memory
-        orig_skill_route = router.skill_route
-        orig_help = router.get_help_reply
-        orig_active = router.active_newcomer_followup
+        orig_skill_route = router._route_plugins
+        orig_active = router._newcomer_followup_active
         orig_quota = router._handle_group_quota_for_qqma
         orig_generate = router.generate_model_reply
         orig_append_turn = router._append_conversation_turn
-        orig_record_activity = router.record_qqma_group_activity
-        orig_wotb = router.wotb_stats._looks_like_wotb_command
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
@@ -289,14 +276,11 @@ def run() -> dict:
             router.get_recent = lambda *a, **k: []
             router.update_user_seen = lambda *a, **k: None
             router.append_group_memory = lambda *a, **k: True
-            router.skill_route = lambda *a, **k: None
-            router.get_help_reply = lambda *a, **k: ('', '')
-            router.active_newcomer_followup = lambda group_id, user_id: {'group_id': str(group_id), 'user_id': str(user_id)}
+            router._route_plugins = lambda *a, **k: None
+            router._newcomer_followup_active = lambda group_id, user_id: True
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: quota_calls.append({'group_id': group_id, 'user_id': user_id}) or (False, 'should-not-run', {'allowed': False})
             router.generate_model_reply = lambda payload, timeout_seconds: captured.append(dict(payload)) or {'reply': '可以，先告诉我你的游戏昵称。', 'backend_used': 'test'}
             router._append_conversation_turn = lambda *a, **k: None
-            router.record_qqma_group_activity = lambda **kw: None
-            router.wotb_stats._looks_like_wotb_command = lambda *a, **k: False
             reply, events = router.handle_message(
                 'group',
                 '2598066179',
@@ -320,14 +304,11 @@ def run() -> dict:
             router.get_recent = orig_get_recent
             router.update_user_seen = orig_update_user_seen
             router.append_group_memory = orig_append_group_memory
-            router.skill_route = orig_skill_route
-            router.get_help_reply = orig_help
-            router.active_newcomer_followup = orig_active
+            router._route_plugins = orig_skill_route
+            router._newcomer_followup_active = orig_active
             router._handle_group_quota_for_qqma = orig_quota
             router.generate_model_reply = orig_generate
             router._append_conversation_turn = orig_append_turn
-            router.record_qqma_group_activity = orig_record_activity
-            router.wotb_stats._looks_like_wotb_command = orig_wotb
 
     test_case('newcomer_payload_uses_group_session', t_newcomer_payload_uses_group_session)
     test_case('newcomer_low_signal_stays_silent_before_qqma', t_newcomer_low_signal_stays_silent_before_qqma)

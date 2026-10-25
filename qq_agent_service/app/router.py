@@ -78,10 +78,6 @@ def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None 
     return _PLUGIN_RUNTIME.dispatch_named_legacy(name, content, context)
 
 
-def _plugin_service(name: str) -> Any | None:
-    return _PLUGIN_RUNTIME.get_service(name)
-
-
 def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     routed = _route_named_plugin(plugin, '', {
         '_qqa_internal_operation': operation,
@@ -147,14 +143,19 @@ def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: l
     return outcomes
 
 
-def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:
-    from qq_agent_service.app.newcomer_followup import active_item
-    return active_item(group_id, user_id)
+def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | None) -> bool:
+    decision = _request_plugin_decision('join_workflows', 'join_workflows.newcomer_followup_active.v1', {
+        'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+    })
+    return isinstance(decision, dict) and decision.get('active') is True
 
 
-def submit_newcomer_non_at_message(**kwargs: Any) -> dict[str, Any]:
-    from qq_agent_service.app.newcomer_followup import submit_newcomer_non_at_message as submit
-    return submit(**kwargs)
+def _submit_newcomer_followup_non_at_message(**kwargs: Any) -> dict[str, Any] | None:
+    decision = _request_plugin_decision('join_workflows', 'join_workflows.newcomer_followup_submit.v1', kwargs)
+    if isinstance(decision, dict) and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+        raise RuntimeError(decision['error'])
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return dict(result) if isinstance(result, dict) else None
 
 
 _MENTION_PARSE_PATH = QQAGENT_ROOT / 'app' / 'mention_parse.py'
@@ -1320,7 +1321,7 @@ def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
 def _is_active_newcomer_direct_qqma_chat(scene: str | None, group_id: str | None, user_id: str | None, has_bot_mention: bool) -> bool:
     if str(scene or '') != 'group' or not has_bot_mention:
         return False
-    return bool(active_newcomer_followup(group_id, user_id))
+    return _newcomer_followup_active(group_id, user_id)
 
 
 def _mark_payload_as_newcomer_direct_chat(payload: dict[str, Any], *, group_id: str | None, user_id: str | None, message_id: str | None) -> None:
@@ -2715,10 +2716,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return '__NO_REPLY__', audit_events
         has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
         has_forward_context = bool(has_forward_card or _forward_records_text or _forward_image_segments)
-        newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+        newcomer_active = _newcomer_followup_active(group_id, user_id)
         if newcomer_active:
             try:
-                result = submit_newcomer_non_at_message(
+                result = _submit_newcomer_followup_non_at_message(
                     group_id=str(group_id or ''),
                     user_id=str(user_id or ''),
                     text=cleaned,
@@ -2726,7 +2727,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                     recent=recent,
                     current_speaker=current_speaker,
                 )
-                audit_events.append({'event_type': 'newcomer_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'submitted': bool(result.get('submitted')), 'session_key': str(result.get('session_key') or ''), 'reason': str(result.get('reason') or '')}})
+                audit_events.append({'event_type': 'newcomer_non_at_qqma_submitted', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'chars': len(cleaned), 'submitted': bool((result or {}).get('submitted')), 'session_key': str((result or {}).get('session_key') or ''), 'reason': str((result or {}).get('reason') or '')}})
             except Exception as exc:
                 audit_events.append({'event_type': 'newcomer_non_at_qqma_submit_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]}})
             return '__NO_REPLY__', audit_events

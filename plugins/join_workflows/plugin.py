@@ -8,6 +8,8 @@ from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION = 'join_workflows.group_add_request.v1'
 JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION = 'join_workflows.group_increase.v1'
+JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION = 'join_workflows.newcomer_followup_active.v1'
+JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION = 'join_workflows.newcomer_followup_submit.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -69,6 +71,36 @@ class JoinWorkflowsPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION:
+            from qq_agent_service.app import newcomer_followup
+            item = newcomer_followup.active_item(str(payload.get('group_id') or ''), str(payload.get('user_id') or ''))
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'join_workflows_operation': operation,
+                'decision': {'active': item is not None},
+            })
+        if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION:
+            try:
+                from qq_agent_service.app import newcomer_followup
+                result = newcomer_followup.submit_newcomer_non_at_message(
+                    group_id=str(payload.get('group_id') or ''),
+                    user_id=str(payload.get('user_id') or ''),
+                    text=str(payload.get('text') or ''),
+                    message_id=str(payload.get('message_id') or ''),
+                    recent=list(payload.get('recent') or []) if isinstance(payload.get('recent'), list) else [],
+                    current_speaker=dict(payload.get('current_speaker') or {}) if isinstance(payload.get('current_speaker'), dict) else None,
+                )
+                if not isinstance(result, dict):
+                    raise TypeError('newcomer_followup_submit_result_invalid')
+            except Exception as exc:
+                self.services.audit('join_workflows_newcomer_followup_submit_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'join_workflows_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'join_workflows_operation': operation,
+                'decision': {'result': dict(result)},
+            })
         if operation == JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION:
             event = payload.get('event')
             if not isinstance(event, dict):
