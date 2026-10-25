@@ -1439,7 +1439,7 @@ if __name__ == '__main__':
     test_item_story_progress_decision_uses_target_progress_window()
     test_manual_affinity_set_updates_canonical_score_fields()
     test_chapter_progress_waits_for_next_chapter_requirements()
-    test_chapter_delta_unlocks_all_crossed_story_nodes()
+    test_chapter_delta_unlocks_only_nodes_crossed_within_single_turn_cap()
     test_storyline_node_hints_are_stage_specific_for_same_trigger_tag()
     test_all_story_nodes_with_shared_tags_have_distinct_public_hints()
     test_storyline_keeps_repair_node_when_conflict_is_unrepaired()
