@@ -641,17 +641,19 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if not isinstance(decision, dict):
         raise HTTPException(status_code=502, detail='plugin_capability_unavailable')
+    def has_status(value: Any, expected: int | set[int]) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool) and (value in expected if isinstance(expected, set) else value == expected)
     if (
         set(decision) == {'outcome', 'status', 'body'}
         and decision.get('outcome') == 'http_success'
-        and decision.get('status') == 200
+        and has_status(decision.get('status'), 200)
         and isinstance(decision.get('body'), dict)
     ):
         return dict(decision['body'])
     if (
         set(decision) == {'outcome', 'status', 'detail'}
         and decision.get('outcome') == 'http_rejected'
-        and decision.get('status') == 400
+        and has_status(decision.get('status'), 400)
         and isinstance(decision.get('detail'), str)
         and bool(decision['detail'].strip())
     ):
@@ -659,7 +661,7 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
     if (
         set(decision) == {'outcome', 'status', 'detail'}
         and decision.get('outcome') == 'http_denied'
-        and decision.get('status') == 403
+        and has_status(decision.get('status'), 403)
         and isinstance(decision.get('detail'), str)
         and bool(decision['detail'].strip())
     ):
@@ -667,7 +669,7 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
     if (
         set(decision) == {'outcome', 'status', 'detail'}
         and decision.get('outcome') == 'http_failed'
-        and decision.get('status') in {500, 502}
+        and has_status(decision.get('status'), {500, 502})
         and isinstance(decision.get('detail'), str)
         and bool(decision['detail'].strip())
     ):

@@ -2186,6 +2186,9 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
             ({'outcome': 'http_failed', 'status': 500, 'detail': 'action failed'}, 500, 'action failed'),
             ({'outcome': 'http_failed', 'status': 502, 'detail': 'comfyui_wai_generation_failed'}, 502, 'comfyui_wai_generation_failed'),
             ({'outcome': 'success', 'result': {'media_path': '/tmp/bad'}}, 502, 'plugin_capability_invalid_response'),
+            ({'outcome': 'http_success', 'status': 200.0, 'body': {'media_path': '/tmp/bad'}}, 502, 'plugin_capability_invalid_response'),
+            ({'outcome': 'http_denied', 'status': 403.0, 'detail': 'owner required'}, 502, 'plugin_capability_invalid_response'),
+            ({'outcome': 'http_failed', 'status': True, 'detail': 'bad status'}, 502, 'plugin_capability_invalid_response'),
         ):
             main.plugin_runtime = lambda decision=decision: CapabilityRuntime('comfyui-wai-generate', decision)
             try:
