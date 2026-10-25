@@ -27,6 +27,21 @@ class PocketPalouPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == 'pocket_palou.purchase_spend.v1':
+            try:
+                wallet, tx = self.spend_palou_coins_for_purchase(
+                    str(payload.get('user_id') or ''), int(payload.get('amount') or 0), str(payload.get('reason') or ''),
+                )
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'ok': False, 'error': str(exc)}})
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'ok': True, 'wallet': dict(wallet) if isinstance(wallet, dict) else {}, 'tx': dict(tx) if isinstance(tx, dict) else {},
+            }})
+        if operation == 'pocket_palou.help_text.v1':
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'text': self.help_text()}})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not _looks_like_pocket_palou(text, legacy_context):

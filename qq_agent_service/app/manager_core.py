@@ -536,9 +536,10 @@ TOPIC_HELP_ALIASES = {
 
 def _topic_help_reply(topic: str, expanded: bool) -> str:
     if topic == 'palou':
-        from qq_agent_service.app.router import _plugin_service
-        service = _plugin_service('pocket_palou')
-        return service.help_text() if service is not None else '口袋帕佬插件当前不可用喵。'
+        from qq_agent_service.app.router import _request_plugin_decision
+        decision = _request_plugin_decision('pocket_palou', 'pocket_palou.help_text.v1', {})
+        text = decision.get('text') if isinstance(decision, dict) else None
+        return text if isinstance(text, str) and text.strip() else '口袋帕佬插件当前不可用喵。'
 
     replies = {
         'wotb': (

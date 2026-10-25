@@ -525,6 +525,30 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
     assert "_plugin_service('title')" not in source and '.product_catalog(' not in source
 
 
+def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
+    from qq_agent_service.app import asset_market, manager_core, router
+    from plugins.pocket_palou.plugin import PocketPalouPlugin
+    plugin = PocketPalouPlugin()
+    plugin.spend_palou_coins_for_purchase = lambda *_args: ({'palou_coins': 5}, {'tx_id': 't1'})
+    plugin.help_text = lambda: 'palou help'
+    spend = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.purchase_spend.v1', '_qqa_internal_payload': {'user_id': 'u1', 'amount': 3, 'reason': 'r'}})).to_legacy()
+    help_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.help_text.v1'})).to_legacy()
+    assert isinstance(spend, dict) and spend['decision']['ok'] is True and isinstance(help_result, dict) and help_result['decision']['text'] == 'palou help'
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'text': 'plugin help'}}
+        assert manager_core._topic_help_reply('palou', False) == 'plugin help'
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert manager_core._topic_help_reply('palou', False) == '口袋帕佬插件当前不可用喵。'
+    finally:
+        router._route_named_plugin = original
+    for path in (ROOT / 'qq_agent_service/app/asset_market.py', ROOT / 'qq_agent_service/app/manager_core.py'):
+        source = path.read_text(encoding='utf-8')
+        assert "_plugin_service('pocket_palou')" not in source
+    assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'qq_agent_service/app/asset_market.py').read_text(encoding='utf-8')
+    assert '.help_text(' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -719,6 +743,7 @@ if __name__ == '__main__':
     test_comfyui_wai_generation_operation_is_plugin_owned_and_router_fails_closed()
     test_group_card_audit_operations_are_plugin_owned()
     test_title_product_catalog_is_plugin_owned_and_fails_closed()
+    test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
