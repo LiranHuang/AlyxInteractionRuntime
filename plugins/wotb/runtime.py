@@ -61,8 +61,6 @@ AUTO_BIND_SUGGESTIONS_PATH = STATE_DIR / 'auto_bind_suggestions.json'
 PENDING_DELEGATE_BIND_PATH = STATE_DIR / 'pending_delegate_bindings.json'
 PENDING_DETAIL_QUERY_PATH = STATE_DIR / 'pending_detail_queries.json'
 SEEN_BIND_MESSAGES_PATH = STATE_DIR / 'seen_bind_messages.json'
-SNOWLUMA_CFG_PATH = Path('/home/leon/OpenClawWorkspaces/QQAgent/config/adapters/snowluma.yaml')
-
 CACHE_TTL_SECONDS = 600
 QUERY_PROVIDER = 'api_only'
 CHAT_GATE_BOUND_FAST_PATH_DEFAULT = True

@@ -9,14 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above
 from qq_agent_service.app.config_service import get_feature_config, get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 QQAGENT_ROOT = SERVICE_ROOT.parent
-SNOWLUMA_CFG_PATH = QQAGENT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
 WOTB_BINDINGS_PATH = get_wotb_bindings_path()
 STATE_DIR = SERVICE_ROOT / 'state' / 'group_card_audit'
 LAST_PREVIEW_PATH = STATE_DIR / 'last_preview.json'

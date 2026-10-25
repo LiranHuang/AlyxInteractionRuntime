@@ -350,6 +350,15 @@ def test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sou
     assert 'INBOUND_ACTIVITY_RECORD_OPERATION' not in plugin_source
 
 
+def test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations() -> None:
+    wotb_source = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
+    group_card_source = (ROOT / 'plugins/group_card_audit/runtime.py').read_text(encoding='utf-8')
+    assert 'SNOWLUMA_CFG_PATH' not in wotb_source
+    assert 'SNOWLUMA_CFG_PATH' not in group_card_source
+    assert '/home/leon/OpenClawWorkspaces/QQAgent/config/adapters/snowluma.yaml' not in wotb_source
+    assert 'AUDIT_LOG_PATH = QQAGENT_ROOT /' in group_card_source
+
+
 def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
     from qq_agent_service.app import router
 
@@ -3025,5 +3034,6 @@ if __name__ == '__main__':
     test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_join_workflows_owns_newcomer_followup_operations()
+    test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')
