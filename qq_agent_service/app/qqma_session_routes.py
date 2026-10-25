@@ -802,13 +802,16 @@ def active_routes() -> list[dict[str, Any]]:
                 route['route_key'] = route_key
                 out.append(route)
                 continue
-            if active or state or poll_until or observe_until:
-                raw['qqma_poll_active'] = False
-                raw['qqma_poll_state'] = 'idle'
-                raw['qqma_poll_until_ms'] = 0
-                raw['qqma_observe_until_ms'] = 0
-                raw['active_run_ids'] = []
-                raw['qqma_typing_until_ms'] = 0
+            idle_state = {
+                'qqma_poll_active': False,
+                'qqma_poll_state': 'idle',
+                'qqma_poll_until_ms': 0,
+                'qqma_observe_until_ms': 0,
+                'active_run_ids': [],
+                'qqma_typing_until_ms': 0,
+            }
+            if any(raw.get(field) != value for field, value in idle_state.items()):
+                raw.update(idle_state)
                 raw['updated_at'] = now_iso()
                 data[raw_key] = raw
                 changed = True

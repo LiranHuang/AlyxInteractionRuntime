@@ -196,6 +196,40 @@ def test_active_routes_does_not_rewrite_normalized_foreign_agent_routes():
             qqma_session_routes._JSON_CACHE.clear()
 
 
+def test_active_routes_does_not_rewrite_normalized_current_agent_idle_routes():
+    with tempfile.TemporaryDirectory() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        old_match = qqma_session_routes.session_key_matches_active_agent
+        old_write = qqma_session_routes._write_json
+        writes = []
+        try:
+            qqma_session_routes.ROUTES_PATH = Path(td) / 'routes.json'
+            qqma_session_routes.ROUTES_PATH.write_text(json.dumps({
+                'private:current': {
+                    'route_key': 'private:current',
+                    'scene': 'private',
+                    'user_id': 'current',
+                    'session_id': 'agent:qqmanageragent:qqbot:direct:current',
+                    'qqma_poll_active': False,
+                    'qqma_poll_state': 'idle',
+                    'qqma_poll_until_ms': 0,
+                    'qqma_observe_until_ms': 0,
+                    'active_run_ids': [],
+                    'qqma_typing_until_ms': 0,
+                    'updated_at': '2026-01-01T00:00:00Z',
+                },
+            }), encoding='utf-8')
+            qqma_session_routes.session_key_matches_active_agent = lambda _value: True
+            qqma_session_routes._write_json = lambda *args, **kwargs: writes.append((args, kwargs))
+            assert qqma_session_routes.active_routes() == []
+            assert writes == []
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes.session_key_matches_active_agent = old_match
+            qqma_session_routes._write_json = old_write
+            qqma_session_routes._JSON_CACHE.clear()
+
+
 def test_cleanup_expired_observed_sessions_deletes_openclaw_session_files():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
