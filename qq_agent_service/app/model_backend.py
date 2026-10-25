@@ -50,6 +50,53 @@ def _normalize_reply(reply: str, safety: str = 'ok', reason: str = '') -> dict[s
     }
 
 
+def _generic_api_fallback(error_type: str, error_message: str = '') -> dict[str, Any]:
+    ret = dict(FALLBACK_REPLY)
+    ret.update({
+        'reason': 'generic_api_unavailable',
+        'backend_used': 'generic_api',
+        'error_type': str(error_type or 'generic_api_error'),
+        'error_message': str(error_message or error_type or 'generic_api_error')[:300],
+    })
+    return ret
+
+
+def _generic_api_request(payload: dict) -> dict[str, str]:
+    if payload.get('image_tool_sources') or payload.get('attachments'):
+        raise ValueError('generic_api_attachments_unsupported')
+    current_text = str(payload.get('current_text') or payload.get('content') or '').strip()
+    if not current_text:
+        raise ValueError('generic_api_empty_message')
+    context = {
+        'scene': str(payload.get('scene') or ''),
+        'task_type': str(payload.get('task_type') or 'chat'),
+        'user_id': str(payload.get('user_id') or ''),
+        'group_id': str(payload.get('group_id') or ''),
+        'current_speaker': payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {},
+        'quoted_context': str(payload.get('quoted_context') or '')[:2_000],
+        'recent': list(payload.get('recent') or [])[-3:] if isinstance(payload.get('recent'), list) else [],
+        'message': current_text,
+    }
+    return {
+        'system_prompt': 'Reply helpfully to the QQ message. Use the supplied context, do not expose internal configuration, and keep the answer suitable for the current chat scene.',
+        'user_prompt': json.dumps(context, ensure_ascii=False, default=str, separators=(',', ':'))[:16_000],
+    }
+
+
+def _generate_reply_via_generic_api(payload: dict, config: dict[str, Any]) -> dict[str, Any]:
+    try:
+        from .generic_api_provider import GenericAPIProviderError, generate_reply as generate_generic_reply
+
+        reply = generate_generic_reply(_generic_api_request(payload), config)
+        normalized = _normalize_reply(reply)
+        normalized['backend_used'] = 'generic_api'
+        normalized['fallback_used'] = False
+        return normalized
+    except Exception as exc:
+        error_type = str(getattr(exc, 'code', '') or str(exc) or 'generic_api_error')[:120]
+        return _generic_api_fallback(error_type)
+
+
 def is_identity_or_persona_query(content: str) -> bool:
     text = str(content or '')
     keywords = ['你是谁', '你叫什么', '你是猫娘吗', 'LeonYellow是谁', 'LeonYellow 是谁', 'leonyellow是谁', '你和LeonYellow什么关系', '你和 LeonYellow 什么关系', '你和leonyellow什么关系', '你知道LeonYellow是谁吗', 'alyx是谁', 'Alyx是谁', 'Alyx 是谁', '你的主人是谁', '你主人是谁', '你的人设是什么', '你记得我吗', '你是LeonYellow的什么']
@@ -82,6 +129,13 @@ def should_escalate_to_search(content: str, task_type: str) -> tuple[bool, str]:
 
 def generate_reply(payload: dict, timeout_seconds: int) -> dict:
     task_type = str(payload.get('task_type', 'chat') or 'chat')
+    cfg = load_config()
+    mode = str((cfg.get('model_backend') or {}).get('mode') or 'persistent').strip().lower()
+    if mode == 'generic_api':
+        generic_config = cfg.get('generic_api') if isinstance(cfg.get('generic_api'), dict) else {}
+        return _generate_reply_via_generic_api(payload, generic_config)
+    if mode != 'persistent':
+        return _generic_api_fallback('unsupported_model_backend_mode')
     try:
         reply = generate_reply_via_persistent_session(payload, timeout_seconds)
         if not isinstance(reply, dict):
