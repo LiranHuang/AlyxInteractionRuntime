@@ -186,11 +186,13 @@ def main() -> None:
     assert generic_tool.get('recommended_command') == '军火库'
     assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
     assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
-    class ArsenalService:
-        def match_explicit_product_names(self, *_args, **_kwargs):
-            return [{'name': '进阶战令'}]
+    def product_match_route(name, _content, context):
+        assert name == 'arsenal'
+        assert context['_qqa_internal_operation'] == 'arsenal.explicit_product_match.v1'
+        assert context['_qqa_internal_payload'] == {'text': '进阶战令', 'user_id': '534612161'}
+        return {'decision': {'products': [{'name': '进阶战令'}]}}
 
-    with patch.object(router, '_plugin_service', lambda name: ArsenalService() if name == 'arsenal' else None):
+    with patch.object(router, '_route_named_plugin', product_match_route):
         built_product_payload, _product_ctx = _build_qqma_prompt_payload(
             base_payload={'task_type': 'chat', 'message_id': 'build-product-001'},
             task_type='chat',

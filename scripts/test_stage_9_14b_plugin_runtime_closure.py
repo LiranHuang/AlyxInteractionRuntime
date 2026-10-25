@@ -422,6 +422,48 @@ def test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignore
     assert '.extract_context(' not in source
 
 
+def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> None:
+    from qq_agent_service.app import router
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    plugin.service.match_explicit_product_names = lambda text, user_id: [{'name': text, 'user_id': user_id}, 'invalid']
+    plugin.service.is_passthrough_chat = lambda user_id: user_id == 'chat-user'
+    plugin.service.private_main_menu = lambda user_id: {'reply': f'menu:{user_id}', 'auto_chat': {'activated': True}}
+    cases = [
+        ('arsenal.explicit_product_match.v1', {'text': '进阶战令', 'user_id': 'u1'}, {'products': [{'name': '进阶战令', 'user_id': 'u1'}]}),
+        ('arsenal.private_passthrough_classification.v1', {'user_id': 'chat-user'}, {'passthrough': True}),
+        ('arsenal.private_main_menu.v1', {'user_id': 'u1'}, {'menu': {'reply': 'menu:u1', 'auto_chat': {'activated': True}}}),
+    ]
+    for operation, payload, expected in cases:
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == expected
+
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': [{'name': 'ok'}, 'bad', 3]}}
+        assert router._arsenal_explicit_product_matches('x', 'u1') == [{'name': 'ok'}]
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': {'name': 'bad'}}}
+        assert router._arsenal_explicit_product_matches('x', 'u1') == []
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': False}}
+        assert router._arsenal_private_passthrough('u1') is False
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': 'false'}}
+        assert router._arsenal_private_passthrough('u1') is None
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'menu': {'reply': 'menu', 'auto_chat': {'activated': True}}}}
+        assert router._arsenal_private_main_menu('u1') == {'reply': 'menu', 'auto_chat': {'activated': True}}
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'menu': 'bad'}}
+        assert router._arsenal_private_main_menu('u1') is None
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('arsenal')" not in source
+    assert '.match_explicit_product_names(' not in source
+    assert '.is_passthrough_chat(' not in source
+    assert '.private_main_menu(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -612,6 +654,7 @@ if __name__ == '__main__':
     test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
+    test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

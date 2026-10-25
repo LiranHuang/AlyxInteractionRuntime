@@ -23,6 +23,9 @@ from plugins.arsenal import runtime as ironblood_arsenal
 
 
 ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
+ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
+ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classification.v1'
+ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
 ARSENAL_PRIVATE_SESSION_STEPS = {
     'arsenal_menu',
     'shop_front',
@@ -330,6 +333,27 @@ class ArsenalPlugin:
         self.service.setup(services)
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        user_id = str(payload.get('user_id') or '')
+        if operation == ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION:
+            products = self.service.match_explicit_product_names(str(payload.get('text') or ''), user_id)
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'products': [dict(product) for product in products if isinstance(product, dict)] if isinstance(products, list) else []},
+            })
+        if operation == ARSENAL_PRIVATE_PASSTHROUGH_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'passthrough': self.service.is_passthrough_chat(user_id)},
+            })
+        if operation == ARSENAL_PRIVATE_MAIN_MENU_OPERATION:
+            menu = self.service.private_main_menu(user_id)
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'menu': dict(menu) if isinstance(menu, dict) else None},
+            })
         legacy_context = context.to_legacy()
         text = _strip(context.content)
         if not looks_like_arsenal_command(text, context.user_id):

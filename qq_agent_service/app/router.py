@@ -93,6 +93,30 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
+    decision = _request_plugin_decision('arsenal', 'arsenal.explicit_product_match.v1', {
+        'text': str(text or ''), 'user_id': str(user_id or ''),
+    })
+    products = decision.get('products') if isinstance(decision, dict) else None
+    return [dict(product) for product in products if isinstance(product, dict)] if isinstance(products, list) else []
+
+
+def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
+    decision = _request_plugin_decision('arsenal', 'arsenal.private_passthrough_classification.v1', {
+        'user_id': str(user_id or ''),
+    })
+    candidate = decision.get('passthrough') if isinstance(decision, dict) else None
+    return candidate if isinstance(candidate, bool) else None
+
+
+def _arsenal_private_main_menu(user_id: str | None) -> dict[str, Any] | None:
+    decision = _request_plugin_decision('arsenal', 'arsenal.private_main_menu.v1', {
+        'user_id': str(user_id or ''),
+    })
+    menu = decision.get('menu') if isinstance(decision, dict) else None
+    return dict(menu) if isinstance(menu, dict) else None
+
+
 def _prompt_plugin_fragments(group_id: str | None) -> tuple[dict[str, Any] | None, str]:
     gid = str(group_id or '')
     moderation_capability: dict[str, Any] | None = None
@@ -666,8 +690,7 @@ def _arsenal_qqa_tool_context(
     normalized_scene = str(scene or ('group' if str(group_id or '').strip() else 'private'))
     products = []
     if normalized_scene == 'private':
-        arsenal = _plugin_service('arsenal')
-        products = arsenal.match_explicit_product_names(current_text, str(user_id or '')) if arsenal is not None else []
+        products = _arsenal_explicit_product_matches(current_text, user_id)
     if products:
         return {
             'enabled': True,
@@ -2987,31 +3010,34 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
 
-    arsenal_service = _plugin_service('arsenal')
-    if scene == 'private' and arsenal_service is not None and not arsenal_service.is_passthrough_chat(user_id):
-        private_menu = arsenal_service.private_main_menu(user_id)
-        menu_reply = str(private_menu.get('reply') or '')
-        auto_chat = private_menu.get('auto_chat')
-        audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
-        _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
-        proactive_ret = _defer_private_main_menu_proactive_qqma(
-            user_id=user_id,
-            group_id=group_id,
-            message_id=message_id,
-            recent=recent,
-            current_speaker=current_speaker,
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-            originating_user_text=content,
-            dry_run=dry_run,
-            debug_backend=debug_backend,
-            debug_force_persistent_fail=debug_force_persistent_fail,
-            audit_events=audit_events,
-            cfg=cfg,
-        )
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
-        return menu_reply, audit_events
+    initial_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
+    if scene == 'private' and initial_arsenal_passthrough is False:
+        private_menu = _arsenal_private_main_menu(user_id)
+        if private_menu is None:
+            initial_arsenal_passthrough = None
+        else:
+            menu_reply = str(private_menu.get('reply') or '')
+            auto_chat = private_menu.get('auto_chat')
+            audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
+            _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
+            proactive_ret = _defer_private_main_menu_proactive_qqma(
+                user_id=user_id,
+                group_id=group_id,
+                message_id=message_id,
+                recent=recent,
+                current_speaker=current_speaker,
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+                originating_user_text=content,
+                dry_run=dry_run,
+                debug_backend=debug_backend,
+                debug_force_persistent_fail=debug_force_persistent_fail,
+                audit_events=audit_events,
+                cfg=cfg,
+            )
+            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
+            return menu_reply, audit_events
 
 
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
@@ -3043,7 +3069,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal_category, 'route': 'direct_mention'}})
         _append_conversation_turn(user_id, group_id, 'assistant', GROUP_SESSION_C_REFUSAL_REPLY)
         return GROUP_SESSION_C_REFUSAL_REPLY, audit_events
-    if scene == 'private' and arsenal_service is not None and arsenal_service.is_passthrough_chat(user_id) and not dry_run:
+    private_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
+    if scene == 'private' and private_arsenal_passthrough is True and not dry_run:
         private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)
         qqma_quota_info = private_quota_info
         payload_preview['qqma_access_context'] = (private_quota_info or {}).get('access_context') if isinstance(private_quota_info, dict) else {}
