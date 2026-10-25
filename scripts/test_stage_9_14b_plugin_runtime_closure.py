@@ -368,17 +368,6 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
             assert str(exc) == 'priority unavailable'
     finally:
         main._dispatch_named_plugin = original_dispatch
-    original_dispatch = main._dispatch_named_plugin
-    try:
-        main._dispatch_named_plugin = lambda name, content, payload: {'decision': {'candidates': ['_BA_Ushio_Noa_']}}
-        assert main._wotb_join_card_game_id_candidates('card raw') == ['_BA_Ushio_Noa_']
-        for returned in (None, {}, {'decision': {}}, {'decision': {'candidates': 'bad'}}, {'decision': {'candidates': ['ok', 1]}}):
-            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
-            assert main._wotb_join_card_game_id_candidates('card raw') == []
-        main._dispatch_named_plugin = lambda *_args: None
-        assert main.parse_join_request_comment('HHC A团 card raw')['reason'] == '未识别到游戏ID'
-    finally:
-        main._dispatch_named_plugin = original_dispatch
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert '.binding_for_user(' not in source
     assert '.handle_priority(' not in source
@@ -389,10 +378,17 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'handle_priority' for node in ast.walk(handler))
     inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_snowluma_message_async')
     assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
-    parser = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == 'parse_join_request_comment')
-    parser_source = ast.get_source_segment(main_source, parser)
-    assert "_plugin_route_service('wotb')" not in parser_source
-    assert '.extract_game_id_candidates_from_card(' not in parser_source
+    retired = {
+        '_wotb_join_card_game_id_candidates',
+        'parse_join_request_comment',
+        'extract_game_id_candidates_from_join_answer',
+        '_join_wotb_identity_cfg',
+        '_division_from_hint_or_clan',
+        '_snowluma_api_call',
+        'is_snowluma_success',
+    }
+    main_functions = {node.name for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef)}
+    assert not (retired & main_functions)
 
 
 def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> None:
