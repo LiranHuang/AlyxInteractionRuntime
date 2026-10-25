@@ -7,6 +7,8 @@ from plugins.proactive import runtime as proactive_runtime
 MEMORY_BUILD_TRIGGER_OPERATION = 'proactive.memory_build_trigger.v1'
 GROUP_BATCH_RECORD_OPERATION = 'proactive.group_batch_record.v1'
 INBOUND_ACTIVITY_RECORD_OPERATION = 'proactive.inbound_activity_record.v1'
+LIFECYCLE_START_OPERATION = 'proactive.lifecycle_start.v1'
+LIFECYCLE_STOP_OPERATION = 'proactive.lifecycle_stop.v1'
 
 
 class ProactivePlugin:
@@ -25,6 +27,23 @@ class ProactivePlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation in {LIFECYCLE_START_OPERATION, LIFECYCLE_STOP_OPERATION}:
+            try:
+                if operation == LIFECYCLE_START_OPERATION:
+                    self.start()
+                    outcome = 'started'
+                else:
+                    self.stop()
+                    outcome = 'stopped'
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'proactive_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'proactive_operation': operation,
+                'decision': {'outcome': outcome},
+            })
         if operation == INBOUND_ACTIVITY_RECORD_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}

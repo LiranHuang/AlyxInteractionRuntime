@@ -1066,10 +1066,7 @@ async def _startup_weekly_auto_finalize() -> None:
     if welfare_service is None:
         raise RuntimeError('alyx_daily_welfare_plugin_unavailable')
     unified_audit('alyx_daily_welfare_dependencies_ready', plugin='alyx_daily_welfare', dependency='comfyui_wai')
-    proactive_service = _plugin_route_service('proactive')
-    if proactive_service is None:
-        raise RuntimeError('proactive_plugin_unavailable')
-    proactive_service.start()
+    _proactive_lifecycle_start()
     _start_system_request_poll_thread()
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
@@ -1104,9 +1101,7 @@ async def _shutdown_weekly_auto_finalize() -> None:
     if service is not None:
         service.stop_news_watcher()
     stop_qqma_mirror_listener()
-    proactive_service = _plugin_route_service('proactive')
-    if proactive_service is not None:
-        proactive_service.stop()
+    _proactive_lifecycle_stop()
     audit('weekly_auto_finalize_stopped', {})
 WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
@@ -1820,6 +1815,32 @@ def _proactive_inbound_activity_record(route_scene: str, group_id: str, user_id:
     if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error.strip()[:200])
     raise RuntimeError('proactive_plugin_unavailable')
+
+
+def _proactive_lifecycle_start() -> None:
+    routed = _dispatch_named_plugin('proactive', '', {'_qqa_internal_operation': 'proactive.lifecycle_start.v1'})
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if decision == {'outcome': 'started'}:
+        return
+    if not isinstance(decision, dict):
+        raise RuntimeError('proactive_plugin_unavailable')
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error.strip()[:200])
+    raise RuntimeError('proactive_plugin_unavailable')
+
+
+def _proactive_lifecycle_stop() -> bool:
+    routed = _dispatch_named_plugin('proactive', '', {'_qqa_internal_operation': 'proactive.lifecycle_stop.v1'})
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if decision == {'outcome': 'stopped'}:
+        return True
+    if not isinstance(decision, dict):
+        return False
+    error = decision.get('error') if isinstance(decision, dict) else None
+    if str(decision.get('outcome') or '') == 'failed' and isinstance(error, str) and error.strip():
+        raise RuntimeError(error.strip()[:200])
+    return False
 
 
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:

@@ -1746,6 +1746,54 @@ def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_ow
     assert "audit('non_at_group_observed_queue_skipped_tick_owned'" in source[route_end:]
 
 
+def test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts() -> None:
+    from app import main
+    from plugins.proactive.plugin import LIFECYCLE_START_OPERATION, LIFECYCLE_STOP_OPERATION, ProactivePlugin
+
+    plugin = ProactivePlugin()
+    calls: list[str] = []
+    plugin.start = lambda: calls.append('start')
+    plugin.stop = lambda: calls.append('stop')
+    for operation, outcome in ((LIFECYCLE_START_OPERATION, 'started'), (LIFECYCLE_STOP_OPERATION, 'stopped')):
+        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation})).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == {'outcome': outcome}
+    assert calls == ['start', 'stop']
+    plugin.start = lambda: (_ for _ in ()).throw(RuntimeError('start failed'))
+    failed = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed', 'error': 'RuntimeError:start failed'}
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'started'}}
+        assert main._proactive_lifecycle_start() is None
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'stopped'}}
+        assert main._proactive_lifecycle_stop() is True
+        for routed in (None, {}, {'decision': 'bad'}, {'decision': {'outcome': 'started', 'extra': True}}, {'decision': {'outcome': 'failed'}}, {'decision': {'outcome': 'failed', 'error': ''}}):
+            main._dispatch_named_plugin = lambda _name, _content, _extras, routed=routed: routed
+            try:
+                main._proactive_lifecycle_start()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('startup must remain fail-fast for malformed lifecycle responses')
+            assert main._proactive_lifecycle_stop() is False
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:stop failed'}}
+        try:
+            main._proactive_lifecycle_stop()
+        except RuntimeError as exc:
+            assert str(exc) == 'RuntimeError:stop failed'
+        else:
+            raise AssertionError('complete stop failure must remain observable')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    lifecycle_source = source[source.index("async def _startup_weekly_auto_finalize()"):source.index('WEEKLY_REPORTS_DIR =')]
+    assert "_plugin_route_service('proactive')" not in lifecycle_source
+    assert '_proactive_lifecycle_start()' in lifecycle_source
+    assert '_proactive_lifecycle_stop()' in lifecycle_source
+
+
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
     from types import SimpleNamespace
     from qq_agent_service.app import qqma_session_mirror as mirror
@@ -1820,5 +1868,6 @@ if __name__ == '__main__':
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
+    test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')

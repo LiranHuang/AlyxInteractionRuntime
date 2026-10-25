@@ -102,7 +102,13 @@ def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
 
 def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    assert source.index("_plugin_route_service('proactive')") < source.index('qqma_proactive_scheduler.start()')
+    startup_start = source.index("async def _startup_weekly_auto_finalize()")
+    startup_end = source.index("@app.on_event('shutdown')", startup_start)
+    startup_source = source[startup_start:startup_end]
+    assert "_proactive_lifecycle_start()" in startup_source
+    assert startup_source.index("_proactive_lifecycle_start()") < startup_source.index('_start_system_request_poll_thread()')
+    shutdown_source = source[source.index("async def _shutdown_weekly_auto_finalize()"):]
+    assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index('_proactive_lifecycle_stop()') < shutdown_source.index("audit('weekly_auto_finalize_stopped'")
 
 
 def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None:
