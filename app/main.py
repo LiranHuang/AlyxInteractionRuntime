@@ -109,6 +109,18 @@ def _join_workflows_newcomer_followup_active(group_id: str, user_id: str) -> boo
     return isinstance(decision, dict) and decision.get('active') is True
 
 
+def _join_workflows_friend_request_approval_decision(event: dict[str, str], approval_channel: str) -> dict[str, Any] | None:
+    try:
+        routed = _dispatch_named_plugin('join_workflows', '', {'_qqa_internal_operation': 'join_workflows.friend_request_approval.v1', '_qqa_internal_payload': {'event': dict(event), 'approval_channel': str(approval_channel)}})
+    except Exception as exc:
+        audit('friend_request_auto_approve_plugin_unavailable', {'source': str(event.get('source') or ''), 'error_type': exc.__class__.__name__})
+        return None
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
+        return None
+    return dict(decision['result'])
+
+
 async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
     return await plugin_runtime().dispatch_named_async_legacy(name, content, context)
 
@@ -1326,37 +1338,6 @@ def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> 
     }
 
 
-def _approve_friend_request_event(event: dict[str, str], *, use_doubt_api: bool = False) -> dict[str, Any]:
-    flag = str(event.get('flag') or '').strip()
-    user_id = str(event.get('user_id') or '').strip()
-    verification = str(event.get('verification') or '')
-    source = str(event.get('source') or ('doubt_poll' if use_doubt_api else 'webhook'))
-    audit('friend_request_auto_approve_started', {
-        'source': source,
-        'user_id': user_id,
-        'flag': flag,
-        'verification_preview': verification[:120],
-        'verification_empty': not bool(verification),
-    })
-    if not flag:
-        audit('friend_request_auto_approve_failed', {'source': source, 'user_id': user_id, 'reason': 'missing_flag'})
-        return {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}
-    client = get_snowluma_client()
-    if use_doubt_api:
-        result = client.set_doubt_friends_add_request(flag, approve=True)
-    else:
-        result = client.set_friend_add_request(flag, approve=True, remark='')
-    audit('friend_request_auto_approve_response', {
-        'source': source,
-        'user_id': user_id,
-        'flag': flag,
-        'ok': bool(result.get('ok')),
-        'status_code': result.get('status_code'),
-        'error': str(result.get('error') or '')[:160],
-    })
-    return {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}
-
-
 def _snowluma_doubt_friend_rows(body: dict[str, Any]) -> list[dict[str, Any]]:
     data = body.get('data') if isinstance(body, dict) else []
     if isinstance(data, list):
@@ -1384,7 +1365,11 @@ def poll_snowluma_doubt_friend_requests_once() -> dict[str, Any]:
             skipped += 1
             audit('friend_request_system_poll_row_skipped', {'reason': 'missing_flag', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
             continue
-        _approve_friend_request_event(event, use_doubt_api=True)
+        result = _join_workflows_friend_request_approval_decision(event, 'doubt_friend_request')
+        if result is None:
+            skipped += 1
+            audit('friend_request_system_poll_row_skipped', {'reason': 'plugin_unavailable', 'flag': str(event.get('flag') or '')})
+            continue
         handled += 1
     if rows:
         audit('friend_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
@@ -2841,9 +2826,10 @@ async def snowluma_webhook(request: Request):
             event = _friend_request_event_from_payload(body, 'webhook')
             if event is None:
                 user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
-                result = _approve_friend_request_event({'flag': '', 'user_id': user_id, 'verification': '', 'nickname': '', 'source': 'webhook'})
-            else:
-                result = _approve_friend_request_event(event, use_doubt_api=False)
+                event = {'flag': '', 'user_id': user_id, 'verification': '', 'nickname': '', 'source': 'webhook'}
+            result = _join_workflows_friend_request_approval_decision(event, 'friend_request')
+            if result is None:
+                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'}, status_code=503)
             return JSONResponse(result)
         if request_type == 'group' and sub_type in {'add', 'invite', ''}:
             event = dict(body or {})

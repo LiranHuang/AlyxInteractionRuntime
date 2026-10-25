@@ -10,6 +10,7 @@ JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION = 'join_workflows.group_add_request.v
 JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION = 'join_workflows.group_increase.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION = 'join_workflows.newcomer_followup_active.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION = 'join_workflows.newcomer_followup_submit.v1'
+JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION = 'join_workflows.friend_request_approval.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -78,6 +79,28 @@ class JoinWorkflowsPlugin:
                 'join_workflows_operation': operation,
                 'decision': {'active': item is not None},
             })
+        if operation == JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION:
+            event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
+            channel = str(payload.get('approval_channel') or '')
+            flag = str(event.get('flag') or '').strip()
+            user_id = str(event.get('user_id') or '').strip()
+            verification = str(event.get('verification') or '')
+            source = str(event.get('source') or ('doubt_poll' if channel == 'doubt_friend_request' else 'webhook'))
+            self.services.audit('friend_request_auto_approve_started', source=source, user_id=user_id, flag=flag, verification_preview=verification[:120], verification_empty=not bool(verification))
+            if not flag:
+                self.services.audit('friend_request_auto_approve_failed', source=source, user_id=user_id, reason='missing_flag')
+                result = {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}
+                return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'processed', 'result': result}})
+            try:
+                client = get_snowluma_client()
+                result = client.set_doubt_friends_add_request(flag, approve=True) if channel == 'doubt_friend_request' else client.set_friend_add_request(flag, approve=True, remark='')
+                if not isinstance(result, dict):
+                    raise TypeError('friend_request_approval_result_invalid')
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
+            self.services.audit('friend_request_auto_approve_response', source=source, user_id=user_id, flag=flag, ok=bool(result.get('ok')), status_code=result.get('status_code'), error=str(result.get('error') or '')[:160])
+            mapped = {'accepted': True, 'handled': True, 'status': 'approved' if bool(result.get('ok')) else 'failed', 'result': result}
+            return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'processed', 'result': mapped}})
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION:
             try:
                 from qq_agent_service.app import newcomer_followup
