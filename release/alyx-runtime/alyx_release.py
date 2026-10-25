@@ -20,8 +20,10 @@ import yaml
 BUNDLE_ROOT = Path(__file__).resolve().parent
 CAPABILITIES_PATH = BUNDLE_ROOT / 'capabilities.yaml'
 ENVIRONMENT_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'alyx-runtime.env.template'
+RUNTIME_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'alyx-runtime.runtime-config.yaml.template'
 PLAN_FILENAME = 'alyx-runtime-release-plan.json'
 ENVIRONMENT_FILENAME = 'alyx-runtime.env'
+RUNTIME_CONFIG_FILENAME = 'alyx-runtime.runtime-config.yaml'
 _MATURITY_VALUES = {'implemented', 'planned', 'experimental'}
 _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
@@ -122,6 +124,11 @@ def build_release_plan(
         'maturity': {'inbound': inbound['maturity'], 'llm': llm['maturity']},
         'production_deployable': deployable,
         'persona': persona,
+        'runtime_config': {
+            'artifact': RUNTIME_CONFIG_FILENAME,
+            'status': 'template_only',
+            'deployment_complete': False,
+        },
         'requirements': requirements,
         'actions': [
             'rendered_secret_free_plan_only',
@@ -143,6 +150,7 @@ def _render_environment(plan: dict[str, Any]) -> str:
         template.replace('{{ inbound_id }}', str(plan['selection']['inbound']))
         .replace('{{ llm_id }}', str(plan['selection']['llm']))
         .replace('{{ persona_mode }}', 'generic_persona_injection_required' if isinstance(persona, dict) else 'native_persona')
+        .replace('{{ runtime_config_path }}', f'./{RUNTIME_CONFIG_FILENAME}')
         .replace('{{ persona_line }}', persona_line)
     )
 
@@ -152,9 +160,11 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
     target.mkdir(parents=True, exist_ok=True)
     plan_path = target / PLAN_FILENAME
     environment_path = target / ENVIRONMENT_FILENAME
+    runtime_config_path = target / RUNTIME_CONFIG_FILENAME
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     environment_path.write_text(_render_environment(plan), encoding='utf-8')
-    return {'plan': plan_path, 'environment': environment_path}
+    runtime_config_path.write_text(RUNTIME_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
+    return {'plan': plan_path, 'environment': environment_path, 'runtime_config': runtime_config_path}
 
 
 def main() -> int:

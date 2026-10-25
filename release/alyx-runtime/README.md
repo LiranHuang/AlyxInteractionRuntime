@@ -9,6 +9,15 @@ It does not contact providers, log in, install packages, change systemd units,
 restart services, or mutate GitHub. It also does not read current QQAgent
 production configuration.
 
+Each plan now also renders `alyx-runtime.runtime-config.yaml`: a secret-free,
+path-neutral external configuration candidate referenced by the rendered
+environment file. It is deliberately **not** a bootable service configuration.
+The future installer must supply the selected adapter, bridge, credentials,
+explicit ACL policy, plugin manifest, and service environment. In particular,
+do not point a running production process at this file merely because it
+parses: `ALYX_RUNTIME_CONFIG_PATH` replaces the whole runtime YAML rather than
+merging with the production configuration.
+
 ## Capability status
 
 | Inbound | Status | Production deployment |

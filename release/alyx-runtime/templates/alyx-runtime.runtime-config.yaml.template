@@ -1,0 +1,41 @@
+# Alyx Runtime external configuration candidate.
+#
+# Rendered by the dry-run release planner.  This document is intentionally
+# incomplete: an installer must add the selected inbound adapter, credentials,
+# ACL policy, bridge inputs, plugin manifest, and service environment before a
+# runtime can start.  Do not copy production configuration into this template.
+
+# Leave empty to retain the installed service root as the safe filesystem root.
+safe_root: ''
+state_files: {}
+output_schema: {}
+max_reply_chars: 800
+refusal_reply: 'I cannot access or disclose host environment details.'
+deny_patterns: []
+rate_limit:
+  window_seconds: 60
+  max_requests: 20
+acl:
+  # The installer or administrator must explicitly set permitted group IDs.
+  allowed_groups: []
+groups: {}
+roles: {}
+security: {}
+manager:
+  timeout_seconds: 45
+agent_runtime:
+  # OpenClaw integration input. A later provider installer owns its setup.
+  active_agent_id: qqmanageragent
+model_backend:
+  mode: persistent
+generic_api:
+  # Generic API is deliberately disabled until a provider installer supplies
+  # endpoint, model, environment-key name, and an injected persona document.
+  enabled: false
+  endpoint: ''
+  model: ''
+  api_key_env: ''
+  timeout_seconds: 45
+  persona_path: state/persona/persona.md
+persistent_backend: {}
+external_dependencies: {}
