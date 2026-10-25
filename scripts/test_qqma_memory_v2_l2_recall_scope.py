@@ -95,6 +95,66 @@ def _sample_clean_turns() -> list[dict[str, object]]:
     ]
 
 
+def test_compact_conditional_l2_prompt_contract() -> None:
+    replay = [
+        {'index': 0, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '2068289122', 'text': '请看这张图片'},
+        {'index': 1, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '1922663804', 'text': '请看这张图片'},
+        {'index': 2, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '114133645', 'text': '那你的照片呢'},
+        {'index': 3, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '928754000', 'text': '那快一点'},
+        {'index': 4, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '2068289122', 'text': '请看这张图片'},
+    ]
+    private_prompt = l2_builder._summarizer_prompt(
+        l1_1_latest_context=replay[1:3],
+        l1_2_target_turns=replay,
+        l1_3_older_context=replay[:2],
+        stream_key='private:3498450026',
+    )
+    private_static, private_payload_text = private_prompt.split('IN:', 1)
+    private_payload = json.loads(private_payload_text)
+    assert [turn['mid'] for turn in private_payload['target']] == ['2068289122', '1922663804', '114133645', '928754000']
+    assert private_payload['before'] == [] and private_payload['after'] == []
+    assert 'group_lexicon' not in private_static
+    assert 'Existing:' not in private_static and 'Maintenance keys=' not in private_static
+    assert len(private_static) < 1400
+    private_output = json.loads(private_static.split('SHAPE:', 1)[1].strip())
+    assert private_output == {'memories': []}
+    assert l2_builder._parse_summarizer_output(json.dumps(private_output)) == ([], [])
+
+    group_prompt = l2_builder._summarizer_prompt(
+        l1_1_latest_context=[],
+        l1_2_target_turns=[replay[0]],
+        l1_3_older_context=[],
+        stream_key='group:g1',
+        existing_l2_context=[{'id': 'l2_existing', 'fact': '旧事实'}],
+    )
+    group_static, group_payload_text = group_prompt.split('IN:', 1)
+    assert len(group_static) < 1850
+    assert 'group_lexicon' in group_static
+    assert 'committed/ongoing plans/projects' in group_static
+    assert 'transient commands/emotions/wants/plans/incidents' in group_static
+    assert 'One-off exceptional impact=>accepted salient_event' in group_static
+    assert 'Rhetorical ownership/consent/safety boundary=>user_fact' in group_static
+    assert 'Existing:' in group_static and 'Maintenance keys=' in group_static
+    assert json.loads(group_payload_text)['existing'][0]['id'] == 'l2_existing'
+    assert json.loads(group_static.split('SHAPE:', 1)[1].strip()) == {'memories': [], 'maintenance': []}
+
+    review_item_fields = {
+        'content': '稳定事实', 'subject_user_id': 'u1', 'group_id': 'g1', 'scope': 'group', 'confidence': 0.9,
+        'source_type': 'l2_summarizer', 'source_ids': ['m1'], 'created_at': '2026-10-25T00:00:00+00:00',
+        'last_seen_at': '2026-10-25T00:00:00+00:00', 'quality_flags': [], 'embedding': [],
+    }
+    user_review_prompt = l2_builder._historical_quality_review_prompt(
+        items=[l2_builder.L2Item(id='l2_user', metadata={'memory_kind': 'user_fact'}, **review_item_fields)],
+        evidence_by_fact={'l2_user': ['证据']},
+    )
+    lexicon_review_prompt = l2_builder._historical_quality_review_prompt(
+        items=[l2_builder.L2Item(id='l2_lexicon', metadata={'memory_kind': 'group_lexicon'}, **review_item_fields)],
+        evidence_by_fact={'l2_lexicon': ['定义与独立使用']},
+    )
+    assert 'Group-only review rule:' not in user_review_prompt
+    assert 'Group-only review rule:' in lexicon_review_prompt and 'definition+independent use' in lexicon_review_prompt
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         orig_root = l2_builder.get_qqmanager_memory_root
