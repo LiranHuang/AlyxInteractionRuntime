@@ -2822,10 +2822,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if handled_reset:
         return reset_reply, audit_events
 
-    pdf_service = _plugin_service('pdf_reader')
-    pdf_context = pdf_service.extract_context(content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content}) if pdf_service is not None else None
-    if isinstance(pdf_context, dict) and pdf_context.get('prompt'):
-        content = str(pdf_context.get('prompt') or content)
+    pdf_decision = _request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {
+        'content': content,
+        'context': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content},
+    })
+    pdf_context = pdf_decision.get('pdf_context') if isinstance(pdf_decision, dict) else None
+    if isinstance(pdf_context, dict) and isinstance(pdf_context.get('prompt'), str) and pdf_context.get('prompt'):
+        content = pdf_context['prompt']
         audit_events.append({'event_type': 'pdf_context_injected', 'payload': {'source_name': pdf_context.get('source_name', ''), 'mode': pdf_context.get('mode', '')}})
     persona_intent = is_persona_question(content)
     if persona_intent:

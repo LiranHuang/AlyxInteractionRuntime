@@ -396,6 +396,32 @@ def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() ->
     assert '.is_keyword_message(' not in source
 
 
+def test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored() -> None:
+    from qq_agent_service.app import router
+    from plugins.pdf_reader.plugin import PdfReaderPlugin
+
+    plugin = PdfReaderPlugin()
+    seen: list[tuple[str, dict]] = []
+    plugin.extract_context = lambda content, context: seen.append((content, context)) or {'prompt': 'PDF prompt', 'source_name': 'a.pdf', 'mode': 'text'}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'pdf_reader.extract_context.v1',
+        '_qqa_internal_payload': {'content': 'read this', 'context': {'scene': 'group', 'message_id': 'm1'}},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision']['pdf_context']['prompt'] == 'PDF prompt'
+    assert seen == [('read this', {'scene': 'group', 'message_id': 'm1'})]
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'pdf_context': 'bad'}}
+        assert router._request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {'content': 'x'}) == {'pdf_context': 'bad'}
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {'content': 'x'}) is None
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('pdf_reader')" not in source
+    assert '.extract_context(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -585,6 +611,7 @@ if __name__ == '__main__':
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
+    test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
