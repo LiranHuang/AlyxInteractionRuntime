@@ -2182,6 +2182,8 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
             assert response.status_code == 200 and response.json() == {'media_path': '/tmp/ok'}
         for decision, status, detail in (
             ({'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request'}, 400, 'invalid request'),
+            ({'outcome': 'http_denied', 'status': 403, 'detail': 'owner required'}, 403, 'owner required'),
+            ({'outcome': 'http_failed', 'status': 500, 'detail': 'action failed'}, 500, 'action failed'),
             ({'outcome': 'http_failed', 'status': 502, 'detail': 'comfyui_wai_generation_failed'}, 502, 'comfyui_wai_generation_failed'),
             ({'outcome': 'success', 'result': {'media_path': '/tmp/bad'}}, 502, 'plugin_capability_invalid_response'),
         ):

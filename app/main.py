@@ -658,12 +658,20 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=decision['detail'][:200])
     if (
         set(decision) == {'outcome', 'status', 'detail'}
-        and decision.get('outcome') == 'http_failed'
-        and decision.get('status') == 502
+        and decision.get('outcome') == 'http_denied'
+        and decision.get('status') == 403
         and isinstance(decision.get('detail'), str)
         and bool(decision['detail'].strip())
     ):
-        raise HTTPException(status_code=502, detail=decision['detail'][:200])
+        raise HTTPException(status_code=403, detail=decision['detail'][:200])
+    if (
+        set(decision) == {'outcome', 'status', 'detail'}
+        and decision.get('outcome') == 'http_failed'
+        and decision.get('status') in {500, 502}
+        and isinstance(decision.get('detail'), str)
+        and bool(decision['detail'].strip())
+    ):
+        raise HTTPException(status_code=int(decision['status']), detail=decision['detail'][:200])
     raise HTTPException(status_code=502, detail='plugin_capability_invalid_response')
 
 

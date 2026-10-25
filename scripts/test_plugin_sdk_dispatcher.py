@@ -106,10 +106,43 @@ def test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations
         raise AssertionError('cross-plugin operation must fail closed')
 
 
+def test_configured_http_capability_can_strip_only_top_level_private_keys():
+    class HttpPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_qqa_internal_payload']['request']})
+
+    manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+        'internal_http_capabilities': {'filtered-http': {
+            'operation': 'http_plugin.handle.v1', 'request_policy': 'strip_private_keys',
+        }},
+    })
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': HttpPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
+    result = host.dispatch_configured_http_capability('filtered-http', {
+        '_private': 'remove', 'visible': {'_nested': 'keep'}, 'items': [{'_nested': 'keep'}],
+    }).to_legacy()
+    assert result['request'] == {'visible': {'_nested': 'keep'}, 'items': [{'_nested': 'keep'}]}
+    invalid = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
+        'internal_http_capabilities': {'filtered-http': {
+            'operation': 'http_plugin.handle.v1', 'request_policy': 'anything_else',
+        }},
+    })
+    try:
+        PluginHost(manifests=[invalid]).dispatch_configured_http_capability('filtered-http', {})
+    except ConfiguredPluginHttpCapabilityError as exc:
+        assert str(exc) == 'internal_http_capability_request_policy_invalid:http_plugin:filtered-http'
+    else:
+        raise AssertionError('unknown request policy must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
     test_manifest_from_dict_defines_plugin_contract()
     test_configured_http_capability_targets_only_its_manifest_plugin()
     test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations()
+    test_configured_http_capability_can_strip_only_top_level_private_keys()
     print('OK: plugin SDK dispatcher verified')

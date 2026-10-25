@@ -171,11 +171,11 @@ class PluginHost:
             return None
         return getattr(plugin, 'service', plugin)
 
-    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str] | None:
+    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str] | None:
         target = str(capability or '').strip()
         if not _HTTP_CAPABILITY.fullmatch(target):
             raise ConfiguredPluginHttpCapabilityError('internal_http_capability_name_invalid')
-        matches: list[tuple[PluginManifest, str]] = []
+        matches: list[tuple[PluginManifest, str, str]] = []
         for manifest in self.manifests:
             if not manifest.enabled:
                 continue
@@ -188,13 +188,16 @@ class PluginHost:
                 name = str(raw_name or '').strip()
                 if not _HTTP_CAPABILITY.fullmatch(name):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_name_invalid:{manifest.name}')
-                if not isinstance(raw_spec, dict) or set(raw_spec) != {'operation'}:
+                if not isinstance(raw_spec, dict) or set(raw_spec) not in ({'operation'}, {'operation', 'request_policy'}):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_spec_invalid:{manifest.name}:{name}')
                 operation = str(raw_spec.get('operation') or '').strip()
                 if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
                     raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_operation_invalid:{manifest.name}:{name}')
+                request_policy = str(raw_spec.get('request_policy') or '').strip()
+                if 'request_policy' in raw_spec and request_policy != 'strip_private_keys':
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_request_policy_invalid:{manifest.name}:{name}')
                 if name == target:
-                    matches.append((manifest, operation))
+                    matches.append((manifest, operation, request_policy))
         if len(matches) > 1:
             raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
         return matches[0] if matches else None
@@ -210,10 +213,13 @@ class PluginHost:
         resolved = self._configured_http_capability(capability)
         if resolved is None:
             return PluginResult.pass_(reason='internal_http_capability_unavailable')
-        manifest, operation = resolved
+        manifest, operation, request_policy = resolved
+        request = dict(body)
+        if request_policy == 'strip_private_keys':
+            request = {key: value for key, value in request.items() if not str(key).startswith('_')}
         return self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
             '_qqa_internal_operation': operation,
-            '_qqa_internal_payload': {'request': dict(body), 'capability': str(capability or '').strip()},
+            '_qqa_internal_payload': {'request': request, 'capability': str(capability or '').strip()},
         }))
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
