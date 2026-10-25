@@ -2230,6 +2230,8 @@ def test_main_newcomer_followup_active_is_join_workflows_owned() -> None:
         for routed in (None, {}, {'decision': {'active': False}}, {'decision': {'active': 'true'}}, {'decision': {'active': 1}}):
             main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
             assert main._join_workflows_newcomer_followup_active('g1', 'u1') is False
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch down'))
+        assert main._join_workflows_newcomer_followup_active('g1', 'u1') is False
     finally:
         main._dispatch_named_plugin = original
     assert 'active_newcomer_followup' not in (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')

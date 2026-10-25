@@ -803,12 +803,12 @@ def test_snowluma_non_at_group_path_skips_ordinary_text_for_tick():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     events: list[tuple[str, dict]] = []
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'snowluma-observed-test'},
             {'message_type': 'group'},
@@ -830,7 +830,7 @@ def test_snowluma_non_at_group_path_skips_ordinary_text_for_tick():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert started == []
     skipped = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_tick_owned')
@@ -1336,11 +1336,11 @@ def test_snowluma_at_bot_message_is_not_queued_as_observed_non_at():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event, payload=None: events.append((event, payload or {}))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'snowluma-at-observed-skip', 'account_ref': {'self_id': '3889001743'}},
             {'message_type': 'group'},
@@ -1362,7 +1362,7 @@ def test_snowluma_at_bot_message_is_not_queued_as_observed_non_at():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert started == []
     assert any(name == 'observed_non_at_queue_skipped_bot_mention' for name, _ in events)
@@ -1471,11 +1471,11 @@ def test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'pure-image', 'media': {'images': [{'url': 'https://example.invalid/pure.jpg'}], 'audio': [], 'files': []}},
             {}, False, '', '', [{'type': 'image', 'data': {'url': 'https://example.invalid/pure.jpg'}}],
@@ -1512,7 +1512,7 @@ def test_snowluma_non_at_group_path_ignores_pure_image_without_image_branch():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
 
 
 def test_snowluma_non_at_group_path_skips_ten_chars_text_for_tick():
@@ -1530,16 +1530,16 @@ def test_snowluma_non_at_group_path_skips_ten_chars_text_for_tick():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message({'message_id': 'short'}, {}, False, '一二三四五六七八九十', '一二三四五六七八九十', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert len(started) == 0
 
@@ -1561,11 +1561,11 @@ def test_snowluma_non_at_group_path_queues_forward_card_short_text():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'forward-short', 'media': {'images': [], 'audio': [], 'files': []}},
             {}, False, '看', '看', [{'type': 'forward', 'data': {'id': '123'}}],
@@ -1574,7 +1574,7 @@ def test_snowluma_non_at_group_path_queues_forward_card_short_text():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is True
     assert len(started) == 1
 
@@ -1597,11 +1597,11 @@ def test_snowluma_non_at_group_path_skips_reply_only_short_text():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda name, payload=None: events.append((name, payload or {}))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'reply-short', 'media': {'images': [], 'audio': [], 'files': []}},
             {}, False, '[reply 123] 看', '看', [{'type': 'reply', 'data': {'id': '123'}}],
@@ -1610,7 +1610,7 @@ def test_snowluma_non_at_group_path_skips_reply_only_short_text():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert len(started) == 0
     assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _ in events)
@@ -1633,16 +1633,16 @@ def test_snowluma_non_at_group_path_skips_eleven_chars_text_for_tick():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message({'message_id': 'six'}, {}, False, '一二三四五六七八九十一', '一二三四五六七八九十一', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=True)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert len(started) == 0
 
@@ -1665,11 +1665,11 @@ def test_observed_image_text_is_tick_owned_without_image_branch():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         envelope = {
             'message_id': 'image-text-msg',
             'account_ref': {'self_id': '2267236706'},
@@ -1683,7 +1683,7 @@ def test_observed_image_text_is_tick_owned_without_image_branch():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert len(started) == 0
     assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _payload in events)
@@ -1731,16 +1731,16 @@ def test_snowluma_newcomer_non_at_group_path_queues_short_text():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda *a, **k: None
-        main.active_newcomer_followup = lambda *a, **k: {'active': True}
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: True
         queued = main._queue_observed_non_at_group_message({'message_id': 'newcomer-short'}, {}, False, '短消息', '短消息', [], 'group', 'u', '894271601', 'd', '', '', '', '', 0.0, group_memory_recorded=False)
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is True
     assert len(started) == 1
 
@@ -1760,12 +1760,12 @@ def test_snowluma_non_at_group_path_skips_ordinary_text_before_memory_gate():
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     events: list[tuple[str, dict]] = []
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'memory-missing'}, {}, False,
             '这是一条超过十五个字但未入群记忆的消息', '这是一条超过十五个字但未入群记忆的消息', [],
@@ -1775,7 +1775,7 @@ def test_snowluma_non_at_group_path_skips_ordinary_text_before_memory_gate():
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert started == []
     assert any(name == 'non_at_group_observed_queue_skipped_tick_owned' for name, _ in events)
@@ -1868,11 +1868,11 @@ def test_snowluma_team_match_keyword_short_text_queues_even_without_memory_recor
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'team-keyword-short'}, {}, False,
             '组队', '组队', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', '', 0.0,
@@ -1881,7 +1881,7 @@ def test_snowluma_team_match_keyword_short_text_queues_even_without_memory_recor
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is True
     assert len(started) == 1
     queued_event = next(payload for name, payload in events if name == 'non_at_group_observed_queued')
@@ -1907,11 +1907,11 @@ def test_snowluma_arsenal_recharge_keyword_short_text_stays_tick_owned_without_m
 
     old_thread = main.threading.Thread
     old_audit = main.audit
-    old_active = main.active_newcomer_followup
+    old_active = main._join_workflows_newcomer_followup_active
     try:
         main.threading.Thread = FakeThread
         main.audit = lambda event_type, payload: events.append((event_type, payload))
-        main.active_newcomer_followup = lambda *a, **k: None
+        main._join_workflows_newcomer_followup_active = lambda *a, **k: False
         queued = main._queue_observed_non_at_group_message(
             {'message_id': 'recharge-keyword-short'}, {}, False,
             '充值', '充值', [], 'group', '534612161', '1072756612', 'Leon', '', '', '', '', 0.0,
@@ -1920,7 +1920,7 @@ def test_snowluma_arsenal_recharge_keyword_short_text_stays_tick_owned_without_m
     finally:
         main.threading.Thread = old_thread
         main.audit = old_audit
-        main.active_newcomer_followup = old_active
+        main._join_workflows_newcomer_followup_active = old_active
     assert queued is False
     assert started == []
     skipped = next(payload for name, payload in events if name == 'non_at_group_observed_queue_skipped_tick_owned')
