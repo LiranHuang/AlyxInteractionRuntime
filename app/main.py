@@ -1414,12 +1414,11 @@ def poll_snowluma_system_join_requests_once() -> dict[str, Any]:
             audit('join_request_system_poll_group_disabled', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
             continue
         audit('join_request_system_poll_dispatch_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        service = _plugin_route_service('join_workflows')
-        if service is None:
+        result = _join_workflows_group_add_request_decision(event)
+        if result is None:
             audit('join_request_system_poll_plugin_unavailable', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
             skipped += 1
             continue
-        service.handle_group_add_request(event, audit=audit)
         handled += 1
     if handled or saw_unchecked:
         audit('join_request_system_poll_completed', {'row_count': len(rows), 'handled': handled, 'skipped': skipped})
