@@ -131,13 +131,20 @@ def _prompt_plugin_fragments(group_id: str | None) -> tuple[dict[str, Any] | Non
     return moderation_capability, candidate if isinstance(candidate, str) else ''
 
 
-def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]) -> None:
-    outcomes = _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
+def emit_plugin_event(event_type: str, payload: dict[str, Any]):
+    """Broadcast a framework-neutral plugin event and return listener outcomes."""
+    return _PLUGIN_RUNTIME.emit_event({'event_type': event_type, 'payload': dict(payload)})
+
+
+def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: list[dict]):
+    """Emit an event and retain the direct-router audit record."""
+    outcomes = emit_plugin_event(event_type, payload)
     audit_events.append({'event_type': 'plugin_event_emitted', 'payload': {
         'event_type': event_type,
         'listener_count': len(outcomes),
         'error_count': sum(item.result.type.value == 'ERROR' for item in outcomes),
     }})
+    return outcomes
 
 
 def active_newcomer_followup(group_id: str | int | None, user_id: str | int | None) -> dict[str, Any] | None:

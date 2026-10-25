@@ -11,6 +11,8 @@ import time
 import urllib.request
 from typing import Any
 
+from qqa_plugin_sdk import PluginResultType
+
 from qq_agent_service.app import cat_feeding, arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -284,6 +286,37 @@ def _enqueue_memory_build_from_output(
             error_type=exc.__class__.__name__,
             error_message=str(exc)[:240],
         )
+
+
+def _moderation_event_results(
+    actions: Any,
+    *,
+    group_id: str,
+    source_user_id: str,
+    source_message_id: str,
+    dry_run: bool,
+) -> list[dict[str, Any]]:
+    """Return only the moderation plugin's typed event result.
+
+    The mirror owns delivery bookkeeping; moderation owns normalization and
+    execution. Other event listeners must never alter delivery metadata.
+    """
+    from qq_agent_service.app.router import emit_plugin_event
+
+    outcomes = emit_plugin_event('qqa.qqma_moderation_actions.v1', {
+        'actions': actions,
+        'group_id': group_id,
+        'user_id': source_user_id,
+        'message_id': source_message_id,
+        'dry_run': bool(dry_run),
+    })
+    for outcome in outcomes:
+        if outcome.plugin != 'moderation' or outcome.result.type != PluginResultType.HANDOFF:
+            continue
+        results = outcome.result.payload.get('results') if isinstance(outcome.result.payload, dict) else None
+        if isinstance(results, list) and all(isinstance(item, dict) for item in results):
+            return [dict(item) for item in results]
+    return []
 
 
 def _plain_interim_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -1074,15 +1107,13 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             moderation_results = []
             if scene == 'group' and not output_is_interim:
                 group_id = str(route.get('group_id') or '').strip()
-                from qq_agent_service.app.router import _plugin_service
-                moderation_service = _plugin_service('moderation')
-                moderation_results = moderation_service.apply_actions(
+                moderation_results = _moderation_event_results(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
                     source_user_id=speaker_user_id,
                     source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                     dry_run=dry_run,
-                ) if moderation_service is not None else []
+                )
                 if moderation_results:
                     audit('qqma_mirror_silence_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             _mark_terminal_output_seen(route_key, output_id, ts)
@@ -1221,15 +1252,13 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     metadata, route, output, speaker_user_id,
                     str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                 )
-                from qq_agent_service.app.router import _plugin_service
-                moderation_service = _plugin_service('moderation')
-                moderation_results = moderation_service.apply_actions(
+                moderation_results = _moderation_event_results(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
                     source_user_id=speaker_user_id,
                     source_message_id=str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
                     dry_run=dry_run,
-                ) if moderation_service is not None else []
+                )
                 if moderation_results:
                     audit('qqma_mirror_moderation_actions_applied', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), results=moderation_results[:3])
             observed_non_at = _is_observed_non_at_output(output, turn_context)

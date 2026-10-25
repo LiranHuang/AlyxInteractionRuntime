@@ -1,6 +1,34 @@
 from qq_agent_service.app import qqma_session_mirror as mirror
 
 
+def test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results():
+    from types import SimpleNamespace
+    from qq_agent_service.app import router
+    from qqa_plugin_sdk import PluginResult
+
+    calls = []
+    old_emit = router.emit_plugin_event
+    try:
+        router.emit_plugin_event = lambda event_type, payload: calls.append((event_type, payload)) or [
+            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': [{'ok': True}]})),
+        ]
+        assert mirror._moderation_event_results(
+            [{'action': 'mute'}], group_id='123', source_user_id='10001', source_message_id='out1', dry_run=True,
+        ) == [{'ok': True}]
+        assert calls == [(
+            'qqa.qqma_moderation_actions.v1',
+            {'actions': [{'action': 'mute'}], 'group_id': '123', 'user_id': '10001', 'message_id': 'out1', 'dry_run': True},
+        )]
+        router.emit_plugin_event = lambda *_args, **_kwargs: [
+            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': ['bad']})),
+        ]
+        assert mirror._moderation_event_results(
+            [{'action': 'mute'}], group_id='123', source_user_id='10001', source_message_id='out1', dry_run=False,
+        ) == []
+    finally:
+        router.emit_plugin_event = old_emit
+
+
 def test_mirror_writes_structured_scene_through_l1_owner():
     calls = []
     old_scene = mirror.update_possible_scene
@@ -1578,6 +1606,7 @@ def test_mirror_suppresses_interim_outputs_after_two_per_run():
 
 
 if __name__ == '__main__':
+    test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results()
     test_mirror_writes_structured_scene_through_l1_owner()
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
     test_mirror_hides_daily_access_billing_note_from_turn_context_before_delivery()

@@ -189,9 +189,9 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     moderation = ModerationPlugin(services=services)
     applied: dict = {}
     moderation.apply_actions = lambda actions, **kwargs: applied.update({'actions': actions, **kwargs}) or [{'action': 'mute'}]
-    result = moderation.on_event({'event_type': 'qqa.qqma_moderation_actions.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'actions': [{'action': 'mute'}]}})
+    result = moderation.on_event({'event_type': 'qqa.qqma_moderation_actions.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'actions': [{'action': 'mute'}], 'dry_run': True}})
     assert result.type == PluginResultType.HANDOFF and result.payload == {'results': [{'action': 'mute'}]}
-    assert applied == {'actions': [{'action': 'mute'}], 'group_id': 'g1', 'source_user_id': 'u1', 'source_message_id': 'm1'}
+    assert applied == {'actions': [{'action': 'mute'}], 'group_id': 'g1', 'source_user_id': 'u1', 'source_message_id': 'm1', 'dry_run': True}
     assert {event_type for event_type, _payload in audits} >= {'meme_learning_qqma_metadata_observed', 'qqma_moderation_actions_applied'}
 
 
@@ -201,6 +201,7 @@ def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
         assert forbidden not in source, forbidden
     for event_type in ('qqa.inbound_activity.v1', 'qqa.qqma_metadata_observed.v1', 'qqa.qqma_moderation_actions.v1'):
         assert event_type in source, event_type
+    assert 'def emit_plugin_event(' in source
 
 
 def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
@@ -778,6 +779,40 @@ def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
         assert "'proactive.memory_build_trigger.v1'" in source
 
 
+def test_session_mirror_uses_typed_moderation_event_results() -> None:
+    from types import SimpleNamespace
+    from qq_agent_service.app import qqma_session_mirror as mirror
+    from qq_agent_service.app import router
+
+    payloads: list[dict] = []
+    original = router.emit_plugin_event
+    try:
+        router.emit_plugin_event = lambda event_type, payload: payloads.append({'event_type': event_type, **payload}) or [
+            SimpleNamespace(plugin='other', result=PluginResult.handoff(payload={'results': [{'wrong': True}]})),
+            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': [{'ok': True}]})),
+        ]
+        assert mirror._moderation_event_results(
+            [{'action': 'mute'}], group_id='g1', source_user_id='u1', source_message_id='m1', dry_run=True,
+        ) == [{'ok': True}]
+        assert payloads == [{
+            'event_type': 'qqa.qqma_moderation_actions.v1', 'actions': [{'action': 'mute'}],
+            'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'dry_run': True,
+        }]
+        router.emit_plugin_event = lambda *_args, **_kwargs: [
+            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': ['malformed']})),
+        ]
+        assert mirror._moderation_event_results(
+            [{'action': 'mute'}], group_id='g1', source_user_id='u1', source_message_id='m1', dry_run=False,
+        ) == []
+    finally:
+        router.emit_plugin_event = original
+
+    source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
+    assert "_plugin_service('moderation')" not in source
+    assert '.apply_actions(' not in source
+    assert source.count('_moderation_event_results(') == 3
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
@@ -804,4 +839,5 @@ if __name__ == '__main__':
     test_arsenal_catalog_service_preserves_runner_result_contracts()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
+    test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')

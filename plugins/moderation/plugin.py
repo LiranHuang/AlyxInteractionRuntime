@@ -37,6 +37,7 @@ class ModerationPlugin:
             group_id=str(payload.get('group_id') or ''),
             source_user_id=str(payload.get('user_id') or ''),
             source_message_id=str(payload.get('message_id') or ''),
+            dry_run=payload.get('dry_run') is True,
         )
         if results:
             self.services.audit('qqma_moderation_actions_applied', group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), results=results[:3])
