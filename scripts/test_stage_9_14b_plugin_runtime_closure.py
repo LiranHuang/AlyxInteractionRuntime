@@ -1595,7 +1595,8 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     namespace = {
         'Any': object,
         'is_feature_enabled': lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate',
-        '_plugin_route_service': lambda name: InjectionClassifier() if name == 'niuniu' else (RaisingWotbService() if name == 'wotb' else None),
+        '_plugin_route_service': lambda name: InjectionClassifier() if name == 'niuniu' else None,
+        '_dispatch_named_plugin': lambda name, _content, payload: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:gate dependency unavailable'}} if name == 'wotb' and payload['_qqa_internal_operation'] == 'wotb.chat_gate_identity_check.v1' else None,
         'audit': lambda event, payload: events.append(event),
     }
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(ROOT / 'app/main.py'), 'exec'), namespace)
@@ -1608,6 +1609,9 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     assert not downstream_called
     assert 'wotb_chat_gate_before_non_at_injection_failed' in events
     assert 'wotb_service_error_gate_closed' in events
+    namespace['_dispatch_named_plugin'] = lambda *_args: {'decision': {'gate': {'allowed': 'true'}}}
+    malformed = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
+    assert malformed == {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
 
 
 def test_proactive_memory_build_trigger_is_plugin_owned() -> None:

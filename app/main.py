@@ -2512,7 +2512,7 @@ def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[st
         routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': dict(context), 'content': str(clean_content or '')}})
         decision = routed.get('decision') if isinstance(routed, dict) else None
         gate = decision.get('gate') if isinstance(decision, dict) else None
-        if not isinstance(gate, dict):
+        if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
             if isinstance(decision, dict) and decision.get('outcome') == 'failed':
                 raise RuntimeError(str(decision.get('error') or 'wotb_gate_failed'))
             audit('wotb_service_unavailable_gate_closed', {'group_id': group_id, 'user_id': str(context.get('user_id') or '')})
