@@ -769,6 +769,84 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     assert not any(isinstance(node, ast.Attribute) and node.attr == 'record_catalog_product' for node in ast.walk(endpoint))
 
 
+def test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed() -> None:
+    from fastapi import HTTPException
+    from app import main
+    from plugins.arsenal.plugin import ArsenalPlugin
+
+    plugin = ArsenalPlugin()
+    expected = {
+        'categories': [{'id': 'tank', 'label': '坦克'}],
+        'products': [{'sku': 'sku-1', 'name': '商品'}],
+        'shop_front': {'version': 1, 'products': []},
+    }
+    plugin.service.admin_catalog = lambda: expected
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
+    plugin.service.admin_catalog = lambda: 'malformed result'
+    malformed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+    })).to_legacy()
+    assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+    plugin.service.admin_catalog = lambda: (_ for _ in ()).throw(RuntimeError('catalog failure'))
+    service_failed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+    })).to_legacy()
+    assert isinstance(service_failed, dict) and service_failed['decision'] == {
+        'outcome': 'failed', 'detail': 'catalog failure', 'error_type': 'RuntimeError',
+    }
+
+    request = object()
+    original = main._arsenal_admin_catalog_decision
+    original_dispatch = main._dispatch_named_plugin
+    original_ensure = main.ensure_admin_request
+    authorized: list[object] = []
+    try:
+        main.ensure_admin_request = lambda received: authorized.append(received)
+        main._arsenal_admin_catalog_decision = lambda: {'outcome': 'success', 'result': expected}
+        assert asyncio.run(main.admin_arsenal_catalog(request)) == expected
+        assert authorized == [request]
+        for decision in (
+            {'outcome': 'failed'},
+            {'outcome': 'failed', 'detail': 'arbitrary', 'error_type': 'RuntimeError'},
+            {'outcome': 'success', 'result': 'malformed'},
+        ):
+            main._arsenal_admin_catalog_decision = lambda decision=decision: decision
+            try:
+                asyncio.run(main.admin_arsenal_catalog(request))
+                raise AssertionError('invalid admin catalog decision must fail closed')
+            except HTTPException as exc:
+                assert exc.status_code == 500 and exc.detail == 'arsenal_admin_catalog_failed'
+        main._arsenal_admin_catalog_decision = lambda: None
+        try:
+            asyncio.run(main.admin_arsenal_catalog(request))
+            raise AssertionError('missing admin catalog plugin must remain unavailable')
+        except HTTPException as exc:
+            assert exc.status_code == 503 and exc.detail == 'arsenal_plugin_unavailable'
+
+        cross_boundary_plugin = ArsenalPlugin()
+        cross_boundary_plugin.service.admin_catalog = lambda: (_ for _ in ()).throw(RuntimeError('x' * 400))
+        main._arsenal_admin_catalog_decision = original
+        main._dispatch_named_plugin = lambda _name, _content, extras: cross_boundary_plugin.on_message(
+            PluginContext(content='', extras=extras)
+        ).to_legacy()
+        try:
+            asyncio.run(main.admin_arsenal_catalog(request))
+            raise AssertionError('plugin failures must not expose admin catalog exception details')
+        except HTTPException as exc:
+            assert exc.status_code == 500 and exc.detail == 'arsenal_admin_catalog_failed'
+    finally:
+        main._arsenal_admin_catalog_decision = original
+        main._dispatch_named_plugin = original_dispatch
+        main.ensure_admin_request = original_ensure
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    endpoint = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_arsenal_catalog')
+    assert "_plugin_route_service('arsenal')" not in ast.get_source_segment(source, endpoint)
+    assert not any(isinstance(node, ast.Attribute) and node.attr == 'admin_catalog' for node in ast.walk(endpoint))
+
+
 def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
     from fastapi import HTTPException
     from app import main
@@ -1872,6 +1950,7 @@ if __name__ == '__main__':
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
+    test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()

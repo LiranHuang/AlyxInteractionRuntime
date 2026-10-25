@@ -174,6 +174,17 @@ def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, 
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def _arsenal_admin_catalog_decision() -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('arsenal', '', {
+        '_qqa_internal_operation': 'arsenal.admin_catalog.v1',
+        '_qqa_internal_payload': {},
+    })
+    if not isinstance(routed, dict):
+        return None
+    decision = routed.get('decision')
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin('arsenal', '', {
         '_qqa_internal_operation': 'arsenal.catalog_action.v1',
@@ -3698,10 +3709,13 @@ async def admin_logs(request: Request):
 @app.get('/admin/api/arsenal/catalog')
 async def admin_arsenal_catalog(request: Request):
     ensure_admin_request(request)
-    service = _plugin_route_service('arsenal')
-    if service is None:
+    decision = _arsenal_admin_catalog_decision()
+    if decision is None:
         raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    return service.admin_catalog()
+    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=500, detail='arsenal_admin_catalog_failed')
+    return result
 
 
 @app.post('/admin/api/arsenal/products')
