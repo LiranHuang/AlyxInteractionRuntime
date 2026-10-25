@@ -502,6 +502,17 @@ def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
     return dict(binding) if isinstance(binding, dict) else None
 
 
+def _wotb_identity_bypass(text: str) -> bool:
+    decision = _request_plugin_decision('wotb', 'wotb.identity_bypass_classification.v1', {'text': text})
+    return bool(isinstance(decision, dict) and decision.get('bypass') is True)
+
+
+def _wotb_chat_gate_decision(context: dict[str, Any], content: str) -> dict[str, Any] | None:
+    decision = _request_plugin_decision('wotb', 'wotb.chat_gate_identity_check.v1', {'context': context, 'content': content})
+    gate = decision.get('gate') if isinstance(decision, dict) else None
+    return dict(gate) if isinstance(gate, dict) else None
+
+
 def _read_group_member_identity_for_prompt(
     *,
     scene: str,
@@ -1757,8 +1768,7 @@ def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> b
         return True
     if _is_help_command(content, message_segments):
         return True
-    service = _plugin_service('wotb')
-    if service is not None and service.is_identity_bypass_command_text(text):
+    if _wotb_identity_bypass(text):
         return True
     if parse_acl_command(text)[0]:
         return True
@@ -2477,11 +2487,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if chat_gate_enabled and observed_non_at and not bypass_hit:
         audit_events.append({'event_type': 'chat_gate_identity_skipped_for_observed_non_at', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
     if chat_gate_enabled and not bypass_hit and not observed_non_at:
-        wotb_service = _plugin_service('wotb')
-        if wotb_service is None:
-            _PLUGIN_RUNTIME.services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
-            return '身份验证服务暂不可用，请稍后再试。', audit_events
-        gate = wotb_service.chat_gate_identity_check({
+        gate_context = {
             'scene': scene,
             'user_id': str(user_id or ''),
             'group_id': str(group_id or ''),
@@ -2496,7 +2502,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'timestamp': timestamp,
             'content': content,
             'dry_run': dry_run,
-        }, content)
+        }
+        gate = _wotb_chat_gate_decision(gate_context, content)
+        if gate is None:
+            _PLUGIN_RUNTIME.services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
+            return '身份验证服务暂不可用，请稍后再试。', audit_events
         if not bool(gate.get('allowed', False)):
             reply_text = str(gate.get('reply') or '')
             if reply_text:

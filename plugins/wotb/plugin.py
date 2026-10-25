@@ -13,6 +13,8 @@ _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
 WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
 WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
+WOTB_IDENTITY_BYPASS_OPERATION = 'wotb.identity_bypass_classification.v1'
+WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -113,6 +115,13 @@ class WotbPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         if operation == WOTB_COMMAND_CLASSIFICATION_OPERATION:
             decision = {'matches': self.service.looks_like_command(str(payload.get('text') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_IDENTITY_BYPASS_OPERATION:
+            decision = {'bypass': self.service.is_identity_bypass_command_text(str(payload.get('text') or ''))}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_CHAT_GATE_OPERATION:
+            gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            decision = {'gate': self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()

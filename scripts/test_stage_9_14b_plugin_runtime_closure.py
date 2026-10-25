@@ -276,6 +276,68 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert '.looks_like_command(' not in source
 
 
+def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values() -> None:
+    from qq_agent_service.app import router
+    from plugins.wotb.plugin import WotbPlugin
+
+    plugin = WotbPlugin()
+    plugin.service.is_identity_bypass_command_text = lambda text: text == '确认绑定'
+    plugin.service.chat_gate_identity_check = lambda context, content: {'allowed': content == context['content']}
+    bypass = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.identity_bypass_classification.v1', '_qqa_internal_payload': {'text': '确认绑定'}})).to_legacy()
+    gate = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': {'user_id': 'u1', 'content': 'x'}, 'content': 'x'}})).to_legacy()
+    assert isinstance(bypass, dict) and bypass['decision'] == {'bypass': True}
+    assert isinstance(gate, dict) and gate['decision'] == {'gate': {'allowed': True}}
+
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'bypass': 'true'}}
+        assert router._wotb_identity_bypass('确认绑定') is False
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'bypass': True}}
+        assert router._wotb_identity_bypass('确认绑定') is True
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'gate': 'bad'}}
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x') is None
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._wotb_identity_bypass('确认绑定') is False
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x') is None
+    finally:
+        router._route_named_plugin = original
+
+    def invoke_gate(gate_result: dict | None) -> tuple[str, list[dict], list[bool]]:
+        original_gate = router._wotb_chat_gate_decision
+        original_feature = router.is_feature_enabled
+        original_bypass = router._is_chat_gate_bypass
+        original_model = router.generate_model_reply
+        model_calls: list[bool] = []
+        try:
+            router._wotb_chat_gate_decision = lambda *_args, **_kwargs: gate_result
+            router.is_feature_enabled = lambda _group_id, feature: feature == 'chat_gate'
+            router._is_chat_gate_bypass = lambda *_args, **_kwargs: False
+            router.generate_model_reply = lambda *_args, **_kwargs: model_calls.append(True) or {'reply': 'MODEL_MUST_NOT_RUN'}
+            reply, events = router.handle_message(
+                'group', 'u1', 'g1', 'ordinary question',
+                message_id='wotb-gate-closed', raw_text='ordinary question',
+                message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
+                dry_run=True,
+            )
+            return reply, events, model_calls
+        finally:
+            router._wotb_chat_gate_decision = original_gate
+            router.is_feature_enabled = original_feature
+            router._is_chat_gate_bypass = original_bypass
+            router.generate_model_reply = original_model
+
+    reply, _events, model_calls = invoke_gate(None)
+    assert reply == '身份验证服务暂不可用，请稍后再试。'
+    assert model_calls == []
+    reply, _events, model_calls = invoke_gate({'allowed': False, 'reply': '请先完成绑定喵。'})
+    assert reply == '请先完成绑定喵。'
+    assert model_calls == []
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert '.is_identity_bypass_command_text(' not in source
+    assert '.chat_gate_identity_check(' not in source
+    assert "_plugin_service('wotb')" not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -462,6 +524,7 @@ if __name__ == '__main__':
     test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()
     test_prompt_fragment_operations_are_plugin_owned()
     test_wotb_soft_route_operations_are_plugin_owned()
+    test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
