@@ -59,6 +59,11 @@ def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
 def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
     from app import main
 
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'def _plugin_route_service(' not in source
+    assert '.get_service(' not in source
+    assert 'def _dispatch_named_plugin(' in source
+
     original = main._dispatch_named_plugin
     calls: list[tuple[str, str, dict]] = []
     decision = {'result': {'handled': True}}

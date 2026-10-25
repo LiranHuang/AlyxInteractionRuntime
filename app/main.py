@@ -84,10 +84,6 @@ ensure_safe_path(str(BASE / 'qq_agent_service'))
 app = FastAPI(title='Alyx Unified Runtime')
 
 
-def _plugin_route_service(name: str):
-    return plugin_runtime().get_service(name)
-
-
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
     return plugin_runtime().dispatch_named_legacy(name, content, context)
 
