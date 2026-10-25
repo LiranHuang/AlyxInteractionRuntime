@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import multiprocessing
 from pathlib import Path
 from typing import Any
 
@@ -35,10 +36,24 @@ class FakeGroupClient:
         return self._next()
 
 
+def _claim_worker(state_path: str, lock_path: str, barrier: Any, queue: Any, key: str) -> None:
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH = Path(state_path)
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH = Path(lock_path)
+    barrier.wait()
+    result = outbound._qqma_group_send_claim(
+        '111840729',
+        'same payload',
+        key,
+    )
+    queue.put(str(result.get('decision') or ''))
+
+
 @pytest.fixture()
 def exact_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGroupClient:
     client = FakeGroupClient()
     monkeypatch.setattr(outbound, 'OUTBOUND_DEDUPE_PATH', tmp_path / 'outbound_dedupe.json')
+    monkeypatch.setattr(outbound, 'QQMA_GROUP_SEND_IDEMPOTENCY_PATH', tmp_path / 'qqma_group_send_idempotency.json')
+    monkeypatch.setattr(outbound, 'QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH', tmp_path / 'qqma_group_send_idempotency.lock')
     monkeypatch.setattr(outbound, 'group_message_access_decision', lambda _group_id: (True, ''))
     monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *_args, **_kwargs: ('snowluma', client))
     monkeypatch.setattr(outbound, '_write_group_outbound_memory', lambda *_args, **_kwargs: None)
@@ -54,8 +69,8 @@ def _send(client: FakeGroupClient, *, key: str = 'correction-111840729-20261025'
     )
 
 
-def test_exact_text_and_native_mention_survive_without_reply_normalization(exact_lane: FakeGroupClient) -> None:
-    original = '  @1990236739 找到了。\n\n__NO_REPLY__ stays literal.  '
+def test_exact_text_and_repeated_native_mentions_survive_without_reply_normalization(exact_lane: FakeGroupClient) -> None:
+    original = '  @1990236739 找到了。\n\n@1990236739 __NO_REPLY__ stays literal.  '
     result = _send(exact_lane, text=original)
 
     assert result['success'] is True
@@ -68,7 +83,9 @@ def test_exact_text_and_native_mention_survive_without_reply_normalization(exact
     assert segments == [
         {'type': 'text', 'data': {'text': '  '}},
         {'type': 'at', 'data': {'qq': '1990236739'}},
-        {'type': 'text', 'data': {'text': ' 找到了。\n\n__NO_REPLY__ stays literal.  '}},
+        {'type': 'text', 'data': {'text': ' 找到了。\n\n'}},
+        {'type': 'at', 'data': {'qq': '1990236739'}},
+        {'type': 'text', 'data': {'text': ' __NO_REPLY__ stays literal.  '}},
     ]
 
 
@@ -115,6 +132,62 @@ def test_unknown_delivery_is_persisted_and_never_replayed(exact_lane: FakeGroupC
     assert second['success'] is False
     assert second['outcome'] == 'delivery_unknown'
     assert second['deduplicated'] is True
+
+
+def test_fresh_process_observes_persisted_claim(tmp_path: Path) -> None:
+    state_path = tmp_path / 'qqma_group_send_idempotency.json'
+    lock_path = tmp_path / 'qqma_group_send_idempotency.lock'
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH = state_path
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH = lock_path
+    first = outbound._qqma_group_send_claim(
+        '111840729',
+        'same payload',
+        'correction-111840729-restart',
+    )
+    assert first['decision'] == 'claimed'
+
+    ctx = multiprocessing.get_context('fork')
+    barrier = ctx.Barrier(1)
+    queue = ctx.Queue()
+    process = ctx.Process(
+        target=_claim_worker,
+        args=(str(state_path), str(lock_path), barrier, queue, 'correction-111840729-restart'),
+    )
+    process.start()
+    process.join(timeout=10)
+    assert process.exitcode == 0
+    assert queue.get(timeout=2) == 'duplicate'
+
+
+def test_multiprocess_claim_is_atomic(tmp_path: Path) -> None:
+    ctx = multiprocessing.get_context('fork')
+    barrier = ctx.Barrier(2)
+    queue = ctx.Queue()
+    state_path = str(tmp_path / 'qqma_group_send_idempotency.json')
+    lock_path = str(tmp_path / 'qqma_group_send_idempotency.lock')
+    processes = [
+        ctx.Process(
+            target=_claim_worker,
+            args=(state_path, lock_path, barrier, queue, 'correction-111840729-multiprocess'),
+        ),
+        ctx.Process(
+            target=_claim_worker,
+            args=(state_path, lock_path, barrier, queue, 'correction-111840729-multiprocess'),
+        ),
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=10)
+        assert process.exitcode == 0
+    assert sorted([queue.get(timeout=2), queue.get(timeout=2)]) == ['claimed', 'duplicate']
+
+
+def test_corrupt_idempotency_state_fails_closed_without_send(exact_lane: FakeGroupClient) -> None:
+    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text('{broken', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
+        _send(exact_lane)
+    assert exact_lane.calls == []
 
 
 def test_transport_exception_is_persisted_as_unknown_without_replay(exact_lane: FakeGroupClient, monkeypatch: pytest.MonkeyPatch) -> None:

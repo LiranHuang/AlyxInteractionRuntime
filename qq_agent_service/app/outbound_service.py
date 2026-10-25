@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import base64
+import fcntl
 import json
+import os
 import re
 import shutil
 import threading
@@ -29,6 +31,8 @@ SNOWLUMA_SHARED_MEDIA_ROOT = PROJECT_ROOT
 SNOWLUMA_INLINE_MEDIA_MAX_BYTES = 0
 OUTBOUND_DEDUPE_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.json'
 OUTBOUND_DEDUPE_LOCK_PATH = SERVICE_ROOT / 'state' / 'outbound_dedupe.lock'
+QQMA_GROUP_SEND_IDEMPOTENCY_PATH = SERVICE_ROOT / 'state' / 'qqma_group_send_idempotency.json'
+QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH = SERVICE_ROOT / 'state' / 'qqma_group_send_idempotency.lock'
 OUTBOUND_MEDIA_CACHE_DIR = SERVICE_ROOT / 'state' / 'outbound_media_cache'
 _OUTBOUND_DEDUPE_LOCK = threading.RLock()
 DEFAULT_TTL_SECONDS = 3
@@ -368,8 +372,61 @@ def _exact_text_sha256(text: str) -> str:
 
 
 def _qqma_group_send_storage_key(idempotency_key: str) -> str:
-    digest = hashlib.sha256(str(idempotency_key).encode('utf-8')).hexdigest()
-    return f'qqma_group_send:{digest}'
+    return hashlib.sha256(str(idempotency_key).encode('utf-8')).hexdigest()
+
+
+def _load_qqma_group_send_state() -> dict[str, Any]:
+    path = QQMA_GROUP_SEND_IDEMPOTENCY_PATH
+    if not path.exists():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except Exception as exc:
+        raise RuntimeError('qqma_group_send_idempotency_state_corrupt') from exc
+    if not isinstance(value, dict):
+        raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
+    return value
+
+
+def _save_qqma_group_send_state(data: dict[str, Any]) -> None:
+    path = QQMA_GROUP_SEND_IDEMPOTENCY_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    encoded = json.dumps(data, ensure_ascii=False, indent=2)
+    try:
+        with temporary.open('x', encoding='utf-8') as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _prune_qqma_group_send_state(data: dict[str, Any], now: float) -> bool:
+    changed = False
+    for storage_key in list(data):
+        entry = data.get(storage_key)
+        if not isinstance(entry, dict):
+            raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
+        try:
+            expires_at = float(entry.get('expires_at') or 0)
+        except Exception as exc:
+            raise RuntimeError('qqma_group_send_idempotency_state_corrupt') from exc
+        if expires_at <= 0:
+            raise RuntimeError('qqma_group_send_idempotency_state_corrupt')
+        if now > expires_at:
+            data.pop(storage_key, None)
+            changed = True
+    return changed
 
 
 def _qqma_group_send_claim(
@@ -383,45 +440,55 @@ def _qqma_group_send_claim(
     text_sha256 = _exact_text_sha256(text)
     group = str(group_id or '').strip()
     ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
+    QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _OUTBOUND_DEDUPE_LOCK:
-        data, now = _dedupe_state(DEFAULT_TTL_SECONDS)
-        existing = data.get(storage_key) if isinstance(data.get(storage_key), dict) else None
-        if existing:
-            same_payload = (
-                str(existing.get('group_id') or '') == group
-                and str(existing.get('text_sha256') or '') == text_sha256
-            )
-            if not same_payload:
+        with QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.open('a+b') as lock_handle:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+            try:
+                data = _load_qqma_group_send_state()
+                now = time.time()
+                changed = _prune_qqma_group_send_state(data, now)
+                existing = data.get(storage_key) if isinstance(data.get(storage_key), dict) else None
+                if existing:
+                    if changed:
+                        _save_qqma_group_send_state(data)
+                    same_payload = (
+                        str(existing.get('group_id') or '') == group
+                        and str(existing.get('text_sha256') or '') == text_sha256
+                    )
+                    if not same_payload:
+                        return {
+                            'decision': 'conflict',
+                            'idempotency_key': idempotency_key,
+                            'text_sha256': text_sha256,
+                        }
+                    result = existing.get('result') if isinstance(existing.get('result'), dict) else {}
+                    return {
+                        'decision': 'duplicate',
+                        'idempotency_key': idempotency_key,
+                        'text_sha256': text_sha256,
+                        'status': str(existing.get('status') or 'pending'),
+                        'result': dict(result),
+                        'expires_at': float(existing.get('expires_at') or 0),
+                    }
+                data[storage_key] = {
+                    'ts': now,
+                    'expires_at': now + ttl,
+                    'status': 'pending',
+                    'message_id': '',
+                    'group_id': group,
+                    'text_sha256': text_sha256,
+                    'result': {},
+                }
+                _save_qqma_group_send_state(data)
                 return {
-                    'decision': 'conflict',
+                    'decision': 'claimed',
                     'idempotency_key': idempotency_key,
                     'text_sha256': text_sha256,
+                    'expires_at': now + ttl,
                 }
-            result = existing.get('result') if isinstance(existing.get('result'), dict) else {}
-            return {
-                'decision': 'duplicate',
-                'idempotency_key': idempotency_key,
-                'text_sha256': text_sha256,
-                'status': str(existing.get('status') or 'pending'),
-                'result': dict(result),
-                'expires_at': float(existing.get('expires_at') or 0),
-            }
-        data[storage_key] = {
-            'ts': now,
-            'expires_at': now + ttl,
-            'status': 'pending',
-            'message_id': '',
-            'group_id': group,
-            'text_sha256': text_sha256,
-            'result': {},
-        }
-        _save_json(OUTBOUND_DEDUPE_PATH, data)
-    return {
-        'decision': 'claimed',
-        'idempotency_key': idempotency_key,
-        'text_sha256': text_sha256,
-        'expires_at': now + ttl,
-    }
+            finally:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 def _qqma_group_send_finish(
@@ -432,21 +499,29 @@ def _qqma_group_send_finish(
 ) -> None:
     storage_key = _qqma_group_send_storage_key(idempotency_key)
     ttl = max(60, int(ttl_seconds or QQMA_GROUP_SEND_IDEMPOTENCY_TTL_SECONDS))
+    QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _OUTBOUND_DEDUPE_LOCK:
-        data, now = _dedupe_state(DEFAULT_TTL_SECONDS)
-        entry = data.get(storage_key) if isinstance(data.get(storage_key), dict) else {}
-        if not entry:
-            return
-        outcome = str(result.get('outcome') or 'failed')
-        entry.update({
-            'ts': now,
-            'expires_at': max(float(entry.get('expires_at') or 0), now + ttl),
-            'status': outcome,
-            'message_id': str(result.get('message_id') or ''),
-            'result': dict(result),
-        })
-        data[storage_key] = entry
-        _save_json(OUTBOUND_DEDUPE_PATH, data)
+        with QQMA_GROUP_SEND_IDEMPOTENCY_LOCK_PATH.open('a+b') as lock_handle:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+            try:
+                data = _load_qqma_group_send_state()
+                now = time.time()
+                _prune_qqma_group_send_state(data, now)
+                entry = data.get(storage_key) if isinstance(data.get(storage_key), dict) else {}
+                if not entry:
+                    return
+                outcome = str(result.get('outcome') or 'failed')
+                entry.update({
+                    'ts': now,
+                    'expires_at': max(float(entry.get('expires_at') or 0), now + ttl),
+                    'status': outcome,
+                    'message_id': str(result.get('message_id') or ''),
+                    'result': dict(result),
+                })
+                data[storage_key] = entry
+                _save_qqma_group_send_state(data)
+            finally:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
@@ -813,6 +888,25 @@ def _append_text_with_group_at_directives(
     if pos < len(value):
         segments.append({'type': 'text', 'data': {'text': value[pos:]}})
     return text_mentions
+
+
+def _append_exact_text_with_group_at_directives(
+    segments: list[dict[str, Any]],
+    text: str,
+) -> list[str]:
+    value = str(text)
+    mentions: list[str] = []
+    pos = 0
+    for match in QQ_AT_RE.finditer(value):
+        if match.start() > pos:
+            segments.append({'type': 'text', 'data': {'text': value[pos:match.start()]}})
+        uid = str(match.group(1) or '')
+        segments.append({'type': 'at', 'data': {'qq': uid}})
+        mentions.append(uid)
+        pos = match.end()
+    if pos < len(value):
+        segments.append({'type': 'text', 'data': {'text': value[pos:]}})
+    return mentions
 
 
 def _elapsed_since_ingress_ms(context: dict[str, Any] | None) -> int | None:
@@ -1619,7 +1713,7 @@ def send_group_text_exact(
         return duplicate
 
     segments: list[dict[str, Any]] = []
-    text_mentions = _append_text_with_group_at_directives(segments, text, set())
+    text_mentions = _append_exact_text_with_group_at_directives(segments, text)
     use_segments = bool(text_mentions)
     context = {
         'qqma_group_send': True,
