@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
-import hmac
 import ipaddress
 import json
 import os
@@ -56,7 +55,7 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident  # type: ignore
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
-from qq_agent_service.app.outbound_service import send_group_text, send_group_text_exact, send_private_text, send_group_reply, send_private_reply  # type: ignore
+from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from plugins.comfyui_wai.plugin import ComfyUIWAIError
 from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError
@@ -2600,84 +2599,9 @@ def _handle_main_group_unauthorized_inviter(body: dict[str, Any]) -> dict[str, A
     return {'handled': True, 'status': 'kicked_unauthorized_inviter' if success else 'kick_failed', 'operator_id': operator_id, 'success': success}
 
 
-QQMA_GROUP_SEND_LANE = 'qqma_group_send_v1'
-QQMA_GROUP_SEND_ALLOWED_FIELDS = {
-    'lane', 'group_id', 'text', 'idempotency_key', 'authorization_reason',
-}
-QQMA_GROUP_SEND_IDEMPOTENCY_RE = re.compile(r'^[A-Za-z0-9._:-]{16,128}$')
-QQMA_GROUP_SEND_MEDIA_DIRECTIVE_RE = re.compile(r'^\s*(?:MEDIA|AUDIO)\s*:', re.IGNORECASE | re.MULTILINE)
-
-
-def _qqma_group_send_token() -> str:
-    return str(os.environ.get('QQMA_GROUP_SEND_TOKEN', '') or '').strip()
-
-
-def _qqma_group_send_request(request: Request, body: dict[str, Any]) -> JSONResponse:
-    expected_token = _qqma_group_send_token()
-    supplied_token = str(request.headers.get('x-qqma-group-send-token', '') or '')
-    if not expected_token:
-        raise HTTPException(status_code=503, detail='qqma_group_send_token_not_configured')
-    if not supplied_token or not hmac.compare_digest(supplied_token, expected_token):
-        raise HTTPException(status_code=401, detail='bad_qqma_group_send_token')
-    foreign_fields = sorted(set(body) - QQMA_GROUP_SEND_ALLOWED_FIELDS)
-    if foreign_fields:
-        raise HTTPException(status_code=400, detail='qqma_group_send_foreign_fields')
-    if not isinstance(body.get('group_id'), str):
-        raise HTTPException(status_code=400, detail='invalid_group_id')
-    if not isinstance(body.get('idempotency_key'), str):
-        raise HTTPException(status_code=400, detail='invalid_idempotency_key')
-    if not isinstance(body.get('authorization_reason'), str):
-        raise HTTPException(status_code=400, detail='invalid_authorization_reason')
-    group_id = body['group_id']
-    text = body.get('text')
-    idempotency_key = body['idempotency_key']
-    authorization_reason = body['authorization_reason']
-    if not re.fullmatch(r'[1-9]\d{4,19}', group_id):
-        raise HTTPException(status_code=400, detail='invalid_group_id')
-    if not isinstance(text, str) or not text.strip() or len(text) > 5000:
-        raise HTTPException(status_code=400, detail='invalid_text')
-    if QQMA_GROUP_SEND_MEDIA_DIRECTIVE_RE.search(text):
-        raise HTTPException(status_code=400, detail='media_directives_not_allowed')
-    if not QQMA_GROUP_SEND_IDEMPOTENCY_RE.fullmatch(idempotency_key):
-        raise HTTPException(status_code=400, detail='invalid_idempotency_key')
-    if (
-        not authorization_reason
-        or authorization_reason != authorization_reason.strip()
-        or len(authorization_reason) > 500
-    ):
-        raise HTTPException(status_code=400, detail='invalid_authorization_reason')
-    result = send_group_text_exact(
-        group_id,
-        text,
-        idempotency_key=idempotency_key,
-        authorization_reason=authorization_reason,
-    )
-    outcome = str(result.get('outcome') or '')
-    if outcome == 'blocked' and str(result.get('reason') or '') == 'idempotency_conflict':
-        return JSONResponse({'accepted': False, 'result': result}, status_code=409)
-    if outcome == 'blocked':
-        return JSONResponse({'accepted': False, 'result': result}, status_code=403)
-    if outcome == 'failed':
-        return JSONResponse({'accepted': False, 'result': result}, status_code=502)
-    if (
-        not bool(result.get('success'))
-        or str(result.get('delivery_status') or '') != 'success'
-        or outcome not in {'sent', 'deduplicated'}
-    ):
-        return JSONResponse({'accepted': False, 'result': result}, status_code=502)
-    return JSONResponse({'accepted': True, 'result': result})
-
-
 @app.post('/api/v1/messages/send')
 async def send_message(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_payload')
-    if str(body.get('lane') or '') == QQMA_GROUP_SEND_LANE:
-        return _qqma_group_send_request(request, body)
+    body = await request.json()
     scene = 'group' if str(body.get('channel', '')).endswith('group_default') else 'private'
     target_id = _resolve_target_id(body, scene)
     if not target_id:
