@@ -369,6 +369,33 @@ def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
     assert '.is_help_command(' not in source
 
 
+def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() -> None:
+    from qq_agent_service.app import router
+    from plugins.team_match.plugin import TeamMatchPlugin
+
+    plugin = TeamMatchPlugin()
+    seen: list[tuple[str, dict]] = []
+    plugin.service.is_keyword_message = lambda text, context: seen.append((text, context)) or text == '我来'
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'team_match.keyword_classification.v1',
+        '_qqa_internal_payload': {'text': '我来', 'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}},
+    })).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'keyword_hit': True}
+    assert seen == [('我来', {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})]
+
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'keyword_hit': 'true'}}
+        assert router._request_plugin_decision('team_match', 'team_match.keyword_classification.v1', {'text': '我来'}) == {'keyword_hit': 'true'}
+        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert router._request_plugin_decision('team_match', 'team_match.keyword_classification.v1', {'text': '我来'}) is None
+    finally:
+        router._route_named_plugin = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert "_plugin_service('team_match')" not in source
+    assert '.is_keyword_message(' not in source
+
+
 def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
     targets = [
         ROOT / 'app/main.py',
@@ -557,6 +584,7 @@ if __name__ == '__main__':
     test_wotb_soft_route_operations_are_plugin_owned()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()
+    test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()

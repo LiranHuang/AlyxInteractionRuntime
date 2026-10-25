@@ -7,6 +7,7 @@ from plugins.team_match import runtime as team_match
 
 
 TEAM_MATCH_HANDLER_KEY = 'plugins.team_match.runtime.try_handle'
+TEAM_MATCH_KEYWORD_CLASSIFICATION_OPERATION = 'team_match.keyword_classification.v1'
 
 
 class TeamMatchRouteService:
@@ -30,6 +31,17 @@ class TeamMatchPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        if str(context.extras.get('_qqa_internal_operation') or '') == TEAM_MATCH_KEYWORD_CLASSIFICATION_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            decision = {'keyword_hit': self.service.is_keyword_message(
+                str(payload.get('text') or ''),
+                payload.get('context') if isinstance(payload.get('context'), dict) else {},
+            )}
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'team_match_operation': TEAM_MATCH_KEYWORD_CLASSIFICATION_OPERATION,
+                'decision': decision,
+            })
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not text:

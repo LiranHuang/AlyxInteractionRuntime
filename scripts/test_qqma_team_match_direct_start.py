@@ -137,12 +137,15 @@ def test_match_success_uses_at_segments_not_literal_at_text() -> None:
 def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None:
     from qq_agent_service.app import router as app_router
 
-    class TeamService:
-        def is_keyword_message(self, *_args, **_kwargs):
-            return True
+    calls: list[tuple[str, str, dict]] = []
 
-    with patch.object(app_router, '_plugin_service', lambda name: TeamService() if name == 'team_match' else None), \
-         patch.object(app_router, '_route_named_plugin', return_value={'handled': True, 'action': 'active_join', 'reply': ''}) as direct_handle, \
+    def route(name: str, content: str, context: dict):
+        calls.append((name, content, context))
+        if context.get('_qqa_internal_operation') == 'team_match.keyword_classification.v1':
+            return {'decision': {'keyword_hit': True}}
+        return {'handled': True, 'action': 'active_join', 'reply': ''}
+
+    with patch.object(app_router, '_route_named_plugin', side_effect=route), \
          patch.object(app_router, 'append_group_memory', lambda *args, **kwargs: None), \
          patch.object(app_router, 'update_user_seen', lambda *args, **kwargs: None), \
          patch.object(app_router, '_append_conversation_turn', lambda *args, **kwargs: None), \
@@ -158,7 +161,10 @@ def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None
         )
 
     assert reply == '__NO_REPLY__'
-    direct_handle.assert_called_once()
+    team_calls = [item for item in calls if item[0] == 'team_match']
+    assert len(team_calls) == 2
+    assert team_calls[0][2]['_qqa_internal_operation'] == 'team_match.keyword_classification.v1'
+    assert team_calls[1][1] == '我来'
     handled_events = [e for e in events if e.get('event_type') == 'observed_non_at_team_match_direct_handled']
     assert handled_events
     assert handled_events[0]['payload']['action'] == 'active_join'

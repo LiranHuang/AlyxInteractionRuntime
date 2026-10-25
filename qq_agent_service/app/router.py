@@ -2616,13 +2616,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if refusal_category:
             audit_events.append({'event_type': 'qqma_group_session_c_refusal_no_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': refusal_category, 'route': 'observed_non_at'}})
             return '__NO_REPLY__', audit_events
-        team_service = _plugin_service('team_match')
-        team_match_keyword_hit = bool(team_service is not None and team_service.is_keyword_message(cleaned, {
-            'scene': scene,
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-        }))
+        team_match_decision = _request_plugin_decision('team_match', 'team_match.keyword_classification.v1', {
+            'text': cleaned,
+            'context': {
+                'scene': scene,
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(message_id or ''),
+            },
+        })
+        team_match_keyword_hit = bool(isinstance(team_match_decision, dict) and team_match_decision.get('keyword_hit') is True)
         if team_match_keyword_hit:
             direct_team_match = _route_named_plugin('team_match', cleaned, {
                 'recent': recent,
