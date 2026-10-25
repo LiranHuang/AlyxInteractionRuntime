@@ -1776,6 +1776,28 @@ def _has_sensitive_for_memory(text: str) -> bool:
     return False
 
 
+def _proactive_group_batch_record(group_id: str, user_id: str, message_id: str, text: str, source_facts: list[dict]) -> None:
+    routed = _dispatch_named_plugin('proactive', '', {
+        '_qqa_internal_operation': 'proactive.group_batch_record.v1',
+        '_qqa_internal_payload': {
+            'record': {
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(message_id or ''),
+                'text': str(text or ''),
+                'source_facts': source_facts,
+            },
+        },
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        return
+    error = decision.get('error')
+    if str(decision.get('outcome') or '') != 'failed' or not isinstance(error, str) or not error.strip():
+        return
+    raise RuntimeError(error.strip()[:200])
+
+
 def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
     image_sources, image_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='group_context_memory')
     if image_audit:
@@ -1830,9 +1852,7 @@ def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text
             )
         # The batch stream is downstream of the canonical safely-recorded capture,
         # so ordinary, plugin-handled, @, image, and sticker ingress share one hook.
-        service = _plugin_route_service('proactive')
-        if service is not None:
-            service.record_group_batch_message(group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''), text=recent_text, source_facts=image_sources)
+        _proactive_group_batch_record(group_id, user_id, message_id, recent_text, image_sources)
         audit('group_recent_context_capture_written', {
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),

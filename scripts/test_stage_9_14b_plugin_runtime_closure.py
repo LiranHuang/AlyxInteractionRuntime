@@ -1619,6 +1619,76 @@ def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
         assert "'proactive.memory_build_trigger.v1'" in source
 
 
+def test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
+    from app import main
+    from plugins.proactive.plugin import GROUP_BATCH_RECORD_OPERATION, ProactivePlugin
+
+    plugin = ProactivePlugin()
+    record = {
+        'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'recent text',
+        'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/image.png'}],
+    }
+    captured: dict = {}
+    plugin.record_group_batch_message = lambda **kwargs: captured.update(kwargs) or {'recorded': True}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+        '_qqa_internal_payload': {'record': record},
+    })).to_legacy()
+    assert isinstance(result, dict)
+    assert result['decision'] == {'outcome': 'success', 'result': {'recorded': True}}
+    assert captured == record
+    assert plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+        '_qqa_internal_payload': {'record': 'bad'},
+    })).to_legacy() is None
+    for producer, expected_error in (
+        (lambda **_kwargs: 'bad result', 'invalid_group_batch_record_result'),
+        (lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('runtime failed')), 'RuntimeError:runtime failed'),
+    ):
+        plugin.record_group_batch_message = producer
+        failed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+            '_qqa_internal_payload': {'record': record},
+        })).to_legacy()
+        assert isinstance(failed, dict)
+        assert failed['decision'] == {'outcome': 'failed', 'error': expected_error}
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        for routed in (
+            None,
+            {},
+            {'decision': 'bad'},
+            {'decision': {'outcome': 'success', 'result': 'bad'}},
+            {'decision': {'outcome': 'failed'}},
+            {'decision': {'outcome': 'failed', 'error': ''}},
+            {'decision': {'outcome': 'failed', 'error': ['not', 'a', 'string']}},
+        ):
+            main._dispatch_named_plugin = lambda _name, _content, _extras, routed=routed: routed
+            assert main._proactive_group_batch_record('g1', 'u1', 'm1', 'text', record['source_facts']) is None
+        main._dispatch_named_plugin = lambda _name, _content, _extras: {
+            'decision': {'outcome': 'failed', 'error': 'RuntimeError:runtime failed'},
+        }
+        try:
+            main._proactive_group_batch_record('g1', 'u1', 'm1', 'text', record['source_facts'])
+        except RuntimeError as exc:
+            assert 'runtime failed' in str(exc)
+        else:
+            raise AssertionError('failed proactive operation must preserve capture failure audit boundary')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    capture_start = source.index('def _capture_group_memory(')
+    capture_end = source.index('\ndef _', capture_start + 1)
+    capture_source = source[capture_start:capture_end]
+    assert "_plugin_route_service('proactive')" not in capture_source
+    assert '.record_group_batch_message(' not in capture_source
+    assert '_proactive_group_batch_record(group_id, user_id, message_id, recent_text, image_sources)' in capture_source
+    assert capture_source.index('_proactive_group_batch_record(') < capture_source.index("audit('group_recent_context_capture_written'")
+    assert capture_source.index('except Exception as exc:') < capture_source.index('append_group_memory(')
+
+
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
     from types import SimpleNamespace
     from qq_agent_service.app import qqma_session_mirror as mirror
@@ -1691,5 +1761,6 @@ if __name__ == '__main__':
     test_arsenal_catalog_service_preserves_runner_result_contracts()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
+    test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')

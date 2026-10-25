@@ -5,6 +5,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.proactive import runtime as proactive_runtime
 
 MEMORY_BUILD_TRIGGER_OPERATION = 'proactive.memory_build_trigger.v1'
+GROUP_BATCH_RECORD_OPERATION = 'proactive.group_batch_record.v1'
 
 
 class ProactivePlugin:
@@ -23,6 +24,34 @@ class ProactivePlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == GROUP_BATCH_RECORD_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            record = payload.get('record')
+            if not isinstance(record, dict) or not isinstance(record.get('source_facts'), list):
+                return PluginResult.pass_(plugin=self.name, reason='group_batch_record_invalid')
+            try:
+                result = self.record_group_batch_message(
+                    group_id=str(record.get('group_id') or ''),
+                    user_id=str(record.get('user_id') or ''),
+                    message_id=str(record.get('message_id') or ''),
+                    text=str(record.get('text') or ''),
+                    source_facts=list(record['source_facts']),
+                )
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'proactive_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+                })
+            if not isinstance(result, dict):
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'proactive_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': 'invalid_group_batch_record_result'},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'proactive_operation': operation,
+                'decision': {'outcome': 'success', 'result': dict(result)},
+            })
         if operation == MEMORY_BUILD_TRIGGER_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
