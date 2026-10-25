@@ -239,34 +239,60 @@ class ComfyUIWAIPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
 
+    def _generate_decision(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request = payload.get('request')
+        try:
+            generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
+        except (ValueError, ComfyUIWAIError) as exc:
+            return {'outcome': 'rejected', 'detail': str(exc)[:200]}
+        except Exception as exc:
+            self.services.audit('comfyui_wai_generation_failed', error_type=exc.__class__.__name__)
+            return {'outcome': 'failed'}
+        if not isinstance(generated, dict):
+            self.services.audit('comfyui_wai_generation_failed', error_type='plugin_result_invalid')
+            return {'outcome': 'failed'}
+        return {'outcome': 'success', 'result': dict(generated)}
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
-        if operation == 'comfyui_wai.generate.v1':
+        if operation in {'comfyui_wai.generate.v1', 'comfyui_wai.http_generate.v1'}:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
-            request = payload.get('request')
-            try:
-                generated = self.service.generate(dict(request) if isinstance(request, dict) else {})
-            except (ValueError, ComfyUIWAIError) as exc:
+            decision = self._generate_decision(payload)
+            if operation == 'comfyui_wai.http_generate.v1':
+                outcome = str(decision.get('outcome') or '')
+                if outcome == 'success' and isinstance(decision.get('result'), dict):
+                    result = dict(decision['result'])
+                    self.services.audit('comfyui_wai_http_finished', contract=str(result.get('contract') or '')[:80])
+                    return PluginResult.reply_('', plugin=self.name, payload={
+                        'comfyui_wai_operation': operation,
+                        'decision': {'outcome': 'http_success', 'status': 200, 'body': result},
+                    })
+                if outcome == 'rejected' and isinstance(decision.get('detail'), str):
+                    detail = str(decision['detail'])[:200]
+                    self.services.audit('comfyui_wai_http_rejected', detail=detail)
+                    return PluginResult.reply_('', plugin=self.name, payload={
+                        'comfyui_wai_operation': operation,
+                        'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': detail},
+                    })
+                self.services.audit('comfyui_wai_http_failed')
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'comfyui_wai_operation': operation,
-                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
+                    'decision': {'outcome': 'http_failed', 'status': 502, 'detail': 'comfyui_wai_generation_failed'},
                 })
-            except Exception as exc:
-                self.services.audit('comfyui_wai_generation_failed', error_type=exc.__class__.__name__)
+            if decision.get('outcome') == 'rejected' and isinstance(decision.get('detail'), str):
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'comfyui_wai_operation': operation,
-                    'decision': {'outcome': 'failed'},
+                    'decision': {'outcome': 'rejected', 'detail': str(decision['detail'])[:200]},
                 })
-            if not isinstance(generated, dict):
-                self.services.audit('comfyui_wai_generation_failed', error_type='plugin_result_invalid')
+            if decision.get('outcome') != 'success' or not isinstance(decision.get('result'), dict):
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'comfyui_wai_operation': operation,
                     'decision': {'outcome': 'failed'},
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'comfyui_wai_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(generated)},
+                'decision': {'outcome': 'success', 'result': dict(decision['result'])},
             })
         return PluginResult.pass_(plugin=self.name, reason='service_only')
 

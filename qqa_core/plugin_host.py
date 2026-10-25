@@ -26,10 +26,15 @@ _LIFECYCLE_CHECKPOINTS = frozenset({
 _LIFECYCLE_POLICIES = frozenset({'fatal', 'audit', 'ignore'})
 _LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})
 _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$')
+_HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
     """A manifest-declared lifecycle operation failed under a fatal policy."""
+
+
+class ConfiguredPluginHttpCapabilityError(ValueError):
+    """A manifest-declared internal HTTP capability is malformed or ambiguous."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +170,51 @@ class PluginHost:
         if plugin is None:
             return None
         return getattr(plugin, 'service', plugin)
+
+    def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str] | None:
+        target = str(capability or '').strip()
+        if not _HTTP_CAPABILITY.fullmatch(target):
+            raise ConfiguredPluginHttpCapabilityError('internal_http_capability_name_invalid')
+        matches: list[tuple[PluginManifest, str]] = []
+        for manifest in self.manifests:
+            if not manifest.enabled:
+                continue
+            raw_capabilities = manifest.config.get('internal_http_capabilities') if isinstance(manifest.config, dict) else None
+            if raw_capabilities is None:
+                continue
+            if not isinstance(raw_capabilities, dict):
+                raise ConfiguredPluginHttpCapabilityError(f'internal_http_capabilities_not_mapping:{manifest.name}')
+            for raw_name, raw_spec in raw_capabilities.items():
+                name = str(raw_name or '').strip()
+                if not _HTTP_CAPABILITY.fullmatch(name):
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_name_invalid:{manifest.name}')
+                if not isinstance(raw_spec, dict) or set(raw_spec) != {'operation'}:
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_spec_invalid:{manifest.name}:{name}')
+                operation = str(raw_spec.get('operation') or '').strip()
+                if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+                    raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_operation_invalid:{manifest.name}:{name}')
+                if name == target:
+                    matches.append((manifest, operation))
+        if len(matches) > 1:
+            raise ConfiguredPluginHttpCapabilityError(f'internal_http_capability_ambiguous:{target}')
+        return matches[0] if matches else None
+
+    def dispatch_configured_http_capability(self, capability: str, body: dict[str, Any]) -> PluginResult:
+        """Dispatch exactly one manifest-declared internal HTTP capability.
+
+        Capabilities are a target-only transport contract.  They never use
+        broadcast events and the framework owns no endpoint-to-plugin map.
+        """
+        if not isinstance(body, dict):
+            raise TypeError('internal_http_capability_body_must_be_mapping')
+        resolved = self._configured_http_capability(capability)
+        if resolved is None:
+            return PluginResult.pass_(reason='internal_http_capability_unavailable')
+        manifest, operation = resolved
+        return self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+            '_qqa_internal_operation': operation,
+            '_qqa_internal_payload': {'request': dict(body), 'capability': str(capability or '').strip()},
+        }))
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         """Dispatch only to the named enabled configured plugin; missing targets PASS."""
@@ -487,6 +537,9 @@ class PluginRuntime:
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         return self.host().dispatch_named_message(name, context)
 
+    def dispatch_configured_http_capability(self, capability: str, body: dict[str, Any]) -> PluginResult:
+        return self.host().dispatch_configured_http_capability(capability, body)
+
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
 
@@ -509,6 +562,9 @@ class PluginRuntime:
     def dispatch_named_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = self.dispatch_named_message(name, PluginContext.from_legacy(content, context))
         return result.to_legacy()
+
+    def dispatch_configured_http_capability_legacy(self, capability: str, body: dict[str, Any]) -> str | dict[str, Any] | None:
+        return self.dispatch_configured_http_capability(capability, body).to_legacy()
 
     async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))

@@ -2082,10 +2082,20 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     assert 'ComfyUIWAIError' not in main_source
     assert 'CosyVoiceTTSError' not in main_source
     assert 'AceStepSingingError' not in main_source
+    comfy_http = ComfyUIWAIPlugin()
+    comfy_http.service.generate = lambda _request: {'media_path': '/tmp/comfy.png', 'ok': True}
+    http_result = comfy_http.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'comfyui_wai.http_generate.v1',
+        '_qqa_internal_payload': {'request': request, 'capability': 'comfyui-wai-generate'},
+    })).to_legacy()
+    assert isinstance(http_result, dict) and http_result['decision'] == {
+        'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/comfy.png', 'ok': True},
+    }
 
 
 def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> None:
     from fastapi import HTTPException
+    from fastapi.testclient import TestClient
     from app import main
 
     class JsonRequest:
@@ -2093,7 +2103,6 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
             return {'contract': 'test'}
 
     endpoints = (
-        (main.internal_comfyui_wai_generate, 'comfyui_wai_generation_failed'),
         (main.internal_cosyvoice_tts_generate, 'cosyvoice_tts_generation_failed'),
         (main.internal_singing_generate, 'acestep_singing_generation_failed'),
     )
@@ -2123,6 +2132,38 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
                 assert exc.status_code == 400 and exc.detail == 'invalid request'
     finally:
         main._media_generation_decision = original
+
+    class CapabilityRuntime:
+        def __init__(self, decision):
+            self.decision = decision
+
+        def dispatch_configured_http_capability_legacy(self, capability, body):
+            assert capability == 'comfyui-wai-generate'
+            assert body == {'contract': 'test'}
+            return {'decision': self.decision}
+
+    original_runtime = main.plugin_runtime
+    try:
+        main.plugin_runtime = lambda: CapabilityRuntime({'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/ok'}})
+        assert asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest())) == {'media_path': '/tmp/ok'}
+        response = TestClient(main.app).post('/internal/comfyui-wai-generate', json={'contract': 'test'})
+        assert response.status_code == 200 and response.json() == {'media_path': '/tmp/ok'}
+        for decision, status, detail in (
+            ({'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request'}, 400, 'invalid request'),
+            ({'outcome': 'http_failed', 'status': 502, 'detail': 'comfyui_wai_generation_failed'}, 502, 'comfyui_wai_generation_failed'),
+            ({'outcome': 'success', 'result': {'media_path': '/tmp/bad'}}, 502, 'plugin_capability_invalid_response'),
+        ):
+            main.plugin_runtime = lambda decision=decision: CapabilityRuntime(decision)
+            try:
+                asyncio.run(main.internal_plugin_capability('comfyui-wai-generate', JsonRequest()))
+                raise AssertionError('generic capability must reject malformed or non-success plugin decisions')
+            except HTTPException as exc:
+                assert exc.status_code == status and exc.detail == detail
+    finally:
+        main.plugin_runtime = original_runtime
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert 'def internal_comfyui_wai_generate' not in source
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:

@@ -5,7 +5,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_core.plugin_host import PluginHost
+from qqa_core.plugin_host import ConfiguredPluginHttpCapabilityError, PluginHost
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
 
@@ -55,8 +55,61 @@ def test_manifest_from_dict_defines_plugin_contract():
     assert manifest.depends_on == ['media']
 
 
+def test_configured_http_capability_targets_only_its_manifest_plugin():
+    class HttpPlugin:
+        name = 'http_plugin'
+        priority = 10
+
+        def __init__(self):
+            self.contexts = []
+
+        def on_message(self, context):
+            self.contexts.append(context)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'http_success', 'status': 200, 'body': {'ok': True},
+            }})
+
+    target = PluginManifest(
+        name='http_plugin',
+        module='plugins.http_plugin',
+        config={'internal_http_capabilities': {'test-http': {'operation': 'http_plugin.handle.v1'}}},
+    )
+    unrelated = PluginManifest(name='unrelated', module='plugins.unrelated')
+    plugin = HttpPlugin()
+    host = PluginHost(manifests=[target, unrelated], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': target, 'instance': plugin, 'name': target.name, 'priority': target.priority})()]
+    result = host.dispatch_configured_http_capability('test-http', {'value': 1})
+    assert result.to_legacy()['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}}
+    assert len(plugin.contexts) == 1
+    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'http_plugin.handle.v1'
+    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {'request': {'value': 1}, 'capability': 'test-http'}
+    assert host.dispatch_configured_http_capability('missing-http', {'value': 1}).type.value == 'PASS'
+
+
+def test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations():
+    duplicate = [
+        PluginManifest(name='one', module='plugins.one', config={'internal_http_capabilities': {'same-http': {'operation': 'one.handle.v1'}}}),
+        PluginManifest(name='two', module='plugins.two', config={'internal_http_capabilities': {'same-http': {'operation': 'two.handle.v1'}}}),
+    ]
+    try:
+        PluginHost(manifests=duplicate).dispatch_configured_http_capability('same-http', {})
+    except ConfiguredPluginHttpCapabilityError as exc:
+        assert str(exc) == 'internal_http_capability_ambiguous:same-http'
+    else:
+        raise AssertionError('ambiguous capability must fail closed')
+    invalid = PluginManifest(name='one', module='plugins.one', config={'internal_http_capabilities': {'one-http': {'operation': 'two.handle.v1'}}})
+    try:
+        PluginHost(manifests=[invalid]).dispatch_configured_http_capability('one-http', {})
+    except ConfiguredPluginHttpCapabilityError as exc:
+        assert str(exc) == 'internal_http_capability_operation_invalid:one:one-http'
+    else:
+        raise AssertionError('cross-plugin operation must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
     test_manifest_from_dict_defines_plugin_contract()
+    test_configured_http_capability_targets_only_its_manifest_plugin()
+    test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations()
     print('OK: plugin SDK dispatcher verified')

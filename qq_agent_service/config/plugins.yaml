@@ -273,6 +273,9 @@ plugins:
   - comfyui_wai.probe
   state_dir: qq_agent_service/state/plugins/comfyui_wai
   config:
+    internal_http_capabilities:
+      comfyui-wai-generate:
+        operation: comfyui_wai.http_generate.v1
     base_url: http://127.0.0.1:8188
     workflow_path: qq_agent_service/config/comfyui/wai_api.json
     checkpoint: waiIllustriousSDXL_v170.safetensors

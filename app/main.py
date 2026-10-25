@@ -300,41 +300,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
     return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
 
 
-@app.post('/internal/comfyui-wai-generate')
-async def internal_comfyui_wai_generate(request: Request):
-    """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    try:
-        decision = _media_generation_decision('comfyui_wai', 'comfyui_wai.generate.v1', body)
-    except Exception as exc:
-        unified_audit(
-            'internal_comfyui_wai_failed',
-            contract=str(body.get('contract') or '')[:80],
-            error_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=502, detail='comfyui_wai_generation_failed')
-    if str((decision or {}).get('outcome') or '') == 'rejected' and isinstance((decision or {}).get('detail'), str):
-        unified_audit('internal_comfyui_wai_rejected', error_type='plugin_rejected')
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = (decision or {}).get('result') if str((decision or {}).get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        unified_audit('internal_comfyui_wai_failed', contract=str(body.get('contract') or '')[:80], error_type='plugin_decision_invalid')
-        raise HTTPException(status_code=502, detail='comfyui_wai_generation_failed')
-    unified_audit(
-        'internal_comfyui_wai_finished',
-        contract=str(result.get('contract') or '')[:80],
-        profile=str(result.get('profile') or '')[:80],
-        prompt_id=str(result.get('prompt_id') or '')[:120],
-    )
-    return result
-
-
 @app.post('/internal/cosyvoice-tts-generate')
 async def internal_cosyvoice_tts_generate(request: Request):
     """OpenClaw's narrow bridge to the sole QQA-owned CosyVoice service."""
@@ -740,6 +705,61 @@ async def internal_arsenal_catalog_resume(request: Request):
         reason=str(result.get('reason') or ''),
     )
     return {'ok': bool(result.get('submitted')), 'result': result}
+
+
+def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not isinstance(decision, dict):
+        raise HTTPException(status_code=502, detail='plugin_capability_unavailable')
+    if (
+        set(decision) == {'outcome', 'status', 'body'}
+        and decision.get('outcome') == 'http_success'
+        and decision.get('status') == 200
+        and isinstance(decision.get('body'), dict)
+    ):
+        return dict(decision['body'])
+    if (
+        set(decision) == {'outcome', 'status', 'detail'}
+        and decision.get('outcome') == 'http_rejected'
+        and decision.get('status') == 400
+        and isinstance(decision.get('detail'), str)
+        and bool(decision['detail'].strip())
+    ):
+        raise HTTPException(status_code=400, detail=decision['detail'][:200])
+    if (
+        set(decision) == {'outcome', 'status', 'detail'}
+        and decision.get('outcome') == 'http_failed'
+        and decision.get('status') == 502
+        and isinstance(decision.get('detail'), str)
+        and bool(decision['detail'].strip())
+    ):
+        raise HTTPException(status_code=502, detail=decision['detail'][:200])
+    raise HTTPException(status_code=502, detail='plugin_capability_invalid_response')
+
+
+@app.post('/internal/{capability}')
+async def internal_plugin_capability(capability: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        routed = plugin_runtime().dispatch_configured_http_capability_legacy(capability, body)
+    except Exception as exc:
+        unified_audit(
+            'internal_plugin_capability_dispatch_failed',
+            capability=str(capability or '')[:80],
+            error_type=exc.__class__.__name__,
+        )
+        raise HTTPException(status_code=502, detail='plugin_capability_unavailable')
+    try:
+        return _internal_plugin_http_response(routed)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            unified_audit('internal_plugin_capability_failed', capability=str(capability or '')[:80], detail=str(exc.detail)[:120])
+        raise
 
 
 @app.post('/api/v1/webhooks/telegram/recharge')
