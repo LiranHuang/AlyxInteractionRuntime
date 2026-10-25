@@ -835,6 +835,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
 - name: persona_progression
+  display_name: Alyx好感度系统插件
   module: plugins.persona_progression.plugin
   factory: create_plugin
   priority: 60

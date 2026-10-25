@@ -33,7 +33,7 @@ function setView(name,plugin=null){
   document.querySelectorAll(".view").forEach(el=>el.classList.toggle("active",el.id==="view-"+name));
   document.querySelectorAll(".nav-item").forEach(el=>el.classList.toggle("active",el.dataset.view===name||(name==="feature"&&plugin&&el.dataset.plugin===plugin.name)));
   const titles={overview:["CONTROL PLANE","运行总览"],plugins:["PLUGIN DIRECTORY","插件管理"],pipeline:["OBSERVABILITY","消息链路"],settings:["PREFERENCES","控制台设置"]};
-  const pair=name==="feature"?["PLUGIN WORKSPACE",(plugin?.schema?.title)||plugin?.name||"插件工作台"]:titles[name];
+  const pair=name==="feature"?["PLUGIN WORKSPACE",plugin?.display_name||(plugin?.schema?.title)||plugin?.name||"插件工作台"]:titles[name];
   $("viewKicker").textContent=pair[0];$("viewTitle").textContent=pair[1];
   if(name==="feature"&&plugin)renderFeature(plugin);
 }
@@ -136,21 +136,21 @@ function renderActions(container,plugin){
 function pluginVisible(plugin){
   const q=$("pluginSearch").value.trim().toLowerCase();
   const schema=plugin.schema||{};
-  const matches=!q||[plugin.name,plugin.module,schema.title,schema.description].some(value=>String(value||"").toLowerCase().includes(q));
+  const matches=!q||[plugin.name,plugin.display_name,plugin.module,schema.title,schema.description].some(value=>String(value||"").toLowerCase().includes(q));
   return matches&&(state.filter==="all"||(state.filter==="enabled"&&plugin.enabled)||(state.filter==="schema"&&schema.settings));
 }
 function renderPluginCards(){
   const box=$("pluginCards");box.replaceChildren();
   state.plugins.filter(pluginVisible).forEach(plugin=>{
     const button=node("button","plugin-card panel "+(state.selected?.name===plugin.name?"active":""));button.type="button";
-    const head=node("div","plugin-card-head"),copy=node("div");copy.append(node("p","kicker",plugin.module),node("h3","",plugin.schema?.title||plugin.name),node("p","",plugin.schema?.description||"未发布管理描述。"));head.append(copy,node("i","plugin-state "+(plugin.enabled?"enabled":"")));
+    const head=node("div","plugin-card-head"),copy=node("div");copy.append(node("p","kicker",plugin.module),node("h3","",plugin.display_name||plugin.schema?.title||plugin.name),node("p","",plugin.schema?.description||"未发布管理描述。"));head.append(copy,node("i","plugin-state "+(plugin.enabled?"enabled":"")));
     const foot=node("footer");foot.append(node("span","","v"+plugin.version),node("span","","priority "+plugin.priority));button.append(head,foot);button.onclick=()=>selectPlugin(plugin);box.append(button);
   });
   if(!box.children.length)box.append(node("p","muted","没有匹配的插件。"));
 }
 function selectPlugin(plugin){
   state.selected=plugin;renderPluginCards();$("pluginEmpty").hidden=true;$("pluginDetail").hidden=false;
-  $("pluginModule").textContent=plugin.module;$("pluginTitle").textContent=plugin.schema?.title||plugin.name;$("pluginDescription").textContent=plugin.schema?.description||"未发布管理描述。";
+  $("pluginModule").textContent=plugin.module;$("pluginTitle").textContent=plugin.display_name||plugin.schema?.title||plugin.name;$("pluginDescription").textContent=plugin.schema?.description||"未发布管理描述。";
   $("pluginBadge").textContent=plugin.enabled?"ENABLED":"DISABLED";$("pluginEnabled").value=String(plugin.enabled);$("pluginPriority").value=plugin.priority;
   renderFacts($("pluginStatus"),plugin.schema?.status||{});appendSettings($("settingsSections"),plugin.schema?.settings||[]);renderActions($("actionsPanel"),plugin);
 }

@@ -94,6 +94,7 @@ def plugin_catalog(runtime: PluginRuntime) -> dict[str, Any]:
             action_handler = False
         items.append({
             'name': manifest.name,
+            'display_name': manifest.display_name,
             'module': manifest.module,
             'version': _plugin_version(manifest.name),
             'enabled': bool(manifest.enabled),

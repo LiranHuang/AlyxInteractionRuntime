@@ -11,6 +11,7 @@ import yaml
 class PluginManifest:
     name: str
     module: str
+    display_name: str = ''
     factory: str = 'create_plugin'
     priority: int = 100
     enabled: bool = True
@@ -21,8 +22,15 @@ class PluginManifest:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
+        raw_display_name = data.get('display_name', '')
+        if raw_display_name is not None and not isinstance(raw_display_name, str):
+            raise ValueError('display_name must be a string')
+        display_name = str(raw_display_name or '').strip()
+        if raw_display_name and (not display_name or any(ord(char) < 32 for char in display_name)):
+            raise ValueError('display_name is invalid')
         return cls(
             name=str(data.get('name') or '').strip(),
+            display_name=display_name,
             module=str(data.get('module') or '').strip(),
             factory=str(data.get('factory') or 'create_plugin').strip(),
             priority=int(data.get('priority') or 100),
