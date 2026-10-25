@@ -204,7 +204,7 @@ async function renderResource(container,resource){
 }
 function renderFeature(plugin){
   const schema=plugin.schema||{},page=schema.page||{},hero=$("featureHero");hero.replaceChildren();
-  hero.append(node("p","kicker",page.eyebrow||plugin.module),node("h2","",schema.title||plugin.name),node("p","muted",schema.description||""));
+  hero.append(node("p","kicker",page.eyebrow||plugin.module),node("h2","",plugin.display_name||schema.title||plugin.name),node("p","muted",schema.description||""));
   const meta=node("div","feature-meta");[plugin.enabled?"已启用":"已禁用","v"+plugin.version,"priority "+plugin.priority].forEach(value=>meta.append(node("span","",value)));hero.append(meta);
   const settings=$("featureSettings");appendSettings(settings,schema.settings||[]);
   const save=node("button","primary","保存并重载");save.type="button";save.onclick=async()=>{try{await api("/admin/api/plugins/"+encodeURIComponent(plugin.name),{method:"PATCH",body:JSON.stringify({settings:readSettings(settings)})});toast("业务配置已更新");await loadAll(false);const fresh=state.plugins.find(item=>item.name===plugin.name);setView("feature",fresh)}catch(error){toast("保存失败："+error.message)}};settings.append(save);
