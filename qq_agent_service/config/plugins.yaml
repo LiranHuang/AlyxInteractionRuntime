@@ -834,6 +834,19 @@ plugins:
         on_invalid: fatal
         on_failed: fatal
         on_dispatch_error: fatal
+- name: persona_progression
+  module: plugins.persona_progression.plugin
+  factory: create_plugin
+  priority: 60
+  enabled: true
+  permissions:
+  - persona.progression
+  state_dir: qq_agent_service/state/plugins/persona_progression
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: moderation
   module: plugins.moderation.plugin
   factory: create_plugin

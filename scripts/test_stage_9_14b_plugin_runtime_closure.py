@@ -369,7 +369,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
         'wotb', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
         'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
-        'non_at_business', 'proactive', 'moderation', 'startup_wake_notice',
+        'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice',
     }
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
     for priority, expected_names in {
@@ -377,6 +377,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
         45: ('acestep_singing', 'cosyvoice_tts', 'weekly_legion_report'),
         46: ('multimodal_companion', 'meme_learning'),
         59: ('proactive', 'alyx_daily_welfare'),
+        60: ('persona_progression', 'moderation'),
     }.items():
         assert tuple(entry['name'] for entry in plugins if entry['priority'] == priority) == expected_names
 

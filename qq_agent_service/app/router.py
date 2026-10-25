@@ -45,7 +45,6 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
 from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 from qq_agent_service.app.audit_logger import audit as plugin_audit
@@ -88,6 +87,42 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
         return None
     decision = routed.get('decision')
     return dict(decision) if isinstance(decision, dict) else None
+
+
+def _project_qqma_wardrobe_metadata(
+    *,
+    update: dict[str, Any],
+    approved_by_user_id: str | None,
+    approval_source_message_id: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str | None,
+    audit_events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Dispatch one target-only wardrobe projection without a framework fallback."""
+    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_wardrobe_metadata.v1', {
+        'update': dict(update),
+        'approved_by_user_id': str(approved_by_user_id or ''),
+        'approval_source_message_id': str(approval_source_message_id or ''),
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(message_id or ''),
+    })
+    audit_payload = {
+        'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
+    }
+    if decision is None:
+        audit_events.append({'event_type': 'qqma_wardrobe_projection_unavailable', 'payload': audit_payload})
+        return {'updated': False, 'reason': 'persona_progression_unavailable'}
+    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
+        return dict(decision['result'])
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+        audit_events.append({'event_type': 'qqma_wardrobe_apply_failed', 'payload': {
+            **audit_payload, 'error_type': 'persona_progression', 'error': decision['error'][:160],
+        }})
+        return {'updated': False, 'reason': 'wardrobe_metadata_failed'}
+    audit_events.append({'event_type': 'qqma_wardrobe_projection_malformed', 'payload': audit_payload})
+    return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
 
 
 def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
@@ -2905,15 +2940,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
         outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
         if outfit_update:
-            try:
-                wardrobe_ret = apply_wardrobe_update(
-                    update=outfit_update,
-                    approved_by_user_id=qqma_target_user_id,
-                    approval_source_message_id=message_id,
-                )
-            except Exception as exc:
-                wardrobe_ret = {'updated': False, 'reason': 'wardrobe_metadata_failed'}
-                audit_events.append({'event_type': 'qqma_wardrobe_apply_failed', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]}})
+            wardrobe_ret = _project_qqma_wardrobe_metadata(
+                update=outfit_update,
+                approved_by_user_id=qqma_target_user_id,
+                approval_source_message_id=message_id,
+                group_id=group_id,
+                user_id=qqma_target_user_id,
+                message_id=message_id,
+                audit_events=audit_events,
+            )
         else:
             wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
         audit_events.append({'event_type': 'qqma_wardrobe_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(wardrobe_ret.get('updated', False)), 'reason': str(wardrobe_ret.get('reason') or ''), 'action': str(wardrobe_ret.get('action') or ''), 'outfit_id': str(wardrobe_ret.get('outfit_id') or '')}})
