@@ -54,7 +54,6 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  #
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
-from qq_agent_service.app.newcomer_followup import active_item as active_newcomer_followup  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body  # type: ignore
 from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
@@ -95,6 +94,15 @@ def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] |
     if not (isinstance(decision, dict) and set(decision) == {'outcome', 'group_result', 'unlock_result'} and decision.get('outcome') == 'success' and isinstance(decision.get('group_result'), dict) and isinstance(decision.get('unlock_result'), dict)):
         return None
     return dict(decision)
+
+
+def _join_workflows_newcomer_followup_active(group_id: str, user_id: str) -> bool:
+    routed = _dispatch_named_plugin('join_workflows', '', {
+        '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+        '_qqa_internal_payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')},
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    return isinstance(decision, dict) and decision.get('active') is True
 
 
 async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
@@ -3317,7 +3325,7 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
             'group_memory_recorded': bool(group_memory_recorded),
         })
         return False
-    newcomer_active = bool(active_newcomer_followup(group_id, user_id))
+    newcomer_active = _join_workflows_newcomer_followup_active(group_id, user_id)
     has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
     team_match_keyword_hit = False
     try:

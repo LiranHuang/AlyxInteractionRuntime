@@ -2219,6 +2219,22 @@ def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_
     assert capture_source.index('except Exception as exc:') < capture_source.index('append_group_memory(')
 
 
+def test_main_newcomer_followup_active_is_join_workflows_owned() -> None:
+    from app import main
+    original = main._dispatch_named_plugin
+    try:
+        calls = []
+        main._dispatch_named_plugin = lambda name, content, extras: calls.append((name, content, extras)) or {'decision': {'active': True}}
+        assert main._join_workflows_newcomer_followup_active('g1', 'u1') is True
+        assert calls == [('join_workflows', '', {'_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1', '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1'}})]
+        for routed in (None, {}, {'decision': {'active': False}}, {'decision': {'active': 'true'}}, {'decision': {'active': 1}}):
+            main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
+            assert main._join_workflows_newcomer_followup_active('g1', 'u1') is False
+    finally:
+        main._dispatch_named_plugin = original
+    assert 'active_newcomer_followup' not in (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+
+
 def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow() -> None:
     from app import main
     from plugins.proactive.plugin import INBOUND_ACTIVITY_RECORD_OPERATION, ProactivePlugin
@@ -2750,6 +2766,7 @@ if __name__ == '__main__':
     test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_fail_open()
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
+    test_main_newcomer_followup_active_is_join_workflows_owned()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
