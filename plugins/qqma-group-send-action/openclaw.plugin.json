@@ -28,5 +28,16 @@
     ],
     "additionalProperties": false
   },
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "contracts": {
+    "tools": [
+      "qqa_group_send"
+    ]
+  },
+  "toolMetadata": {
+    "qqa_group_send": {
+      "replaySafe": false,
+      "optional": true
+    }
+  }
 }
