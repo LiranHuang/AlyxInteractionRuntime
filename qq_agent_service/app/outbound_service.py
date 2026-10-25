@@ -438,11 +438,15 @@ def _validate_qqma_group_send_result(storage_key: str, entry: dict[str, Any]) ->
     expected_delivery = {'sent': 'success', 'delivery_unknown': 'unknown', 'failed': 'failed'}[status]
     if result['delivery_status'] != expected_delivery or result['success'] != (status == 'sent'):
         _qqma_group_send_state_corrupt()
-    if not isinstance(result['reason'], str) or not isinstance(result['transport'], str):
+    if not isinstance(result['reason'], str) or result['transport'] not in {'snowluma', 'qqbot'}:
         _qqma_group_send_state_corrupt()
     if result['group_id'] != entry['group_id'] or result['text_sha256'] != entry['text_sha256']:
         _qqma_group_send_state_corrupt()
-    if not isinstance(result['idempotency_key'], str) or _qqma_group_send_storage_key(result['idempotency_key']) != storage_key:
+    if (
+        not isinstance(result['idempotency_key'], str)
+        or not re.fullmatch(r'[A-Za-z0-9._:-]{16,128}', result['idempotency_key'])
+        or _qqma_group_send_storage_key(result['idempotency_key']) != storage_key
+    ):
         _qqma_group_send_state_corrupt()
     if result['deduplicated'] is not False or result['retry_safe'] is not False:
         _qqma_group_send_state_corrupt()
@@ -452,7 +456,7 @@ def _validate_qqma_group_send_result(storage_key: str, entry: dict[str, Any]) ->
         _qqma_group_send_state_corrupt()
     if isinstance(result['status_code'], bool) or not isinstance(result['status_code'], int) or result['status_code'] < 0:
         _qqma_group_send_state_corrupt()
-    if result['retcode'] is not None and isinstance(result['retcode'], (dict, list, bool)):
+    if result['retcode'] is not None and (isinstance(result['retcode'], bool) or not isinstance(result['retcode'], (int, str))):
         _qqma_group_send_state_corrupt()
 
 

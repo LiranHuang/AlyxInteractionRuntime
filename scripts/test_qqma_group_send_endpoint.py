@@ -267,19 +267,26 @@ def test_finished_idempotency_result_must_bind_to_entry(exact_lane: FakeGroupCli
         'status_code': 200,
         'retcode': 0,
     }
-    state = {
-        storage_key: {
-            'ts': 1_700_000_000.0,
-            'status': 'sent',
-            'message_id': 'msg-1',
-            'group_id': '111840729',
-            'text_sha256': text_sha256,
-            'result': result,
-        },
-    }
-    outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text(json.dumps(state), encoding='utf-8')
-    with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
-        _send(exact_lane)
+    corrupt_results = [
+        result,
+        {**result, 'group_id': '111840729', 'transport': 'other'},
+        {**result, 'group_id': '111840729', 'idempotency_key': 'different-valid-key-1234'},
+        {**result, 'group_id': '111840729', 'retcode': {'bad': 'type'}},
+    ]
+    for corrupt_result in corrupt_results:
+        state = {
+            storage_key: {
+                'ts': 1_700_000_000.0,
+                'status': 'sent',
+                'message_id': 'msg-1',
+                'group_id': '111840729',
+                'text_sha256': text_sha256,
+                'result': corrupt_result,
+            },
+        }
+        outbound.QQMA_GROUP_SEND_IDEMPOTENCY_PATH.write_text(json.dumps(state), encoding='utf-8')
+        with pytest.raises(RuntimeError, match='idempotency_state_corrupt'):
+            _send(exact_lane)
     assert exact_lane.calls == []
 
 
