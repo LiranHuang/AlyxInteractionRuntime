@@ -395,6 +395,86 @@ def test_chapter_unlock_field_alone_advances_from_current_chapter_caps():
         tmp.cleanup()
 
 
+def test_chapter_unlock_with_explicit_zero_progress_advances_once_and_moves_prompt_forward():
+    tmp, old_root, old_log = _with_temp_profiles()
+    try:
+        uid = '10005-zero-progress-unlock'
+        profile = ups.load_user_profile(uid)
+        aff = ups._ensure_affinity(profile)
+        aff['score'] = 69
+        aff['affinity_score'] = 69
+        aff['trust_score'] = 64
+        aff['chapter_progress'] = 39
+        aff['chapter'] = 2
+        aff['recent_message_ids'] = []
+        ups.save_user_profile(profile)
+        unlock = {
+            'requested': True,
+            'target_chapter': 3,
+            'field': 'chapter_2_to_3_unlock',
+            'event_id': 'chapter_2_familiar_presence',
+            'interaction_type': 'key_dialogue',
+            'evidence': '用户以自然且不催促的方式完成稳定陪伴门槛互动',
+            'image_prompt': 'Alyx 和用户头像一起完成第二章印象画',
+            'confidence': 0.95,
+        }
+
+        first = ups.apply_affinity_delta(
+            uid,
+            0,
+            0.95,
+            'stable_presence',
+            '显式零进度的合法章节解锁',
+            message_id='m-zero-progress-unlock-1',
+            event_type='key_dialogue',
+            chapter_progress_delta=0,
+            chapter_unlock=unlock,
+        )
+
+        assert first['updated'] is True
+        assert first['chapter_unlocked'] is True
+        assert first['chapter'] == 3
+        assert first['chapter_progress'] == 40
+        assert first['chapter_progress_delta'] == 1
+
+        affinity_context = ups.get_affinity_context(ups.load_user_profile(uid))
+        storyline = affinity_context['storyline']
+        assert storyline['chapter'] == 3
+        assert storyline['chapter_progress'] == 40
+        assert storyline['chapter_unlock_interaction']['target_chapter'] == 4
+        assert storyline['chapter_unlock_interaction']['field'] == 'chapter_3_to_4_unlock'
+        assert 'chapter_2_to_3_unlock' not in storyline['internal_next_hint']
+        from qq_agent_service.app.openclaw_persistent_backend import _user_affinity_prompt_lines
+
+        prompt = '\n'.join(_user_affinity_prompt_lines({
+            'user_profile_context': {'affinity': affinity_context},
+        }))
+        assert '剧情=C3《信任建立》@40%' in prompt
+        assert 'field=chapter_3_to_4_unlock' in prompt
+        assert 'field=chapter_2_to_3_unlock' not in prompt
+
+        replay = ups.apply_affinity_delta(
+            uid,
+            0,
+            0.95,
+            'stable_presence',
+            '旧章节解锁信号回放',
+            message_id='m-zero-progress-unlock-2',
+            event_type='key_dialogue',
+            chapter_progress_delta=0,
+            chapter_unlock=unlock,
+        )
+        assert replay.get('chapter_unlocked') is False
+        after_replay = ups.get_affinity_context(ups.load_user_profile(uid))['storyline']
+        assert after_replay['chapter'] == 3
+        assert after_replay['chapter_progress'] == 40
+        assert after_replay['chapter_unlock_interaction']['field'] == 'chapter_3_to_4_unlock'
+    finally:
+        ups.PROFILE_ROOT = old_root
+        ups.LOG_PATH = old_log
+        tmp.cleanup()
+
+
 def test_pinned_soulmate_chapter_unlock_is_not_swallowed_by_score_freeze():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
@@ -1327,7 +1407,7 @@ if __name__ == '__main__':
     test_chapter_threshold_lock_unlocks_with_chapter_unlock_field()
     test_chapter_threshold_lock_unlocks_from_capped_edge_with_unlock_field()
     test_chapter_unlock_field_alone_advances_from_current_chapter_caps()
-    test_chapter_unlock_field_alone_advances_from_current_chapter_caps()
+    test_chapter_unlock_with_explicit_zero_progress_advances_once_and_moves_prompt_forward()
     test_cat_store_v3_event_updates_story_album()
     test_affinity_context_injects_route_tags_events_and_boundaries()
     test_storyline_catalog_exposes_chapter_animation_nodes()

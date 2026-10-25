@@ -3771,9 +3771,10 @@ def apply_affinity_delta(user_id: str, delta: Any, confidence: Any, reason_tag: 
             scene_id = ''
             branch_flag = ''
             requested_key_memories = []
-    if chapter_unlocked and requested_chapter_delta is None and next_chapter:
+    if chapter_unlocked and next_chapter:
         next_low, _next_high = next_chapter.get('progress_range', (old_cp, old_cp))
-        requested_chapter_delta = max(1, int(next_low or old_cp) - old_cp)
+        required_chapter_delta = max(1, int(next_low or old_cp) - old_cp)
+        requested_chapter_delta = max(required_chapter_delta, int(requested_chapter_delta or 0))
     if chapter_unlocked and next_chapter:
         applied = max(applied, int(next_chapter.get('required_affinity', old_score) or old_score) - old_score)
         trust_applied = max(trust_applied, int(next_chapter.get('required_trust', old_trust) or old_trust) - old_trust)
