@@ -6,10 +6,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
+    while path in sys.path:
+        sys.path.remove(path)
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(1, str(ROOT / 'qq_agent_service'))
 
 from fastapi.testclient import TestClient
+from qqa_plugin_sdk import PluginContext
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from qq_agent_service.app import qqma_session_mirror
 
@@ -27,6 +31,17 @@ def _load_runtime_main():
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _install_moderation_poke_dispatch(main):
+    from plugins.moderation.plugin import ModerationPlugin
+
+    plugin = ModerationPlugin()
+    original_dispatch = main._dispatch_named_plugin
+    main._dispatch_named_plugin = lambda name, content, extras: (
+        plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'moderation' else None
+    )
+    return original_dispatch
 
 
 def test_send_poke_uses_snowluma_group_api_when_group_id_present() -> None:
@@ -80,22 +95,21 @@ def test_mirror_group_poke_calls_snowluma_group_poke_path() -> None:
 
 def test_webhook_replies_to_group_poke_targeting_self() -> None:
     main = _load_runtime_main()
+    from plugins.moderation import actions
     calls: list[dict] = []
-    logs: list[tuple[str, dict]] = []
 
     class FakeClient:
         def send_poke(self, user_id, group_id=None):
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200}
 
-    old_get_client = main.get_snowluma_client
+    old_get_client = actions.get_snowluma_client
+    old_dispatch = _install_moderation_poke_dispatch(main)
     old_load = main.load_runtime_config
-    old_audit = main.audit
     old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
     try:
-        main.get_snowluma_client = lambda: FakeClient()
+        actions.get_snowluma_client = lambda: FakeClient()
         main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
@@ -108,20 +122,19 @@ def test_webhook_replies_to_group_poke_targeting_self() -> None:
             'target_id': '2267236706',
         })
     finally:
-        main.get_snowluma_client = old_get_client
+        actions.get_snowluma_client = old_get_client
+        main._dispatch_named_plugin = old_dispatch
         main.load_runtime_config = old_load
-        main.audit = old_audit
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
     assert calls == [{'user_id': '534612161', 'group_id': '1072756612'}]
-    assert any(event_type == 'inbound_user_poke_reply_sent' for event_type, _payload in logs)
-    assert not any(event_type == 'inbound_snowluma_system_event_ignored' for event_type, _payload in logs)
 
 
 def test_webhook_uses_operator_id_as_poke_actor_when_present() -> None:
     main = _load_runtime_main()
+    from plugins.moderation import actions
     calls: list[dict] = []
 
     class FakeClient:
@@ -129,11 +142,12 @@ def test_webhook_uses_operator_id_as_poke_actor_when_present() -> None:
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200}
 
-    old_get_client = main.get_snowluma_client
+    old_get_client = actions.get_snowluma_client
+    old_dispatch = _install_moderation_poke_dispatch(main)
     old_load = main.load_runtime_config
     old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
     try:
-        main.get_snowluma_client = lambda: FakeClient()
+        actions.get_snowluma_client = lambda: FakeClient()
         main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
 
@@ -148,7 +162,8 @@ def test_webhook_uses_operator_id_as_poke_actor_when_present() -> None:
             'target_id': '2267236706',
         })
     finally:
-        main.get_snowluma_client = old_get_client
+        actions.get_snowluma_client = old_get_client
+        main._dispatch_named_plugin = old_dispatch
         main.load_runtime_config = old_load
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
@@ -186,6 +201,7 @@ def test_webhook_ignores_poke_not_targeting_self() -> None:
 
 def test_webhook_replies_to_private_poke_targeting_self() -> None:
     main = _load_runtime_main()
+    from plugins.moderation import actions
     calls: list[dict] = []
 
     class FakeClient:
@@ -193,10 +209,11 @@ def test_webhook_replies_to_private_poke_targeting_self() -> None:
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200}
 
-    old_get_client = main.get_snowluma_client
+    old_get_client = actions.get_snowluma_client
+    old_dispatch = _install_moderation_poke_dispatch(main)
     old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
     try:
-        main.get_snowluma_client = lambda: FakeClient()
+        actions.get_snowluma_client = lambda: FakeClient()
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
@@ -208,11 +225,63 @@ def test_webhook_replies_to_private_poke_targeting_self() -> None:
             'target_id': '2267236706',
         })
     finally:
-        main.get_snowluma_client = old_get_client
+        actions.get_snowluma_client = old_get_client
+        main._dispatch_named_plugin = old_dispatch
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
+    assert calls == [{'user_id': '534612161', 'group_id': None}]
+
+
+def test_webhook_poke_plugin_unavailable_never_falls_back_to_direct_send() -> None:
+    main = _load_runtime_main()
+    calls: list[dict] = []
+    original_dispatch = main._dispatch_named_plugin
+    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    try:
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
+            'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
+        })
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+
+    assert response.status_code == 503, response.text
+    assert response.json() == {'accepted': True, 'handled': False, 'reason': 'moderation_plugin_unavailable'}
+    assert calls == []
+
+
+def test_webhook_poke_remote_rejection_is_processed_failure() -> None:
+    main = _load_runtime_main()
+    from plugins.moderation import actions
+    calls: list[dict] = []
+
+    class FakeClient:
+        def send_poke(self, user_id, group_id=None):
+            calls.append({'user_id': user_id, 'group_id': group_id})
+            return {'ok': False, 'status_code': 403}
+
+    old_get_client = actions.get_snowluma_client
+    old_dispatch = _install_moderation_poke_dispatch(main)
+    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    try:
+        actions.get_snowluma_client = lambda: FakeClient()
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
+            'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
+        })
+    finally:
+        actions.get_snowluma_client = old_get_client
+        main._dispatch_named_plugin = old_dispatch
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False}
     assert calls == [{'user_id': '534612161', 'group_id': None}]
 
 
@@ -224,4 +293,6 @@ if __name__ == '__main__':
     test_webhook_uses_operator_id_as_poke_actor_when_present()
     test_webhook_ignores_poke_not_targeting_self()
     test_webhook_replies_to_private_poke_targeting_self()
+    test_webhook_poke_plugin_unavailable_never_falls_back_to_direct_send()
+    test_webhook_poke_remote_rejection_is_processed_failure()
     print('OK: Snowluma poke API verified')

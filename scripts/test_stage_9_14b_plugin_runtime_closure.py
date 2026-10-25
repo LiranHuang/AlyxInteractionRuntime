@@ -1294,6 +1294,56 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
     assert '_delete_msg_for_recall' not in source
 
 
+def test_moderation_user_poke_reply_is_plugin_owned() -> None:
+    from app import main
+    from plugins.moderation import actions
+    from plugins.moderation.plugin import ModerationPlugin, USER_POKE_REPLY_OPERATION
+
+    calls: list[tuple[str, str | None]] = []
+
+    class Client:
+        def send_poke(self, user_id, group_id=None):
+            calls.append((str(user_id), str(group_id) if group_id else None))
+            return {'ok': True, 'status_code': 200}
+
+    plugin = ModerationPlugin()
+    original_client = actions.get_snowluma_client
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        actions.get_snowluma_client = lambda: Client()
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'dry_run': False},
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == {
+            'outcome': 'processed', 'result': {'handled': True, 'action': 'reply_poke', 'success': True},
+        }
+        assert calls == [('u1', 'g1')]
+        dry_run = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u2', 'dry_run': True},
+        })).to_legacy()
+        assert isinstance(dry_run, dict) and dry_run['decision']['result'] == {
+            'handled': True, 'action': 'reply_poke', 'dry_run': True,
+        }
+        assert calls == [('u1', 'g1')]
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'moderation' else None
+        )
+        assert main._moderation_user_poke_reply_decision(
+            {'target_id': 'self'}, group_id='g1', user_id='u3',
+        ) == {'handled': True, 'action': 'reply_poke', 'success': True}
+        assert calls[-1] == ('u3', 'g1')
+    finally:
+        actions.get_snowluma_client = original_client
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    handler = source[source.index('def _handle_user_poke_to_self'):source.index('\n\ndef _message_user_reception_gate')]
+    assert '.send_poke(' not in handler
+    assert 'inbound_user_poke_reply_' not in handler
+
+
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:
     from fastapi import HTTPException
     from app import main
@@ -2791,6 +2841,7 @@ if __name__ == '__main__':
     test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
     test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
     test_moderation_group_recall_policy_is_plugin_owned()
+    test_moderation_user_poke_reply_is_plugin_owned()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()

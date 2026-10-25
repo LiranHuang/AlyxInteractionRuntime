@@ -6,6 +6,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 QQMA_PROMPT_CAPABILITY_OPERATION = 'moderation.qqma_prompt_capability.v1'
 GROUP_RECALL_POLICY_OPERATION = 'moderation.group_recall_policy.v1'
+USER_POKE_REPLY_OPERATION = 'moderation.user_poke_reply.v1'
 
 
 class ModerationPlugin:
@@ -32,6 +33,34 @@ class ModerationPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': QQMA_PROMPT_CAPABILITY_OPERATION,
                 'decision': {'moderation_capability': self.moderation_capability()},
+            })
+        if operation == USER_POKE_REPLY_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            user_id = str(payload.get('user_id') or '').strip()
+            group_id = str(payload.get('group_id') or '').strip()
+            if not user_id:
+                return PluginResult.pass_(plugin=self.name, reason='user_poke_reply_missing_user_id')
+            self.services.audit(
+                'inbound_user_poke_received',
+                group_id=group_id,
+                user_id=user_id,
+                target_id=str(payload.get('target_id') or ''),
+                raw_user_id=str(payload.get('raw_user_id') or ''),
+                raw_operator_id=str(payload.get('raw_operator_id') or ''),
+                raw_sender_id=str(payload.get('raw_sender_id') or ''),
+            )
+            from plugins.moderation.actions import reply_user_poke
+            result = reply_user_poke(user_id, group_id=group_id, dry_run=payload.get('dry_run') is True)
+            if result.get('dry_run') is True:
+                self.services.audit('inbound_user_poke_reply_dry_run', group_id=group_id, user_id=user_id)
+            elif result.get('success') is True:
+                self.services.audit('inbound_user_poke_reply_sent', group_id=group_id, user_id=user_id)
+            else:
+                self.services.audit('inbound_user_poke_reply_failed', group_id=group_id, user_id=user_id, error_type=str(result.get('error') or 'api_failed'))
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'moderation_operation': operation,
+                'decision': {'outcome': 'processed', 'result': result},
             })
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 

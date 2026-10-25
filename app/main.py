@@ -2574,42 +2574,54 @@ def _poke_actor_user_id(body: dict[str, Any]) -> str:
     return ''
 
 
-def _handle_user_poke_to_self(body: dict[str, Any]) -> dict[str, Any]:
+def _moderation_user_poke_reply_decision(body: dict[str, Any], *, group_id: str, user_id: str) -> dict[str, Any] | None:
+    try:
+        routed = _dispatch_named_plugin('moderation', '', {
+            '_qqa_internal_operation': 'moderation.user_poke_reply.v1',
+            '_qqa_internal_payload': {
+                'group_id': group_id,
+                'user_id': user_id,
+                'dry_run': staging_outbound_dry_run(),
+                'target_id': str(body.get('target_id') or ''),
+                'raw_user_id': str(body.get('user_id') or ''),
+                'raw_operator_id': str(body.get('operator_id') or ''),
+                'raw_sender_id': str(body.get('sender_id') or ''),
+            },
+        })
+    except Exception:
+        return None
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
+        return None
+    result = decision['result']
+    if result.get('handled') is not True or result.get('action') != 'reply_poke':
+        return None
+    if result.get('dry_run') is True and set(result) == {'handled', 'action', 'dry_run'}:
+        return dict(result)
+    if result.get('success') is True and set(result) == {'handled', 'action', 'success'}:
+        return dict(result)
+    if result.get('success') is False and set(result) == {'handled', 'action', 'success'}:
+        return dict(result)
+    if result.get('success') is False and set(result) == {'handled', 'action', 'success', 'error'} and isinstance(result.get('error'), str) and result['error']:
+        return dict(result)
+    return None
+
+
+def _handle_user_poke_to_self(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     group_id = str(body.get('group_id') or '').strip()
     user_id = _poke_actor_user_id(body)
     if not user_id:
-        audit('inbound_user_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
-        return {'accepted': True, 'ignored': True, 'reason': 'missing_user_id'}
+        audit('inbound_transport_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
+        return {'accepted': True, 'ignored': True, 'reason': 'missing_user_id'}, 200
     if group_id:
         allowed, deny_reason = group_message_access_decision(group_id)
         if not allowed:
-            audit('inbound_user_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
-            return {'accepted': True, 'ignored': True, 'reason': deny_reason}
-    audit('inbound_user_poke_received', {
-        'group_id': group_id,
-        'user_id': user_id,
-        'target_id': str(body.get('target_id') or ''),
-        'raw_user_id': str(body.get('user_id') or ''),
-        'raw_operator_id': str(body.get('operator_id') or ''),
-        'raw_sender_id': str(body.get('sender_id') or ''),
-    })
-    if staging_outbound_dry_run():
-        audit('inbound_user_poke_reply_dry_run', {'group_id': group_id, 'user_id': user_id})
-        return {'accepted': True, 'handled': True, 'dry_run': True, 'action': 'reply_poke', 'group_id': group_id, 'user_id': user_id}
-    try:
-        result = get_snowluma_client().send_poke(user_id, group_id=group_id or None)
-    except Exception as exc:
-        audit('inbound_user_poke_reply_failed', {'group_id': group_id, 'user_id': user_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:160]})
-        return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False, 'error': exc.__class__.__name__}
-    success = bool(result.get('ok')) or str(result.get('status', '')).lower() == 'ok' or int(result.get('status_code') or 0) == 200
-    audit('inbound_user_poke_reply_sent', {
-        'group_id': group_id,
-        'user_id': user_id,
-        'success': success,
-        'status_code': int(result.get('status_code') or 0),
-        'error': str(result.get('error') or '')[:120],
-    })
-    return {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': success}
+            audit('inbound_transport_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
+            return {'accepted': True, 'ignored': True, 'reason': deny_reason}, 200
+    result = _moderation_user_poke_reply_decision(body, group_id=group_id, user_id=user_id)
+    if result is None:
+        return {'accepted': True, 'handled': False, 'reason': 'moderation_plugin_unavailable'}, 503
+    return {'accepted': True, **result}, 200
 
 
 def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
@@ -2874,7 +2886,8 @@ async def snowluma_webhook(request: Request):
         return JSONResponse({'accepted': True, 'handled': True, **result})
 
     if _is_user_poke_to_self(body):
-        return JSONResponse(_handle_user_poke_to_self(body))
+        poke_response, poke_status = _handle_user_poke_to_self(body)
+        return JSONResponse(poke_response, status_code=poke_status)
 
     ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
     if ignored_system_event:
