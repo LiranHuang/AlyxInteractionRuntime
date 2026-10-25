@@ -4,6 +4,9 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
+NON_AT_BUSINESS_HANDLE_OPERATION = 'non_at_business.handle_non_at.v1'
+
+
 class NonAtBusinessPlugin:
     """Canonical owner for the observed non-at business lane."""
 
@@ -18,6 +21,19 @@ class NonAtBusinessPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation == NON_AT_BUSINESS_HANDLE_OPERATION:
+            try:
+                result = self.handle_non_at(context.content, context.to_legacy())
+            except Exception as exc:
+                self.services.audit('non_at_business_handle_failed', error_type=exc.__class__.__name__)
+                return PluginResult.pass_(plugin=self.name, reason='non_at_business_handle_failed')
+            if not isinstance(result, dict):
+                return PluginResult.pass_(plugin=self.name, reason='non_at_business_not_handled')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'non_at_business_operation': operation,
+                'decision': {'result': dict(result)},
+            })
         return PluginResult.pass_(plugin=self.name, reason='dedicated_non_at_lane')
 
     def handle_non_at(self, content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:

@@ -1197,6 +1197,47 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
     assert '.handle_group_increase(' not in notice_source
 
 
+def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open() -> None:
+    from app import main
+    from plugins.non_at_business.plugin import NON_AT_BUSINESS_HANDLE_OPERATION, NonAtBusinessPlugin
+
+    plugin = NonAtBusinessPlugin()
+    seen: list[tuple[str, dict]] = []
+    dispatcher = lambda _name, _content, _context: None
+    expected = {'handled': True, 'reply': 'local reply', 'source': 'non_at_group_command', 'non_at_handler': 'example'}
+    plugin.handle_non_at = lambda content, context: seen.append((content, dict(context))) or expected
+    operation = plugin.on_message(PluginContext(content='command', extras={
+        '_qqa_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
+        '_qqa_internal_payload': {'content': 'command'},
+        'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', '_plugin_dispatch_named': dispatcher,
+    })).to_legacy()
+    assert isinstance(operation, dict) and operation['decision'] == {'result': expected}
+    assert seen and seen[-1][0] == 'command' and seen[-1][1]['_plugin_dispatch_named'] is dispatcher
+    plugin.handle_non_at = lambda _content, _context: None
+    assert plugin.on_message(PluginContext(content='unknown', extras={
+        '_qqa_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
+    })).to_legacy() is None
+    assert plugin.on_message(PluginContext(content='ordinary', extras={})).to_legacy() is None
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        plugin.handle_non_at = lambda _content, _context: expected
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
+        )
+        context = {'scene': 'group', 'group_id': 'g2', 'user_id': 'u2', '_plugin_dispatch_named': dispatcher}
+        assert main._non_at_business_handle_decision('command', context) == expected
+        for routed in (None, {}, {'decision': {}}, {'decision': {'result': 'bad'}}):
+            main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
+            assert main._non_at_business_handle_decision('unknown', context) is None
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert "_plugin_route_service('non_at_business')" not in source
+    assert '.handle_non_at(' not in source
+
+
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
     from plugins.acestep_singing.plugin import AceStepSingingPlugin
@@ -1637,6 +1678,7 @@ if __name__ == '__main__':
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
     test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_contract()
     test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
+    test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()

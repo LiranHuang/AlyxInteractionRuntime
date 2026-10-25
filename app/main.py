@@ -240,6 +240,17 @@ def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, 
     return None
 
 
+def _non_at_business_handle_decision(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _dispatch_named_plugin('non_at_business', str(content or ''), {
+        **dict(context),
+        '_qqa_internal_operation': 'non_at_business.handle_non_at.v1',
+        '_qqa_internal_payload': {'content': str(content or '')},
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return dict(result) if isinstance(result, dict) else None
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -3272,8 +3283,7 @@ async def snowluma_webhook(request: Request):
             except Exception as exc:
                 audit('wotb_chat_gate_before_non_at_injection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'error': str(exc)[:300]})
             try:
-                service = _plugin_route_service('non_at_business')
-                local = service.handle_non_at(clean_content, tm_ctx) if service is not None else None
+                local = _non_at_business_handle_decision(clean_content, tm_ctx)
                 if isinstance(local, dict) and local.get('handled'):
                     reply_text = str(local.get('reply') or '').strip()
                     source = str(local.get('source') or 'non_at_group_command')
