@@ -41,6 +41,27 @@ def main() -> None:
         lambda: alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw', mode='deploy'),
         'selection_not_production_deployable',
     )
+    expect_error(
+        lambda: alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='generic_api', persona_path=''),
+        'persona_path_required',
+    )
+    for unsafe_path in (
+        'state/persona/a.md\nALYX_RUNTIME_API_KEY=not-a-secret',
+        'state/persona/a.md\rALYX_RUNTIME_DEBUG=true',
+        '/state/persona/a.md',
+        '../state/persona/a.md',
+        'state/persona/../api.env',
+        'state/persona/a.md=unexpected',
+    ):
+        expect_error(
+            lambda unsafe_path=unsafe_path: alyx_release.build_release_plan(
+                capabilities,
+                inbound_id='napcat',
+                llm_id='generic_api',
+                persona_path=unsafe_path,
+            ),
+            'invalid_persona_path',
+        )
 
     openclaw_plan = alyx_release.build_release_plan(capabilities, inbound_id='snowluma', llm_id='openclaw')
     assert openclaw_plan['production_deployable'] is True

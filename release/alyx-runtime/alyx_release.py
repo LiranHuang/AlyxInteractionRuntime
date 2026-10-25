@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from pathlib import PurePosixPath
+import re
 from typing import Any
 
 import yaml
@@ -23,6 +25,7 @@ ENVIRONMENT_FILENAME = 'alyx-runtime.env'
 _MATURITY_VALUES = {'implemented', 'planned', 'experimental'}
 _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
+_PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 
 
 class ReleaseContractError(ValueError):
@@ -64,13 +67,34 @@ def _entry(capabilities: dict[str, Any], section: str, name: str) -> dict[str, A
     return value
 
 
+def _validated_persona_path(persona_path: str | None) -> str:
+    """Return one dotenv-safe, release-state-relative persona document path."""
+    if persona_path is None:
+        return 'state/persona/persona.md'
+    candidate = str(persona_path)
+    if not candidate.strip():
+        raise ReleaseContractError('persona_path_required')
+    if candidate != candidate.strip() or not _PERSONA_PATH_RE.fullmatch(candidate):
+        raise ReleaseContractError('invalid_persona_path')
+    path = PurePosixPath(candidate)
+    parts = path.parts
+    if (
+        candidate != path.as_posix()
+        or len(parts) < 3
+        or parts[:2] != ('state', 'persona')
+        or any(part in {'.', '..'} for part in parts)
+    ):
+        raise ReleaseContractError('invalid_persona_path')
+    return candidate
+
+
 def build_release_plan(
     capabilities: dict[str, Any],
     *,
     inbound_id: str,
     llm_id: str,
     mode: str = 'plan',
-    persona_path: str = '',
+    persona_path: str | None = None,
 ) -> dict[str, Any]:
     if mode not in _PLAN_MODES:
         raise ReleaseContractError(f'unknown_plan_mode:{mode}')
@@ -83,9 +107,7 @@ def build_release_plan(
         raise ReleaseContractError('selection_not_production_deployable')
     persona: dict[str, str] | None = None
     if persona_mode == 'generic_persona_injection_required':
-        clean_path = str(persona_path or 'state/persona/persona.md').strip()
-        if not clean_path:
-            raise ReleaseContractError('persona_path_required')
+        clean_path = _validated_persona_path(persona_path)
         persona = {
             'mode': persona_mode,
             'storage_path': clean_path,
@@ -140,7 +162,7 @@ def main() -> int:
     parser.add_argument('--inbound', required=True)
     parser.add_argument('--llm', required=True)
     parser.add_argument('--mode', choices=sorted(_PLAN_MODES), default='plan')
-    parser.add_argument('--persona-path', default='')
+    parser.add_argument('--persona-path')
     parser.add_argument('--output-root', type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -149,7 +171,7 @@ def main() -> int:
             inbound_id=str(args.inbound),
             llm_id=str(args.llm),
             mode=str(args.mode),
-            persona_path=str(args.persona_path),
+            persona_path=args.persona_path,
         )
         outputs = render_release_plan(plan, args.output_root)
     except ReleaseContractError as exc:
