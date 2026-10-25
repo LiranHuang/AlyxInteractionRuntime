@@ -31,6 +31,7 @@ MACHINE_SESSION_MAX_COMPLETED_EVENTS = 32
 STATE_PATH = Path(__file__).resolve().parents[2] / 'state' / 'qqma_memory_machine_sessions.json'
 LOCK_PATH = Path(__file__).resolve().parents[2] / 'state' / 'qqma_memory_machine_sessions.lock'
 STATE_SCHEMA_VERSION = 1
+ARCHIVE_LIMIT_ERROR = 'Archive exceeds 268435456 bytes during encoding'
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,103 @@ def _append_cleanup(state: dict[str, Any], *, key: str, lane: str, reason: str, 
     del rows[:-100]
 
 
+def _same_delete_identity(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return all(left.get(field) == right.get(field) for field in (
+        'key', 'agentId', 'sessionId', 'lifecycleRevision', 'updatedAt',
+    ))
+
+
+def _is_archive_limit_rejection(error: Exception) -> bool:
+    detail = ' '.join(str(error or '').split())
+    return detail in {
+        f'gateway_sessions_delete_failed:{ARCHIVE_LIMIT_ERROR}',
+        f'gateway_sessions_delete_failed:Error: {ARCHIVE_LIMIT_ERROR}',
+    }
+
+
+def _delete_without_transcript_archive(
+    state: dict[str, Any],
+    original: dict[str, Any],
+    fresh: dict[str, Any],
+    *,
+    lane: str,
+    reason: str,
+) -> None:
+    key = str(original.get('key') or '')
+    detail = ARCHIVE_LIMIT_ERROR
+    if (
+        not fresh.get('exists')
+        or owned_lane_for_key(str(fresh.get('key') or '')) != lane
+        or not _same_delete_identity(original, fresh)
+    ):
+        _append_cleanup(
+            state, key=key, lane=lane, reason=reason,
+            outcome='archive_limit_fallback_identity_changed', detail=detail,
+        )
+        _write_state(state)
+        raise RuntimeError(f'machine_session_archive_limit_identity_changed:{key}')
+    if fresh.get('hasActiveRun'):
+        _append_cleanup(
+            state, key=key, lane=lane, reason=reason,
+            outcome='archive_limit_fallback_blocked_active_run', detail=detail,
+        )
+        _write_state(state)
+        raise RuntimeError(f'machine_session_archive_limit_active_run:{key}')
+    _append_cleanup(
+        state, key=key, lane=lane, reason=reason,
+        outcome='archive_limit_fallback_attempted', detail=detail,
+    )
+    try:
+        openclaw_cli.delete_session(
+            key,
+            agent_id=str(fresh.get('agentId') or ''),
+            expected_session_id=str(fresh.get('sessionId') or ''),
+            expected_lifecycle_revision=str(fresh.get('lifecycleRevision') or ''),
+            expected_session_updated_at=int(fresh.get('updatedAt')),
+            delete_transcript=False,
+        )
+    except Exception as exc:
+        try:
+            observed = openclaw_cli.describe_session_identity(
+                key, agent_id=str(fresh.get('agentId') or get_active_chat_agent_id()),
+            )
+        except Exception as read_exc:
+            _append_cleanup(
+                state, key=key, lane=lane, reason=reason,
+                outcome='archive_limit_fallback_reconciliation_unavailable',
+                detail=f'{detail};{exc.__class__.__name__}/{read_exc.__class__.__name__}',
+            )
+            _write_state(state)
+            raise RuntimeError(f'machine_session_archive_limit_delete_unresolved:{key}') from exc
+        if observed.get('exists'):
+            _append_cleanup(
+                state, key=key, lane=lane, reason=reason,
+                outcome='archive_limit_fallback_failed',
+                detail=f'{detail};{exc.__class__.__name__}',
+            )
+            _write_state(state)
+            raise RuntimeError(f'machine_session_archive_limit_delete_unresolved:{key}') from exc
+        _append_cleanup(
+            state, key=key, lane=lane, reason=reason,
+            outcome='deleted_without_transcript_archive_reconciled', detail=detail,
+        )
+        return
+    observed = openclaw_cli.describe_session_identity(
+        key, agent_id=str(fresh.get('agentId') or get_active_chat_agent_id()),
+    )
+    if observed.get('exists'):
+        _append_cleanup(
+            state, key=key, lane=lane, reason=reason,
+            outcome='archive_limit_fallback_delete_not_absent', detail=detail,
+        )
+        _write_state(state)
+        raise RuntimeError(f'machine_session_archive_limit_delete_not_absent:{key}')
+    _append_cleanup(
+        state, key=key, lane=lane, reason=reason,
+        outcome='deleted_without_transcript_archive', detail=detail,
+    )
+
+
 def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: str, reason: str) -> None:
     key = str(snapshot.get('key') or '')
     if not snapshot.get('exists'):
@@ -227,6 +325,11 @@ def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: s
             )
             _write_state(state)
             raise RuntimeError(f'machine_session_delete_unresolved:{key}') from exc
+        if observed.get('exists') and _is_archive_limit_rejection(exc):
+            _delete_without_transcript_archive(
+                state, snapshot, observed, lane=lane, reason=reason,
+            )
+            return
         if observed.get('exists'):
             _append_cleanup(
                 state,

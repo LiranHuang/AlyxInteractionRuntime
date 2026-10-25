@@ -65,6 +65,11 @@ class FakeGateway:
         self.pin_calls: list[dict] = []
         self.next_id = 1
         self.delete_raises_after_commit = False
+        self.archive_limit_error = False
+        self.archive_limit_replacement: dict | None = None
+        self.fallback_raises_after_commit = False
+        self.fallback_fails = False
+        self.delete_transcript_calls: list[bool] = []
 
     def list(self, *, agent_id: str | None = None, limit: int = 1000, timeout_seconds: int = 0) -> list[dict]:
         assert agent_id == AGENT and limit == 5000
@@ -83,10 +88,17 @@ class FakeGateway:
         assert kwargs['expected_session_id'] == row['sessionId']
         assert kwargs['expected_lifecycle_revision'] == row['lifecycleRevision']
         assert kwargs['expected_session_updated_at'] == row['updatedAt']
-        assert kwargs['delete_transcript'] is True
+        delete_transcript = bool(kwargs['delete_transcript'])
+        self.delete_transcript_calls.append(delete_transcript)
+        if delete_transcript and self.archive_limit_error:
+            if self.archive_limit_replacement is not None:
+                self.sessions[key] = dict(self.archive_limit_replacement)
+            raise RuntimeError(f'gateway_sessions_delete_failed:Error: {lifecycle.ARCHIVE_LIMIT_ERROR}')
+        if not delete_transcript and self.fallback_fails:
+            raise RuntimeError('gateway_sessions_delete_failed:fallback_rejected')
         self.deleted.append(key)
         del self.sessions[key]
-        if self.delete_raises_after_commit:
+        if self.delete_raises_after_commit or (not delete_transcript and self.fallback_raises_after_commit):
             raise RuntimeError('gateway_sessions_delete_outcome_unknown:local_ack_timeout')
         return {'ok': True, 'key': key, 'deleted': True}
 
@@ -203,6 +215,93 @@ def test_unknown_delete_outcome_is_reconciled_without_blind_retry(tmp_path: Path
     assert fake.deleted == [legacy]
     state = json.loads((tmp_path / 'state.json').read_text(encoding='utf-8'))
     assert any(row['outcome'] == 'deleted_reconciled' for row in state['cleanup'])
+
+
+def test_archive_limit_uses_one_fresh_cas_delete_without_transcript_archive(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-summarizer-gpt-5-4-mini'
+    fake = FakeGateway({legacy: _snapshot(legacy, 'oversized')})
+    fake.archive_limit_error = True
+    from contextlib import ExitStack
+    state_path = tmp_path / 'state.json'
+    with ExitStack() as stack:
+        _enter_all(stack, _patch_gateway(fake, state_path, tmp_path / 'state.lock'))
+        lifecycle.prepare_machine_session('l2_summarizer', MODEL)
+    assert fake.delete_transcript_calls[:2] == [True, False]
+    assert fake.deleted == [legacy]
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    outcomes = [row['outcome'] for row in state['cleanup']]
+    assert outcomes[:2] == ['archive_limit_fallback_attempted', 'deleted_without_transcript_archive']
+
+
+def test_archive_wording_without_exact_limit_does_not_fallback(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-summarizer-gpt-5-4-mini'
+    fake = FakeGateway({legacy: _snapshot(legacy, 'oversized')})
+    from contextlib import ExitStack
+    state_path = tmp_path / 'state.json'
+    with ExitStack() as stack:
+        _enter_all(stack, _patch_gateway(fake, state_path, tmp_path / 'state.lock'))
+        with patch.object(lifecycle.openclaw_cli, 'delete_session', side_effect=RuntimeError('gateway_sessions_delete_failed:archive encoding unavailable')):
+            try:
+                lifecycle.prepare_machine_session('l2_summarizer', MODEL)
+            except RuntimeError as exc:
+                assert str(exc).startswith('machine_session_delete_unresolved:')
+            else:
+                raise AssertionError('generic archive errors must remain fail closed')
+    assert fake.delete_transcript_calls == []
+
+
+def test_archive_limit_fallback_stops_on_changed_or_active_identity(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-summarizer-gpt-5-4-mini'
+    cases = [
+        (_snapshot(legacy, 'replacement'), 'machine_session_archive_limit_identity_changed:'),
+        (_snapshot(legacy, 'oversized', active=True), 'machine_session_archive_limit_active_run:'),
+    ]
+    from contextlib import ExitStack
+    for index, (replacement, expected) in enumerate(cases):
+        fake = FakeGateway({legacy: _snapshot(legacy, 'oversized')})
+        fake.archive_limit_error = True
+        fake.archive_limit_replacement = replacement
+        with ExitStack() as stack:
+            _enter_all(stack, _patch_gateway(fake, tmp_path / f'state-{index}.json', tmp_path / f'state-{index}.lock'))
+            try:
+                lifecycle.prepare_machine_session('l2_summarizer', MODEL)
+            except RuntimeError as exc:
+                assert str(exc).startswith(expected)
+            else:
+                raise AssertionError('changed or active fallback identity must block deletion')
+        assert fake.delete_transcript_calls == [True]
+
+
+def test_archive_limit_fallback_unknown_outcome_reconciles_without_third_delete(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-summarizer-gpt-5-4-mini'
+    fake = FakeGateway({legacy: _snapshot(legacy, 'oversized')})
+    fake.archive_limit_error = True
+    fake.fallback_raises_after_commit = True
+    from contextlib import ExitStack
+    state_path = tmp_path / 'state.json'
+    with ExitStack() as stack:
+        _enter_all(stack, _patch_gateway(fake, state_path, tmp_path / 'state.lock'))
+        lifecycle.prepare_machine_session('l2_summarizer', MODEL)
+    assert fake.delete_transcript_calls == [True, False]
+    state = json.loads(state_path.read_text(encoding='utf-8'))
+    assert any(row['outcome'] == 'deleted_without_transcript_archive_reconciled' for row in state['cleanup'])
+
+
+def test_archive_limit_fallback_failure_remains_unresolved(tmp_path: Path) -> None:
+    legacy = 'agent:qqmanageragent:qqma-memory-v2-l2-summarizer-gpt-5-4-mini'
+    fake = FakeGateway({legacy: _snapshot(legacy, 'oversized')})
+    fake.archive_limit_error = True
+    fake.fallback_fails = True
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        _enter_all(stack, _patch_gateway(fake, tmp_path / 'state.json', tmp_path / 'state.lock'))
+        try:
+            lifecycle.prepare_machine_session('l2_summarizer', MODEL)
+        except RuntimeError as exc:
+            assert str(exc).startswith('machine_session_archive_limit_delete_unresolved:')
+        else:
+            raise AssertionError('failed no-archive fallback must remain unresolved')
+    assert fake.delete_transcript_calls == [True, False]
 
 
 def test_gateway_and_event_limits_rotate_exact_current_incarnation(tmp_path: Path) -> None:
