@@ -401,6 +401,47 @@ def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> Non
     assert "_plugin_route_service('team_match')" not in ast.get_source_segment(source, process)
 
 
+def test_team_match_keyword_classification_uses_named_plugin_strictly() -> None:
+    from app import main
+
+    full_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'content': '我来'}
+    queue_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
+    original = main._dispatch_named_plugin
+    calls: list[tuple] = []
+    try:
+        main._dispatch_named_plugin = lambda name, content, payload: calls.append((name, content, payload)) or {'decision': {'keyword_hit': True}}
+        assert main._team_match_keyword_hit('我来', full_context) is True
+        assert main._team_match_keyword_hit('我来', queue_context) is True
+        assert calls == [
+            ('team_match', '', {'_qqa_internal_operation': 'team_match.keyword_classification.v1', '_qqa_internal_payload': {'text': '我来', 'context': full_context}}),
+            ('team_match', '', {'_qqa_internal_operation': 'team_match.keyword_classification.v1', '_qqa_internal_payload': {'text': '我来', 'context': queue_context}}),
+        ]
+        for returned in (
+            None,
+            {},
+            {'decision': {}},
+            {'decision': {'keyword_hit': False}},
+            {'decision': {'keyword_hit': 'true'}},
+            {'decision': {'keyword_hit': 1}},
+            {'decision': {'keyword_hit': []}},
+        ):
+            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
+            assert main._team_match_keyword_hit('我来', queue_context) is False
+        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('classifier unavailable'))
+        try:
+            main._team_match_keyword_hit('我来', queue_context)
+            raise AssertionError('caller-specific audit must receive named-dispatch failures')
+        except RuntimeError as exc:
+            assert str(exc) == 'classifier unavailable'
+    finally:
+        main._dispatch_named_plugin = original
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    assert "_plugin_route_service('team_match')" not in source
+    assert '.is_keyword_message(' not in source
+    assert 'if _team_match_keyword_hit(clean_content, tm_ctx):' in source
+    assert "team_match_keyword_hit = _team_match_keyword_hit(text, {" in source
+
+
 def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values() -> None:
     from qq_agent_service.app import router
     from plugins.wotb.plugin import WotbPlugin
@@ -1016,6 +1057,7 @@ if __name__ == '__main__':
     test_meme_learning_management_operation_is_plugin_owned_and_fails_closed()
     test_wotb_soft_route_operations_are_plugin_owned()
     test_team_match_due_task_processing_is_plugin_owned_and_nonblocking()
+    test_team_match_keyword_classification_uses_named_plugin_strictly()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()

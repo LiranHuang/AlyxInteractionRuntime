@@ -128,6 +128,18 @@ def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
         })
 
 
+def _team_match_keyword_hit(text: str, context: dict[str, Any]) -> bool:
+    routed = _dispatch_named_plugin('team_match', '', {
+        '_qqa_internal_operation': 'team_match.keyword_classification.v1',
+        '_qqa_internal_payload': {
+            'text': str(text or ''),
+            'context': dict(context),
+        },
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    return isinstance(decision, dict) and decision.get('keyword_hit') is True
+
+
 @app.post('/internal/comfyui-wai-generate')
 async def internal_comfyui_wai_generate(request: Request):
     """QQMA's narrow bridge to the sole QQA-owned WAI submission plugin."""
@@ -3176,8 +3188,7 @@ async def snowluma_webhook(request: Request):
             except Exception as exc:
                 audit('non_at_group_command_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             try:
-                service = _plugin_route_service('team_match')
-                if service is not None and service.is_keyword_message(clean_content, tm_ctx):
+                if _team_match_keyword_hit(clean_content, tm_ctx):
                     audit('team_match_non_at_forwarding_to_qqma', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:120]})
             except Exception as exc:
                 audit('team_match_keyword_detection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
@@ -3275,13 +3286,12 @@ def _queue_observed_non_at_group_message(envelope: dict[str, Any], body: dict[st
     has_forward_card = any(isinstance(seg, dict) and str(seg.get('type') or '') == 'forward' for seg in (message_segments or []))
     team_match_keyword_hit = False
     try:
-        service = _plugin_route_service('team_match')
-        team_match_keyword_hit = bool(service is not None and service.is_keyword_message(text, {
+        team_match_keyword_hit = _team_match_keyword_hit(text, {
             'scene': scene,
             'group_id': str(group_id or ''),
             'user_id': str(user_id or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
-        }))
+        })
     except Exception as exc:
         audit('team_match_keyword_detection_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'error': str(exc)[:300]})
     effective_group_memory_recorded = bool(group_memory_recorded)
