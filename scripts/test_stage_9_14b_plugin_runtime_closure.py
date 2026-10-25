@@ -608,7 +608,7 @@ def test_team_match_keyword_classification_uses_named_plugin_strictly() -> None:
     assert "_plugin_route_service('team_match')" not in source
     assert '.is_keyword_message(' not in source
     assert 'if _team_match_keyword_hit(clean_content, tm_ctx):' in source
-    assert "team_match_keyword_hit = _team_match_keyword_hit(text, {" in source
+    assert '_submit_selected_observed_non_at' not in source
 
 
 def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values() -> None:
@@ -1010,11 +1010,11 @@ def test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqm
 
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert main_source.count('_queue_observed_non_at_group_message(') == 1
-    assert 'observed_non_at=True' not in main_source
+    assert '_queue_observed_non_at_group_message(' not in main_source
     assert "'reason': 'non_at_tick_owned'" in main_source
     assert "if scene == 'group' and not has_bot_mention:" in router_source
     assert "'event_type': 'non_at_group_router_tick_owned'" in router_source
+    assert 'observed_non_at' not in router_source
 
     submitted: list[dict] = []
     original_generate = router.generate_model_reply
@@ -1027,14 +1027,6 @@ def test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqm
         assert submitted == []
         assert any(event.get('event_type') == 'non_at_group_router_tick_owned' for event in events)
 
-        reply, events = router.handle_message(
-            'group', 'u1', 'g1', '组队', message_id='non-at-team-match', raw_text='组队', observed_non_at=True,
-        )
-        assert reply == '__NO_REPLY__'
-        assert submitted == []
-        assert events == [{'event_type': 'observed_non_at_retired_tick_owned', 'payload': {
-            'group_id': 'g1', 'user_id': 'u1', 'message_id': 'non-at-team-match',
-        }}]
     finally:
         router.generate_model_reply = original_generate
 
@@ -2683,13 +2675,7 @@ def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_ow
         main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    route_start = source.index('if not (newcomer_active or team_match_keyword_hit or has_forward_card):')
-    route_end = source.index("audit('non_at_group_observed_queue_skipped_tick_owned'", route_start)
-    route_source = source[route_start:route_end]
-    assert "_plugin_route_service('proactive')" not in route_source
-    assert '.record_inbound_activity(' not in route_source
-    assert "_proactive_inbound_activity_record('group', group_id, user_id, scheduler_message_id, text)" in route_source
-    assert "audit('non_at_group_observed_queue_skipped_tick_owned'" in source[route_end:]
+    assert '_queue_observed_non_at_group_message' not in source
 
 
 
