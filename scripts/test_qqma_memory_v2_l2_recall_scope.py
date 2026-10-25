@@ -97,7 +97,7 @@ def _sample_clean_turns() -> list[dict[str, object]]:
     ]
 
 
-def test_compact_conditional_l2_prompt_contract() -> None:
+def test_fixed_l2_prompt_envelope_with_variable_input_contract() -> None:
     replay = [
         {'index': 0, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '2068289122', 'text': '请看这张图片'},
         {'index': 1, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '1922663804', 'text': '请看这张图片'},
@@ -115,11 +115,12 @@ def test_compact_conditional_l2_prompt_contract() -> None:
     private_payload = json.loads(private_payload_text)
     assert [turn['mid'] for turn in private_payload['target']] == ['2068289122', '1922663804', '114133645', '928754000']
     assert private_payload['before'] == [] and private_payload['after'] == []
-    assert 'group_lexicon' not in private_static and 'user_relation' not in private_static
-    assert 'Existing:' not in private_static and 'Maintenance keys=' not in private_static
-    assert len(private_static) < 1400
+    assert 'group_lexicon' in private_static and 'user_relation' in private_static
+    assert 'Maintenance keys=' in private_static
+    assert private_payload['scope'] == 'private' and private_payload['existing'] == []
+    assert len(private_static) < 2500
     private_output = json.loads(private_static.split('SHAPE:', 1)[1].strip())
-    assert private_output == {'memories': []}
+    assert private_output == {'memories': [], 'maintenance': []}
     assert l2_builder._parse_summarizer_output(json.dumps(private_output)) == ([], [])
 
     group_prompt = l2_builder._summarizer_prompt(
@@ -130,15 +131,17 @@ def test_compact_conditional_l2_prompt_contract() -> None:
         existing_l2_context=[{'id': 'l2_existing', 'fact': '旧事实'}],
     )
     group_static, group_payload_text = group_prompt.split('IN:', 1)
-    assert len(group_static) < 2150
+    assert group_static == private_static
+    assert len(group_static) < 2500
     assert 'group_lexicon' in group_static
     assert 'user_relation' in group_static
     assert 'committed/ongoing plans/projects' in group_static
     assert 'transient commands/emotions/wants/plans/incidents' in group_static
     assert 'One-off exceptional impact=>accepted salient_event' in group_static
     assert 'Rhetorical ownership/consent/safety boundary=>user_fact' in group_static
-    assert 'Existing:' in group_static and 'Maintenance keys=' in group_static
-    assert json.loads(group_payload_text)['existing'][0]['id'] == 'l2_existing'
+    assert 'Maintenance keys=' in group_static
+    group_payload = json.loads(group_payload_text)
+    assert group_payload['scope'] == 'group' and group_payload['existing'][0]['id'] == 'l2_existing'
     assert json.loads(group_static.split('SHAPE:', 1)[1].strip()) == {'memories': [], 'maintenance': []}
 
     review_item_fields = {
@@ -154,8 +157,10 @@ def test_compact_conditional_l2_prompt_contract() -> None:
         items=[l2_builder.L2Item(id='l2_lexicon', metadata={'memory_kind': 'group_lexicon'}, **review_item_fields)],
         evidence_by_fact={'l2_lexicon': ['定义与独立使用']},
     )
-    assert 'Group-only review rule:' not in user_review_prompt
-    assert 'Group-only review rule:' in lexicon_review_prompt and 'definition+independent use' in lexicon_review_prompt
+    user_review_static = user_review_prompt.split('IN:', 1)[0]
+    lexicon_review_static = lexicon_review_prompt.split('IN:', 1)[0]
+    assert user_review_static == lexicon_review_static
+    assert 'definition+independent use' in user_review_static
 
 
 def test_group_user_relation_l2_contract_and_l3_boundary() -> None:

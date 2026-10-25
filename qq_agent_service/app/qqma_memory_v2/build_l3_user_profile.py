@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import active_agent_session_key, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.knowledge_base import CHUNK_INDEX_PATH, rebuild_kb_index
 from qq_agent_service.app.user_profile_storage import (
     UserProfileDocumentLock,
@@ -36,7 +36,11 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     mark_l3_consumer_jobs,
     pending_l3_consumer_rows,
 )
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
+from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
+    complete_machine_session_event,
+    prepare_machine_session,
+)
+from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env
 
 SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 GROUP_SCHEMA_VERSION = 'qqma_memory_v2_group_profile_v1'
@@ -65,8 +69,10 @@ AUDITED_RESTORE_L3_ITEM = {
     'evidence_source_ids': ['1748311898', '184821742', '30186835'],
     'group_ids': [AUDITED_RESTORE_GROUP_ID],
 }
-L3_BUILDER_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-user-profile-gpt-5-6-luna')
-L3_GRAPH_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l3-graph-extractor-gpt-5-6-luna')
+L3_USER_PROFILE_LANE = 'l3_user_profile'
+L3_USER_PROFILE_BATCH_LANE = 'l3_user_profile_batch'
+L3_GROUP_PROFILE_LANE = 'l3_group_profile'
+L3_GRAPH_LANE = 'l3_graph'
 L3_KG_L2_EXTRACTION_VERSION = 'qqma_l3_llm_graph_extraction_v1'
 L3_KG_DETERMINISTIC_EXTRACTION_VERSION = 'qqma_l3_direct_l2_kg_extraction_v2'
 L3_PROMOTION_BOUNDARY_VERSION = 'qqma_l3_promotion_boundary_v2_user_relation'
@@ -292,8 +298,6 @@ def build_l3_user_profiles(
     target_root = output_root or user_profile_root()
     target_root.mkdir(parents=True, exist_ok=True)
     stats = L3BuildStats()
-    if normalized_mode == EXTRACTION_MODE_LLM:
-        _pin_l3_builder_session_model()
     con = connect_l2(source_db)
     try:
         users = _target_users(con, user_id=_safe_id(user_id), max_users=max_users, min_l2_items=min_l2_items)
@@ -424,8 +428,6 @@ def build_l3_user_profiles_batch(
             'failed_user_ids': [],
             'l3_kg': {},
         }
-    if normalized_mode == EXTRACTION_MODE_LLM:
-        _pin_l3_builder_session_model()
     bootstrap_con = connect_l2(source_db)
     try:
         has_consumer_jobs = int(bootstrap_con.execute(
@@ -673,8 +675,6 @@ def build_l3_group_profiles(
     target_root = output_root or group_profile_root()
     target_root.mkdir(parents=True, exist_ok=True)
     stats = L3BuildStats()
-    if normalized_mode == EXTRACTION_MODE_LLM:
-        _pin_l3_builder_session_model()
     con = connect_l2(source_db)
     try:
         groups = _target_groups(con, group_id=_safe_id(group_id), max_groups=max_groups, min_l2_items=min_l2_items)
@@ -1838,7 +1838,6 @@ def refresh_l3_kg_from_l2(
             promotable_items.append(item)
         items = promotable_items
         if normalized_mode == EXTRACTION_MODE_LLM and items:
-            _pin_l3_graph_session_model()
             batches = [items[:max(1, int(max_items or DEFAULT_MAX_L2_KG_ITEMS))]]
         else:
             batches = [[item] for item in items]
@@ -2869,6 +2868,13 @@ def _group_l3_extractor_prompt(*, group_id: str, items: list[L2SourceItem]) -> s
 
 
 def _call_l3_extractor(prompt: str, *, timeout_seconds: int) -> str:
+    if 'L3 user_profile 批量抽象器' in prompt:
+        lane_name = L3_USER_PROFILE_BATCH_LANE
+    elif 'L3 group_profile 抽象器' in prompt:
+        lane_name = L3_GROUP_PROFILE_LANE
+    else:
+        lane_name = L3_USER_PROFILE_LANE
+    session_key = prepare_machine_session(lane_name, SUMMARIZER_MODEL)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False, prefix='qqma_l3_user_profile_', suffix='.txt') as handle:
         handle.write(prompt)
         prompt_path = Path(handle.name)
@@ -2881,7 +2887,7 @@ def _call_l3_extractor(prompt: str, *, timeout_seconds: int) -> str:
                 '--model',
                 SUMMARIZER_MODEL,
                 '--session-key',
-                L3_BUILDER_SESSION_KEY,
+                session_key,
                 '--message-file',
                 str(prompt_path),
                 '--timeout',
@@ -2904,11 +2910,13 @@ def _call_l3_extractor(prompt: str, *, timeout_seconds: int) -> str:
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_user_profile_cli_missing_text')
-    assert_memory_session_model(L3_BUILDER_SESSION_KEY, SUMMARIZER_MODEL)
+    assert_memory_session_model(session_key, SUMMARIZER_MODEL)
+    complete_machine_session_event(lane_name, session_key)
     return text
 
 
 def _call_l3_graph_extractor(prompt: str, *, timeout_seconds: int) -> str:
+    session_key = prepare_machine_session(L3_GRAPH_LANE, SUMMARIZER_MODEL)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False, prefix='qqma_l3_graph_', suffix='.txt') as handle:
         handle.write(prompt)
         prompt_path = Path(handle.name)
@@ -2921,7 +2929,7 @@ def _call_l3_graph_extractor(prompt: str, *, timeout_seconds: int) -> str:
                 '--model',
                 SUMMARIZER_MODEL,
                 '--session-key',
-                L3_GRAPH_SESSION_KEY,
+                session_key,
                 '--message-file',
                 str(prompt_path),
                 '--timeout',
@@ -2944,7 +2952,8 @@ def _call_l3_graph_extractor(prompt: str, *, timeout_seconds: int) -> str:
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_graph_cli_missing_text')
-    assert_memory_session_model(L3_GRAPH_SESSION_KEY, SUMMARIZER_MODEL)
+    assert_memory_session_model(session_key, SUMMARIZER_MODEL)
+    complete_machine_session_event(L3_GRAPH_LANE, session_key)
     return text
 
 
@@ -4074,15 +4083,15 @@ _ENTITY_STOP_TERMS = {
 
 
 def _pin_l3_builder_session_model() -> bool:
-    return _pin_openclaw_session_model(L3_BUILDER_SESSION_KEY)
+    return _pin_openclaw_session_model(L3_USER_PROFILE_LANE)
 
 
 def _pin_l3_graph_session_model() -> bool:
-    return _pin_openclaw_session_model(L3_GRAPH_SESSION_KEY)
+    return _pin_openclaw_session_model(L3_GRAPH_LANE)
 
 
-def _pin_openclaw_session_model(session_key: str) -> bool:
-    pin_memory_session_model(session_key, SUMMARIZER_MODEL)
+def _pin_openclaw_session_model(lane_name: str) -> bool:
+    prepare_machine_session(lane_name, SUMMARIZER_MODEL)
     return True
 
 

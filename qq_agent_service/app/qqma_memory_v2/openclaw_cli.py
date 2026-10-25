@@ -130,7 +130,7 @@ def describe_session_identity(
     if not isinstance(active_run_ids, list) or not isinstance(session.get('hasActiveRun'), bool):
         raise RuntimeError('gateway_sessions_describe_active_work_unavailable')
     ended_at = session.get('endedAt')
-    return {
+    snapshot = {
         'exists': True,
         'key': key,
         'agentId': owner,
@@ -146,6 +146,17 @@ def describe_session_identity(
         'abortedLastRun': session.get('abortedLastRun') if isinstance(session.get('abortedLastRun'), bool) else None,
         'snapshotAt': int(session.get('snapshotAt') or 0),
     }
+    total_tokens = session.get('totalTokens')
+    if isinstance(total_tokens, int) and not isinstance(total_tokens, bool):
+        snapshot['totalTokens'] = int(total_tokens)
+    budget = session.get('contextBudgetStatus')
+    message_count = budget.get('messageCount') if isinstance(budget, dict) else None
+    if isinstance(message_count, int) and not isinstance(message_count, bool):
+        snapshot['messageCount'] = int(message_count)
+    context_window = session.get('contextWindow')
+    if isinstance(context_window, int) and not isinstance(context_window, bool):
+        snapshot['contextWindow'] = int(context_window)
+    return snapshot
 
 
 def list_session_identities(
@@ -248,6 +259,7 @@ def pin_memory_session_model(
     session_key: str,
     model_id: str,
     *,
+    agent_id: str = 'qqmanageragent',
     thinking_level: str | None = None,
     timeout_seconds: int = SESSION_PATCH_SUBPROCESS_TIMEOUT_SECONDS,
 ) -> None:
@@ -260,12 +272,13 @@ def pin_memory_session_model(
     """
     key = str(session_key or '').strip()
     model = str(model_id or '').strip()
-    if not key or not model:
+    owner = str(agent_id or '').strip()
+    if not key or not model or not owner:
         raise RuntimeError('qqma_memory_model_pin_invalid_arguments')
     if not model.startswith('openai/'):
         raise RuntimeError(f'qqma_memory_model_pin_invalid_model:{model}')
     thinking = str(thinking_level or '').strip() or None
-    params = {'key': key, 'model': model}
+    params: dict[str, object] = {'key': key, 'agentId': owner, 'model': model}
     if thinking is not None:
         params['thinkingLevel'] = thinking
     proc = subprocess.run(
@@ -299,18 +312,25 @@ def pin_memory_session_model(
     from qq_agent_service.app.config_service import set_session_model_override
     if not set_session_model_override(key, model, source='system'):
         raise RuntimeError('qqma_memory_model_pin_local_mirror_failed')
-    assert_memory_session_model(key, model, thinking_level=thinking)
+    assert_memory_session_model(
+        key,
+        model,
+        agent_id=owner,
+        thinking_level=thinking,
+    )
 
 
 def assert_memory_session_model(
     session_key: str,
     model_id: str,
     *,
+    agent_id: str = 'qqmanageragent',
     thinking_level: str | None = None,
     timeout_seconds: int = 15,
 ) -> None:
     """Reject a memory turn if Gateway no longer holds its required model."""
     key = str(session_key or '').strip()
+    owner = str(agent_id or '').strip()
     provider, _, model = str(model_id or '').strip().partition('/')
     proc = subprocess.run(
         [
@@ -319,7 +339,7 @@ def assert_memory_session_model(
             'call',
             'sessions.list',
             '--params',
-            json.dumps({'agentId': 'qqmanageragent', 'limit': 200}, separators=(',', ':')),
+            json.dumps({'agentId': owner, 'limit': 5000}, separators=(',', ':')),
             '--json',
         ],
         env=openclaw_cli_env(),
