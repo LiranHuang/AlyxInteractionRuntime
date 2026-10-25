@@ -42,8 +42,8 @@ def run() -> dict:
                 assert payload['user_profile_context']['user_id'] == '2598066179', payload
                 assert payload['conversation_context'] == {'recent': [], 'summary': ''}, payload
                 assert payload.get('user_input_with_ids'), 'newcomer route must use canonical QQMA payload builder identity block'
-                assert _conversation_lane_for_payload(payload).startswith('observed_newcomer_')
-                assert build_conversation_id(payload['group']['group_id'], payload['user']['user_id'], _conversation_lane_for_payload(payload)).startswith('group:111840729:observed_newcomer_')
+                assert _conversation_lane_for_payload(payload) == ''
+                assert build_conversation_id(payload['group']['group_id'], payload['user']['user_id'], _conversation_lane_for_payload(payload)) == 'group:111840729'
             finally:
                 nf.generate_reply = orig_generate
 
