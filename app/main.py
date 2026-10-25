@@ -109,16 +109,27 @@ def _join_workflows_newcomer_followup_active(group_id: str, user_id: str) -> boo
     return isinstance(decision, dict) and decision.get('active') is True
 
 
-def _join_workflows_friend_request_approval_decision(event: dict[str, str], approval_channel: str) -> dict[str, Any] | None:
+def _join_workflows_friend_request_approval_decision(event: dict[str, str], approval_channel: str) -> tuple[str, dict[str, Any] | None]:
     try:
         routed = _dispatch_named_plugin('join_workflows', '', {'_qqa_internal_operation': 'join_workflows.friend_request_approval.v1', '_qqa_internal_payload': {'event': dict(event), 'approval_channel': str(approval_channel)}})
     except Exception as exc:
         audit('friend_request_auto_approve_plugin_unavailable', {'source': str(event.get('source') or ''), 'error_type': exc.__class__.__name__})
-        return None
+        return 'unavailable', None
     decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
-        return None
-    return dict(decision['result'])
+    if not isinstance(decision, dict):
+        return 'unavailable', None
+    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and bool(str(decision.get('error') or '').strip()):
+        return 'failed', None
+    if not (set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
+        return 'unavailable', None
+    result = decision['result']
+    if result.get('accepted') is not True or result.get('handled') is not True:
+        return 'unavailable', None
+    if result.get('status') == 'failed' and result.get('reason') == 'missing_flag' and set(result) == {'accepted', 'handled', 'status', 'reason'}:
+        return 'processed', dict(result)
+    if result.get('status') in {'approved', 'failed'} and set(result) == {'accepted', 'handled', 'status', 'result'} and isinstance(result.get('result'), dict):
+        return 'processed', dict(result)
+    return 'unavailable', None
 
 
 async def _dispatch_named_plugin_async(name: str, content: str, context: dict[str, Any] | None = None):
@@ -1365,8 +1376,11 @@ def poll_snowluma_doubt_friend_requests_once() -> dict[str, Any]:
             skipped += 1
             audit('friend_request_system_poll_row_skipped', {'reason': 'missing_flag', 'row_keys': sorted([str(k) for k in row.keys()])[:20]})
             continue
-        result = _join_workflows_friend_request_approval_decision(event, 'doubt_friend_request')
-        if result is None:
+        outcome, _result = _join_workflows_friend_request_approval_decision(event, 'doubt_friend_request')
+        if outcome == 'failed':
+            audit('friend_request_system_poll_plugin_failed', {'flag': str(event.get('flag') or '')})
+            return {'ok': False, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
+        if outcome != 'processed':
             skipped += 1
             audit('friend_request_system_poll_row_skipped', {'reason': 'plugin_unavailable', 'flag': str(event.get('flag') or '')})
             continue
@@ -2827,8 +2841,10 @@ async def snowluma_webhook(request: Request):
             if event is None:
                 user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
                 event = {'flag': '', 'user_id': user_id, 'verification': '', 'nickname': '', 'source': 'webhook'}
-            result = _join_workflows_friend_request_approval_decision(event, 'friend_request')
-            if result is None:
+            outcome, result = _join_workflows_friend_request_approval_decision(event, 'friend_request')
+            if outcome == 'failed':
+                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_friend_request_approval_failed'}, status_code=502)
+            if outcome != 'processed' or result is None:
                 return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'}, status_code=503)
             return JSONResponse(result)
         if request_type == 'group' and sub_type in {'add', 'invite', ''}:

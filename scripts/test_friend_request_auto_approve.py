@@ -8,10 +8,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_ROOT = ROOT / 'qq_agent_service'
-if str(SERVICE_ROOT) not in sys.path:
-    sys.path.insert(0, str(SERVICE_ROOT))
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for path in (str(ROOT), str(SERVICE_ROOT)):
+    while path in sys.path:
+        sys.path.remove(path)
+sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(SERVICE_ROOT))
 
 from fastapi.testclient import TestClient
 
@@ -103,6 +104,31 @@ def run() -> dict:
             m.audit = old_audit
             m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
 
+    def test_friend_request_webhook_preserves_remote_rejection_as_processed_failure() -> None:
+        calls: list[tuple[str, bool, str]] = []
+
+        class Client:
+            def set_friend_add_request(self, flag: str, approve: bool = True, remark: str = '') -> dict:
+                calls.append((str(flag), bool(approve), str(remark)))
+                return {'ok': False, 'status_code': 403, 'error': 'request expired'}
+
+        old_get = join_plugin.get_snowluma_client
+        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        try:
+            join_plugin.get_snowluma_client = lambda: Client()
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
+                'post_type': 'request', 'request_type': 'friend', 'self_id': '2267236706', 'flag': 'friend-rejected',
+            })
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body['accepted'] is True and body['handled'] is True and body['status'] == 'failed', body
+            assert body['result']['status_code'] == 403, body
+            assert calls == [('friend-rejected', True, '')], calls
+        finally:
+            join_plugin.get_snowluma_client = old_get
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+
     def test_doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too() -> None:
         calls: list[tuple[str, bool]] = []
         logs: list[tuple[str, dict]] = []
@@ -141,6 +167,82 @@ def run() -> dict:
             m.get_snowluma_client = old_main_get
             m.audit = old_audit
 
+    def test_plugin_rejects_invalid_channel_without_external_approval() -> None:
+        from qqa_plugin_sdk import PluginContext
+
+        calls: list[str] = []
+
+        class Client:
+            def set_friend_add_request(self, *_args, **_kwargs) -> dict:
+                calls.append('friend')
+                return {'ok': True}
+
+            def set_doubt_friends_add_request(self, *_args, **_kwargs) -> dict:
+                calls.append('doubt')
+                return {'ok': True}
+
+        old_get = join_plugin.get_snowluma_client
+        try:
+            join_plugin.get_snowluma_client = lambda: Client()
+            plugin = join_plugin.JoinWorkflowsPlugin()
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
+                '_qqa_internal_payload': {'event': {'flag': 'f1'}, 'approval_channel': 'unexpected'},
+            })).to_legacy()
+            assert result is None, result
+            assert calls == [], calls
+        finally:
+            join_plugin.get_snowluma_client = old_get
+
+    def test_main_rejects_malformed_receipts_and_distinguishes_plugin_failure() -> None:
+        event = {'flag': 'f1', 'source': 'webhook'}
+        old_dispatch = m._dispatch_named_plugin
+        try:
+            for malformed in (
+                None,
+                {},
+                {'decision': {'outcome': 'processed', 'result': {}}},
+                {'decision': {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'approved'}}},
+                {'decision': {'outcome': 'processed', 'result': {'accepted': False, 'handled': True, 'status': 'approved', 'result': {}}}},
+                {'decision': {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'unknown', 'result': {}}}},
+                {'decision': {'outcome': 'failed', 'error': ''}},
+            ):
+                m._dispatch_named_plugin = lambda *_args, malformed=malformed, **_kwargs: malformed
+                assert m._join_workflows_friend_request_approval_decision(event, 'friend_request') == ('unavailable', None)
+            m._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:network'}}
+            assert m._join_workflows_friend_request_approval_decision(event, 'friend_request') == ('failed', None)
+        finally:
+            m._dispatch_named_plugin = old_dispatch
+
+    def test_webhook_and_poll_distinguish_plugin_approval_failure() -> None:
+        logs: list[tuple[str, dict]] = []
+        old_dispatch = m._dispatch_named_plugin
+        old_audit = m.audit
+        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        old_main_get = m.get_snowluma_client
+        try:
+            m._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:network'}}
+            m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
+                'post_type': 'request', 'request_type': 'friend', 'self_id': '2267236706', 'flag': 'friend-fail',
+            })
+            assert response.status_code == 502, response.text
+            assert response.json() == {'accepted': True, 'handled': False, 'reason': 'join_workflows_friend_request_approval_failed'}
+
+            class PollClient:
+                def get_doubt_friends_add_request(self, count: int = 20) -> dict:
+                    return {'ok': True, 'body': {'data': [{'flag': 'doubt-fail'}]}}
+
+            m.get_snowluma_client = lambda: PollClient()
+            assert m.poll_snowluma_doubt_friend_requests_once() == {'ok': False, 'polled': 1, 'handled': 0, 'skipped': 0}
+            assert any(kind == 'friend_request_system_poll_plugin_failed' for kind, _payload in logs), logs
+        finally:
+            m._dispatch_named_plugin = old_dispatch
+            m.audit = old_audit
+            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+            m.get_snowluma_client = old_main_get
+
     def test_new_friend_private_message_gets_main_menu() -> None:
         reply, events = router.handle_message(
             'private',
@@ -158,7 +260,11 @@ def run() -> dict:
 
     test_case('friend_request_webhook_auto_approves', test_friend_request_webhook_auto_approves)
     test_case('friend_request_webhook_empty_verification_still_auto_approves', test_friend_request_webhook_empty_verification_still_auto_approves)
+    test_case('friend_request_webhook_preserves_remote_rejection_as_processed_failure', test_friend_request_webhook_preserves_remote_rejection_as_processed_failure)
     test_case('doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too', test_doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too)
+    test_case('plugin_rejects_invalid_channel_without_external_approval', test_plugin_rejects_invalid_channel_without_external_approval)
+    test_case('main_rejects_malformed_receipts_and_distinguishes_plugin_failure', test_main_rejects_malformed_receipts_and_distinguishes_plugin_failure)
+    test_case('webhook_and_poll_distinguish_plugin_approval_failure', test_webhook_and_poll_distinguish_plugin_approval_failure)
     return out
 
 

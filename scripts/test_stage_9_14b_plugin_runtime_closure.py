@@ -482,6 +482,7 @@ def test_team_match_keyword_classification_uses_named_plugin_strictly() -> None:
             assert str(exc) == 'classifier unavailable'
     finally:
         main._dispatch_named_plugin = original
+    assert 'active_newcomer_followup' not in (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert "_plugin_route_service('team_match')" not in source
     assert '.is_keyword_message(' not in source
@@ -2234,7 +2235,48 @@ def test_main_newcomer_followup_active_is_join_workflows_owned() -> None:
         assert main._join_workflows_newcomer_followup_active('g1', 'u1') is False
     finally:
         main._dispatch_named_plugin = original
-    assert 'active_newcomer_followup' not in (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+
+
+def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
+    from app import main
+    from plugins.join_workflows.plugin import JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION, JoinWorkflowsPlugin
+
+    plugin = JoinWorkflowsPlugin()
+    calls: list[tuple[str, str, dict]] = []
+
+    class Client:
+        def set_friend_add_request(self, flag, *, approve, remark):
+            calls.append(('friend', str(flag), {'approve': approve, 'remark': remark}))
+            return {'ok': True}
+
+        def set_doubt_friends_add_request(self, flag, *, approve):
+            calls.append(('doubt', str(flag), {'approve': approve}))
+            return {'ok': True}
+
+    import plugins.join_workflows.plugin as plugin_module
+    original_client = plugin_module.get_snowluma_client
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        plugin_module.get_snowluma_client = lambda: Client()
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
+            '_qqa_internal_payload': {'event': {'flag': 'friend-1'}, 'approval_channel': 'friend_request'},
+        })).to_legacy()
+        assert result['decision']['outcome'] == 'processed'
+        assert calls == [('friend', 'friend-1', {'approve': True, 'remark': ''})]
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
+        )
+        assert main._join_workflows_friend_request_approval_decision({'flag': 'doubt-1'}, 'doubt_friend_request')[0] == 'processed'
+        assert calls[-1] == ('doubt', 'doubt-1', {'approve': True})
+    finally:
+        plugin_module.get_snowluma_client = original_client
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    adapter = source[source.index('def _join_workflows_friend_request_approval_decision'):source.index('\n\nasync def _dispatch_named_plugin_async')]
+    assert 'set_friend_add_request' not in adapter
+    assert 'set_doubt_friends_add_request' not in adapter
 
 
 def test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow() -> None:
@@ -2769,6 +2811,7 @@ if __name__ == '__main__':
     test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_main_newcomer_followup_active_is_join_workflows_owned()
+    test_join_workflows_friend_approval_is_strictly_plugin_owned()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()

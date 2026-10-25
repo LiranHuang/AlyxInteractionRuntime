@@ -82,6 +82,8 @@ class JoinWorkflowsPlugin:
         if operation == JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION:
             event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
             channel = str(payload.get('approval_channel') or '')
+            if channel not in {'friend_request', 'doubt_friend_request'}:
+                return PluginResult.pass_(plugin=self.name, reason='friend_request_approval_channel_invalid')
             flag = str(event.get('flag') or '').strip()
             user_id = str(event.get('user_id') or '').strip()
             verification = str(event.get('verification') or '')
