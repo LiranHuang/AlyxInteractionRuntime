@@ -123,7 +123,15 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
     if str(ctx.get('scene') or '') != 'group':
         return None
     text = str(content or '')
-    priority = _named_operation('wotb', 'wotb.priority_handle.v1', {'content': text, 'context': ctx}, ctx)
+    try:
+        priority = _named_operation('wotb', 'wotb.priority_handle.v1', {'content': text, 'context': ctx}, ctx)
+    except Exception as exc:
+        audit('wotb_auto_bind_confirm_non_at_failed', {
+            'group_id': str(ctx.get('group_id') or ''),
+            'user_id': str(ctx.get('user_id') or ''),
+            'error': str(exc)[:300],
+        })
+        priority = None
     priority_result = priority.get('result') if isinstance(priority, dict) else None
     if isinstance(priority_result, dict) and priority_result.get('handled') is True:
         return {'kind': 'priority', 'result': dict(priority_result)}
