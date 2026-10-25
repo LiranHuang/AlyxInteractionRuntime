@@ -22,8 +22,8 @@ from qq_agent_service.app.openclaw_persistent_backend import (
     _session_key_for_conversation,
     _write_json,
     build_conversation_id,
+    rotate_conversation_session,
 )
-from qq_agent_service.app.qqma_session_routes import session_key_for_route, upsert_route
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
@@ -60,34 +60,7 @@ def _set_session_model(session_key: str, model_id: str) -> tuple[bool, str]:
 
 
 def _rotate_session(scene: str, user_id: str | None, group_id: str | None, lane: str = '') -> tuple[str, str]:
-    conversation_id = build_conversation_id(group_id, user_id, lane)
-    data = _read_json(SESSION_MAP_PATH)
-    previous = data.get(conversation_id) if isinstance(data.get(conversation_id), dict) else {}
-    previous_key = str(previous.get('session_key') or '')
-    reset_generation = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + f'-{int(time.time() * 1000) % 1000000:06d}'
-    new_key = session_key_for_route(conversation_id, reset_generation)
-    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    data[conversation_id] = {
-        'session_key': new_key,
-        'scope': 'group' if str(group_id or '').strip() else 'private',
-        'group_id': str(group_id or ''),
-        'user_id': '' if str(group_id or '').strip() else str(user_id or ''),
-        'created_at': str(previous.get('created_at') or now),
-        'updated_at': now,
-        'reset_generation': reset_generation,
-        'previous_session_key': previous_key,
-        'reset_at': now,
-        'reset_reason': 'qqma_slash_new',
-    }
-    _write_json(SESSION_MAP_PATH, data)
-    upsert_route(scene=scene, group_id=group_id, user_id=user_id, session_id=new_key, lane=lane)
-    _log('qqma_slash_session_rotated', {
-        'conversation_id': conversation_id,
-        'previous_session_key': previous_key,
-        'session_key': new_key,
-        'lane': str(lane or ''),
-    })
-    return previous_key, new_key
+    return rotate_conversation_session(scene, user_id, group_id, lane, reset_reason='qqma_slash_new')
 
 
 def _store_pending_models(conversation_id: str, models: list[str]) -> None:

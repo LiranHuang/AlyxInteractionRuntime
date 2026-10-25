@@ -317,6 +317,67 @@ def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, sessi
         return route
 
 
+def replace_route_session(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', reset_reason: str = '') -> dict[str, Any]:
+    """Bind a route to a replacement session without retaining old-session work.
+
+    A route's response cursor, pending run IDs, and delivery receipts describe
+    one specific Gateway session.  Carrying them across a session rotation can
+    make the mirror either observe the old session or reject the new one.
+    """
+    sid = str(session_id or '').strip()
+    if not sid:
+        raise ValueError('session_id_required')
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route_key = route_key_for(scene, group_id, user_id, lane)
+        previous = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
+        previous_session_id = str(previous.get('session_id') or '').strip()
+        route_key, route = _upsert_route_in_data(
+            data,
+            scene=scene,
+            group_id=group_id,
+            user_id=user_id,
+            session_id=sid,
+            lane=lane,
+        )
+        now_ms = int(time.time() * 1000)
+        route.update({
+            'session_id': sid,
+            'previous_session_id': previous_session_id if previous_session_id and previous_session_id != sid else '',
+            'reset_reason': str(reset_reason or '').strip(),
+            'last_seen_output_id': '',
+            'last_seen_output_ids': [],
+            'last_seen_timestamp_ms': now_ms,
+            'qqma_poll_active': False,
+            'qqma_poll_state': 'idle',
+            'qqma_poll_until_ms': 0,
+            'qqma_observe_until_ms': 0,
+            'qqma_typing_until_ms': 0,
+            'qqma_response_session_id': sid,
+            'qqma_response_group_id': str(group_id or '').strip(),
+            'qqma_response_user_id': '' if str(group_id or '').strip() else str(user_id or '').strip(),
+            'active_run_ids': [],
+            'qqma_final_delivery_by_run': {},
+            'qqma_interim_delivery_by_run': {},
+            'updated_at': now_iso(),
+        })
+        data[route_key] = route
+        _write_json(ROUTES_PATH, data)
+        return dict(route)
+
+
+def route_session_binding_matches(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> bool:
+    """Return whether the route's delivery window is bound to this session."""
+    sid = str(session_id or '').strip()
+    if not sid:
+        return False
+    route_key = route_key_for(scene, group_id, user_id, lane)
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        route = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
+    return str(route.get('session_id') or '').strip() == sid and _response_window_binding_matches(route)
+
+
 def update_route_cursor(route_key: str, *, output_id: str = '', timestamp_ms: int = 0) -> None:
     with _LOCK:
         data = _read_json(ROUTES_PATH)

@@ -20,7 +20,7 @@ import yaml
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_session_binding_matches, session_key_for_route
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
@@ -881,6 +881,11 @@ def build_conversation_id(group_id: str | None, user_id: str | None, lane: str =
     return conversation_id
 
 
+def _conversation_owns_delivery_route(group_id: str | None, lane: str = '') -> bool:
+    """Only the normal group conversation owns its shared delivery route."""
+    return not (str(group_id or '').strip() and str(lane or '').strip())
+
+
 def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
     with _SESSION_MAPPING_LOCK:
         return _session_key_for_conversation_locked(conversation_id, group_id, user_id, lane)
@@ -911,6 +916,15 @@ def _session_key_for_conversation_locked(conversation_id: str, group_id: str | N
             })
             data[conversation_id] = existing
             _write_json(SESSION_MAP_PATH, data)
+            if _conversation_owns_delivery_route(group_id, lane):
+                replace_route_session(
+                    scene='group' if str(group_id or '').strip() else 'private',
+                    group_id=group_id,
+                    user_id=user_id,
+                    session_id=session_key,
+                    lane=lane,
+                    reset_reason=reset_reason,
+                )
             _log('openclaw_session_key_rotated', {
                 'conversation_id': conversation_id,
                 'previous_session_key': previous_session_key,
@@ -923,6 +937,21 @@ def _session_key_for_conversation_locked(conversation_id: str, group_id: str | N
             })
             return session_key
         session_key = str(existing.get('session_key') or '')
+        if _conversation_owns_delivery_route(group_id, lane) and not route_session_binding_matches(
+            scene='group' if str(group_id or '').strip() else 'private',
+            group_id=group_id,
+            user_id=user_id,
+            session_id=session_key,
+            lane=lane,
+        ):
+            replace_route_session(
+                scene='group' if str(group_id or '').strip() else 'private',
+                group_id=group_id,
+                user_id=user_id,
+                session_id=session_key,
+                lane=lane,
+                reset_reason='session_mapping_route_reconciliation',
+            )
         _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': str(lane or '')})
         return session_key
 
@@ -940,8 +969,72 @@ def _session_key_for_conversation_locked(conversation_id: str, group_id: str | N
         'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
     }
     _write_json(SESSION_MAP_PATH, data)
+    if _conversation_owns_delivery_route(group_id, lane):
+        replace_route_session(
+            scene='group' if str(group_id or '').strip() else 'private',
+            group_id=group_id,
+            user_id=user_id,
+            session_id=key,
+            lane=lane,
+            reset_reason='session_mapping_created',
+        )
     _log('openclaw_session_key_created', {'conversation_id': conversation_id, 'session_key': key, 'reset_generation': reset_generation, 'lane': str(lane or '')})
     return key
+
+
+def rotate_conversation_session(
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    lane: str = '',
+    *,
+    reset_reason: str = 'qqma_slash_new',
+) -> tuple[str, str]:
+    """Rotate one QQMA conversation through the canonical map-and-route owner."""
+    conversation_id = build_conversation_id(group_id, user_id, lane)
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    with _SESSION_MAPPING_LOCK:
+        data = _read_json(SESSION_MAP_PATH)
+        previous = data.get(conversation_id) if isinstance(data.get(conversation_id), dict) else {}
+        previous_key = str(previous.get('session_key') or '').strip()
+        reset_generation = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + f'-{int(time.time() * 1000) % 1000000:06d}'
+        session_key = session_key_for_route(conversation_id, reset_generation)
+        data[conversation_id] = {
+            **previous,
+            'session_key': session_key,
+            'active_agent_id': get_active_chat_agent_id(),
+            'scope': 'group' if str(group_id or '').strip() else 'private',
+            'group_id': str(group_id or ''),
+            'user_id': '' if str(group_id or '').strip() else str(user_id or ''),
+            'created_at': str(previous.get('created_at') or now),
+            'updated_at': now,
+            'reset_generation': reset_generation,
+            'previous_session_key': previous_key,
+            'reset_at': now,
+            'reset_reason': str(reset_reason or 'qqma_session_rotation'),
+            'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
+        }
+        _write_json(SESSION_MAP_PATH, data)
+        if _conversation_owns_delivery_route(group_id, lane):
+            replace_route_session(
+                scene='group' if str(group_id or '').strip() else 'private',
+                group_id=group_id,
+                user_id=user_id,
+                session_id=session_key,
+                lane=lane,
+                reset_reason=str(reset_reason or 'qqma_session_rotation'),
+            )
+    _log('openclaw_session_key_rotated', {
+        'conversation_id': conversation_id,
+        'previous_session_key': previous_key,
+        'session_key': session_key,
+        'reset_generation': reset_generation,
+        'reset_reason': str(reset_reason or 'qqma_session_rotation'),
+        'active_agent_id': get_active_chat_agent_id(),
+        'qqma_session_contract_generation': QQMA_SESSION_CONTRACT_GENERATION,
+        'lane': str(lane or ''),
+    })
+    return previous_key, session_key
 
 
 def _is_unavailable_bound_session_error(exc: Exception) -> tuple[bool, str]:
@@ -993,13 +1086,15 @@ def _replace_unavailable_conversation_session(
         })
         data[conversation_id] = replacement
         _write_json(SESSION_MAP_PATH, data)
-        upsert_route(
-            scene='group' if str(group_id or '').strip() else 'private',
-            group_id=group_id,
-            user_id=user_id,
-            session_id=session_key,
-            lane=lane,
-        )
+        if _conversation_owns_delivery_route(group_id, lane):
+            replace_route_session(
+                scene='group' if str(group_id or '').strip() else 'private',
+                group_id=group_id,
+                user_id=user_id,
+                session_id=session_key,
+                lane=lane,
+                reset_reason=f'bound_session_{reason}',
+            )
         _log('openclaw_unavailable_session_rebound', {
             'conversation_id': conversation_id,
             'previous_session_key': str(expected_session_key or '').strip(),

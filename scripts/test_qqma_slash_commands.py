@@ -91,6 +91,12 @@ def test_new_keeps_the_session_rotation_semantics() -> None:
     reset.assert_not_called()
 
 
+def test_rotate_session_delegates_to_canonical_backend_owner() -> None:
+    with patch.object(slash, 'rotate_conversation_session', return_value=('old-session', 'new-session')) as rotate:
+        assert slash._rotate_session('private', '534612161', '') == ('old-session', 'new-session')
+    rotate.assert_called_once_with('private', '534612161', '', '', reset_reason='qqma_slash_new')
+
+
 def test_models_command_lists_configured_candidates() -> None:
     with (
         patch.object(slash, 'is_system_master', return_value=True),
@@ -206,6 +212,7 @@ def main() -> None:
     test_non_master_command_is_consumed_without_execution()
     test_reset_resets_the_current_session_without_rotation()
     test_new_keeps_the_session_rotation_semantics()
+    test_rotate_session_delegates_to_canonical_backend_owner()
     test_models_command_lists_configured_candidates()
     test_status_command_uses_current_session_status()
     test_status_prefers_realtime_gateway_model_over_local_pin()
@@ -213,7 +220,7 @@ def main() -> None:
     test_pending_model_selection_updates_agent_default()
     test_router_dispatches_before_normal_agent_route()
     test_non_at_and_abort_seams_are_registered()
-    print('qqma slash command tests: 11/11 passed')
+    print('qqma slash command tests: 12/12 passed')
 
 
 if __name__ == '__main__':

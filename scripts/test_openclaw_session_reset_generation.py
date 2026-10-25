@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qq_agent_service.app import openclaw_persistent_backend as b
+from qq_agent_service.app import qqma_session_routes as routes
 
 
 def main() -> None:
@@ -15,7 +16,8 @@ def main() -> None:
         session_map = Path(tmp) / 'openclaw_sessions.json'
         conversations = Path(tmp) / 'conversations.json'
         log_path = Path(tmp) / 'qqagent.log'
-        with patch.object(b, 'SESSION_MAP_PATH', session_map), patch.object(b, 'CONVERSATIONS_PATH', conversations), patch.object(b, 'LOG_PATH', log_path), patch.object(b, 'upsert_route', lambda **_: {}):
+        routes_path = Path(tmp) / 'qqma_session_routes.json'
+        with patch.object(b, 'SESSION_MAP_PATH', session_map), patch.object(b, 'CONVERSATIONS_PATH', conversations), patch.object(b, 'LOG_PATH', log_path), patch.object(routes, 'ROUTES_PATH', routes_path):
             conv = b.build_conversation_id('', '534612161')
             first = b._session_key_for_conversation(conv, '', '534612161')
             conversations.write_text(json.dumps({conv: {'turns': ['old turn']}}), encoding='utf-8')
@@ -29,11 +31,61 @@ def main() -> None:
             remote_reset.assert_called_once_with(first, agent_id=active_agent_id)
             assert conv not in json.loads(conversations.read_text(encoding='utf-8'))
 
+            old_session, new_session = b.rotate_conversation_session('private', '534612161', '')
+            assert old_session == first
+            assert new_session != old_session
+            assert b._session_key_for_conversation(conv, '', '534612161') == new_session
+            rotated_direct = json.loads(session_map.read_text(encoding='utf-8'))[conv]
+            route = json.loads(routes_path.read_text(encoding='utf-8'))[conv]
+            assert rotated_direct['session_key'] == new_session
+            assert rotated_direct['active_agent_id'] == active_agent_id
+            assert rotated_direct['qqma_session_contract_generation'] == b.QQMA_SESSION_CONTRACT_GENERATION
+            assert route['session_id'] == new_session
+            assert route['qqma_response_session_id'] == new_session
+            assert route['active_run_ids'] == []
+            assert route['qqma_poll_active'] is False
+
+            # A historical slash rotation could leave the map on a later key
+            # while the mirror route still observed an older one.  The next
+            # inbound resolution must repair that split before worker submit.
+            route.update({
+                'session_id': old_session,
+                'qqma_response_session_id': 'agent:qqmanageragent:qqbot:direct:534612161:reset:stale',
+                'active_run_ids': ['old-run'],
+                'qqma_poll_active': True,
+                'qqma_poll_state': 'pending',
+            })
+            routes_path.write_text(json.dumps({conv: route}), encoding='utf-8')
+            assert b._session_key_for_conversation(conv, '', '534612161') == new_session
+            repaired_route = json.loads(routes_path.read_text(encoding='utf-8'))[conv]
+            assert repaired_route['session_id'] == new_session
+            assert repaired_route['qqma_response_session_id'] == new_session
+            assert repaired_route['active_run_ids'] == []
+            assert repaired_route['qqma_poll_active'] is False
+
+            group_id = '1072756612'
+            normal_group = b.build_conversation_id(group_id, '')
+            normal_session = b._session_key_for_conversation(normal_group, group_id, '')
+            routes.activate_route_polling(
+                scene='group', group_id=group_id, user_id='', session_id=normal_session, run_id='normal-run'
+            )
+            b._session_key_for_conversation(
+                b.build_conversation_id(group_id, '', 'recharge'), group_id, '', 'recharge'
+            )
+            b._session_key_for_conversation(
+                b.build_conversation_id(group_id, '', 'arsenal_catalog_update'), group_id, '', 'arsenal_catalog_update'
+            )
+            normal_route = json.loads(routes_path.read_text(encoding='utf-8'))[f'group:{group_id}']
+            assert normal_route['session_id'] == normal_session
+            assert normal_route['qqma_response_session_id'] == normal_session
+            assert normal_route['active_run_ids'] == ['normal-run']
+            assert normal_route['qqma_poll_active'] is True
+
             conversations.write_text(json.dumps({conv: {'turns': ['must remain on reset failure']}}), encoding='utf-8')
             with patch.object(b, 'reset_session', side_effect=RuntimeError('gateway unavailable')):
                 failed = b._reset_current_conversation(conv, '', '534612161')
             assert failed['ok'] is False
-            assert b._session_key_for_conversation(conv, '', '534612161') == first
+            assert b._session_key_for_conversation(conv, '', '534612161') == new_session
             assert conv in json.loads(conversations.read_text(encoding='utf-8'))
             stale = b.build_conversation_id('1072756612', '')
             session_map.write_text(
