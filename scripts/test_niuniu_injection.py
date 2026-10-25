@@ -359,41 +359,37 @@ def run() -> dict:
         assert ctx['media_first'] is False
 
     def t_non_at_injection_is_wotb_gated_before_local_command_route():
-        old_enabled = app_main.is_feature_enabled
-        old_dispatch = app_main._dispatch_named_plugin
+        from plugins.non_at_business import runtime as non_at_runtime
 
-        class FakeWotbService:
-            @staticmethod
-            def chat_gate_identity_check(_context, _content):
-                return {'allowed': False, 'reply': 'WOTB gate denied'}
+        old_route = non_at_runtime.route
+        local_calls: list[str] = []
 
         try:
-            app_main.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate'
-            app_main._dispatch_named_plugin = lambda name, _content, payload: (
-                {'decision': {'is_injection_command': payload['_qqa_internal_payload']['text'] == '注入'}}
-                if name == 'niuniu' and payload['_qqa_internal_operation'] == 'niuniu.injection_command_classification.v1'
-                else {'decision': {'gate': FakeWotbService.chat_gate_identity_check(payload['_qqa_internal_payload']['context'], payload['_qqa_internal_payload']['content'])}}
-                if name == 'wotb' and payload['_qqa_internal_operation'] == 'wotb.chat_gate_identity_check.v1'
-                else None
-            )
-            ret = app_main._wotb_gate_for_non_at_injection_command('注入', {
-                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
-            })
-            assert ret and ret.get('handled') is True
-            assert ret.get('reply') == 'WOTB gate denied'
+            non_at_runtime.route = lambda text, _context: local_calls.append(text) or None
 
-            ret = app_main._wotb_gate_for_non_at_injection_command('注入排行榜', {
-                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
-            })
+            def dispatch(name, _content, payload):
+                operation = payload['_qqa_internal_operation']
+                if name == 'wotb' and operation == 'wotb.priority_handle.v1':
+                    return {'decision': {'result': None}}
+                if name == 'team_match' and operation == 'team_match.due_task_processing.v1':
+                    return {'decision': {'processed': True}}
+                if name == 'niuniu' and operation == 'niuniu.injection_command_classification.v1':
+                    return {'decision': {'is_injection_command': payload['_qqa_internal_payload']['text'] == '注入'}}
+                if name == 'wotb' and operation == 'wotb.chat_gate_identity_check.v1':
+                    return {'decision': {'gate': {'allowed': False, 'reply': 'WOTB gate denied'}}}
+                raise AssertionError(f'unexpected operation: {name}:{operation}')
+
+            context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [], '_plugin_dispatch_named': dispatch}
+            ret = non_at_runtime.orchestrate_ingress('注入', context, chat_gate_enabled=True)
+            assert ret == {'kind': 'gate', 'result': {'handled': True, 'reply': 'WOTB gate denied', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
+            assert local_calls == []
+
+            ret = non_at_runtime.orchestrate_ingress('注入排行', context, chat_gate_enabled=True)
             assert ret is None
-            ret = app_main._wotb_gate_for_non_at_injection_command('注入排行', {
-                'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [],
-            })
-            assert ret is None
+            assert local_calls == ['注入排行']
             assert n._parse('注入排行', {'message_segments': []}) == {'kind': 'inject_rank', 'mentions': []}
         finally:
-            app_main.is_feature_enabled = old_enabled
-            app_main._dispatch_named_plugin = old_dispatch
+            non_at_runtime.route = old_route
 
     def t_mentions_and_resolved_targets_prefer_sender_card_over_nickname():
         parsed = n._extract_mentions({

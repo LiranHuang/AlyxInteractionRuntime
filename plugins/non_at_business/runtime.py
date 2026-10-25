@@ -107,6 +107,61 @@ def _named_handler(name: str):
     return lambda content, context: _configured_named_plugin(name, content, context)
 
 
+def _named_operation(name: str, operation: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any] | None:
+    routed = _configured_named_plugin(name, '', {
+        **dict(context),
+        '_qqa_internal_operation': operation,
+        '_qqa_internal_payload': dict(payload),
+    })
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    return dict(decision) if isinstance(decision, dict) else None
+
+
+def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, chat_gate_enabled: bool = False) -> dict[str, Any] | None:
+    """Own the ordered local non-@ lane without creating a QQMA route."""
+    ctx = dict(context or {})
+    if str(ctx.get('scene') or '') != 'group':
+        return None
+    text = str(content or '')
+    priority = _named_operation('wotb', 'wotb.priority_handle.v1', {'content': text, 'context': ctx}, ctx)
+    priority_result = priority.get('result') if isinstance(priority, dict) else None
+    if isinstance(priority_result, dict) and priority_result.get('handled') is True:
+        return {'kind': 'priority', 'result': dict(priority_result)}
+
+    try:
+        _named_operation('team_match', 'team_match.due_task_processing.v1', {'context': ctx}, ctx)
+    except Exception as exc:
+        audit('team_match_due_task_failed', {
+            'group_id': str(ctx.get('group_id') or ''),
+            'user_id': str(ctx.get('user_id') or ''),
+            'error': str(exc)[:300],
+        })
+
+    if chat_gate_enabled:
+        classifier = _named_operation('niuniu', 'niuniu.injection_command_classification.v1', {'text': text, 'context': ctx}, ctx)
+        if isinstance(classifier, dict) and classifier.get('is_injection_command') is True:
+            try:
+                gate_decision = _named_operation('wotb', 'wotb.chat_gate_identity_check.v1', {'context': ctx, 'content': text}, ctx)
+                if isinstance(gate_decision, dict) and gate_decision.get('outcome') == 'failed':
+                    raise RuntimeError(str(gate_decision.get('error') or 'wotb_gate_failed'))
+                gate = gate_decision.get('gate') if isinstance(gate_decision, dict) else None
+                if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
+                    audit('wotb_service_unavailable_gate_closed', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or '')})
+                    return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}}
+            except Exception as exc:
+                payload = {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
+                audit('wotb_chat_gate_before_non_at_injection_failed', payload)
+                audit('wotb_service_error_gate_closed', payload)
+                return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}}
+            if gate.get('allowed') is not True:
+                return {'kind': 'gate', 'result': {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}}
+
+    local = route(text, ctx)
+    if isinstance(local, dict) and local.get('handled') is True:
+        return {'kind': 'local', 'result': dict(local)}
+    return None
+
+
 _HANDLERS: tuple[dict[str, Any], ...] = (
     {
         'name': 'help',

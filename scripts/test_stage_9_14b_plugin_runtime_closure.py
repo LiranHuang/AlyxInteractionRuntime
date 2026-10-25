@@ -477,37 +477,15 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     card_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, '_qqa_internal_payload': {'text': 'card raw'}})).to_legacy()
     assert isinstance(card_result, dict) and card_result['decision'] == {'candidates': ['_BA_Ushio_Noa_']}
 
-    priority_context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'content': '确认绑定'}
-    original_dispatch = main._dispatch_named_plugin
-    calls: list[tuple] = []
-    try:
-        main._dispatch_named_plugin = lambda name, content, payload: calls.append((name, content, payload)) or {'decision': {'result': {'handled': True, 'reply': '已确认'}}}
-        assert main._wotb_priority_handle('确认绑定', priority_context) == {'handled': True, 'reply': '已确认'}
-        assert calls == [('wotb', '', {
-            '_qqa_internal_operation': 'wotb.priority_handle.v1',
-            '_qqa_internal_payload': {'content': '确认绑定', 'context': priority_context},
-        })]
-        for returned in (None, {}, {'decision': {}}, {'decision': {'result': 'bad'}}, {'decision': {'result': []}}):
-            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
-            assert main._wotb_priority_handle('确认绑定', priority_context) is None
-        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('priority unavailable'))
-        try:
-            main._wotb_priority_handle('确认绑定', priority_context)
-            raise AssertionError('priority dispatch failures must reach the existing caller audit')
-        except RuntimeError as exc:
-            assert str(exc) == 'priority unavailable'
-    finally:
-        main._dispatch_named_plugin = original_dispatch
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert '.binding_for_user(' not in source
     assert '.handle_priority(' not in source
     assert '.looks_like_command(' not in source
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     main_tree = ast.parse(main_source)
-    handler = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_wotb_priority_handle')
-    assert not any(isinstance(node, ast.Attribute) and node.attr == 'handle_priority' for node in ast.walk(handler))
     inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_snowluma_message_async')
     assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
+    assert 'def _wotb_priority_handle' not in main_source
     retired = {
         '_wotb_join_card_game_id_candidates',
         'parse_join_request_comment',
@@ -547,31 +525,8 @@ def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> Non
     assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
 
-    original_dispatch = main._dispatch_named_plugin
-    original_audit = main.audit
-    calls: list[tuple] = []
-    audits: list[tuple] = []
-    try:
-        main._dispatch_named_plugin = lambda name, content, payload: calls.append((name, content, payload)) or {'decision': {'processed': True}}
-        main._process_team_match_due_tasks(due_context)
-        assert calls == [('team_match', '', {
-            '_qqa_internal_operation': 'team_match.due_task_processing.v1',
-            '_qqa_internal_payload': {'context': due_context},
-        })]
-        for returned in (None, {'decision': {}}, {'decision': {'outcome': 'failed'}}):
-            main._dispatch_named_plugin = lambda *_args, returned=returned: returned
-            main._process_team_match_due_tasks(due_context)
-        main.audit = lambda event_type, payload: audits.append((event_type, payload))
-        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('dispatch failure'))
-        main._process_team_match_due_tasks(due_context)
-        assert audits == [('team_match_due_task_failed', {'group_id': 'g1', 'user_id': 'u1', 'error': 'dispatch failure'})]
-    finally:
-        main._dispatch_named_plugin = original_dispatch
-        main.audit = original_audit
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    process = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.FunctionDef) and node.name == '_process_team_match_due_tasks')
-    assert not any(isinstance(node, ast.Attribute) and node.attr == 'process_due_tasks' for node in ast.walk(process))
-    assert "_plugin_route_service('team_match')" not in ast.get_source_segment(source, process)
+    assert 'def _process_team_match_due_tasks' not in source
     assert 'def _team_match_keyword_hit' not in source
     assert 'team_match.keyword_classification.v1' not in source
     assert 'team_match_non_at_forwarding_to_qqma' not in source
@@ -2013,17 +1968,53 @@ def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_ope
         main._dispatch_named_plugin = lambda name, content, extras: (
             plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
         )
-        context = {'scene': 'group', 'group_id': 'g2', 'user_id': 'u2', '_plugin_dispatch_named': dispatcher}
-        assert main._non_at_business_handle_decision('command', context) == expected
-        for routed in (None, {}, {'decision': {}}, {'decision': {'result': 'bad'}}):
-            main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
-            assert main._non_at_business_handle_decision('unknown', context) is None
     finally:
         main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert "_plugin_route_service('non_at_business')" not in source
     assert '.handle_non_at(' not in source
+    assert 'def _non_at_business_handle_decision' not in source
+
+
+def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
+    from app import main
+    from plugins.non_at_business import runtime
+    from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
+
+    context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
+    original_orchestrate = runtime.orchestrate_ingress
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled: (
+            {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+            if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
+        )
+        plugin = NonAtBusinessPlugin()
+        result = plugin.on_message(PluginContext(content='注入', extras={
+            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_qqa_internal_payload': {'content': '注入', 'chat_gate_enabled': True},
+            **context,
+        })).to_legacy()
+        assert isinstance(result, dict) and result['decision'] == {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
+        )
+        assert main._non_at_business_ingress_decision('注入', context, chat_gate_enabled=True) == {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': 'true'}}}
+        assert main._non_at_business_ingress_decision('注入', context, chat_gate_enabled=True) is None
+    finally:
+        runtime.orchestrate_ingress = original_orchestrate
+        main._dispatch_named_plugin = original_dispatch
+
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    for retired in ('def _wotb_priority_handle', 'def _process_team_match_due_tasks', 'def _wotb_gate_for_non_at_injection_command', 'def _non_at_business_handle_decision'):
+        assert retired not in source
+    assert 'non_at_business.orchestrate_ingress.v1' in source
+    assert 'team_match.due_task_processing.v1' not in source
+    assert 'wotb.priority_handle.v1' not in source
+    assert 'niuniu.injection_command_classification.v1' not in source
+    assert 'wotb.chat_gate_identity_check.v1' not in source
 
 
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
@@ -2835,6 +2826,7 @@ if __name__ == '__main__':
     test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed()
     test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
     test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open()
+    test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()
@@ -2845,8 +2837,6 @@ if __name__ == '__main__':
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
     test_arsenal_catalog_service_preserves_runner_result_contracts()
-    test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_fail_open()
-    test_injection_gate_service_exception_stays_closed_before_local_route()
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_main_newcomer_followup_active_is_join_workflows_owned()
     test_join_workflows_friend_approval_is_strictly_plugin_owned()

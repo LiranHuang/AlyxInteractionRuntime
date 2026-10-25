@@ -5,6 +5,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 NON_AT_BUSINESS_HANDLE_OPERATION = 'non_at_business.handle_non_at.v1'
+NON_AT_BUSINESS_INGRESS_OPERATION = 'non_at_business.orchestrate_ingress.v1'
 
 
 class NonAtBusinessPlugin:
@@ -22,6 +23,25 @@ class NonAtBusinessPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == NON_AT_BUSINESS_INGRESS_OPERATION:
+            try:
+                from plugins.non_at_business.runtime import orchestrate_ingress
+                result = orchestrate_ingress(
+                    str(payload.get('content') or context.content or ''),
+                    context.to_legacy(),
+                    chat_gate_enabled=payload.get('chat_gate_enabled') is True,
+                )
+            except Exception as exc:
+                self.services.audit('non_at_business_ingress_orchestration_failed', error_type=exc.__class__.__name__)
+                return PluginResult.pass_(plugin=self.name, reason='non_at_business_ingress_orchestration_failed')
+            if not (isinstance(result, dict) and result.get('kind') in {'priority', 'gate', 'local'} and isinstance(result.get('result'), dict) and result['result'].get('handled') is True):
+                return PluginResult.pass_(plugin=self.name, reason='non_at_business_ingress_unhandled')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'non_at_business_operation': operation,
+                'decision': {'outcome': 'handled', 'kind': str(result['kind']), 'result': dict(result['result'])},
+            })
         if operation == NON_AT_BUSINESS_HANDLE_OPERATION:
             try:
                 result = self.handle_non_at(context.content, context.to_legacy())

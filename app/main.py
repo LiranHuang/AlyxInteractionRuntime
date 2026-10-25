@@ -191,29 +191,6 @@ def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
 
 
-def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
-    try:
-        _dispatch_named_plugin('team_match', '', {
-            '_qqa_internal_operation': 'team_match.due_task_processing.v1',
-            '_qqa_internal_payload': {'context': dict(context)},
-        })
-    except Exception as exc:
-        audit('team_match_due_task_failed', {
-            'group_id': str(context.get('group_id') or ''),
-            'user_id': str(context.get('user_id') or ''),
-            'error': str(exc)[:300],
-        })
-
-
-def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
-    decision = _named_plugin_mapping_decision('wotb', 'wotb.priority_handle.v1', {
-        'content': str(content or ''),
-        'context': dict(context),
-    })
-    result = decision.get('result') if isinstance(decision, dict) else None
-    return dict(result) if isinstance(result, dict) else None
-
-
 def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, Any] | None:
     return _named_plugin_mapping_decision('arsenal', 'arsenal.record_catalog_product.v1', {'request': dict(body)})
 
@@ -303,16 +280,24 @@ def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, 
     return None
 
 
-def _non_at_business_handle_decision(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, chat_gate_enabled: bool) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision(
         'non_at_business',
-        'non_at_business.handle_non_at.v1',
-        {'content': str(content or '')},
+        'non_at_business.orchestrate_ingress.v1',
+        {'content': str(content or ''), 'chat_gate_enabled': chat_gate_enabled is True},
         content=str(content or ''),
         context=context,
     )
-    result = decision.get('result') if isinstance(decision, dict) else None
-    return dict(result) if isinstance(result, dict) else None
+    if not (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'kind', 'result'}
+        and decision.get('outcome') == 'handled'
+        and decision.get('kind') in {'priority', 'gate', 'local'}
+        and isinstance(decision.get('result'), dict)
+        and decision['result'].get('handled') is True
+    ):
+        return None
+    return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
 
 
 @app.post('/internal/comfyui-wai-generate')
@@ -1411,37 +1396,6 @@ def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str 
     return f'@{mention} {text}'
 
 
-def _wotb_gate_for_non_at_injection_command(clean_content: str, context: dict[str, Any]) -> dict[str, Any] | None:
-    group_id = str(context.get('group_id') or '').strip()
-    if not group_id or not is_feature_enabled(group_id, 'chat_gate'):
-        return None
-    routed_classifier = _dispatch_named_plugin('niuniu', '', {
-        '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
-        '_qqa_internal_payload': {'text': str(clean_content or ''), 'context': dict(context)},
-    })
-    classifier_decision = routed_classifier.get('decision') if isinstance(routed_classifier, dict) else None
-    if not isinstance(classifier_decision, dict) or classifier_decision.get('is_injection_command') is not True:
-        return None
-    try:
-        routed = _dispatch_named_plugin('wotb', '', {'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': dict(context), 'content': str(clean_content or '')}})
-        decision = routed.get('decision') if isinstance(routed, dict) else None
-        if isinstance(decision, dict) and decision.get('outcome') == 'failed':
-            raise RuntimeError(str(decision.get('error') or 'wotb_gate_failed'))
-        gate = decision.get('gate') if isinstance(decision, dict) else None
-        if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
-            audit('wotb_service_unavailable_gate_closed', {'group_id': group_id, 'user_id': str(context.get('user_id') or '')})
-            return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
-    except Exception as exc:
-        payload = {'group_id': group_id, 'user_id': str(context.get('user_id') or ''), 'message_id': str(context.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
-        # Keep the legacy failure audit while recording that enforcement denied the route.
-        audit('wotb_chat_gate_before_non_at_injection_failed', payload)
-        audit('wotb_service_error_gate_closed', payload)
-        return {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}
-    if gate.get('allowed') is not True:
-        return {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}
-    return {'handled': False, 'reason': 'wotb_chat_gate_before_non_at_injection'}
-
-
 def _guess_task_type(content: str) -> str:
     text = str(content or '')
     if any(x in text for x in ['路线', '怎么走', '公交', '地铁', '火车', '换乘', 'Bühl', 'Karlsruhe']):
@@ -2245,64 +2199,38 @@ async def snowluma_webhook(request: Request):
                 })
                 return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
             try:
-                auto_bind_confirm = _wotb_priority_handle(clean_content, tm_ctx)
-                if isinstance(auto_bind_confirm, dict) and auto_bind_confirm.get('handled'):
-                    audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
-                    reply_text = str(auto_bind_confirm.get('reply') or '').strip()
-                    if reply_text:
-                        reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source='wotb_auto_bind_confirm_non_at')
-                        send_group_text(str(group_id or ''), reply_text, source='wotb_auto_bind_confirm_non_at', context=reply_context, mention_sender=False)
-                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'wotb_auto_bind_confirm_non_at'})
-            except Exception as exc:
-                audit('wotb_auto_bind_confirm_non_at_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            _process_team_match_due_tasks(tm_ctx)
-            try:
-                injection_gate = _wotb_gate_for_non_at_injection_command(clean_content, tm_ctx)
-                if isinstance(injection_gate, dict):
-                    audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': bool(injection_gate.get('handled'))})
-                    if injection_gate.get('handled'):
-                        reply_text = str(injection_gate.get('reply') or '').strip()
-                        if reply_text:
-                            reply_context = _observed_quote_reply_context(
-                                envelope,
-                                user_id=str(user_id or ''),
-                                display_name=str(display_name or ''),
-                                sender_card=str(sender_card or ''),
-                                nickname=str(nickname or ''),
-                                ingress_started_at=ingress_started_at,
-                                source='wotb_chat_gate_before_non_at_injection',
-                            )
-                            send_group_text(str(group_id or ''), reply_text, source='wotb_chat_gate_before_non_at_injection', context=reply_context, mention_sender=False)
-                        return JSONResponse({'accepted': True, 'handled': True, 'reason': str(injection_gate.get('reason') or 'wotb_chat_gate_before_non_at_injection')})
-            except Exception as exc:
-                audit('wotb_chat_gate_before_non_at_injection_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'error': str(exc)[:300]})
-            try:
-                local = _non_at_business_handle_decision(clean_content, tm_ctx)
-                if isinstance(local, dict) and local.get('handled'):
+                ingress_decision = _non_at_business_ingress_decision(
+                    clean_content,
+                    tm_ctx,
+                    chat_gate_enabled=is_feature_enabled(str(group_id or ''), 'chat_gate'),
+                )
+                if isinstance(ingress_decision, dict):
+                    kind = str(ingress_decision['kind'])
+                    local = ingress_decision['result']
                     reply_text = str(local.get('reply') or '').strip()
-                    source = str(local.get('source') or 'non_at_group_command')
+                    source = str(local.get('source') or ('wotb_auto_bind_confirm_non_at' if kind == 'priority' else 'wotb_chat_gate_before_non_at_injection' if kind == 'gate' else 'non_at_group_command'))
                     reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
                     if reply_text:
-                        handler_name = str(local.get('non_at_handler') or '')
-                        reply_context = _local_group_reply_context(
-                            local,
-                            envelope=envelope,
-                            user_id=str(user_id or ''),
-                            handler_name=handler_name,
-                            ingress_started_at=ingress_started_at,
-                            display_name=str(display_name or ''),
-                            sender_card=str(sender_card or ''),
-                            nickname=str(nickname or ''),
-                        )
-                        reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
-                        reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
-                        if handler_name == 'wotb':
-                            audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
-                        send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
-                    audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
+                        if kind in {'priority', 'gate'}:
+                            reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
+                            send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
+                        else:
+                            handler_name = str(local.get('non_at_handler') or '')
+                            reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
+                            reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
+                            reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
+                            if handler_name == 'wotb':
+                                audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
+                            send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
+                    if kind == 'priority':
+                        audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
+                    if kind == 'gate':
+                        audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': True})
+                    if kind == 'local':
+                        audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
             except Exception as exc:
-                audit('non_at_group_command_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+                audit('non_at_business_ingress_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'

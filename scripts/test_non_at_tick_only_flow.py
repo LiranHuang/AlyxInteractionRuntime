@@ -32,10 +32,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'capture': main._capture_group_memory,
         'guarded': main._process_snowluma_message_guarded,
         'moderation': main._moderation_group_recall_policy,
-        'wotb_priority': main._wotb_priority_handle,
-        'team_due': main._process_team_match_due_tasks,
-        'wotb_gate': main._wotb_gate_for_non_at_injection_command,
-        'non_at': main._non_at_business_handle_decision,
+        'non_at_ingress': main._non_at_business_ingress_decision,
         'audit': main.audit,
     }
     try:
@@ -45,10 +42,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main._capture_group_memory = lambda *args, **kwargs: captured.append({'args': args, 'kwargs': kwargs}) or True
         main._process_snowluma_message_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
         main._moderation_group_recall_policy = lambda _payload: None
-        main._wotb_priority_handle = lambda *_args: None
-        main._process_team_match_due_tasks = lambda _context: None
-        main._wotb_gate_for_non_at_injection_command = lambda *_args: None
-        main._non_at_business_handle_decision = lambda *_args: None
+        main._non_at_business_ingress_decision = lambda *_args, **_kwargs: None
         main.audit = lambda *_args, **_kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
@@ -69,10 +63,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main._capture_group_memory = originals['capture']
         main._process_snowluma_message_guarded = originals['guarded']
         main._moderation_group_recall_policy = originals['moderation']
-        main._wotb_priority_handle = originals['wotb_priority']
-        main._process_team_match_due_tasks = originals['team_due']
-        main._wotb_gate_for_non_at_injection_command = originals['wotb_gate']
-        main._non_at_business_handle_decision = originals['non_at']
+        main._non_at_business_ingress_decision = originals['non_at_ingress']
         main.audit = originals['audit']
 
 
