@@ -1095,7 +1095,7 @@ def test_chapter_progress_waits_for_next_chapter_requirements():
         tmp.cleanup()
 
 
-def test_chapter_delta_unlocks_all_crossed_story_nodes():
+def test_chapter_delta_unlocks_only_nodes_crossed_within_single_turn_cap():
     tmp, old_root, old_log = _with_temp_profiles()
     try:
         ret = ups.apply_affinity_delta(
@@ -1108,13 +1108,13 @@ def test_chapter_delta_unlocks_all_crossed_story_nodes():
             event_type='relationship_positive',
             chapter_progress_delta=10,
         )
-        assert ret['chapter_progress'] == 10
-        assert ret['scene_id'] == 'first_familiar_scent'
+        assert ret['chapter_progress'] == 5
+        assert ret['scene_id'] == 'cat_feed_dried_fish'
         profile = ups.load_user_profile('20008-crossed-nodes')
         album_ids = [x.get('scene_id') for x in ups._ensure_affinity(profile).get('memory_album', [])]
         assert 'first_normal_interaction' in album_ids
         assert 'cat_feed_dried_fish' in album_ids
-        assert 'first_familiar_scent' in album_ids
+        assert 'first_familiar_scent' not in album_ids
     finally:
         ups.PROFILE_ROOT = old_root
         ups.LOG_PATH = old_log
