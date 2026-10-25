@@ -54,6 +54,45 @@ def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
         host_module.importlib.import_module = original
 
 
+def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
+    from app import main
+
+    original = main._dispatch_named_plugin
+    calls: list[tuple[str, str, dict]] = []
+    decision = {'result': {'handled': True}}
+    try:
+        main._dispatch_named_plugin = lambda plugin, content, extras: calls.append((plugin, content, extras)) or {'decision': decision}
+        result = main._named_plugin_mapping_decision(
+            'non_at_business',
+            'non_at_business.handle_non_at.v1',
+            {'content': 'hello'},
+            content='hello',
+            context={'scene': 'group', 'group_id': 'g1'},
+        )
+        assert result == decision and result is not decision
+        assert calls == [(
+            'non_at_business',
+            'hello',
+            {
+                'scene': 'group',
+                'group_id': 'g1',
+                '_qqa_internal_operation': 'non_at_business.handle_non_at.v1',
+                '_qqa_internal_payload': {'content': 'hello'},
+            },
+        )]
+        for routed in (None, {}, {'decision': None}, {'decision': []}):
+            main._dispatch_named_plugin = lambda *_args, routed=routed: routed
+            assert main._named_plugin_mapping_decision('test', 'test.operation.v1', {}) is None
+        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        try:
+            main._named_plugin_mapping_decision('test', 'test.operation.v1', {})
+            raise AssertionError('named plugin helper must preserve caller exception handling')
+        except RuntimeError as exc:
+            assert str(exc) == 'dispatch unavailable'
+    finally:
+        main._dispatch_named_plugin = original
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -2971,6 +3010,7 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
 
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
+    test_named_plugin_mapping_decision_is_thin_and_preserves_context()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

@@ -82,6 +82,29 @@ def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | No
     return plugin_runtime().dispatch_named_legacy(name, content, context)
 
 
+def _named_plugin_mapping_decision(
+    plugin: str,
+    operation: str,
+    payload: dict[str, Any],
+    *,
+    content: str = '',
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Dispatch one named plugin operation and return only its mapping decision.
+
+    This is deliberately a thin framework adapter.  Callers retain their own
+    receipt validation, audits, exception handling, and HTTP semantics.
+    """
+    extras = dict(context or {})
+    extras.update({
+        '_qqa_internal_operation': operation,
+        '_qqa_internal_payload': dict(payload),
+    })
+    routed = _dispatch_named_plugin(plugin, content, extras)
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    return dict(decision) if isinstance(decision, dict) else None
+
+
 def _start_optional_plugin_lifecycle(plugin_name: str, operation: str) -> bool:
     """Best-effort framework dispatch for optional plugin-owned startup work."""
     try:
@@ -240,25 +263,11 @@ def _alyx_daily_welfare_startup_readiness() -> None:
 
 
 def _media_generation_decision(plugin: str, operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin(plugin, '', {
-        '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision(plugin, operation, {'request': dict(body)})
 
 
 def _meme_learning_management_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('meme_learning', '', {
-        '_qqa_internal_operation': 'meme_learning.management_action.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('meme_learning', 'meme_learning.management_action.v1', {'request': dict(body)})
 
 
 def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
@@ -276,147 +285,74 @@ def _process_team_match_due_tasks(context: dict[str, Any]) -> None:
 
 
 def _team_match_keyword_hit(text: str, context: dict[str, Any]) -> bool:
-    routed = _dispatch_named_plugin('team_match', '', {
-        '_qqa_internal_operation': 'team_match.keyword_classification.v1',
-        '_qqa_internal_payload': {
-            'text': str(text or ''),
-            'context': dict(context),
-        },
+    decision = _named_plugin_mapping_decision('team_match', 'team_match.keyword_classification.v1', {
+        'text': str(text or ''),
+        'context': dict(context),
     })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
     return isinstance(decision, dict) and decision.get('keyword_hit') is True
 
 
 def _wotb_priority_handle(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('wotb', '', {
-        '_qqa_internal_operation': 'wotb.priority_handle.v1',
-        '_qqa_internal_payload': {
-            'content': str(content or ''),
-            'context': dict(context),
-        },
+    decision = _named_plugin_mapping_decision('wotb', 'wotb.priority_handle.v1', {
+        'content': str(content or ''),
+        'context': dict(context),
     })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
     result = decision.get('result') if isinstance(decision, dict) else None
     return dict(result) if isinstance(result, dict) else None
 
 
 def _arsenal_record_catalog_product_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.record_catalog_product.v1', {'request': dict(body)})
 
 
 def _arsenal_admin_catalog_decision() -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.admin_catalog.v1',
-        '_qqa_internal_payload': {},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_catalog.v1', {})
 
 
 def _arsenal_admin_product_delete_decision(sku: str) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
-        '_qqa_internal_payload': {'request': {'sku': str(sku or '').strip()}},
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_delete.v1', {
+        'request': {'sku': str(sku or '').strip()},
     })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
 
 
 def _arsenal_admin_product_save_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.admin_product_save.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_save.v1', {'request': dict(body)})
 
 
 def _arsenal_catalog_action_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.catalog_action.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.catalog_action.v1', {'request': dict(body)})
 
 
 def _arsenal_qqma_recharge_action_decision(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.qqma_recharge_action.v1',
-        '_qqa_internal_payload': {'action': str(action or '').strip(), 'payload': dict(payload)},
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.qqma_recharge_action.v1', {
+        'action': str(action or '').strip(),
+        'payload': dict(payload),
     })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
 
 
 def _arsenal_telegram_recharge_update_decision(update: dict[str, Any], dry_run: bool) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.telegram_recharge_update.v1',
-        '_qqa_internal_payload': {'update': dict(update), 'dry_run': dry_run is True},
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.telegram_recharge_update.v1', {
+        'update': dict(update),
+        'dry_run': dry_run is True,
     })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
 
 
 def _arsenal_catalog_start_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.catalog_start.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.catalog_start.v1', {'request': dict(body)})
 
 
 def _arsenal_catalog_resume_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.catalog_resume.v1',
-        '_qqa_internal_payload': {'request': dict(body)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
-    return dict(decision) if isinstance(decision, dict) else None
+    return _named_plugin_mapping_decision('arsenal', 'arsenal.catalog_resume.v1', {'request': dict(body)})
 
 
 def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1',
-        '_qqa_internal_payload': {'event': dict(event)},
-    })
-    if not isinstance(routed, dict):
-        return None
-    decision = routed.get('decision')
+    decision = _named_plugin_mapping_decision('arsenal', 'arsenal.launch_notice_gate.v1', {'event': dict(event)})
     gate_result = decision.get('gate_result') if isinstance(decision, dict) else None
     return dict(gate_result) if isinstance(gate_result, dict) else None
 
 
 def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('join_workflows', '', {
-        '_qqa_internal_operation': 'join_workflows.group_add_request.v1',
-        '_qqa_internal_payload': {'event': dict(event)},
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
+    decision = _named_plugin_mapping_decision('join_workflows', 'join_workflows.group_add_request.v1', {'event': dict(event)})
     result = decision.get('result') if isinstance(decision, dict) else None
     return dict(result) if isinstance(result, dict) else None
 
@@ -438,11 +374,7 @@ def _join_workflows_maintain_state() -> bool:
 
 
 def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('join_workflows', '', {
-        '_qqa_internal_operation': 'join_workflows.group_increase.v1',
-        '_qqa_internal_payload': {'event': dict(event)},
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
+    decision = _named_plugin_mapping_decision('join_workflows', 'join_workflows.group_increase.v1', {'event': dict(event)})
     if not isinstance(decision, dict):
         return None
     kind = str(decision.get('kind') or '')
@@ -459,12 +391,13 @@ def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, 
 
 
 def _non_at_business_handle_decision(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _dispatch_named_plugin('non_at_business', str(content or ''), {
-        **dict(context),
-        '_qqa_internal_operation': 'non_at_business.handle_non_at.v1',
-        '_qqa_internal_payload': {'content': str(content or '')},
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
+    decision = _named_plugin_mapping_decision(
+        'non_at_business',
+        'non_at_business.handle_non_at.v1',
+        {'content': str(content or '')},
+        content=str(content or ''),
+        context=context,
+    )
     result = decision.get('result') if isinstance(decision, dict) else None
     return dict(result) if isinstance(result, dict) else None
 
