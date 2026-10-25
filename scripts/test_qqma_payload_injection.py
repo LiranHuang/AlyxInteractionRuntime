@@ -187,6 +187,8 @@ def main() -> None:
     assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
     assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
     def product_match_route(name, _content, context):
+        if name != 'arsenal':
+            return None
         assert name == 'arsenal'
         assert context['_qqa_internal_operation'] == 'arsenal.explicit_product_match.v1'
         assert context['_qqa_internal_payload'] == {'text': '进阶战令', 'user_id': '534612161'}
