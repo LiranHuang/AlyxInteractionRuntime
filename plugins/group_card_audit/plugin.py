@@ -27,16 +27,25 @@ class GroupCardAuditPlugin(RuntimeHandlerPlugin):
             parsed = self.parse_group_card(str(payload.get('card') or ''), str(payload.get('expected_game_id') or ''))
             return self._decision(operation, {'parsed': dict(parsed) if isinstance(parsed, dict) else {}})
         if operation == 'group_card_audit.list_members.v1':
-            members, error = self.list_group_members(str(payload.get('group_id') or ''), refresh=payload.get('refresh') is True)
+            result = self.list_group_members(str(payload.get('group_id') or ''), refresh=payload.get('refresh') is True)
+            if not isinstance(result, tuple) or len(result) != 2:
+                return self._unavailable(operation)
+            members, error = result
+            if not isinstance(members, list) or not all(isinstance(member, dict) for member in members) or not isinstance(error, str):
+                return self._unavailable(operation)
             return self._decision(operation, {
-                'members': [dict(member) for member in members if isinstance(member, dict)] if isinstance(members, list) else [],
-                'error': str(error or ''),
+                'members': [dict(member) for member in members],
+                'error': error,
             })
         return super().on_message(context)
 
     def _decision(self, operation: str, decision: dict[str, Any]):
         from qqa_plugin_sdk import PluginResult
         return PluginResult.reply_('', plugin=self.name, payload={'group_card_audit_operation': operation, 'decision': decision})
+
+    def _unavailable(self, operation: str):
+        from qqa_plugin_sdk import PluginResult
+        return PluginResult.pass_(plugin=self.name, reason=f'{operation}:malformed_runtime_result')
 
 
 def create_plugin(config=None, services=None):

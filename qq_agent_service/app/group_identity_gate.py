@@ -58,7 +58,7 @@ def _entry_from_member(member: dict[str, Any], bindings: dict[str, Any]) -> tupl
     from qq_agent_service.app.router import _request_plugin_decision
     decision = _request_plugin_decision('group_card_audit', 'group_card_audit.parse_card.v1', {'card': card, 'expected_game_id': ''})
     parsed = decision.get('parsed') if isinstance(decision, dict) else {}
-    game_id = str(parsed.get('game_id') or '').strip() if isinstance(parsed, dict) and parsed.get('valid') else ''
+    game_id = str(parsed.get('game_id') or '').strip() if isinstance(parsed, dict) and parsed.get('valid') is True else ''
     norm = normalize_game_id_for_uniqueness(game_id)
     if not norm:
         return None, ''
