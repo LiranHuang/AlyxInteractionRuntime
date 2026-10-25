@@ -4,7 +4,9 @@ from __future__ import annotations
 import importlib.util
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_ROOT = ROOT / 'qq_agent_service'
@@ -28,18 +30,20 @@ def replay(main, event: dict) -> tuple[dict, dict]:
         'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
         'validate': main.validate_snowluma_inbound_account,
         'gate': main.group_message_access_decision,
-        'guarded': main._process_snowluma_message_guarded,
+        'handle': main.handle_message,
         'audit': main.audit,
     }
     try:
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
         main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 1})
         main.group_message_access_decision = lambda group_id: (True, '')
-        main.audit = lambda *args, **kwargs: None
+        audit_events: list[str] = []
+        main.audit = lambda event_type, *args, **kwargs: audit_events.append(str(event_type))
         def capture(*args, **kwargs):
             captured['args'] = args
             captured['kwargs'] = kwargs
-        main._process_snowluma_message_guarded = capture
+            return '__NO_REPLY__', []
+        main.handle_message = capture
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json=event)
         assert response.status_code == 200, response.text
         for _ in range(30):
@@ -47,12 +51,13 @@ def replay(main, event: dict) -> tuple[dict, dict]:
                 break
             time.sleep(.02)
         assert captured, response.json()
+        assert 'snowluma_message_processing_failed' not in audit_events, audit_events
         return response.json(), captured
     finally:
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old['auth']
         main.validate_snowluma_inbound_account = old['validate']
         main.group_message_access_decision = old['gate']
-        main._process_snowluma_message_guarded = old['guarded']
+        main.handle_message = old['handle']
         main.audit = old['audit']
 
 
@@ -67,8 +72,7 @@ def main_test() -> None:
           'raw_message': '[CQ:at,qq=2267236706] hello',
           'message': [{'type': 'at', 'data': {'qq': bot}}, {'type': 'text', 'data': {'text': ' hello'}}]}
     _, captured = replay(main, at)
-    # The route's last argument is reply_to_bot_mention; @ must not set it.
-    assert captured['args'][-1] is False, captured
+    assert captured['kwargs']['reply_to_bot_mention'] is False, captured
 
     class FakeSnowluma:
         def get_msg(self, message_id):
@@ -81,11 +85,95 @@ def main_test() -> None:
                  'message': [{'type': 'reply', 'data': {'id': '987654'}},
                              {'type': 'text', 'data': {'text': ' follow-up'}}]}
         _, captured = replay(main, reply)
-        assert captured['args'][-1] is True, captured
+        assert captured['kwargs']['reply_to_bot_mention'] is True, captured
     finally:
         main.get_snowluma_client = old_client
 
 
+def test_non_bot_reply_stays_tick_owned() -> None:
+    main = load_main()
+    dispatched: list[tuple] = []
+    original = {
+        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
+        'validate': main.validate_snowluma_inbound_account,
+        'gate': main.group_message_access_decision,
+        'reply': main._message_replies_to_bot,
+        'capture': main._capture_group_memory,
+        'moderation': main._moderation_group_recall_policy,
+        'non_at': main._non_at_business_ingress_decision,
+        'handle': main.handle_message,
+        'audit': main.audit,
+    }
+    try:
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.group_message_access_decision = lambda _group_id: (True, '')
+        main._message_replies_to_bot = lambda *_args: (False, {'ok': True, 'quoted_user_id': 'not-the-bot'})
+        main._capture_group_memory = lambda *args, **kwargs: True
+        main._moderation_group_recall_policy = lambda _payload: None
+        main._non_at_business_ingress_decision = lambda *args, **kwargs: None
+        main.handle_message = lambda *args, **kwargs: dispatched.append((args, kwargs)) or ('__NO_REPLY__', [])
+        main.audit = lambda *args, **kwargs: None
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
+            'user_id': 534612161, 'self_id': 2267236706, 'message_id': f'non-bot-reply-{time.time_ns()}',
+            'time': int(time.time()), 'raw_message': '[CQ:reply,id=987654] follow-up',
+            'message': [{'type': 'reply', 'data': {'id': '987654'}}, {'type': 'text', 'data': {'text': ' follow-up'}}],
+            'sender': {'user_id': 534612161, 'nickname': 'tester'},
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'}
+        assert dispatched == []
+    finally:
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = original['auth']
+        main.validate_snowluma_inbound_account = original['validate']
+        main.group_message_access_decision = original['gate']
+        main._message_replies_to_bot = original['reply']
+        main._capture_group_memory = original['capture']
+        main._moderation_group_recall_policy = original['moderation']
+        main._non_at_business_ingress_decision = original['non_at']
+        main.handle_message = original['handle']
+        main.audit = original['audit']
+
+
+def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
+    from qq_agent_service.app import router
+
+    submitted: list[dict] = []
+    patches = [
+        patch.object(router, 'has_access', lambda _user_id: False, create=True),
+        patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False, create=True),
+        patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True, create=True),
+        patch.object(router, 'get_recent', lambda *args, **kwargs: [], create=True),
+        patch.object(router, 'update_user_seen', lambda *args, **kwargs: None, create=True),
+        patch.object(router, 'get_help_reply', lambda *args, **kwargs: ('', ''), create=True),
+        patch.object(router, 'skill_route', lambda *args, **kwargs: None, create=True),
+        patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),
+        patch.object(router, 'try_acquire', lambda *args, **kwargs: True, create=True),
+        patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
+        patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}, create=True),
+        patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}, create=True),
+        patch.object(router, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': 10, 'used': 0, 'remaining': 10, 'date': '2026-10-25'}, create=True),
+        patch.object(router, 'increment_group_level_usage', lambda *args, **kwargs: {'ok': True}, create=True),
+    ]
+    cases = [
+        ('at', [{'type': 'at', 'data': {'qq': '2267236706'}}], False),
+        ('reply', [{'type': 'reply', 'data': {'id': '987654'}}], True),
+    ]
+    for label, segments, reply_to_bot_mention in cases:
+        with ExitStack() as stack:
+            for patched in patches:
+                stack.enter_context(patched)
+            reply, _events = router.handle_message(
+                'group', 'u1', 'g1', f'{label} hello', message_id=f'{label}-payload', raw_text=f'{label} hello',
+                message_segments=segments, reply_to_bot_mention=reply_to_bot_mention,
+            )
+        assert reply == 'QQMA回答'
+        assert submitted[-1]['payload']['content'] == f'{label} hello'
+
+
 if __name__ == '__main__':
     main_test()
+    test_non_bot_reply_stays_tick_owned()
+    test_router_assembles_qqma_payload_for_at_and_reply_to_bot()
     print('OK: group @ and reply-to-bot enter QQMA dispatch')

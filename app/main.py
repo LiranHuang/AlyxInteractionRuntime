@@ -2211,7 +2211,7 @@ async def snowluma_webhook(request: Request):
     if body_debug_skip_rate_limit or header_skip_rl or header_debug:
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
 
-    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, False, bool(reply_to_bot_mention))
+    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, bool(reply_to_bot_mention))
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
