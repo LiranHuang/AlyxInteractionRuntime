@@ -95,7 +95,7 @@ class NiuniuPlugin:
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'niuniu_operation': operation,
-                'decision': {'is_injection_command': bool(is_injection_command)},
+                'decision': {'is_injection_command': is_injection_command is True},
             })
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()

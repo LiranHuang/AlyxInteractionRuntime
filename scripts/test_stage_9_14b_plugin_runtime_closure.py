@@ -1919,6 +1919,16 @@ def test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_
         '_qqa_internal_payload': {'text': '注入排行', 'context': {'message_segments': []}},
     })).to_legacy()
     assert isinstance(ordinary, dict) and ordinary['decision'] == {'is_injection_command': False}
+    original_classifier = plugin.is_injection_command_text
+    try:
+        plugin.is_injection_command_text = lambda _text, _context: 'truthy'
+        malformed = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
+            '_qqa_internal_payload': {'text': '注入', 'context': {'message_segments': []}},
+        })).to_legacy()
+        assert isinstance(malformed, dict) and malformed['decision'] == {'is_injection_command': False}
+    finally:
+        plugin.is_injection_command_text = original_classifier
 
     original_enabled = main.is_feature_enabled
     original_dispatch = main._dispatch_named_plugin
@@ -1934,7 +1944,12 @@ def test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_
         assert len(wotb_calls) == 1
         assert main._wotb_gate_for_non_at_injection_command('注入排行', {'group_id': 'g1', 'user_id': 'u1', 'message_segments': []}) is None
         assert len(wotb_calls) == 1
-        main._dispatch_named_plugin = lambda name, _content, _payload: {'decision': {'is_injection_command': 'true'}} if name == 'niuniu' else (_ for _ in ()).throw(AssertionError('malformed classifier must not invoke WotB'))
+        malformed_plugin = NiuniuPlugin()
+        malformed_plugin.is_injection_command_text = lambda _text, _context: 'truthy'
+        main._dispatch_named_plugin = lambda name, _content, payload: (
+            malformed_plugin.on_message(PluginContext(content='', extras=payload)).to_legacy()
+            if name == 'niuniu' else (_ for _ in ()).throw(AssertionError('malformed classifier must not invoke WotB'))
+        )
         assert main._wotb_gate_for_non_at_injection_command('注入', {'group_id': 'g1', 'user_id': 'u1', 'message_segments': []}) is None
     finally:
         main.is_feature_enabled = original_enabled
