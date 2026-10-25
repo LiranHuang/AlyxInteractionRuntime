@@ -2209,6 +2209,43 @@ def test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_fai
     assert lifecycle_source.index('await arsenal_service.stop_background_workflows()') < lifecycle_source.index('_weekly_lifecycle_stop()') < lifecycle_source.index('SYSTEM_REQUEST_POLL_STOP.set()')
 
 
+def test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts() -> None:
+    from app import main
+    from plugins.wotb import plugin as wotb_plugin
+
+    plugin = wotb_plugin.WotbPlugin()
+    original_config = wotb_plugin.get_feature_config
+    calls: list[object] = []
+    try:
+        wotb_plugin.get_feature_config = lambda feature: {'enabled': False, 'feature': feature}
+        plugin.service.start_news_watcher = lambda config: calls.append(config) or {'started': False, 'reason': 'disabled'}
+        plugin.service.stop_news_watcher = lambda: calls.append('stop')
+        start = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.news_watcher_start.v1'})).to_legacy()
+        stop = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.news_watcher_stop.v1'})).to_legacy()
+        assert start['decision'] == {'outcome': 'started', 'result': {'started': False, 'reason': 'disabled'}}
+        assert stop['decision'] == {'outcome': 'stopped'} and calls == [{'enabled': False, 'feature': 'wotb_news'}, 'stop']
+    finally:
+        wotb_plugin.get_feature_config = original_config
+
+    original_dispatch = main._dispatch_named_plugin
+    try:
+        main._dispatch_named_plugin = lambda _name, _content, extras: plugin.on_message(PluginContext(content='', extras=extras)).to_legacy()
+        main._wotb_news_watcher_start(); main._wotb_news_watcher_stop()
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
+        main._wotb_news_watcher_start(); main._wotb_news_watcher_stop()
+        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed', 'error': 'watcher failed'}}
+        for operation in (main._wotb_news_watcher_start, main._wotb_news_watcher_stop):
+            try: operation()
+            except RuntimeError as exc: assert str(exc) == 'watcher failed'
+            else: raise AssertionError('complete watcher failure must remain observable')
+    finally:
+        main._dispatch_named_plugin = original_dispatch
+    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    lifecycle = source[source.index('async def _startup_weekly_auto_finalize()'):source.index('WEEKLY_REPORTS_DIR =')]
+    assert "_plugin_route_service('wotb')" not in lifecycle and '_wotb_news_cfg(' not in source
+    assert lifecycle.index('stop_private_history_reconciler()') < lifecycle.index('_wotb_news_watcher_stop()') < lifecycle.index('stop_qqma_mirror_listener()')
+
+
 def test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts() -> None:
     from app import main
     from plugins.proactive.plugin import LIFECYCLE_START_OPERATION, LIFECYCLE_STOP_OPERATION, ProactivePlugin
@@ -2336,6 +2373,7 @@ if __name__ == '__main__':
     test_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary()
     test_proactive_inbound_activity_record_is_plugin_owned_and_preserves_tick_owned_flow()
     test_weekly_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
+    test_wotb_news_watcher_lifecycle_is_plugin_owned_and_preserves_framework_contracts()
     test_proactive_lifecycle_operations_are_plugin_owned_and_preserve_framework_failure_contracts()
     test_session_mirror_uses_typed_moderation_event_results()
     print('OK: Stage 9.14b PluginRuntime closure passed')
