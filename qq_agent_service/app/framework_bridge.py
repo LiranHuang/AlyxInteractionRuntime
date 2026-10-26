@@ -6,6 +6,7 @@ from typing import Any
 
 from qqa_plugin_sdk import FrameworkBridge
 
+from qq_agent_service.app.acl import is_leader_or_above, is_system_master
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
@@ -49,4 +50,6 @@ def build_framework_bridge() -> FrameworkBridge:
         runtime_config_loader=load_runtime_config,
         feature_group_lookup=get_groups_for_feature,
         feature_enabled_lookup=is_feature_enabled,
+        leader_or_above_lookup=is_leader_or_above,
+        system_master_lookup=is_system_master,
     )

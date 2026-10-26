@@ -139,6 +139,20 @@ def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
     assert '_framework().send_group_text(' in source
 
 
+def test_all_members_counter_uses_only_the_framework_bridge() -> None:
+    source = (ROOT / 'plugins/all_members_counter/runtime.py').read_text(encoding='utf-8')
+    for forbidden in (
+        'from qq_agent_service.app.acl import',
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+    ):
+        assert forbidden not in source
+    assert "_framework().feature_config('all_members_counter')" in source
+    assert "_framework().feature_enabled(group_id, 'all_members_counter')" in source
+    assert '_framework().is_leader_or_above(user_id)' in source
+    assert '_framework().is_system_master(user_id)' in source
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -3244,6 +3258,7 @@ if __name__ == '__main__':
     test_main_has_no_retired_unowned_helpers()
     test_router_has_no_unreferenced_legacy_helpers()
     test_startup_wake_notice_uses_only_the_framework_bridge()
+    test_all_members_counter_uses_only_the_framework_bridge()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

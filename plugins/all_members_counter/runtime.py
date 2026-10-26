@@ -9,9 +9,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from qq_agent_service.app.acl import is_leader_or_above, is_system_master
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.config_service import get_feature_config
+from qqa_plugin_sdk import FrameworkBridge
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
@@ -20,6 +18,7 @@ COUNTS_PATH = STATE_DIR / 'counts.json'
 SEEN_PATH = STATE_DIR / 'seen_messages.json'
 ARCHIVE_PATH = STATE_DIR / 'archive.jsonl'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
+_FRAMEWORK: FrameworkBridge | None = None
 
 STATS_COMMANDS = {'查看本周@全体统计', '查看@全体次数', '@全体统计'}
 RESET_COMMANDS = {'重置本周@全体统计'}
@@ -29,6 +28,17 @@ def _log(event_type: str, payload: dict[str, Any]) -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOG_PATH.open('a', encoding='utf-8') as f:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
+
+
+def configure(*, framework: FrameworkBridge | None = None) -> None:
+    global _FRAMEWORK
+    _FRAMEWORK = framework
+
+
+def _framework() -> FrameworkBridge:
+    if _FRAMEWORK is None:
+        raise RuntimeError('all-members counter framework bridge is not configured')
+    return _FRAMEWORK
 
 
 def _ensure_state() -> None:
@@ -50,7 +60,8 @@ def _save_json(path: Path, data: Any) -> None:
 
 
 def _cfg() -> dict[str, Any]:
-    return get_feature_config('all_members_counter')
+    value = _framework().feature_config('all_members_counter')
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _tz() -> ZoneInfo:
@@ -68,7 +79,7 @@ def _week_id() -> str:
 
 
 def _group_allowed(group_id: str) -> bool:
-    return is_feature_enabled(group_id, 'all_members_counter')
+    return _framework().feature_enabled(group_id, 'all_members_counter')
 
 
 def _is_enabled(group_id: str) -> bool:
@@ -243,12 +254,12 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     segs = ctx.get('message_segments') if isinstance(ctx.get('message_segments'), list) else []
 
     if _is_stats_command(text, segs):
-        leader = is_leader_or_above(user_id)
+        leader = _framework().is_leader_or_above(user_id)
         _log('all_members_stats_requested', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id(), 'leader': leader})
         return {'handled': True, 'reply': _format_stats(group_id, user_id, leader)}
 
     if _is_reset_command(text, segs):
-        if not is_leader_or_above(user_id):
+        if not _framework().is_leader_or_above(user_id):
             return {'handled': True, 'reply': '该设置仅限团长及以上使用喵。'}
         _reset_week_group(group_id, user_id)
         _log('all_members_stats_reset', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id()})
@@ -280,7 +291,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     elif count > severe_threshold:
         threshold_hit = severe_threshold + 1
 
-    if is_system_master(user_id):
+    if _framework().is_system_master(user_id):
         _log('all_members_system_master_warning_suppressed', {'group_id': group_id, 'user_id': user_id, 'week_id': _week_id(), 'count': count, 'threshold_hit': threshold_hit, 'message_id': message_id})
         return {'handled': True, 'reply': ''}
 

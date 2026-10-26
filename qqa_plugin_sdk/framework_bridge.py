@@ -17,6 +17,10 @@ class FeatureEnabledLookup(Protocol):
     def __call__(self, group_id: str, feature: str) -> bool: ...
 
 
+class UserRoleFact(Protocol):
+    def __call__(self, user_id: str) -> bool: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -35,6 +39,8 @@ class FrameworkBridge:
     runtime_config_loader: Callable[[], dict[str, Any]] | None = None
     feature_group_lookup: FeatureGroupLookup | None = None
     feature_enabled_lookup: FeatureEnabledLookup | None = None
+    leader_or_above_lookup: UserRoleFact | None = None
+    system_master_lookup: UserRoleFact | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -59,3 +65,13 @@ class FrameworkBridge:
         if self.feature_enabled_lookup is None:
             raise RuntimeError('feature enabled lookup is not configured')
         return bool(self.feature_enabled_lookup(str(group_id), str(feature)))
+
+    def is_leader_or_above(self, user_id: str) -> bool:
+        if self.leader_or_above_lookup is None:
+            raise RuntimeError('leader role lookup is not configured')
+        return bool(self.leader_or_above_lookup(str(user_id)))
+
+    def is_system_master(self, user_id: str) -> bool:
+        if self.system_master_lookup is None:
+            raise RuntimeError('system master lookup is not configured')
+        return bool(self.system_master_lookup(str(user_id)))
