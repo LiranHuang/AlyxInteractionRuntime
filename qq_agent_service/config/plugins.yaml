@@ -60,7 +60,16 @@ plugins:
   config:
     scope:
       default: disabled
-      enabled_groups: []
+      enabled_groups:
+      - '1072756612'
+      - '766842021'
+      - '469117293'
+      - '321734968'
+      - '894271601'
+      - '111840729'
+      - '1051881741'
+      - '572532390'
+      - '1149589927'
       disabled_groups: []
     qqma_access:
       group_level_quota:
