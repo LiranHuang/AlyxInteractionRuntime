@@ -13,7 +13,9 @@ if str(ROOT) not in sys.path:
 from qqa_core import build_default_plugin_host
 from qqa_plugin_sdk import PluginContext
 
-EXPECTED_TAIL = ['help', 'join_workflows', 'non_at_business', 'proactive', 'alyx_daily_welfare', 'moderation']
+EXPECTED_TAIL = [
+    'non_at_business', 'proactive', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice',
+]
 
 
 def _imports(path: Path) -> list[str]:
