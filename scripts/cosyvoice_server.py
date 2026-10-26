@@ -115,8 +115,8 @@ def main() -> int:
     parser.add_argument('--model-dir', required=True)
     args = parser.parse_args()
 
-    import onnxruntime
     import torch
+    import onnxruntime
 
     try:
         _require_cuda(torch, onnxruntime_module=onnxruntime)
