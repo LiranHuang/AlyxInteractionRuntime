@@ -164,6 +164,15 @@ def test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies() -> N
 def test_real_manifest_and_main_lifecycle_boundary() -> None:
     manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
     assert manifests['arsenal'].config['lifecycle']['startup']['dispatch'] == 'async'
+    assert manifests['arsenal'].config['health_projection'] == {
+        'operation': 'arsenal.lifecycle_status.v1',
+        'payload': {'ensure': True},
+        'result_keys': {
+            'arsenal_session_lifecycle': {'unavailable': {'alive': False, 'reason': 'arsenal_plugin_unavailable'}},
+            'qqma_recharge_session_lifecycle': {'unavailable': {'alive': False, 'reason': 'arsenal_plugin_unavailable'}},
+        },
+        'on_failed': 'raise',
+    }
     assert manifests['weekly_legion_report'].config['lifecycle']['startup']['success']['value_types']['result'] == 'mapping'
     assert manifests['proactive'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.post_mirror_stop'
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
@@ -173,7 +182,9 @@ def test_real_manifest_and_main_lifecycle_boundary() -> None:
     assert lifecycle.index("'shutdown.pre_history_stop'") < lifecycle.index('stop_private_history_reconciler()') < lifecycle.index("'shutdown.pre_mirror_stop'") < lifecycle.index('stop_qqma_mirror_listener()') < lifecycle.index("'shutdown.post_mirror_stop'")
     for forbidden in ('arsenal.lifecycle_', 'weekly_legion_report.lifecycle_', 'proactive.lifecycle_', 'join_workflows.system_request_poll_', 'wotb.news_watcher_', 'alyx_daily_welfare.startup_', 'startup_wake_notice.lifecycle_'):
         assert forbidden not in lifecycle
-    assert '_arsenal_lifecycle_status_for_health' in source
+    assert 'collect_configured_health_projections()' in source
+    assert '_arsenal_lifecycle_status_for_health' not in source
+    assert 'arsenal.lifecycle_status.v1' not in source
 
 
 def test_real_configured_sync_and_async_operations() -> None:

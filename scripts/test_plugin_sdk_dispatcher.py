@@ -495,6 +495,88 @@ def test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_decl
     assert host.dispatch_configured_onebot_inbound_hook('request.friend', {}, 'snowluma').to_legacy()['decision']['status'] == 503
 
 
+def test_configured_health_projections_are_target_only_and_preserve_failure_contracts():
+    class HealthPlugin:
+        name = 'health_plugin'
+        priority = 10
+
+        def __init__(self, decision):
+            self.decision = decision
+            self.contexts = []
+
+        def on_message(self, context):
+            self.contexts.append(context)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    fallback = {'alive': False, 'reason': 'unavailable'}
+    spec = {
+        'operation': 'health_plugin.status.v1',
+        'payload': {'ensure': True},
+        'result_keys': {'plugin_lane': {'unavailable': fallback}},
+        'on_failed': 'raise',
+    }
+    manifest = PluginManifest(name='health_plugin', module='plugins.health_plugin', config={'health_projection': spec})
+    plugin = HealthPlugin({'outcome': 'success', 'result': {'plugin_lane': {'alive': True}}})
+    host = PluginHost(manifests=[manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+    assert host.collect_configured_health_projections() == {'plugin_lane': {'alive': True}}
+    assert len(plugin.contexts) == 1
+    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'health_plugin.status.v1'
+    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {'ensure': True}
+
+    for decision in (
+        {'outcome': 'success', 'result': {}},
+        {'outcome': 'success', 'result': {'plugin_lane': 'bad'}},
+        {'outcome': 'failed'},
+        {'outcome': 'failed', 'error': ''},
+        {'outcome': 'failed', 'error': 1},
+    ):
+        plugin.decision = decision
+        assert host.collect_configured_health_projections() == {'plugin_lane': fallback}
+    plugin.decision = {'outcome': 'failed', 'error': 'status failed'}
+    try:
+        host.collect_configured_health_projections()
+    except RuntimeError as exc:
+        assert str(exc) == 'status failed'
+    else:
+        raise AssertionError('typed health failure must remain observable')
+
+    disabled = PluginManifest(name='health_plugin', module='plugins.health_plugin', enabled=False, config={'health_projection': spec})
+    assert PluginHost(manifests=[disabled]).collect_configured_health_projections() == {'plugin_lane': fallback}
+    unloadable = PluginManifest(name='health_plugin', module='plugins.module_does_not_exist', config={'health_projection': spec})
+    assert PluginHost(manifests=[unloadable]).collect_configured_health_projections() == {'plugin_lane': fallback}
+
+    invalid_specs = (
+        {'operation': 'other.status.v1', 'payload': {}, 'result_keys': {'plugin_lane': {'unavailable': fallback}}, 'on_failed': 'raise'},
+        {'operation': 'health_plugin.status.v1', 'payload': [], 'result_keys': {'plugin_lane': {'unavailable': fallback}}, 'on_failed': 'raise'},
+        {'operation': 'health_plugin.status.v1', 'payload': {}, 'result_keys': {'status': {'unavailable': fallback}}, 'on_failed': 'raise'},
+        {'operation': 'health_plugin.status.v1', 'payload': {}, 'result_keys': {'plugin_lane': {'unavailable': fallback}}, 'on_failed': 'fallback'},
+    )
+    for invalid_spec in invalid_specs:
+        invalid = PluginManifest(name='health_plugin', module='plugins.health_plugin', config={'health_projection': invalid_spec})
+        try:
+            PluginHost(manifests=[invalid]).collect_configured_health_projections()
+        except Exception as exc:
+            assert exc.__class__.__name__ == 'ConfiguredPluginHealthProjectionError'
+        else:
+            raise AssertionError('invalid health projection must fail closed')
+    duplicate = [
+        PluginManifest(name='one', module='plugins.one', config={'health_projection': {
+            'operation': 'one.status.v1', 'payload': {}, 'result_keys': {'same_lane': {'unavailable': fallback}}, 'on_failed': 'raise',
+        }}),
+        PluginManifest(name='two', module='plugins.two', config={'health_projection': {
+            'operation': 'two.status.v1', 'payload': {}, 'result_keys': {'same_lane': {'unavailable': fallback}}, 'on_failed': 'raise',
+        }}),
+    ]
+    try:
+        PluginHost(manifests=duplicate).collect_configured_health_projections()
+    except Exception as exc:
+        assert exc.__class__.__name__ == 'ConfiguredPluginHealthProjectionError'
+        assert str(exc) == 'health_projection_result_key_ambiguous'
+    else:
+        raise AssertionError('duplicate health projection keys must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -509,4 +591,5 @@ if __name__ == '__main__':
     test_configured_external_webhook_fails_closed_for_bad_or_ambiguous_declarations()
     test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_responses()
     test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_declarations()
+    test_configured_health_projections_are_target_only_and_preserve_failure_contracts()
     print('OK: plugin SDK dispatcher verified')

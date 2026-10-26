@@ -30,6 +30,8 @@ _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 _HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
 _ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase'})
+_HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
+_FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -46,6 +48,10 @@ class ConfiguredPluginExternalWebhookError(ValueError):
 
 class ConfiguredPluginOneBotInboundHookError(ValueError):
     """A manifest-declared trusted OneBot inbound hook is malformed or ambiguous."""
+
+
+class ConfiguredPluginHealthProjectionError(ValueError):
+    """A manifest-declared health projection is malformed or conflicts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -623,6 +629,118 @@ class PluginHost:
                 'manifest_position': self._manifest_position(manifest.name),
             })
         return contributors
+
+    @staticmethod
+    def _health_projection_unavailable(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        result_keys = spec['result_keys']
+        return {
+            key: dict(item['unavailable'])
+            for key, item in result_keys.items()
+        }
+
+    @classmethod
+    def _validate_health_projection_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('health_projection') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'operation', 'payload', 'result_keys', 'on_failed'}:
+            raise ConfiguredPluginHealthProjectionError(f'health_projection_spec_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginHealthProjectionError(f'health_projection_operation_invalid:{manifest.name}')
+        payload = raw.get('payload')
+        if not isinstance(payload, dict):
+            raise ConfiguredPluginHealthProjectionError(f'health_projection_payload_invalid:{manifest.name}')
+        on_failed = raw.get('on_failed')
+        if on_failed != 'raise':
+            raise ConfiguredPluginHealthProjectionError(f'health_projection_on_failed_invalid:{manifest.name}')
+        raw_result_keys = raw.get('result_keys')
+        if not isinstance(raw_result_keys, dict) or not raw_result_keys:
+            raise ConfiguredPluginHealthProjectionError(f'health_projection_result_keys_invalid:{manifest.name}')
+        result_keys: dict[str, dict[str, dict[str, Any]]] = {}
+        for key, item in raw_result_keys.items():
+            if (
+                not isinstance(key, str)
+                or not _HEALTH_PROJECTION_KEY.fullmatch(key)
+                or key in _FRAMEWORK_HEALTH_KEYS
+                or not isinstance(item, dict)
+                or set(item) != {'unavailable'}
+                or not isinstance(item.get('unavailable'), dict)
+            ):
+                raise ConfiguredPluginHealthProjectionError(f'health_projection_result_key_invalid:{manifest.name}')
+            result_keys[key] = {'unavailable': dict(item['unavailable'])}
+        return {
+            'operation': operation,
+            'payload': dict(payload),
+            'result_keys': result_keys,
+            'on_failed': on_failed,
+        }
+
+    def collect_configured_health_projections(self) -> dict[str, dict[str, Any]]:
+        """Project current plugin health through closed manifest declarations.
+
+        Health is an aggregation surface, rather than a lifecycle or HTTP
+        capability.  Each declaration is target-dispatched to its owner, and
+        only the predeclared mapping keys can be projected into the response.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        claimed_keys: set[str] = set()
+        for manifest in self.manifests:
+            spec = self._validate_health_projection_spec(manifest)
+            if spec is None:
+                continue
+            keys = set(spec['result_keys'])
+            if claimed_keys & keys:
+                raise ConfiguredPluginHealthProjectionError('health_projection_result_key_ambiguous')
+            claimed_keys.update(keys)
+            declarations.append((manifest, spec))
+
+        projected: dict[str, dict[str, Any]] = {}
+        for manifest, spec in declarations:
+            fallback = self._health_projection_unavailable(spec)
+            if not manifest.enabled:
+                projected.update(fallback)
+                continue
+            try:
+                result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                    '_qqa_internal_operation': spec['operation'],
+                    '_qqa_internal_payload': dict(spec['payload']),
+                }))
+            except Exception as exc:
+                self.services.audit('configured_health_projection_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+                projected.update(fallback)
+                continue
+            if result.type == PluginResultType.PASS:
+                projected.update(fallback)
+                continue
+            routed = result.to_legacy()
+            decision = routed.get('decision') if isinstance(routed, dict) else None
+            if (
+                isinstance(decision, dict)
+                and set(decision) == {'outcome', 'error'}
+                and decision.get('outcome') == 'failed'
+                and isinstance(decision.get('error'), str)
+                and bool(decision['error'].strip())
+            ):
+                raise RuntimeError(decision['error'])
+            expected_keys = set(spec['result_keys'])
+            result_mapping = decision.get('result') if isinstance(decision, dict) else None
+            if (
+                isinstance(decision, dict)
+                and set(decision) == {'outcome', 'result'}
+                and decision.get('outcome') == 'success'
+                and isinstance(result_mapping, dict)
+                and set(result_mapping) == expected_keys
+                and all(isinstance(result_mapping.get(key), dict) for key in expected_keys)
+            ):
+                projected.update({key: dict(result_mapping[key]) for key in expected_keys})
+                continue
+            projected.update(fallback)
+        return projected
 
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:

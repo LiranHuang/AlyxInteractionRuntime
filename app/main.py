@@ -124,27 +124,6 @@ def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] |
     return dict(decision)
 
 
-def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
-    unavailable = {
-        'arsenal_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
-        'qqma_recharge_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
-    }
-    routed = _dispatch_named_plugin('arsenal', '', {
-        '_qqa_internal_operation': 'arsenal.lifecycle_status.v1',
-        '_qqa_internal_payload': {'ensure': True},
-    })
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success':
-        result = decision.get('result')
-        required = {'arsenal_session_lifecycle', 'qqma_recharge_session_lifecycle'}
-        if isinstance(result, dict) and set(result) == required and all(isinstance(result.get(key), dict) for key in required):
-            return {key: dict(result[key]) for key in required}
-    error = decision.get('error') if isinstance(decision, dict) else None
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
-        raise RuntimeError(error)
-    return unavailable
-
-
 def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision('arsenal', 'arsenal.launch_notice_gate.v1', {'event': dict(event)})
     gate_result = decision.get('gate_result') if isinstance(decision, dict) else None
@@ -936,13 +915,12 @@ async def health():
             dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
             max_workers=int(mirror_cfg.get('max_workers') or 1),
         ).get('after', mirror_status)
-    arsenal_lifecycle = _arsenal_lifecycle_status_for_health()
+    plugin_health = plugin_runtime().collect_configured_health_projections()
     return {
         'status': 'ok',
         'service': 'qqagent-unified',
         'qqma_mirror_listener': mirror_status,
-        'arsenal_session_lifecycle': arsenal_lifecycle['arsenal_session_lifecycle'],
-        'qqma_recharge_session_lifecycle': arsenal_lifecycle['qqma_recharge_session_lifecycle'],
+        **plugin_health,
     }
 
 

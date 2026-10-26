@@ -97,6 +97,15 @@ plugins:
   - arsenal.manage
   state_dir: qq_agent_service/state/plugins/arsenal
   config:
+    health_projection:
+      operation: arsenal.lifecycle_status.v1
+      payload: {ensure: true}
+      result_keys:
+        arsenal_session_lifecycle:
+          unavailable: {alive: false, reason: arsenal_plugin_unavailable}
+        qqma_recharge_session_lifecycle:
+          unavailable: {alive: false, reason: arsenal_plugin_unavailable}
+      on_failed: raise
     external_webhooks:
       telegram/recharge:
         operation: arsenal.telegram_recharge_update.v1
