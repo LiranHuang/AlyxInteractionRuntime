@@ -710,6 +710,19 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
+- name: qqma_session_control
+  module: plugins.qqma_session_control.plugin
+  factory: create_plugin
+  priority: 57
+  enabled: true
+  permissions:
+  - qqma.session_control
+  state_dir: qq_agent_service/state
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []
 - name: join_workflows
   module: plugins.join_workflows.plugin
   factory: create_plugin

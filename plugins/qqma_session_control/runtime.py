@@ -10,10 +10,16 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.config_service import active_agent_session_key, available_qqma_models, current_qqma_primary_model, get_active_chat_agent_id, get_openclaw_cli_path, set_qqma_primary_model, set_session_model_override
+from qq_agent_service.app.config_service import (
+    active_agent_session_key,
+    available_qqma_models,
+    current_qqma_primary_model,
+    get_openclaw_cli_path,
+    set_qqma_primary_model,
+    set_session_model_override,
+)
 from qq_agent_service.app.openclaw_persistent_backend import (
     OPENCLAW_QQMA_SESSIONS_PATH,
-    SESSION_MAP_PATH,
     _cfg,
     _log,
     _probe_worker_health,
@@ -25,12 +31,15 @@ from qq_agent_service.app.openclaw_persistent_backend import (
     rotate_conversation_session,
 )
 
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
+
+PLUGIN_ROOT = Path(__file__).resolve().parent
+QQAGENT_ROOT = PLUGIN_ROOT.parents[1]
+SERVICE_ROOT = QQAGENT_ROOT / 'qq_agent_service'
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
-SLASH_COMMANDS = {'/reset', '/new', '/models', '/status', '/stop', '/restart'}
+SLASH_COMMANDS = frozenset({'/reset', '/new', '/models', '/status', '/stop', '/restart'})
 
 
 def _available_models() -> list[str]:
@@ -63,13 +72,15 @@ def _rotate_session(scene: str, user_id: str | None, group_id: str | None, lane:
     return rotate_conversation_session(scene, user_id, group_id, lane, reset_reason='qqma_slash_new')
 
 
-def _store_pending_models(conversation_id: str, models: list[str]) -> None:
+def _store_pending_models(conversation_id: str, models: list[str]) -> int:
+    expires_at = int(time.time()) + PENDING_TTL_SECONDS
     data = _read_json(PENDING_MODEL_SELECTION_PATH)
     data[conversation_id] = {
         'models': models,
-        'expires_at': int(time.time()) + PENDING_TTL_SECONDS,
+        'expires_at': expires_at,
     }
     _write_json(PENDING_MODEL_SELECTION_PATH, data)
+    return expires_at
 
 
 def _pop_pending_models(conversation_id: str) -> dict[str, Any] | None:
@@ -82,7 +93,6 @@ def _pop_pending_models(conversation_id: str) -> dict[str, Any] | None:
 
 
 def _gateway_session_model(session_key: str) -> str:
-    """Return the model used by the most recent Gateway session turn."""
     key = str(session_key or '').strip()
     if not key:
         return ''
@@ -207,17 +217,27 @@ def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | 
     return True, '切换模型失败，请稍后重试喵。'
 
 
-def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str]:
+def _pending_model_reservation(expires_at: int) -> dict[str, Any]:
+    """Return opaque tokens consumed by this plugin's legacy pending selector."""
+    return {
+        'tokens': [str(value) for value in range(10)] + [f'{value:02d}' for value in range(100)],
+        'expires_at': int(expires_at),
+    }
+
+
+def handle_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str, str, dict[str, Any] | None]:
+    """Return ``(handled, reply, reason, reservation)`` for this plugin's owner path."""
     text = str(content or '').strip()
     if not text.startswith('/'):
-        return _maybe_apply_pending_model(scene, user_id, group_id, text)
+        handled, reply = _maybe_apply_pending_model(scene, user_id, group_id, text)
+        return handled, reply, 'pending_model_selection' if handled else 'not_session_control', None
     cmd, _, _rest = text.partition(' ')
     cmd = cmd.lower().split('@', 1)[0]
     if cmd not in SLASH_COMMANDS:
-        return False, ''
+        return False, '', 'not_session_control', None
     if not is_system_master(user_id):
         _log('qqma_slash_denied', {'command': cmd, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
-        return True, '该指令仅限主人使用喵。'
+        return True, '该指令仅限主人使用喵。', 'master_required', None
     conversation_id = build_conversation_id(group_id, user_id)
     _log('qqma_slash_command', {
         'command': cmd,
@@ -229,25 +249,23 @@ def maybe_handle_slash_command(*, scene: str, user_id: str | None, group_id: str
     })
     if cmd == '/reset':
         reset_state = _reset_current_conversation(conversation_id, group_id, user_id)
-        if not bool(reset_state.get('ok')):
-            return True, '重置失败，当前会话未改动喵。'
-        return True, '已重置当前会话上下文喵。'
+        return True, '已重置当前会话上下文喵。' if bool(reset_state.get('ok')) else '重置失败，当前会话未改动喵。', 'reset', None
     if cmd == '/new':
         previous_key, new_key = _rotate_session(scene, user_id, group_id)
-        return True, f'已轮换绑定 session：\n旧: {previous_key or "无"}\n新: {new_key}'
+        return True, f'已轮换绑定 session：\n旧: {previous_key or "无"}\n新: {new_key}', 'new', None
     if cmd == '/models':
         models = _available_models()
         if not models:
-            return True, '当前 QQMA 配置没有可用模型 allowlist。'
-        _store_pending_models(conversation_id, models)
+            return True, '当前 QQMA 配置没有可用模型 allowlist。', 'models_empty', None
+        expires_at = _store_pending_models(conversation_id, models)
         lines = ['当前可用模型（回复数字切换，2分钟内有效）：']
         lines.extend(f'{i + 1}. {model}' for i, model in enumerate(models))
         lines.append('请直接回复数字喵。')
-        return True, '\n'.join(lines)
+        return True, '\n'.join(lines), 'models', _pending_model_reservation(expires_at)
     if cmd == '/status':
-        return True, _status_reply(scene, user_id, group_id)
+        return True, _status_reply(scene, user_id, group_id), 'status', None
     if cmd == '/stop':
-        return True, _stop_current_session(scene, user_id, group_id)
+        return True, _stop_current_session(scene, user_id, group_id), 'stop', None
     if cmd == '/restart':
-        return True, _restart_gateway()
-    return False, ''
+        return True, _restart_gateway(), 'restart', None
+    return False, '', 'not_session_control'

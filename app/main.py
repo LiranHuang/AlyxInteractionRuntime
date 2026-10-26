@@ -35,7 +35,6 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command  # type: ignore
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
@@ -72,6 +71,7 @@ from app.adapters.qqbot_adapter import (
     qqbot_payload_to_snowluma,
 )
 from qq_agent_service.app.qqbot_transport import message_transport
+from qqa_core import control_reservations
 
 from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_snowluma_event
@@ -254,6 +254,71 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
     ):
         return None
     return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
+
+
+def _qqma_session_control_decision(
+    *,
+    scene: str,
+    user_id: str,
+    group_id: str,
+    content: str,
+    message_id: str,
+    transport: str,
+) -> dict[str, str] | None:
+    """Decode the plugin-owned session-control receipt at the transport seam."""
+    reservation_identity = {
+        'plugin': 'qqma_session_control', 'transport': transport, 'scene': scene,
+        'user_id': user_id, 'group_id': group_id,
+    }
+    reserved_input = control_reservations.matches(content, **reservation_identity)
+    try:
+        decision = _named_plugin_mapping_decision(
+            'qqma_session_control',
+            'qqma_session_control.handle_command.v1',
+            {
+                'scene': str(scene or ''),
+                'user_id': str(user_id or ''),
+                'group_id': str(group_id or ''),
+                'content': str(content or ''),
+                'message_id': str(message_id or ''),
+                'transport': str(transport or ''),
+            },
+        )
+    except Exception:
+        decision = None
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+        if reserved_input:
+            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+        return {'outcome': 'pass'}
+    if (
+        isinstance(decision, dict)
+        and set(decision) in ({'outcome', 'reply', 'reason'}, {'outcome', 'reply', 'reason', 'reservation'})
+        and decision.get('outcome') == 'handled'
+        and isinstance(decision.get('reply'), str)
+        and bool(decision['reply'].strip())
+        and isinstance(decision.get('reason'), str)
+        and bool(decision['reason'])
+        and ('reservation' not in decision or control_reservations.record(decision['reservation'], **reservation_identity))
+    ):
+        if reserved_input:
+            control_reservations.clear_matching(content, **reservation_identity)
+        return {'outcome': 'handled', 'reply': decision['reply'], 'reason': decision['reason']}
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'error'}
+        and decision.get('outcome') == 'failed'
+        and isinstance(decision.get('error'), str)
+        and bool(decision['error'])
+    ):
+        if reserved_input:
+            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+        return {'outcome': 'failed', 'error': decision['error']}
+    # A missing or malformed plugin receipt must not send a recognized slash
+    # command to QQMA as ordinary prompt content.  The framework deliberately
+    # knows no command grammar beyond this generic control-message boundary.
+    if reserved_input or str(content or '').strip().startswith('/'):
+        return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+    return None
 
 
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
@@ -1678,14 +1743,16 @@ async def snowluma_webhook(request: Request):
         if metadata.get('snowluma_account_generation') is not None:
             tm_ctx['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
     if not mentioned:
-        slash_handled, slash_reply = maybe_handle_slash_command(
+        session_control = _qqma_session_control_decision(
             scene=scene,
-            user_id=user_id,
-            group_id=group_id,
+            user_id=str(user_id or ''),
+            group_id=str(group_id or ''),
             content=str(clean_content or '').strip(),
             message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+            transport=ingress_transport,
         )
-        if slash_handled:
+        if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
+            session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
             slash_context = {
                 'inbound_message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
                 'sender_user_id': str(user_id or ''),
@@ -1694,10 +1761,10 @@ async def snowluma_webhook(request: Request):
             if metadata.get('snowluma_account_generation') is not None:
                 slash_context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
             if scene == 'group':
-                send_group_text(str(group_id or ''), slash_reply, source='qqma_slash_command_non_at', context=slash_context, mention_sender=False)
+                send_group_text(str(group_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context, mention_sender=False)
             else:
-                send_private_text(str(user_id or ''), slash_reply, source='qqma_slash_command_non_at', context=slash_context)
-            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_slash_command'})
+                send_private_text(str(user_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context)
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control'})
         if scene == 'group':
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()

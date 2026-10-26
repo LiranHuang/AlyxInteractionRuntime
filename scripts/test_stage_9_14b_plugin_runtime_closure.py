@@ -3080,6 +3080,22 @@ def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> Non
     assert "'event_type': 'non_at_group_router_tick_owned'" in source
 
 
+def test_qqma_session_control_is_plugin_owned() -> None:
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/qqma_session_control/plugin.py').read_text(encoding='utf-8')
+    runtime_source = (ROOT / 'plugins/qqma_session_control/runtime.py').read_text(encoding='utf-8')
+    assert not (ROOT / 'qq_agent_service/app/qqma_slash_commands.py').exists()
+    for source in (main_source, router_source):
+        assert 'qqma_slash_commands' not in source
+        assert 'maybe_handle_slash_command' not in source
+        assert 'qqma_session_control.handle_command.v1' in source
+    assert 'QQMA_SESSION_CONTROL_OPERATION' in plugin_source
+    assert 'SLASH_COMMANDS' in runtime_source
+    assert 'rotate_conversation_session' in runtime_source
+    assert '_reset_current_conversation' in runtime_source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
@@ -3143,4 +3159,5 @@ if __name__ == '__main__':
     test_router_delegates_forward_incident_persistence_to_memory_plugin()
     test_router_delegates_direct_memory_fact_resolution_to_memory_plugin()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
+    test_qqma_session_control_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')
