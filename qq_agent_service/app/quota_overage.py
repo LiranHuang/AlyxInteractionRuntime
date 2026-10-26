@@ -9,11 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import asset_service
-from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.time_service import beijing_iso
+from qq_agent_service.app.time_service import beijing_date_str, beijing_iso
 
 QQMA_DAILY_ACCESS_COST = 1
 QQMA_IMAGE_RECOGNITION_EXTRA_COST = 0
@@ -69,7 +68,7 @@ def _empty_state() -> dict[str, Any]:
 
 
 def _day_key(day: str | None = None) -> str:
-    return str(day or current_quota_day()).strip()
+    return str(day or beijing_date_str()).strip()
 
 
 def _charges(data: dict[str, Any]) -> list[dict[str, Any]]:

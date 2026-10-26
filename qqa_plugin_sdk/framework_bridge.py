@@ -21,6 +21,10 @@ class UserRoleFact(Protocol):
     def __call__(self, user_id: str) -> bool: ...
 
 
+class GroupMemberInfoFact(Protocol):
+    def __call__(self, group_id: str, user_id: str, refresh: bool) -> dict[str, Any]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -41,6 +45,7 @@ class FrameworkBridge:
     feature_enabled_lookup: FeatureEnabledLookup | None = None
     leader_or_above_lookup: UserRoleFact | None = None
     system_master_lookup: UserRoleFact | None = None
+    group_member_info_lookup: GroupMemberInfoFact | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -75,3 +80,10 @@ class FrameworkBridge:
         if self.system_master_lookup is None:
             raise RuntimeError('system master lookup is not configured')
         return bool(self.system_master_lookup(str(user_id)))
+
+    def group_member_info(self, group_id: str, user_id: str, *, refresh: bool = False) -> dict[str, Any]:
+        """Return one SnowLuma-backed member fact without exposing a client."""
+        if self.group_member_info_lookup is None:
+            raise RuntimeError('group member info lookup is not configured')
+        value = self.group_member_info_lookup(str(group_id), str(user_id), bool(refresh))
+        return dict(value) if isinstance(value, dict) else {}

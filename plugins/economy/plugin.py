@@ -4,7 +4,6 @@ from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.group_level_quota import check_group_level_quota, increment_group_level_usage
 from qq_agent_service.app.quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
@@ -14,6 +13,7 @@ from qq_agent_service.app.quota_overage import (
     get_daily_qqma_access_context,
     qqma_extra_usage_insufficient_text,
 )
+from plugins.economy import group_level_quota
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
 
@@ -81,9 +81,11 @@ class EconomyPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        group_level_quota.configure(framework=self.services.framework)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        group_level_quota.configure(framework=services.framework)
 
     def group_enabled(self, group_id: str | int | None) -> bool:
         """Return whether this group has explicitly enabled the economy plugin."""
@@ -174,7 +176,7 @@ class EconomyPlugin:
                 }],
             )
         quota_policy = self._qqma_config().get('group_level_quota')
-        quota_info = check_group_level_quota(gid, uid, config=quota_policy)
+        quota_info = group_level_quota.check_group_level_quota(gid, uid, config=quota_policy)
         events = [{
             'event_type': 'group_quota_checked',
             'payload': {
@@ -184,7 +186,7 @@ class EconomyPlugin:
             },
         }]
         if quota_info.get('allowed', True):
-            increment_group_level_usage(gid, uid, config=quota_policy)
+            group_level_quota.increment_group_level_usage(gid, uid, config=quota_policy)
             return self._qqma_access_receipt(allowed=True, audit_events=events)
         charge = charge_daily_qqma_access(uid, gid, 1, quota_info=quota_info)
         quota_info = dict(quota_info or {})
@@ -434,6 +436,10 @@ class EconomyPlugin:
             return PluginResult.pass_(plugin=self.name, reason='group_not_enabled')
 
         candidates: list[tuple[str, Handler]] = []
+        if group_level_quota.is_group_level_command(text):
+            candidates.append(('group_level_quota', lambda value, legacy: group_level_quota.try_handle_command(
+                value, legacy, config=self._qqma_config().get('group_level_quota'),
+            )))
         if _looks_like_item_usage(text, legacy_context):
             candidates.append(('item_usage', item_usage.try_handle))
         if _looks_like_merit_or_asset(text):

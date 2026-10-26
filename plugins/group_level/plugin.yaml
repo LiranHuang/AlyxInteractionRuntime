@@ -1,6 +1,0 @@
-name: group_level
-module: plugins.group_level.plugin
-factory: create_plugin
-priority: 52
-enabled: true
-config: {}

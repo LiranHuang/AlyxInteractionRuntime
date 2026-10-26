@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.app import group_level_quota
+from types import SimpleNamespace
+
+from plugins.economy import group_level_quota
 
 
 class Patch:
@@ -40,18 +42,40 @@ def _snapshot_for(member_role: str, used: int = 0, *, is_master: bool = False):
         'vip_roles': {'leader': 30, 'deputy': 25},
         'level_rules': {'0-9': 5, '10-29': 10, '30-59': 15, '60-100': 20},
     }
-    with Patch(group_level_quota, '_is_master_user', lambda user_id: is_master), \
-         Patch(group_level_quota, 'get_member_level_info', fake_member_info), \
-         Patch(group_level_quota, '_quota_cfg', lambda: policy), \
-         Patch(group_level_quota, 'current_quota_day', lambda: '2026-05-18'), \
+    bridge = SimpleNamespace(
+        audit=lambda *_args, **_kwargs: None,
+        is_system_master=lambda _user_id: is_master,
+        is_leader_or_above=lambda _user_id: False,
+        group_member_info=lambda group_id, user_id, *, refresh=False: fake_member_info(group_id, user_id, refresh),
+    )
+    previous_bridge = group_level_quota._FRAMEWORK
+    group_level_quota.configure(framework=bridge)
+    try:
+        with Patch(group_level_quota, 'current_quota_day', lambda _config=None: '2026-05-18'), \
          Patch(group_level_quota, '_load_json', lambda path, default: usage):
-        return group_level_quota.get_member_quota_snapshot('g1', user_id)
+            return group_level_quota.get_member_quota_snapshot('g1', user_id, config=policy)
+    finally:
+        group_level_quota.configure(framework=previous_bridge)
 
 
-def test_snowluma_adapter_config_loads_for_quota_identity_lookup():
-    cfg = group_level_quota._snowluma_cfg()
-    assert isinstance(cfg, dict)
-    assert str(cfg.get('api_base') or '').startswith('http')
+def test_quota_identity_lookup_uses_the_framework_bridge():
+    calls: list[tuple[str, str, bool]] = []
+    bridge = SimpleNamespace(
+        audit=lambda *_args, **_kwargs: None,
+        is_system_master=lambda _user_id: False,
+        is_leader_or_above=lambda _user_id: False,
+        group_member_info=lambda group_id, user_id, *, refresh=False: calls.append((group_id, user_id, refresh)) or {'ok': True, 'body': {'data': {'user_id': user_id, 'role': 'member', 'level': '20'}}},
+    )
+    previous_bridge = group_level_quota._FRAMEWORK
+    group_level_quota.configure(framework=bridge)
+    try:
+        with Patch(group_level_quota, '_load_json', lambda _path, default: default), Patch(group_level_quota, '_save_json', lambda *_args, **_kwargs: None):
+            result = group_level_quota.get_member_level_info('g1', 'u1', refresh=True)
+    finally:
+        group_level_quota.configure(framework=previous_bridge)
+    assert result['ok'] is True
+    assert result['data']['level'] == 20
+    assert calls == [('g1', 'u1', True)]
 
 
 def test_master_unlimited_quota():
@@ -85,7 +109,7 @@ def test_level_twenty_member_has_ten_daily_quota_and_paid_gate():
     assert snap['remaining'] == 0
     assert snap['role'] == 'member'
     with Patch(group_level_quota, 'get_member_quota_snapshot', lambda *a, **k: snap), Patch(group_level_quota, '_log', lambda *a, **k: None):
-        checked = group_level_quota.check_group_level_quota('g1', 'normal_member')
+        checked = group_level_quota.check_group_level_quota('g1', 'normal_member', config={'enabled': True})
     assert checked['allowed'] is False
 
 
@@ -95,8 +119,7 @@ def test_rules_text_matches_current_policy():
         'level_rules': {'0-9': 5, '10-29': 10, '30-59': 15, '60-100': 20},
         'vip_roles': {'deputy': 25, 'leader': 30},
     }
-    with Patch(group_level_quota, '_quota_cfg', lambda: policy):
-        text = group_level_quota.quota_rules_text()
+    text = group_level_quota.quota_rules_text(policy)
     assert '群等级额度规则：' in text
     assert '0-9级：5次/天' in text
     assert '10-29级：10次/天' in text
@@ -109,7 +132,7 @@ def test_rules_text_matches_current_policy():
 
 
 if __name__ == '__main__':
-    test_snowluma_adapter_config_loads_for_quota_identity_lookup()
+    test_quota_identity_lookup_uses_the_framework_bridge()
     test_master_unlimited_quota()
     test_leader_has_thirty_daily_free_quota()
     test_deputy_has_twenty_five_daily_free_quota()

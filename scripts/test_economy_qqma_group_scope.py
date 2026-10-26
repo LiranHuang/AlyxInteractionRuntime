@@ -45,8 +45,8 @@ def _plugin(groups: list[str]) -> EconomyPlugin:
 def test_acl_allowed_but_economy_disabled_group_has_zero_economy_effect() -> None:
     economy = _plugin([])
     blocked = '1149589927'
-    with Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not check quota'))), \
-         Patch(economy_module, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not increment quota'))), \
+    with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not check quota'))), \
+         Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not increment quota'))), \
          Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not charge daily access'))), \
          Patch(economy_module, 'charge_qqma_extra_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('disabled group must not charge image usage'))):
         access = economy.qqma_group_access(group_id=blocked, user_id='10001', content='hello', message_id='m-disabled')
@@ -79,11 +79,21 @@ def test_economy_commands_are_inert_in_a_group_outside_the_allowlist() -> None:
     assert result.reason == 'group_not_enabled'
 
 
+def test_economy_routes_group_level_commands_only_within_its_allowlist() -> None:
+    economy = _plugin(['g-paid'])
+    calls: list[dict] = []
+    with Patch(economy_module.group_level_quota, 'try_handle_command', lambda text, context, *, config: calls.append({'text': text, 'context': context, 'config': config}) or {'handled': True, 'reply': '额度规则'}):
+        result = economy.on_message(PluginContext(content='群等级额度', scene='group', group_id='g-paid', user_id='10001', message_id='m-quota-command'))
+    assert result.reply == '额度规则'
+    assert result.plugin == 'economy'
+    assert len(calls) == 1
+
+
 def test_explicitly_enabled_group_retains_quota_increment() -> None:
     economy = _plugin(['g-paid'])
     calls: list[tuple] = []
-    with Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'quota': 5, 'used': 0, 'level': 20, 'role': 'member'}), \
-         Patch(economy_module, 'increment_group_level_usage', lambda *args, **kwargs: calls.append(args) or {'used': 1}):
+    with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'quota': 5, 'used': 0, 'level': 20, 'role': 'member'}), \
+         Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: calls.append(args) or {'used': 1}):
         decision = economy.qqma_group_access(group_id='g-paid', user_id='10001', content='hello', message_id='m-enabled')
     assert decision['outcome'] == 'allowed'
     assert calls == [('g-paid', '10001')]
@@ -97,8 +107,8 @@ def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None
         ('unsafe', False, 'unsafe'),
         ('knowledge_rebuild_command', False, 'knowledge_rebuild_command'),
     ):
-        with Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not check quota'))), \
-             Patch(economy_module, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not increment quota'))), \
+        with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not check quota'))), \
+             Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not increment quota'))), \
              Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not charge access'))):
             decision = economy.qqma_group_access(
                 group_id='g-paid', user_id='10001', content='test', message_id='m-exempt',
@@ -312,12 +322,18 @@ def test_router_has_no_direct_group_quota_or_extra_wallet_imports() -> None:
     assert 'frontend_billing_note_text' not in source
     assert 'def _quota_exceeded_reply' not in source
     assert 'def _append_quota_billing_note' not in source
+    economy_source = (ROOT / 'plugins' / 'economy' / 'plugin.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.group_level_quota import' not in economy_source
+    assert 'from plugins.economy import group_level_quota' in economy_source
+    assert not (ROOT / 'plugins' / 'group_level' / '__init__.py').exists()
+    assert not (ROOT / 'qq_agent_service' / 'app' / 'group_level_quota.py').exists()
 
 
 if __name__ == '__main__':
     test_acl_allowed_but_economy_disabled_group_has_zero_economy_effect()
     test_production_economy_config_is_explicit_group_opt_in()
     test_economy_commands_are_inert_in_a_group_outside_the_allowlist()
+    test_economy_routes_group_level_commands_only_within_its_allowlist()
     test_explicitly_enabled_group_retains_quota_increment()
     test_economy_owns_all_group_quota_exemptions_before_quota_mutation()
     test_private_daily_access_is_owned_by_the_economy_plugin()

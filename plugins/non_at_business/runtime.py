@@ -200,13 +200,6 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'extract_leading_mentions': True,
     },
     {
-        'name': 'group_level',
-        'handler': _named_handler('group_level'),
-        'source': 'group_level_non_at',
-        'reason': 'group_level',
-        'mention_sender': True,
-    },
-    {
         'name': 'acl_list',
         'handler': _acl_list_try_handle,
         'source': 'acl_list_non_at',

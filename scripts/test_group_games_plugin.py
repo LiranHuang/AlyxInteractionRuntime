@@ -23,6 +23,9 @@ EXPECTED_ORDER = [
     'farm',
     'team_match',
     'title',
+    'comfyui_wai',
+    'acestep_singing',
+    'cosyvoice_tts',
     'weekly_legion_report',
     'multimodal_companion',
     'meme_learning',
@@ -31,7 +34,6 @@ EXPECTED_ORDER = [
     'all_members_counter',
     'join_request_admin',
     'group_card_audit',
-    'group_level',
     'pdf_reader',
     'ping',
     'summarize',
@@ -39,7 +41,10 @@ EXPECTED_ORDER = [
     'join_workflows',
     'non_at_business',
     'proactive',
+    'alyx_daily_welfare',
+    'persona_progression',
     'moderation',
+    'startup_wake_notice',
 ]
 
 

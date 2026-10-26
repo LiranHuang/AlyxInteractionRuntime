@@ -431,7 +431,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
     expected_names = {
         'wotb', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
-        'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
+        'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
         'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice',
     }
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names

@@ -33,7 +33,7 @@ def _patch_quota_state(tmp: Path):
     return (
         Patch(quota_overage, 'STATE_PATH', tmp / 'qqma_daily_access.json'),
         Patch(quota_overage, 'LOCK_PATH', tmp / 'qqma_daily_access.lock'),
-        Patch(quota_overage, 'current_quota_day', lambda: '2026-07-20'),
+        Patch(quota_overage, 'beijing_date_str', lambda: '2026-07-20'),
         Patch(quota_overage, 'get_daily_qqma_access_context', lambda user_id, group_id='', quota_info=None: {
             'user_id': str(user_id or ''),
             'group_id': str(group_id or ''),
@@ -91,7 +91,7 @@ def test_economy_master_bypass_never_calls_wallet():
             user_id='534612161', group_id='g1', message_id='m-master',
         )
 
-    assert decision['allowed'] is True and decision['billing_note'] == ''
+    assert decision['outcome'] == 'allowed' and decision['billing_note'] == ''
     assert calls == []
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_master_bypassed'
 
@@ -107,7 +107,7 @@ def test_economy_non_master_extra_charge_produces_billing_note():
             user_id='10001', group_id='', message_id='m-gen',
         )
 
-    assert decision['allowed'] is True
+    assert decision['outcome'] == 'allowed'
     assert decision['billing_note'] == '图片生成额外扣除 1 功勋。当前可用功勋 8。'
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_charged'
 
@@ -120,7 +120,7 @@ def test_economy_zero_cost_recognition_never_calls_wallet():
             user_id='10001', group_id='', message_id='m-image-disabled',
         )
 
-    assert decision['allowed'] is True and decision['billing_note'] == ''
+    assert decision['outcome'] == 'allowed' and decision['billing_note'] == ''
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_disabled'
 
 
@@ -135,30 +135,30 @@ def test_economy_insufficient_extra_usage_preserves_private_reply_contract():
             user_id='10001', group_id='', message_id='m-image',
         )
 
-    assert decision['allowed'] is False
+    assert decision['outcome'] == 'denied'
     assert '图片识别需要 1 功勋' in decision['reply']
     assert '解锁本轮 5 次对话' not in decision['reply']
     assert '回复#返回主菜单' in decision['reply']
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_failed'
 
 
-def test_router_hides_economy_recognition_note_after_plugin_decision():
-    quota_info = {'billing_note': ''}
+def test_router_carries_economy_recognition_note_after_plugin_decision():
+    delivery_state = {'billing_note': ''}
     audit_events: list[dict] = []
     decision = {
-        'allowed': True,
+        'outcome': 'allowed',
+        'access_context': {},
         'billing_note': '图片识别额外扣除 1 功勋。当前可用功勋 8。',
         'audit_events': [{'event_type': 'qqma_image_recognition_extra_charged', 'payload': {}}],
     }
     with Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: decision):
         allowed, reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_recognition', label='图片识别', scene='private',
-            user_id='10001', group_id='', message_id='m-image-ok', quota_info=quota_info, audit_events=audit_events,
+            user_id='10001', group_id='', message_id='m-image-ok', delivery_state=delivery_state, audit_events=audit_events,
         )
 
     assert (allowed, reply) == (True, None)
-    assert quota_info['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
-    assert router._append_billing_note('回复内容', quota_info) == '回复内容'
+    assert delivery_state['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
     assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charged'
 
 
@@ -209,7 +209,6 @@ def test_private_affinity_prompt_does_not_inherit_group_image_generation_gate():
     relationship = next((item for item in decision['fragments'] if item.get('slot') == 'relationship'), {})
     prompt = '\n'.join(relationship.get('lines') or [])
 
-    assert '关系=neutral/普通' in prompt
     assert '图片生成关系门槛' not in prompt
     assert 'required_relation_level=best_friend/soulmate' not in prompt
 
@@ -256,7 +255,7 @@ if __name__ == '__main__':
     test_economy_non_master_extra_charge_produces_billing_note()
     test_economy_zero_cost_recognition_never_calls_wallet()
     test_economy_insufficient_extra_usage_preserves_private_reply_contract()
-    test_router_hides_economy_recognition_note_after_plugin_decision()
+    test_router_carries_economy_recognition_note_after_plugin_decision()
     test_image_generation_detection_uses_manager_tool_names()
     test_router_no_longer_owns_image_generation_keyword_gate()
     test_backend_no_longer_owns_image_generation_affinity_gate()

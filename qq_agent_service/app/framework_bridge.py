@@ -34,6 +34,11 @@ def _mark_group_essence(message_id: str) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _group_member_info(group_id: str, user_id: str, refresh: bool) -> dict[str, Any]:
+    value = get_snowluma_client().get_group_member_info(group_id, user_id, no_cache=refresh)
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def build_framework_bridge() -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=_feature_config,
@@ -52,4 +57,5 @@ def build_framework_bridge() -> FrameworkBridge:
         feature_enabled_lookup=is_feature_enabled,
         leader_or_above_lookup=is_leader_or_above,
         system_master_lookup=is_system_master,
+        group_member_info_lookup=_group_member_info,
     )

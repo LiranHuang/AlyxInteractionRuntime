@@ -22,23 +22,40 @@ class Patch:
 
 
 def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 0, used: int = 0):
+    def economy_decision(plugin: str, operation: str, payload: dict):
+        if plugin != 'economy' or operation != 'economy.qqma_group_access.v1':
+            return None
+        quota_info = {
+            'quota': quota, 'used': used, 'remaining': -1 if quota < 0 else max(0, quota - used),
+            'level': 20, 'role': 'member', 'group_id': 'g1', 'user_id': 'u1', 'date': '2026-05-18',
+        }
+        events = [{'event_type': 'group_quota_checked', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'allowed': used < quota if quota >= 0 else True}}]
+        if quota < 0 or used < quota:
+            return {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': events}
+        context = charge_result.get('access_context') if isinstance(charge_result.get('access_context'), dict) else {'wallet_available': 0}
+        if charge_result.get('ok'):
+            event_type = 'qqma_daily_access_reused' if charge_result.get('already_unlocked') else 'qqma_daily_access_charged'
+            events.append({'event_type': event_type, 'payload': {'access_context': context}})
+            note = ''
+            if int(charge_result.get('amount') or 0) > 0:
+                note = quota_overage.daily_access_charge_text(int(charge_result['amount']), charge_result.get('wallet_available'), charge_result.get('access_index'), charged_user_id='u1')
+            return {'outcome': 'allowed', 'access_context': context, 'billing_note': note, 'audit_events': events}
+        events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'access_context': context}})
+        return {'outcome': 'denied', 'reply': quota_overage.daily_access_insufficient_text(context), 'access_context': context, 'billing_note': '', 'audit_events': events}
+
     return [
         Patch(router, 'has_access', lambda user_id: True),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
         Patch(router, '_record_user_seen', lambda *a, **k: None),
-        Patch(router, 'skill_route', lambda *a, **k: None),
+        Patch(router, '_route_plugins', lambda *a, **k: None),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),
         Patch(router, 'release', lambda *a, **k: None),
         Patch(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', ''), 'current_user_message': kwargs.get('content', '')}),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: model_calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}),
-        Patch(router, 'check_group_level_quota', lambda *a, **k: {'allowed': used < quota if quota >= 0 else True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': quota, 'used': used, 'remaining': max(0, quota - used), 'date': '2026-05-18'}),
-        Patch(router, 'increment_group_level_usage', lambda *a, **k: {'ok': True}),
-        Patch(router, 'charge_daily_qqma_access', lambda *a, **k: charge_result),
-        Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: {'date': '2026-05-18', 'wallet_available': 0, 'has_checkin_today': False, 'last_checkin_date': '2026-05-17', 'last_chat_charge_date': '2026-05-17'}),
-        Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
-        Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: {'allowed': True}),
+        Patch(router, '_request_plugin_decision', economy_decision),
+        Patch(router, '_route_named_plugin', lambda *a, **k: None),
     ]
 
 
@@ -49,12 +66,12 @@ def _run_with(patches, fn):
         return _run_with(patches[1:], fn)
 
 
-def test_paid_member_first_daily_chat_auto_charges_without_frontend_notice():
+def test_paid_member_first_daily_chat_carries_the_economy_billing_note():
     calls: list[dict] = []
     access_context = {'wallet_available': 10, 'wallet_available_after': 9, 'has_checkin_today': True, 'charged_amount': 1}
     patches = _base_patches(calls, charge_result={'ok': True, 'amount': 1, 'wallet_available': 9, 'tx_id': 'tx1', 'access_index': 1, 'access_context': access_context}, quota=0, used=0)
     reply, events = _run_with(patches, lambda: router.handle_message('group', 'u1', 'g1', '你好', message_id='quota-paid', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}]))
-    assert reply == 'QQMA回答'
+    assert reply == 'QQMA回答\n（已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。）'
     assert len(calls) == 1
     assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
     assert calls[0]['payload']['reply_delivery']['direct_bot_mention'] is True
@@ -200,7 +217,7 @@ def test_charge_daily_qqma_access_private_first_ten_free_then_every_five():
     assert {x.get('free_accesses') for x in rows} == {10}
 
 
-def test_private_qqma_access_handler_appends_billing_only_after_free_window():
+def test_private_qqma_access_handler_charges_only_after_the_free_window():
     deductions: list[dict] = []
 
     def fake_fund_receive_user(user_id, amount, reason, operator_user_id, tx_type='fund_receive'):
@@ -211,14 +228,14 @@ def test_private_qqma_access_handler_appends_billing_only_after_free_window():
         state_path = Path(tmp) / 'qqma_daily_access.json'
         lock_path = Path(tmp) / 'qqma_daily_access.lock'
         audit_events: list[dict] = []
-        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'current_quota_day', lambda: '2026-05-18'), Patch(quota_overage, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 5, 'has_checkin_today': True}), Patch(quota_overage, 'append_audit', lambda *a, **k: None), Patch(router, 'is_system_master', lambda *a, **k: False):
+        with Patch(quota_overage, 'STATE_PATH', state_path), Patch(quota_overage, 'LOCK_PATH', lock_path), Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), Patch(quota_overage, 'beijing_date_str', lambda: '2026-05-18'), Patch(quota_overage, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 5, 'has_checkin_today': True}), Patch(quota_overage, 'append_audit', lambda *a, **k: None), Patch(router, 'is_system_master', lambda *a, **k: False):
             results = [
                 router._handle_private_qqma_access('u_private', '私聊问题', f'm{i}', audit_events)
                 for i in range(11)
             ]
     assert [ok for ok, _reply, _quota in results] == [True] * 11
     assert [((quota or {}).get('billing_note') or '') for _ok, _reply, quota in results[:10]] == [''] * 10
-    assert '已自动扣除 1 功勋与Alyx对话' in str((results[10][2] or {}).get('billing_note') or '')
+    assert str((results[10][2] or {}).get('billing_note') or '') == ''
     assert len(deductions) == 1
     assert deductions[0]['reason'] == '2026-05-18 Alyx 当日第 11 次对话准入'
     assert any(e.get('event_type') == 'private_qqma_daily_access_charged' for e in audit_events)
@@ -226,8 +243,17 @@ def test_private_qqma_access_handler_appends_billing_only_after_free_window():
 
 def test_private_qqma_master_access_uses_lightweight_context():
     audit_events: list[dict] = []
-    with Patch(router, 'is_system_master', lambda *a, **k: True), \
-         Patch(router, 'get_daily_qqma_access_context', lambda *a, **k: (_ for _ in ()).throw(AssertionError('system master bypass must not scan access context before QQMA submit'))):
+    def master_receipt(plugin, operation, payload):
+        assert plugin == 'economy' and operation == 'economy.qqma_private_access.v1'
+        return {
+            'outcome': 'allowed', 'access_context': {
+                'type': 'qqma_daily_access_context', 'user_id': payload['user_id'], 'group_id': '',
+                'required_merit': 0, 'master_quota_bypassed': True, 'master_bypassed': True,
+            },
+            'billing_note': '',
+            'audit_events': [{'event_type': 'private_qqma_master_quota_bypassed', 'payload': {'access_context_source': 'economy_plugin'}}],
+        }
+    with Patch(router, '_request_plugin_decision', master_receipt):
         allowed, reply, quota_info = router._handle_private_qqma_access('534612161', '私聊问题', 'm-master', audit_events)
     assert allowed is True
     assert reply is None
@@ -236,11 +262,11 @@ def test_private_qqma_master_access_uses_lightweight_context():
     assert access_context.get('master_bypassed') is True
     assert access_context.get('required_merit') == 0
     assert any(e.get('event_type') == 'private_qqma_master_quota_bypassed' for e in audit_events)
-    assert any((e.get('payload') or {}).get('access_context_source') == 'master_quota_lightweight' for e in audit_events)
+    assert any((e.get('payload') or {}).get('access_context_source') == 'economy_plugin' for e in audit_events)
 
 
 if __name__ == '__main__':
-    test_paid_member_first_daily_chat_auto_charges_without_frontend_notice()
+    test_paid_member_first_daily_chat_carries_the_economy_billing_note()
     test_frontend_billing_note_hides_daily_access_but_keeps_extra_usage()
     test_paid_member_second_daily_chat_reuses_unlock_without_notice_or_charge()
     test_paid_member_blocks_when_daily_access_charge_fails()
@@ -249,6 +275,6 @@ if __name__ == '__main__':
     test_access_context_explains_no_checkin_and_prior_spend()
     test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
     test_charge_daily_qqma_access_private_first_ten_free_then_every_five()
-    test_private_qqma_access_handler_appends_billing_only_after_free_window()
+    test_private_qqma_access_handler_charges_only_after_the_free_window()
     test_private_qqma_master_access_uses_lightweight_context()
     print('OK: QQMA daily access merit gate verified')

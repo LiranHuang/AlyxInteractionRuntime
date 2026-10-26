@@ -62,7 +62,6 @@ groups:
         group_card_audit: true
         team_match: true
         all_members_counter: true
-        group_level: true
         weekly_report: false
         join_request_auto_approve: true
         local_docs: false
@@ -89,7 +88,6 @@ groups:
         group_card_audit: true
         team_match: true
         all_members_counter: true
-        group_level: true
         weekly_report: true
         join_request_auto_approve: true
         local_docs: true
@@ -117,7 +115,6 @@ groups:
         group_card_audit: true
         team_match: true
         all_members_counter: true
-        group_level: true
         weekly_report: true
         join_request_auto_approve: true
         local_docs: true
@@ -144,7 +141,6 @@ groups:
         group_card_audit: false
         team_match: false
         all_members_counter: false
-        group_level: false
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false
@@ -171,7 +167,6 @@ groups:
         group_card_audit: false
         team_match: false
         all_members_counter: false
-        group_level: false
         weekly_report: false
         join_request_auto_approve: true
         local_docs: true
@@ -198,7 +193,6 @@ groups:
         group_card_audit: true
         team_match: true
         all_members_counter: false
-        group_level: true
         weekly_report: true
         join_request_auto_approve: true
         local_docs: false
@@ -225,7 +219,6 @@ groups:
         group_card_audit: false
         team_match: true
         all_members_counter: false
-        group_level: true
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false
@@ -252,7 +245,6 @@ groups:
         group_card_audit: false
         team_match: true
         all_members_counter: false
-        group_level: true
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false

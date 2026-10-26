@@ -673,19 +673,6 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
-- name: group_level
-  module: plugins.group_level.plugin
-  factory: create_plugin
-  priority: 52
-  enabled: true
-  permissions:
-  - group.level
-  state_dir: qq_agent_service/state/plugins/group_level
-  config:
-    scope:
-      default: enabled
-      enabled_groups: []
-      disabled_groups: []
 - name: pdf_reader
   module: plugins.pdf_reader.plugin
   factory: create_plugin

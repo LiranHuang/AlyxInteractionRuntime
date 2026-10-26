@@ -21,23 +21,27 @@ class Patch:
 
 
 def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_result: dict | None = None):
+    def plugin_decision(plugin, operation, _payload):
+        if plugin == 'wotb' and operation == 'wotb.chat_gate_bypass_decision.v1':
+            return {'bypass': False}
+        if plugin == 'wotb' and operation == 'wotb.chat_gate_identity_check.v1':
+            return {'gate': chat_gate_result or {'allowed': True}}
+        return None
+
     return [
         Patch(router, 'has_access', lambda user_id: False),
         Patch(router, 'is_feature_enabled', lambda group_id, feature: bool(chat_gate_enabled) if feature == 'chat_gate' else False),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
         Patch(router, '_record_user_seen', lambda *a, **k: None),
-        Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
-        Patch(router, 'skill_route', lambda *a, **k: None),
+        Patch(router, '_route_plugins', lambda *a, **k: None),
+        Patch(router, '_route_named_plugin', lambda *a, **k: None),
+        Patch(router, '_request_plugin_decision', plugin_decision),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),
         Patch(router, 'release', lambda *a, **k: None),
         Patch(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}),
-        Patch(router, 'check_group_level_quota', lambda *a, **k: {'allowed': True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': 10, 'used': 0, 'remaining': 10, 'date': '2026-05-18'}),
-        Patch(router, 'increment_group_level_usage', lambda *a, **k: {'ok': True}),
-        Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False),
-        Patch(router.wotb_stats, 'chat_gate_wotb_identity_check', lambda *a, **k: (chat_gate_result or {'allowed': True})),
     ]
 
 

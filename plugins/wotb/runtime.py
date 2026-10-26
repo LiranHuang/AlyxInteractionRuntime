@@ -19,8 +19,8 @@ from typing import Any
 from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
 from qq_agent_service.app.config_service import get_qqmanager_wotb_state_root, get_wotb_bindings_path
 from qq_agent_service.app.group_identity_gate import build_group_card_identity_index, identity_gate_check
-from qq_agent_service.app.group_level_quota import current_quota_day
 from qq_agent_service.app.group_registry import is_feature_enabled
+from qq_agent_service.app.time_service import beijing_date_str
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -488,7 +488,7 @@ WOTB_STATS_DAILY_PASS_REASON_PREFIX = '战绩查询日通行'
 
 def _wotb_stats_pass_day(context: dict[str, Any] | None = None) -> str:
     try:
-        return str(current_quota_day()).strip()
+        return str(beijing_date_str()).strip()
     except Exception:
         return _utc_now().strftime('%Y-%m-%d')
 

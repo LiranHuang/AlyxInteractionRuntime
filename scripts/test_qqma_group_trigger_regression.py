@@ -147,15 +147,13 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'get_recent', lambda *args, **kwargs: [], create=True),
         patch.object(router, '_record_user_seen', lambda *args, **kwargs: None, create=True),
-        patch.object(router, 'get_help_reply', lambda *args, **kwargs: ('', ''), create=True),
-        patch.object(router, 'skill_route', lambda *args, **kwargs: None, create=True),
+        patch.object(router, '_route_plugins', lambda *args, **kwargs: None, create=False),
+        patch.object(router, '_request_plugin_decision', lambda *args, **kwargs: None, create=False),
         patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),
         patch.object(router, 'try_acquire', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
         patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}, create=True),
         patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}, create=True),
-        patch.object(router, 'check_group_level_quota', lambda *args, **kwargs: {'allowed': True, 'enabled': True, 'group_id': 'g1', 'user_id': 'u1', 'quota': 10, 'used': 0, 'remaining': 10, 'date': '2026-10-25'}, create=True),
-        patch.object(router, 'increment_group_level_usage', lambda *args, **kwargs: {'ok': True}, create=True),
     ]
     cases = [
         ('at', [{'type': 'at', 'data': {'qq': '2267236706'}}], False),
