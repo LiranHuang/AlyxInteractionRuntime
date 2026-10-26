@@ -395,14 +395,6 @@ def _route_affinity_command(
     return '好感度系统暂不可用喵。'
 
 
-def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
-    decision = _request_plugin_decision('arsenal', 'arsenal.explicit_product_match.v1', {
-        'text': str(text or ''), 'user_id': str(user_id or ''),
-    })
-    products = decision.get('products') if isinstance(decision, dict) else None
-    return [dict(product) for product in products if isinstance(product, dict)] if isinstance(products, list) else []
-
-
 def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
     decision = _request_plugin_decision('arsenal', 'arsenal.private_passthrough_classification.v1', {
         'user_id': str(user_id or ''),
@@ -826,83 +818,6 @@ def _recent_identity_from_speaker(
     }
 
 
-ARSENAL_PURCHASE_ACTION_PATTERN = re.compile(r'(买|购买|下单|想买|想要|我要|我想|来一|多少钱|价格|怎么弄|怎么下单|有没有)')
-ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass)')
-ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
-ARSENAL_GENERIC_RECHARGE_PATTERN = re.compile(r'(军火库|代充|充值|氪金|查看商品|军火库商品)')
-
-
-def _has_arsenal_recharge_intent(current_text: str, quoted_text: str, recent: list[dict] | None) -> bool:
-    """Detect current recharge intent without treating ordinary WOTB chat as commerce."""
-    text = str(current_text or '').strip()
-    if not text:
-        return False
-    if ARSENAL_GENERIC_RECHARGE_PATTERN.search(text):
-        return True
-    if ARSENAL_PURCHASE_ACTION_PATTERN.search(text) and ARSENAL_PRODUCT_HINT_PATTERN.search(text):
-        return True
-    context_parts = [str(quoted_text or '')]
-    for item in (recent or [])[-4:]:
-        if isinstance(item, dict):
-            context_parts.append(str(item.get('text') or item.get('content') or ''))
-    context = '\n'.join(part for part in context_parts if part)
-    return bool(ARSENAL_PRONOUN_PURCHASE_PATTERN.search(text) and ARSENAL_PRODUCT_HINT_PATTERN.search(context))
-
-
-def _arsenal_qqa_tool_context(
-    *,
-    current_text: str,
-    quoted_text: str,
-    recent: list[dict] | None,
-    scene: str,
-    user_id: str | None,
-    group_id: str | None,
-    message_id: str | None,
-    display_name: str,
-    sender_card: str,
-    nickname: str,
-) -> dict[str, Any]:
-    normalized_scene = str(scene or ('group' if str(group_id or '').strip() else 'private'))
-    products = []
-    if normalized_scene == 'private':
-        products = _arsenal_explicit_product_matches(current_text, user_id)
-    if products:
-        return {
-            'enabled': True,
-            'mode': 'explicit_product_selection',
-            'intent': 'explicit_arsenal_product_name',
-            'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_qqa_tool.py'),
-            'recommended_command': str(current_text or '').strip(),
-            'matched_product_names': [str(product.get('name') or '') for product in products[:8]],
-            'content': str(current_text or ''),
-            'scene': 'private',
-            'group_id': '',
-            'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'display_name': str(display_name or ''),
-            'sender_card': str(sender_card or ''),
-            'nickname': str(nickname or ''),
-        }
-    if not _has_arsenal_recharge_intent(current_text, quoted_text, recent):
-        return {}
-    return {
-        'enabled': False,
-        'mode': 'activation_guidance',
-        'intent': 'generic_arsenal_recharge_intent',
-        'tool_script': str(QQAGENT_ROOT / 'scripts' / 'qqma_qqa_tool.py'),
-        'recommended_command': '军火库',
-        'content': str(current_text or ''),
-        'scene': normalized_scene,
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'message_id': str(message_id or ''),
-        'display_name': str(display_name or ''),
-        'sender_card': str(sender_card or ''),
-        'nickname': str(nickname or ''),
-    }
-
-
-
 def _build_qqma_prompt_payload(
     *,
     base_payload: dict[str, Any] | None,
@@ -964,23 +879,17 @@ def _build_qqma_prompt_payload(
         'group_id': group_id,
         'current_text': current_text,
         'task_type': effective_task_type,
+        'scene': 'group' if group_id else 'private',
+        'message_id': str(payload.get('message_id') or ''),
+        'quoted_text': quoted_context,
+        'recent': recent_list,
+        'display_name': str(display_name or ''),
+        'sender_card': str(sender_card or ''),
+        'nickname': str(nickname or ''),
         'user_profile_context': user_profile_ctx,
         'cat_feeding_inventory': dict(cat_feeding_ctx),
     })
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
-    scene = 'group' if group_id else 'private'
-    arsenal_tool_context = _arsenal_qqa_tool_context(
-        current_text=current_text,
-        quoted_text=quoted_context,
-        recent=recent_list,
-        scene=scene,
-        user_id=user_id,
-        group_id=group_id,
-        message_id=str(payload.get('message_id') or ''),
-        display_name=display_name,
-        sender_card=sender_card,
-        nickname=nickname,
-    )
 
     moderation_capability, meme_learning_prompt_context = _prompt_plugin_fragments(group_id)
     payload.update({
@@ -1030,15 +939,6 @@ def _build_qqma_prompt_payload(
         # the plugin only renders already-promoted reusable rules.
         'meme_learning_prompt_context': meme_learning_prompt_context,
     })
-    if arsenal_tool_context:
-        payload['arsenal_qqa_tool'] = arsenal_tool_context
-        if audit_events is not None:
-            audit_events.append({'event_type': 'arsenal_qqa_tool_context_attached', 'payload': {
-                'user_id': str(user_id or ''),
-                'group_id': str(group_id or ''),
-                'message_id': str(payload.get('message_id') or ''),
-                'intent': arsenal_tool_context.get('intent'),
-            }})
     return payload, {
         'profile_summary': profile_summary,
         'recent_user_memory_count': recent_user_memory_count,

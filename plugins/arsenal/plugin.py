@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -27,6 +28,7 @@ from plugins.arsenal import runtime as ironblood_arsenal
 
 ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
+ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
 ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classification.v1'
 ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
@@ -58,6 +60,10 @@ ARSENAL_PRIVATE_SESSION_STEPS = {
 ARSENAL_FREEFORM_PRIVATE_SESSION_STEPS = {
     'collect_credentials',
 }
+ARSENAL_PURCHASE_ACTION_PATTERN = re.compile(r'(买|购买|下单|想买|想要|我要|我想|来一|多少钱|价格|怎么弄|怎么下单|有没有)')
+ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass)')
+ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
+ARSENAL_GENERIC_RECHARGE_PATTERN = re.compile(r'(军火库|代充|充值|氪金|查看商品|军火库商品)')
 
 
 def _qqma_unread_instruction_interaction(action: Any, *, scene: str) -> bool:
@@ -128,6 +134,69 @@ class ArsenalRouteService:
 
     def match_explicit_product_names(self, text: str, user_id: str) -> list[dict[str, Any]]:
         return ironblood_arsenal.match_explicit_product_names(text, user_id)
+
+    def qqma_prompt_fragments(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """Own commerce-intent recognition and the resulting QQMA prompt block."""
+        if str(payload.get('task_type') or '').strip() == 'group_proactive_topic':
+            return []
+        text = str(payload.get('current_text') or '').strip()
+        if not text:
+            return []
+        group_id = str(payload.get('group_id') or '').strip()
+        requested_scene = str(payload.get('scene') or '').strip()
+        scene = requested_scene if requested_scene in {'private', 'group'} else ('group' if group_id else 'private')
+        user_id = str(payload.get('user_id') or '').strip()
+        message_id = str(payload.get('message_id') or '').strip()
+        if scene == 'private':
+            matches = self.match_explicit_product_names(text, user_id)
+            products = [dict(product) for product in matches if isinstance(product, dict)] if isinstance(matches, list) else []
+            if products:
+                names = [str(product.get('name') or '') for product in products[:8]]
+                tool_script = str(Path(__file__).resolve().parents[2] / 'scripts' / 'qqma_qqa_tool.py')
+                return [{
+                    'slot': 'arsenal_commerce',
+                    'priority': 72,
+                    'lines': [
+                        '【铁血军火库工具上下文】',
+                        'tool_intent: explicit_arsenal_product_selection',
+                        f'tool_script: {tool_script}',
+                        f'recommended_command: {text}',
+                        f'matched_product_names: {json.dumps(names, ensure_ascii=False)}',
+                        'scene: private',
+                        f'user_id: {user_id}',
+                        'group_id: ',
+                        f'message_id: {message_id}',
+                        '规则: 当前私聊消息明确匹配到在售商品名。必须调用上述 QQA 本地工具，把当前商品原文交给军火库私聊购买状态机并拉起对应商品选择页。',
+                        '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene=private、user_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
+                        '禁止: 不得调用 qqma_recharge_action；该 action 只属于已付款订单后的执行 runner。不得手写确认页、价格或口头宣称已经切换商品。',
+                    ],
+                }]
+        if not self._has_recharge_intent(text, str(payload.get('quoted_text') or ''), payload.get('recent')):
+            return []
+        return [{
+            'slot': 'arsenal_commerce',
+            'priority': 72,
+            'lines': [
+                '【铁血军火库路由上下文】',
+                'mode: activation_guidance',
+                '规则: 当前消息只有泛代充/充值/购买意图，没有明确匹配到在售商品名。只提示用户发送“军火库”激活 QQA 标准代充流程。',
+                '禁止: 不得调用 qqma_recharge_action，不得调用商品购买工具，不得让用户直接回复商品名，不得手写商品或价格。',
+                '边界: 群聊只引导私聊发送“军火库”；付款、登录邮箱、密码、下单细节不得在群里收集。',
+            ],
+        }]
+
+    @staticmethod
+    def _has_recharge_intent(current_text: str, quoted_text: str, recent: Any) -> bool:
+        if ARSENAL_GENERIC_RECHARGE_PATTERN.search(current_text):
+            return True
+        if ARSENAL_PURCHASE_ACTION_PATTERN.search(current_text) and ARSENAL_PRODUCT_HINT_PATTERN.search(current_text):
+            return True
+        context_parts = [quoted_text]
+        for item in (recent if isinstance(recent, list) else [])[-4:]:
+            if isinstance(item, dict):
+                context_parts.append(str(item.get('text') or item.get('content') or ''))
+        context = '\n'.join(part for part in context_parts if part)
+        return bool(ARSENAL_PRONOUN_PURCHASE_PATTERN.search(current_text) and ARSENAL_PRODUCT_HINT_PATTERN.search(context))
 
     def is_passthrough_chat(self, user_id: str | None) -> bool:
         return bool(ironblood_arsenal.is_passthrough_chat(user_id))
@@ -403,6 +472,16 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'products': [dict(product) for product in products if isinstance(product, dict)] if isinstance(products, list) else []},
+            })
+        if operation == ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION:
+            try:
+                fragments = self.service.qqma_prompt_fragments(payload)
+            except Exception as exc:
+                self.services.audit('arsenal_qqma_prompt_fragments_failed', error_type=exc.__class__.__name__)
+                fragments = []
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'available', 'fragments': fragments if isinstance(fragments, list) else []},
             })
         if operation == ARSENAL_PRIVATE_PASSTHROUGH_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={

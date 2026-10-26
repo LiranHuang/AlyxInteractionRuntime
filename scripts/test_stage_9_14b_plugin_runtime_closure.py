@@ -717,10 +717,6 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
 
     original = router._route_named_plugin
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': [{'name': 'ok'}, 'bad', 3]}}
-        assert router._arsenal_explicit_product_matches('x', 'u1') == [{'name': 'ok'}]
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': {'name': 'bad'}}}
-        assert router._arsenal_explicit_product_matches('x', 'u1') == []
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': False}}
         assert router._arsenal_private_passthrough('u1') is False
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': 'false'}}
@@ -736,6 +732,8 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     assert '.match_explicit_product_names(' not in source
     assert '.is_passthrough_chat(' not in source
     assert '.private_main_menu(' not in source
+    assert '_arsenal_explicit_product_matches' not in source
+    assert '_arsenal_qqa_tool_context' not in source
 
 
 def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> None:

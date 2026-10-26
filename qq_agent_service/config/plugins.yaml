@@ -88,6 +88,8 @@ plugins:
   factory: create_plugin
   priority: 35
   enabled: true
+  qqma_prompt_injection:
+    operation: arsenal.qqma_prompt_fragments.v1
   permissions:
   - arsenal.catalog
   - arsenal.orders

@@ -171,8 +171,95 @@ def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
     assert proactive_fragments == [], 'proactive tick must not receive persona prompt fragments'
 
 
+def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
+    """The framework only collects/renders the Arsenal-owned commerce receipt."""
+    common = {
+        'task_type': 'chat',
+        'user_id': '534612161',
+        'display_name': 'Leon',
+        'sender_card': 'Leon',
+        'nickname': 'LeonYellow',
+    }
+    with patch('plugins.arsenal.runtime.match_explicit_product_names', return_value=[{'name': '进阶战令'}]):
+        private_payload, _private_ctx = _build_qqma_prompt_payload(
+            base_payload={'task_type': 'chat', 'message_id': 'build-product-001'},
+            current_text='进阶战令',
+            raw_content='进阶战令',
+            group_id='',
+            current_speaker={'user_id': '534612161', 'group_id': '', 'nickname': 'LeonYellow', 'roles': ['owner']},
+            recent=[],
+            quoted_context_obj={'present': False, 'text': ''},
+            quoted_context='',
+            **common,
+        )
+    assert 'arsenal_qqa_tool' not in private_payload, 'retired router-owned arsenal field must not survive payload assembly'
+    private_fragments = [
+        fragment for fragment in private_payload['plugin_prompt_fragments']
+        if str(fragment.get('owner') or '') == 'arsenal'
+    ]
+    assert len(private_fragments) == 1
+    assert private_fragments[0]['slot'] == 'arsenal_commerce'
+    assert private_fragments[0]['priority'] == 72
+    private_message = _message_text_for_payload(private_payload)
+    assert private_message.count('【铁血军火库工具上下文】') == 1
+    assert 'matched_product_names: ["进阶战令"]' in private_message
+    assert '不得调用 qqma_recharge_action' in private_message
+
+    group_payload, _group_ctx = _build_qqma_prompt_payload(
+        base_payload={'task_type': 'chat', 'message_id': 'build-arsenal-001'},
+        current_text='买那个礼包',
+        raw_content='买那个礼包',
+        group_id='987654321',
+        current_speaker={'user_id': '534612161', 'group_id': '987654321', 'card': 'Leon', 'nickname': 'LeonYellow', 'roles': ['owner']},
+        recent=[{'role': 'assistant', 'user_id': '2267236706', 'group_id': '987654321', 'message_id': 'prev-arsenal', 'text': 'VIII Caernarvon Action X 礼包 ¥46'}],
+        quoted_context_obj={'present': True, 'text': 'VIII Caernarvon Action X 礼包 ¥46'},
+        quoted_context='VIII Caernarvon Action X 礼包 ¥46',
+        **common,
+    )
+    assert 'arsenal_qqa_tool' not in group_payload
+    group_fragments = [
+        fragment for fragment in group_payload['plugin_prompt_fragments']
+        if str(fragment.get('owner') or '') == 'arsenal'
+    ]
+    assert len(group_fragments) == 1 and group_fragments[0]['slot'] == 'arsenal_commerce'
+    group_message = _message_text_for_payload(group_payload)
+    assert group_message.count('【铁血军火库路由上下文】') == 1
+    assert '只提示用户发送“军火库”' in group_message
+    assert '不得调用 qqma_recharge_action' in group_message
+    assert group_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembly'
+    assert group_payload.get('conversation_context', {}).get('recent') == []
+
+    ordinary_payload, _ordinary_ctx = _build_qqma_prompt_payload(
+        base_payload={'task_type': 'chat', 'message_id': 'build-normal-001'},
+        current_text='今天晚上几点开车',
+        raw_content='今天晚上几点开车',
+        group_id='987654321',
+        current_speaker={'user_id': '534612161', 'group_id': '987654321', 'card': 'Leon', 'nickname': 'LeonYellow', 'roles': ['owner']},
+        recent=[],
+        quoted_context_obj={'present': False, 'text': ''},
+        quoted_context='',
+        **common,
+    )
+    assert not [fragment for fragment in ordinary_payload['plugin_prompt_fragments'] if str(fragment.get('owner') or '') == 'arsenal']
+
+    tick_fragments = [
+        fragment for fragment in collect_qqma_prompt_fragments({
+            'user_id': '534612161', 'group_id': '987654321', 'current_text': '旁听话题',
+            'task_type': 'group_proactive_topic', 'scene': 'group',
+        }) if str(fragment.get('owner') or '') == 'arsenal'
+    ]
+    assert tick_fragments == [], 'proactive ticks must not receive Arsenal commerce fragments'
+
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'arsenal_qqa_tool' not in router_source
+    assert '_arsenal_qqa_tool_context_lines' not in backend_source
+    assert "plan.add('arsenal_tool'" not in backend_source
+
+
 def main() -> None:
     test_persona_relationship_fragment_uses_real_manifest_pipeline()
+    test_arsenal_commerce_fragment_uses_real_manifest_pipeline()
     group_payload = build_payload(group_id='987654321')
     private_payload = build_payload(group_id='')
     private_sentinel_payload = build_payload(group_id='private')
@@ -199,21 +286,6 @@ def main() -> None:
     image_payload['task_type'] = 'chat'
     image_payload['source_facts'] = [{'type': 'qq_chat_image_path', 'path': '/tmp/a.jpg', 'name': 'a.jpg'}]
     image_worker_req = _build_worker_request(image_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
-    arsenal_payload = build_payload(group_id='987654321')
-    arsenal_payload['current_user_message'] = '买那个礼包'
-    arsenal_payload['content'] = '买那个礼包'
-    arsenal_payload['quoted_context'] = {'present': True, 'text': 'VIII Caernarvon Action X 礼包 ¥46', 'author': 'Alyx', 'user_id': '2267236706'}
-    arsenal_payload['arsenal_qqa_tool'] = {
-        'enabled': False,
-        'mode': 'activation_guidance',
-        'tool_script': '/home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_qqa_tool.py',
-        'recommended_command': '军火库',
-        'scene': 'group',
-        'user_id': '534612161',
-        'group_id': '987654321',
-        'message_id': 'arsenal-msg-001',
-    }
-    arsenal_message = _message_text_for_payload(arsenal_payload)
     agent_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENTS.md').read_text(encoding='utf-8')
 
     assert knowledge_system == '', 'native knowledge requests must not opt into generic message-tool delivery'
@@ -231,95 +303,6 @@ def main() -> None:
     assert 'extra_system_prompt' not in image_worker_req, 'image+text bypass should not carry the dual-output interim prompt'
     assert 'message(action="send")' not in group_system, 'normal chat must not trigger message-tool delivery'
     assert 'send at most two interim replies total' not in group_system, 'normal chat must not carry the interim tool contract'
-    assert '【铁血军火库路由上下文】' in arsenal_message, 'generic recharge intent should inject activation guidance'
-    assert '只提示用户发送“军火库”' in arsenal_message
-    assert '不得调用 qqma_recharge_action' in arsenal_message
-
-    built_arsenal_payload, _built_ctx = _build_qqma_prompt_payload(
-        base_payload={'task_type': 'chat', 'message_id': 'build-arsenal-001'},
-        task_type='chat',
-        current_text='买那个礼包',
-        raw_content='买那个礼包',
-        user_id='534612161',
-        group_id='987654321',
-        display_name='Leon',
-        sender_card='Leon',
-        nickname='LeonYellow',
-        current_speaker={'user_id': '534612161', 'group_id': '987654321', 'card': 'Leon', 'nickname': 'LeonYellow', 'roles': ['owner']},
-        recent=[{'role': 'assistant', 'user_id': '2267236706', 'group_id': '987654321', 'message_id': 'prev-arsenal', 'text': 'VIII Caernarvon Action X 礼包 ¥46'}],
-        quoted_context_obj={'present': True, 'text': 'VIII Caernarvon Action X 礼包 ¥46'},
-        quoted_context='VIII Caernarvon Action X 礼包 ¥46',
-    )
-    generic_tool = built_arsenal_payload.get('arsenal_qqa_tool', {})
-    assert generic_tool.get('enabled') is False, 'generic/pronoun purchase intent must not invoke a purchase tool'
-    assert generic_tool.get('mode') == 'activation_guidance'
-    assert generic_tool.get('recommended_command') == '军火库'
-    assert built_arsenal_payload.get('recent') == [], 'QQMA payload must not forward standalone recent context outside memory assembler'
-    assert built_arsenal_payload.get('conversation_context', {}).get('recent') == [], 'QQMA conversation_context must not forward standalone recent context'
-    def product_match_route(name, _content, context):
-        if name != 'arsenal':
-            return None
-        assert name == 'arsenal'
-        assert context['_qqa_internal_operation'] == 'arsenal.explicit_product_match.v1'
-        assert context['_qqa_internal_payload'] == {'text': '进阶战令', 'user_id': '534612161'}
-        return {'decision': {'products': [{'name': '进阶战令'}]}}
-
-    with patch.object(router, '_route_named_plugin', product_match_route):
-        built_product_payload, _product_ctx = _build_qqma_prompt_payload(
-            base_payload={'task_type': 'chat', 'message_id': 'build-product-001'},
-            task_type='chat',
-            current_text='进阶战令',
-            raw_content='进阶战令',
-            user_id='534612161',
-            group_id='',
-            display_name='Leon',
-            sender_card='',
-            nickname='LeonYellow',
-            current_speaker={'user_id': '534612161', 'group_id': '', 'nickname': 'LeonYellow', 'roles': ['owner']},
-            recent=[],
-            quoted_context_obj={'present': False, 'text': ''},
-            quoted_context='',
-        )
-    product_tool = built_product_payload.get('arsenal_qqa_tool', {})
-    assert product_tool.get('enabled') is True
-    assert product_tool.get('mode') == 'explicit_product_selection'
-    assert product_tool.get('recommended_command') == '进阶战令'
-    product_message = _message_text_for_payload(built_product_payload)
-    assert '【铁血军火库工具上下文】' in product_message
-    assert 'matched_product_names: ["进阶战令"]' in product_message
-    assert '不得调用 qqma_recharge_action' in product_message
-    built_non_arsenal_payload, _non_ctx = _build_qqma_prompt_payload(
-        base_payload={'task_type': 'chat', 'message_id': 'build-normal-001'},
-        task_type='chat',
-        current_text='今天晚上几点开车',
-        raw_content='今天晚上几点开车',
-        user_id='534612161',
-        group_id='987654321',
-        display_name='Leon',
-        sender_card='Leon',
-        nickname='LeonYellow',
-        current_speaker={'user_id': '534612161', 'group_id': '987654321', 'card': 'Leon', 'nickname': 'LeonYellow', 'roles': ['owner']},
-        recent=[],
-        quoted_context_obj={'present': False, 'text': ''},
-        quoted_context='',
-    )
-    assert 'arsenal_qqa_tool' not in built_non_arsenal_payload, 'ordinary chat should not receive arsenal tool context'
-    built_wotb_chat_payload, _wotb_chat_ctx = _build_qqma_prompt_payload(
-        base_payload={'task_type': 'chat', 'message_id': 'build-wotb-chat-001'},
-        task_type='chat',
-        current_text='还有wotb事',
-        raw_content='还有wotb事',
-        user_id='534612161',
-        group_id='987654321',
-        display_name='Leon',
-        sender_card='Leon',
-        nickname='LeonYellow',
-        current_speaker={'user_id': '534612161', 'group_id': '987654321', 'card': 'Leon', 'nickname': 'LeonYellow', 'roles': ['owner']},
-        recent=[{'role': 'assistant', 'user_id': '2267236706', 'group_id': '987654321', 'message_id': 'prev-arsenal', 'text': '【铁血军火库｜精选商品】 VIII Caernarvon Action X 礼包 ¥46'}],
-        quoted_context_obj={'present': True, 'text': '【铁血军火库｜精选商品】 VIII Caernarvon Action X 礼包 ¥46'},
-        quoted_context='【铁血军火库｜精选商品】 VIII Caernarvon Action X 礼包 ¥46',
-    )
-    assert 'arsenal_qqa_tool' not in built_wotb_chat_payload, 'bare WOTB discussion should not inherit old product context into arsenal tool context'
     original_ingress_started_at = 12345.5
     built_private_sentinel_payload, _private_sentinel_ctx = _build_qqma_prompt_payload(
         base_payload={'task_type': 'chat', 'message_id': 'build-private-sentinel-001', '_ingress_started_at': original_ingress_started_at},

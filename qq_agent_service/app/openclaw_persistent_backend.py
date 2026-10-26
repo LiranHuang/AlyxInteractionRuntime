@@ -1318,37 +1318,6 @@ def _join_request_review_context_lines(payload: dict) -> list[str]:
     ]
 
 
-def _arsenal_qqa_tool_context_lines(payload: dict) -> list[str]:
-    tool_ctx = payload.get('arsenal_qqa_tool') if isinstance(payload.get('arsenal_qqa_tool'), dict) else {}
-    mode = str(tool_ctx.get('mode') or '').strip()
-    if not tool_ctx:
-        return []
-    if mode == 'activation_guidance':
-        return [
-            '【铁血军火库路由上下文】',
-            'mode: activation_guidance',
-            '规则: 当前消息只有泛代充/充值/购买意图，没有明确匹配到在售商品名。只提示用户发送“军火库”激活 QQA 标准代充流程。',
-            '禁止: 不得调用 qqma_recharge_action，不得调用商品购买工具，不得让用户直接回复商品名，不得手写商品或价格。',
-            '边界: 群聊只引导私聊发送“军火库”；付款、登录邮箱、密码、下单细节不得在群里收集。',
-        ]
-    if mode != 'explicit_product_selection' or not bool(tool_ctx.get('enabled', False)):
-        return []
-    return [
-        '【铁血军火库工具上下文】',
-        'tool_intent: explicit_arsenal_product_selection',
-        f"tool_script: {str(tool_ctx.get('tool_script') or '/home/leon/OpenClawWorkspaces/QQAgent/scripts/qqma_qqa_tool.py')}",
-        f"recommended_command: {str(tool_ctx.get('recommended_command') or '')}",
-        f"matched_product_names: {json.dumps(tool_ctx.get('matched_product_names') or [], ensure_ascii=False)}",
-        f"scene: {str(tool_ctx.get('scene') or '')}",
-        f"user_id: {str(tool_ctx.get('user_id') or '')}",
-        f"group_id: {str(tool_ctx.get('group_id') or '')}",
-        f"message_id: {str(tool_ctx.get('message_id') or '')}",
-        '规则: 当前私聊消息明确匹配到在售商品名。必须调用上述 QQA 本地工具，把当前商品原文交给军火库私聊购买状态机并拉起对应商品选择页。',
-        '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene=private、user_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
-        '禁止: 不得调用 qqma_recharge_action；该 action 只属于已付款订单后的执行 runner。不得手写确认页、价格或口头宣称已经切换商品。',
-    ]
-
-
 def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
     task_type = str(payload.get('task_type') or '').strip()
     reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
@@ -1474,7 +1443,6 @@ def _message_text_for_payload(payload: dict) -> str:
         speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
-        plan.add('arsenal_tool', _arsenal_qqa_tool_context_lines(payload), source='payload.arsenal_qqa_tool', priority=72)
         meme_context = str(payload.get('meme_learning_prompt_context') or '').strip()
         if meme_context:
             plan.add('meme_learning', meme_context.splitlines(), source='meme_learning.promoted_context', priority=74, selected_reason='single_thresholded_injection')
