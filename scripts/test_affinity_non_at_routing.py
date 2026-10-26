@@ -4,11 +4,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from qq_agent_service.app import user_profile_service as ups
+from plugins.non_at_business.plugin import NON_AT_BUSINESS_HANDLE_OPERATION, NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
+from plugins.persona_progression import plugin as persona_progression
+from qqa_plugin_sdk import PluginContext, PluginResultType
+
+
+def _dispatch_persona_progression(name: str, content: str, context: dict) -> dict | None:
+    if name != 'persona_progression':
+        return None
+    return persona_progression.PersonaProgressionPlugin().on_message(
+        PluginContext.from_legacy(content, context),
+    ).to_legacy()
 
 
 def _ctx(user_id: str = 'u-affinity') -> dict:
-    return {'scene': 'group', 'user_id': user_id, 'group_id': 'g-affinity', 'sender_card': 'M团 测试者', 'display_name': '测试者', 'message_segments': []}
+    return {
+        'scene': 'group', 'user_id': user_id, 'group_id': 'g-affinity',
+        'sender_card': 'M团 测试者', 'display_name': '测试者', 'message_segments': [],
+        '_plugin_dispatch_named': _dispatch_persona_progression,
+    }
 
 
 def _ctx_with_mention(target_user_id: str, target_name: str = '目标用户', user_id: str = 'u-affinity') -> dict:
@@ -19,6 +34,7 @@ def _ctx_with_mention(target_user_id: str, target_name: str = '目标用户', us
         'sender_card': 'M团 查询者',
         'display_name': '查询者',
         'message_segments': [{'type': 'at', 'data': {'qq': target_user_id, 'name': target_name}}],
+        '_plugin_dispatch_named': _dispatch_persona_progression,
     }
 
 
@@ -35,6 +51,41 @@ class PatchProfiles:
     def __exit__(self, *args):
         ups.PROFILE_ROOT = self.old_root
         ups.LOG_PATH = self.old_log
+
+
+def test_affinity_plugin_failures_stop_the_current_non_at_selector_pass() -> None:
+    malformed_decisions = (
+        None,
+        {'outcome': 'failed', 'error': 'profile storage unavailable'},
+        {'outcome': 'handled', 'result': {'handled': True, 'reply': 'unexpected', 'action': 'affinity_self_view', 'extra': True}},
+    )
+    for decision in malformed_decisions:
+        calls: list[str] = []
+
+        def dispatch(name: str, _content: str, _context: dict) -> dict | None:
+            calls.append(name)
+            if name == 'persona_progression':
+                return {'decision': decision}
+            if name in {'wotb', 'pdf_reader', 'summarize', 'ping'}:
+                return {'handled': True, 'reply': f'wrong_handler:{name}'}
+            return None
+
+        context = _ctx()
+        context['_plugin_dispatch_named'] = dispatch
+        try:
+            non_at_group_commands.route('我的好感度', context)
+        except non_at_group_commands._AffinitySelfServiceFailure:
+            pass
+        else:
+            raise AssertionError(f'affinity failure did not stop routing: {decision!r}')
+        assert 'persona_progression' in calls
+        assert not ({'wotb', 'pdf_reader', 'summarize', 'ping'} & set(calls))
+
+        outer_context = dict(context)
+        outer_context['_qqa_internal_operation'] = NON_AT_BUSINESS_HANDLE_OPERATION
+        outer = NonAtBusinessPlugin().on_message(PluginContext.from_legacy('我的好感度', outer_context))
+        assert outer.type == PluginResultType.PASS
+        assert outer.reason == 'non_at_business_handle_failed'
 
 
 def main() -> None:
@@ -121,12 +172,12 @@ def main() -> None:
                     assert no_cache is False
                     return {'ok': True, 'card': 'M团 目标名片', 'nickname': '目标昵称'}
 
-            old_get_snowluma_client = non_at_group_commands.get_snowluma_client
+            old_get_snowluma_client = persona_progression.get_snowluma_client
             try:
-                non_at_group_commands.get_snowluma_client = lambda: FakeSnowluma()
+                persona_progression.get_snowluma_client = lambda: FakeSnowluma()
                 card_resolved = non_at_group_commands.route('他的好感度@u-target', _ctx_with_mention('u-target', 'u-target'))
             finally:
-                non_at_group_commands.get_snowluma_client = old_get_snowluma_client
+                persona_progression.get_snowluma_client = old_get_snowluma_client
             assert card_resolved and card_resolved['handled'] is True
             assert card_resolved['reply'].splitlines()[0] == 'M团 目标名片'
             assert card_resolved['reply'].splitlines()[0] != 'u-target'
@@ -143,6 +194,19 @@ def main() -> None:
 
             assert non_at_group_commands.route('今天好像心情不错', _ctx()) is None
             assert non_at_group_commands.route('查看别人好感度', _ctx()) is None
+
+    source = Path(non_at_group_commands.__file__).read_text(encoding='utf-8')
+    for retired in (
+        'from qq_agent_service.app.user_profile_service import',
+        'from qq_agent_service.app.snowluma_client import',
+        'from qq_agent_service.app.snowluma_account_runtime import',
+        'def _safe_affinity_self_try_handle',
+        'def _extract_affinity_target_mentions',
+        'def _resolve_affinity_target_display_name',
+    ):
+        assert retired not in source
+
+    test_affinity_plugin_failures_stop_the_current_non_at_selector_pass()
 
     print('OK: affinity non-at routing verified')
 

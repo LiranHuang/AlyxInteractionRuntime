@@ -6,9 +6,11 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit
 
 from qq_agent_service.app.acl import acl_summary, parse_acl_command
-from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.user_profile_service import get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected
+
+
+class _AffinitySelfServiceFailure(RuntimeError):
+    """Stop this non-@ selector pass when its canonical service is unavailable."""
+
 
 def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     action, target = parse_acl_command(str(content or '').strip())
@@ -17,85 +19,34 @@ def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) ->
     return {'handled': True, 'reply': acl_summary(target), 'action': 'acl_list'}
 
 
-def _extract_affinity_target_mentions(context: dict[str, Any]) -> list[dict[str, str]]:
-    targets: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for seg in context.get('message_segments', []) or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'at':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        qq = str(data.get('qq') or '').strip()
-        if not qq or is_bot_user_id(qq) or qq in seen:
-            continue
-        seen.add(qq)
-        display_name = _resolve_affinity_target_display_name(context, qq, data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or qq)
-        targets.append({'user_id': qq, 'display_name': display_name})
-    return targets
-
-
-def _clean_affinity_display_name(value: Any) -> str:
-    return ' '.join(str(value or '').strip().split())[:80]
-
-
-def _resolve_affinity_target_display_name(context: dict[str, Any], target_user_id: str, segment_name: Any = '') -> str:
-    target = str(target_user_id or '').strip()
-    segment_display = _clean_affinity_display_name(segment_name)
-    if segment_display and segment_display != target:
-        return segment_display
-    group_id = str(context.get('group_id') or '').strip()
-    if group_id and target:
-        try:
-            identity = get_snowluma_client().get_group_member_identity(group_id, target, no_cache=False)
-        except Exception as exc:
-            audit('affinity_target_display_name_lookup_failed', group_id=group_id, user_id=target, error_type=exc.__class__.__name__)
-            identity = {}
-        if isinstance(identity, dict) and identity.get('ok'):
-            resolved = _clean_affinity_display_name(identity.get('card') or identity.get('nickname'))
-            if resolved and resolved != target:
-                return resolved
-    return segment_display or target
-
-
-def _self_affinity_display_name(context: dict[str, Any], user_id: str) -> str:
-    return _clean_affinity_display_name(context.get('sender_card') or context.get('display_name') or context.get('nickname') or user_id)
-
-
-def _affinity_other_command_text(content: str, context: dict[str, Any]) -> str:
-    text = str(content or '').strip()
-    for seg in context.get('message_segments', []) or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'at':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        for token in (str(data.get('name') or ''), str(data.get('qq') or ''), str(data.get('display') or '')):
-            token = token.strip()
-            if token:
-                text = text.replace(f'@{token}', '').strip()
-    return ''.join(str(text or '').split())
-
-
-def _safe_affinity_self_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    text = str(content or '').strip()
-    ctx = context or {}
-    user_id = str(ctx.get('user_id') or '').strip()
-    if not user_id:
+def _affinity_self_service_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Forward the non-@ affinity lane to its persona-owned typed operation."""
+    ctx = dict(context or {})
+    payload = {
+        'content': str(content or ''),
+        'user_id': str(ctx.get('user_id') or ''),
+        'group_id': str(ctx.get('group_id') or ''),
+        'sender_card': str(ctx.get('sender_card') or ''),
+        'display_name': str(ctx.get('display_name') or ''),
+        'nickname': str(ctx.get('nickname') or ''),
+        'message_segments': list(ctx.get('message_segments') or []),
+    }
+    decision = _named_operation('persona_progression', 'persona_progression.non_at_affinity_self_service.v1', payload, ctx)
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
         return None
-    if _affinity_other_command_text(text, ctx) in {'他的好感度', '查看他的好感度'}:
-        mentions = _extract_affinity_target_mentions(ctx)
-        if len(mentions) > 1:
-            return {'handled': True, 'reply': '一次只能查一个人的好感度喵。', 'action': 'affinity_other_view_ambiguous', 'mention_sender': False}
-        if not mentions:
-            return {'handled': True, 'reply': '请 @一个要查询的用户喵。', 'action': 'affinity_other_view_missing_target', 'mention_sender': False}
-        target = mentions[0]
-        if is_affinity_external_query_protected(target['user_id']):
-            return {'handled': True, 'reply': '这个用户的好感度不支持被“他的好感度”查询喵。', 'action': 'affinity_other_view_protected', 'mention_sender': False}
-        return {'handled': True, 'reply': get_affinity_status_text(target['user_id'], include_score=False, display_name=target['display_name']), 'action': 'affinity_other_view', 'mention_sender': False}
-    if text in {'查看我的好感度', '我的好感度'}:
-        return {'handled': True, 'reply': get_affinity_status_text(user_id, include_score=False, display_name=_self_affinity_display_name(ctx, user_id)), 'action': 'affinity_self_view', 'mention_sender': False}
-    if text in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
-        return {'handled': True, 'reply': get_memory_album_text(user_id), 'action': 'affinity_memory_album'}
-    if text in {'本周结算', '章节结算', '周结算'}:
-        return {'handled': True, 'reply': get_weekly_settlement_text(user_id), 'action': 'affinity_weekly_settlement'}
-    return None
+    if not isinstance(decision, dict) or set(decision) != {'outcome', 'result'} or decision.get('outcome') != 'handled':
+        raise _AffinitySelfServiceFailure('persona_progression_non_at_affinity_service_unavailable')
+    result = decision.get('result')
+    if not isinstance(result, dict) or not {'handled', 'reply', 'action'}.issubset(result):
+        raise _AffinitySelfServiceFailure('persona_progression_non_at_affinity_receipt_malformed')
+    if result.get('handled') is not True or not isinstance(result.get('reply'), str) or not isinstance(result.get('action'), str) or not result['action'].strip():
+        raise _AffinitySelfServiceFailure('persona_progression_non_at_affinity_receipt_malformed')
+    mention_sender = result.get('mention_sender')
+    if mention_sender is not None and not isinstance(mention_sender, bool):
+        raise _AffinitySelfServiceFailure('persona_progression_non_at_affinity_receipt_malformed')
+    if set(result) - {'handled', 'reply', 'action', 'mention_sender'}:
+        raise _AffinitySelfServiceFailure('persona_progression_non_at_affinity_receipt_malformed')
+    return dict(result)
 
 
 def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
@@ -275,7 +226,7 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
     },
     {
         'name': 'affinity_self_service',
-        'handler': _safe_affinity_self_try_handle,
+        'handler': _affinity_self_service_try_handle,
         'source': 'affinity_self_service_non_at',
         'reason': 'affinity_self_service',
         'mention_sender': True,

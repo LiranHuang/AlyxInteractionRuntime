@@ -26,6 +26,24 @@ def _request(content: str, **extra: object) -> dict | None:
     return request_plugin_decision('persona_progression', persona_progression.AFFINITY_COMMAND_OPERATION, payload)
 
 
+def _request_non_at(content: str, **extra: object) -> dict | None:
+    payload = {
+        'content': content,
+        'user_id': 'actor',
+        'group_id': 'group',
+        'sender_card': 'M团 测试者',
+        'display_name': '测试者',
+        'nickname': '',
+        'message_segments': [],
+    }
+    payload.update(extra)
+    return request_plugin_decision(
+        'persona_progression',
+        persona_progression.NON_AT_AFFINITY_SELF_SERVICE_OPERATION,
+        payload,
+    )
+
+
 def test_real_target_operation_handles_self_and_passes_noncommands() -> None:
     originals = {
         'get_affinity_status_text': persona_progression.get_affinity_status_text,
@@ -81,6 +99,74 @@ def test_real_target_operation_owns_authorization_mutation_and_failure() -> None
             setattr(persona_progression, name, value)
 
 
+def test_non_at_service_returns_only_a_strict_persona_owned_receipt() -> None:
+    originals = {
+        'get_affinity_status_text': persona_progression.get_affinity_status_text,
+        'get_memory_album_text': persona_progression.get_memory_album_text,
+        'get_weekly_settlement_text': persona_progression.get_weekly_settlement_text,
+        'is_affinity_external_query_protected': persona_progression.is_affinity_external_query_protected,
+        'is_bot_user_id': persona_progression.is_bot_user_id,
+    }
+    try:
+        persona_progression.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        persona_progression.get_memory_album_text = lambda uid: f'album:{uid}'
+        persona_progression.get_weekly_settlement_text = lambda uid: f'weekly:{uid}'
+        persona_progression.is_affinity_external_query_protected = lambda uid: uid == 'protected'
+        persona_progression.is_bot_user_id = lambda _uid: False
+        assert _request_non_at('我的好感度') == {
+            'outcome': 'handled',
+            'result': {
+                'handled': True,
+                'reply': 'status:actor:False:M团 测试者',
+                'action': 'affinity_self_view',
+                'mention_sender': False,
+            },
+        }
+        assert _request_non_at('回忆') == {
+            'outcome': 'handled',
+            'result': {'handled': True, 'reply': 'album:actor', 'action': 'affinity_memory_album'},
+        }
+        assert _request_non_at('周结算') == {
+            'outcome': 'handled',
+            'result': {'handled': True, 'reply': 'weekly:actor', 'action': 'affinity_weekly_settlement'},
+        }
+        assert _request_non_at('他的好感度@目标', message_segments=[{
+            'type': 'at', 'data': {'qq': 'target', 'name': '目标'},
+        }]) == {
+            'outcome': 'handled',
+            'result': {
+                'handled': True,
+                'reply': 'status:target:False:目标',
+                'action': 'affinity_other_view',
+                'mention_sender': False,
+            },
+        }
+        assert _request_non_at('他的好感度@隐私', message_segments=[{
+            'type': 'at', 'data': {'qq': 'protected', 'name': '隐私'},
+        }]) == {
+            'outcome': 'handled',
+            'result': {
+                'handled': True,
+                'reply': '这个用户的好感度不支持被“他的好感度”查询喵。',
+                'action': 'affinity_other_view_protected',
+                'mention_sender': False,
+            },
+        }
+        assert _request_non_at('他的好感度') == {
+            'outcome': 'handled',
+            'result': {
+                'handled': True,
+                'reply': '请 @一个要查询的用户喵。',
+                'action': 'affinity_other_view_missing_target',
+                'mention_sender': False,
+            },
+        }
+        assert _request_non_at('普通聊天') == {'outcome': 'pass'}
+    finally:
+        for name, value in originals.items():
+            setattr(persona_progression, name, value)
+
+
 def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     for retired in (
@@ -108,5 +194,6 @@ def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() 
 if __name__ == '__main__':
     test_real_target_operation_handles_self_and_passes_noncommands()
     test_real_target_operation_owns_authorization_mutation_and_failure()
+    test_non_at_service_returns_only_a_strict_persona_owned_receipt()
     test_router_only_normalizes_transport_context_and_decodes_strict_receipts()
     print('OK: persona affinity command projection passed')

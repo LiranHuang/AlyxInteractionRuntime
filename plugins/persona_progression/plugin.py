@@ -6,6 +6,8 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qq_agent_service.app.acl import is_system_master
+from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
+from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update, get_wardrobe_state
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
@@ -29,6 +31,7 @@ QQMA_WARDROBE_METADATA_OPERATION = 'persona_progression.apply_qqma_wardrobe_meta
 QQMA_POSSIBLE_SCENE_METADATA_OPERATION = 'persona_progression.apply_qqma_possible_scene_metadata.v1'
 QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_metadata.v1'
 AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
+NON_AT_AFFINITY_SELF_SERVICE_OPERATION = 'persona_progression.non_at_affinity_self_service.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
 QQMA_PROFILE_CONTEXT_OPERATION = 'persona_progression.qqma_profile_context.v1'
 QQMA_CUTSCENE_OPERATION = 'persona_progression.generate_qqma_cutscene.v1'
@@ -66,6 +69,7 @@ class PersonaProgressionPlugin:
             QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
             QQMA_AFFINITY_METADATA_OPERATION,
             AFFINITY_COMMAND_OPERATION,
+            NON_AT_AFFINITY_SELF_SERVICE_OPERATION,
             QQMA_PROMPT_FRAGMENTS_OPERATION,
             QQMA_PROFILE_CONTEXT_OPERATION,
             QQMA_CUTSCENE_OPERATION,
@@ -83,6 +87,13 @@ class PersonaProgressionPlugin:
         if operation == AFFINITY_COMMAND_OPERATION:
             try:
                 return self._handle_affinity_command(payload)
+            except Exception as exc:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
+                }})
+        if operation == NON_AT_AFFINITY_SELF_SERVICE_OPERATION:
+            try:
+                return self._handle_non_at_affinity_self_service(payload)
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                     'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
@@ -481,6 +492,117 @@ class PersonaProgressionPlugin:
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {
             'outcome': 'handled', 'reply': str(reply or ''),
         }})
+
+    @staticmethod
+    def _non_at_affinity_text_without_mentions(content: str, message_segments: list[dict[str, Any]]) -> str:
+        text = str(content or '').strip()
+        for segment in message_segments:
+            if not isinstance(segment, dict) or segment.get('type') != 'at':
+                continue
+            data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
+            for token in (str(data.get('name') or ''), str(data.get('qq') or ''), str(data.get('display') or '')):
+                token = token.strip()
+                if token:
+                    text = text.replace(f'@{token}', '').strip()
+        return ''.join(text.split())
+
+    @staticmethod
+    def _non_at_affinity_display_name(value: Any) -> str:
+        return ' '.join(str(value or '').strip().split())[:80]
+
+    def _non_at_affinity_mentions(
+        self,
+        *,
+        group_id: str,
+        message_segments: list[dict[str, Any]],
+    ) -> list[dict[str, str]]:
+        targets: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for segment in message_segments:
+            if not isinstance(segment, dict) or segment.get('type') != 'at':
+                continue
+            data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
+            user_id = str(data.get('qq') or '').strip()
+            if not user_id or is_bot_user_id(user_id) or user_id in seen:
+                continue
+            seen.add(user_id)
+            segment_name = data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or user_id
+            display_name = self._non_at_affinity_display_name(segment_name)
+            if (not display_name or display_name == user_id) and group_id:
+                try:
+                    identity = get_snowluma_client().get_group_member_identity(group_id, user_id, no_cache=False)
+                except Exception as exc:
+                    self.services.audit(
+                        'affinity_target_display_name_lookup_failed',
+                        group_id=group_id,
+                        user_id=user_id,
+                        error_type=exc.__class__.__name__,
+                    )
+                    identity = {}
+                if isinstance(identity, dict) and identity.get('ok'):
+                    display_name = self._non_at_affinity_display_name(identity.get('card') or identity.get('nickname')) or display_name
+            targets.append({'user_id': user_id, 'display_name': display_name or user_id})
+        return targets
+
+    def _non_at_affinity_self_service_reply(
+        self,
+        *,
+        reply: str,
+        action: str,
+        mention_sender: bool | None = None,
+    ) -> PluginResult:
+        result: dict[str, Any] = {'handled': True, 'reply': str(reply or ''), 'action': action}
+        if mention_sender is not None:
+            result['mention_sender'] = mention_sender
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+            'outcome': 'handled', 'result': result,
+        }})
+
+    def _handle_non_at_affinity_self_service(self, payload: dict[str, Any]) -> PluginResult:
+        """Own the group non-@ affinity self-service grammar and privacy policy."""
+        content = str(payload.get('content') or '').strip()
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        message_segments = payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else []
+        if not user_id:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+        normalized = self._non_at_affinity_text_without_mentions(content, message_segments)
+        if normalized in {'他的好感度', '查看他的好感度'}:
+            targets = self._non_at_affinity_mentions(group_id=group_id, message_segments=message_segments)
+            if len(targets) > 1:
+                return self._non_at_affinity_self_service_reply(
+                    reply='一次只能查一个人的好感度喵。', action='affinity_other_view_ambiguous', mention_sender=False,
+                )
+            if not targets:
+                return self._non_at_affinity_self_service_reply(
+                    reply='请 @一个要查询的用户喵。', action='affinity_other_view_missing_target', mention_sender=False,
+                )
+            target = targets[0]
+            if is_affinity_external_query_protected(target['user_id']):
+                return self._non_at_affinity_self_service_reply(
+                    reply='这个用户的好感度不支持被“他的好感度”查询喵。', action='affinity_other_view_protected', mention_sender=False,
+                )
+            return self._non_at_affinity_self_service_reply(
+                reply=get_affinity_status_text(target['user_id'], include_score=False, display_name=target['display_name']),
+                action='affinity_other_view', mention_sender=False,
+            )
+        display_name = self._non_at_affinity_display_name(
+            payload.get('sender_card') or payload.get('display_name') or payload.get('nickname') or user_id,
+        )
+        if content in {'查看我的好感度', '我的好感度'}:
+            return self._non_at_affinity_self_service_reply(
+                reply=get_affinity_status_text(user_id, include_score=False, display_name=display_name),
+                action='affinity_self_view', mention_sender=False,
+            )
+        if content in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
+            return self._non_at_affinity_self_service_reply(
+                reply=get_memory_album_text(user_id), action='affinity_memory_album',
+            )
+        if content in {'本周结算', '章节结算', '周结算'}:
+            return self._non_at_affinity_self_service_reply(
+                reply=get_weekly_settlement_text(user_id), action='affinity_weekly_settlement',
+            )
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
 
     def _apply_affinity_metadata(self, payload: dict[str, Any]) -> PluginResult:
         """Own QQMA affinity policy and persistence without mutating caller metadata."""
