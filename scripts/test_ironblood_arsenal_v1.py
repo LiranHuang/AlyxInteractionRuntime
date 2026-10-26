@@ -3312,7 +3312,7 @@ def test_group_arsenal_keyword_instruction_routes_to_qqma():
         Patch(router, 'is_feature_enabled', lambda group_id, feature: False),
         Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
         Patch(router, 'get_recent', lambda *args, **kwargs: []),
-        Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+        Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
         Patch(router, 'append_group_memory', lambda *args, **kwargs: True),
         Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
         Patch(router, 'summarize_user_profile', lambda *args, **kwargs: ''),
@@ -4602,7 +4602,7 @@ def test_private_default_menu_and_qqma_passthrough():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -4715,7 +4715,7 @@ def test_private_arsenal_shop_front_normal_text_forwards_to_qqma():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -4840,7 +4840,7 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -4874,7 +4874,7 @@ def test_private_qq_auto_reply_does_not_disrupt_arsenal_discount_session():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -4946,7 +4946,7 @@ def test_private_default_menu_returns_without_proactive_qqma_greeting():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -4987,7 +4987,7 @@ def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -5154,7 +5154,7 @@ def test_private_qqma_passthrough_uses_daily_free_access():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -5188,7 +5188,7 @@ def test_private_qqma_insufficient_merit_reply_includes_menu_return_hint():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
@@ -5222,7 +5222,7 @@ def test_private_qqma_master_bypasses_daily_access_charge():
         patches = [
             Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
             Patch(router, 'get_recent', lambda *args, **kwargs: []),
-            Patch(router, 'update_user_seen', lambda *args, **kwargs: None),
+            Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, 'get_help_reply', lambda *args, **kwargs: ('', '')),
             Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),

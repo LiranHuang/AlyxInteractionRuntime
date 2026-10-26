@@ -34,6 +34,80 @@ def _profile_context_operation_context(payload: dict) -> PluginContext:
     })
 
 
+def _record_seen_operation_context(payload: dict) -> PluginContext:
+    return PluginContext.from_legacy('', {
+        '_qqa_internal_operation': persona_progression.RECORD_USER_SEEN_OPERATION,
+        '_qqa_internal_payload': payload,
+    })
+
+
+def test_plugin_owns_user_seen_write_and_failure_is_typed() -> None:
+    plugin = persona_progression.PersonaProgressionPlugin()
+    original = persona_progression.update_user_seen
+    try:
+        calls: list[tuple] = []
+
+        def record(user_id, group_id, **kwargs):
+            calls.append((user_id, group_id, kwargs))
+            return {'private_state': 'must_not_be_returned'}
+
+        persona_progression.update_user_seen = record
+        result = plugin.on_message(_record_seen_operation_context({
+            'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
+            'card': 'Card', 'message_preview': 'message',
+        }))
+        assert result.payload['decision'] == {'outcome': 'recorded'}
+        assert calls == [('u-1', 'g-1', {
+            'display_name': 'Display', 'card': 'Card', 'message_preview': 'message',
+        })]
+
+        persona_progression.update_user_seen = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))
+        failed = plugin.on_message(_record_seen_operation_context({'user_id': 'u-1'})).payload['decision']
+        assert failed['outcome'] == 'failed'
+        assert isinstance(failed['error'], str) and failed['error']
+    finally:
+        persona_progression.update_user_seen = original
+
+
+def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
+    from qq_agent_service.app import router
+
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen' not in source
+    original = router._request_plugin_decision
+    calls: list[tuple[str, str, dict]] = []
+    try:
+        def recorded(plugin: str, operation: str, payload: dict):
+            calls.append((plugin, operation, payload))
+            return {'outcome': 'recorded'}
+
+        router._request_plugin_decision = recorded
+        router._record_user_seen(
+            user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
+        )
+        assert calls == [('persona_progression', persona_progression.RECORD_USER_SEEN_OPERATION, {
+            'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
+            'card': 'Card', 'message_preview': 'message',
+        })]
+
+        for decision in (None, {'outcome': 'failed', 'error': 'write failed'}, {'outcome': 'recorded', 'extra': True}):
+            calls.clear()
+            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
+            router._record_user_seen(
+                user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
+            )
+            assert calls == []
+
+        calls.clear()
+        router._request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        router._record_user_seen(
+            user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
+        )
+        assert calls == []
+    finally:
+        router._request_plugin_decision = original
+
+
 def test_plugin_projects_profile_context_and_failure_is_typed() -> None:
     plugin = persona_progression.PersonaProgressionPlugin()
     original_load = persona_progression.load_user_profile
@@ -312,7 +386,7 @@ def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
         Patch('is_feature_enabled', lambda _group_id, _feature: False),
         Patch('check_rate_limit', lambda *_args, **_kwargs: True),
         Patch('get_recent', lambda *_args, **_kwargs: []),
-        Patch('update_user_seen', lambda *_args, **_kwargs: None),
+        Patch('_record_user_seen', lambda *_args, **_kwargs: None),
         Patch('should_async', lambda *_args, **_kwargs: (False, 'chat', 'group:g1', False)),
         Patch('try_acquire', lambda *_args, **_kwargs: True),
         Patch('release', lambda *_args, **_kwargs: None),
@@ -347,6 +421,8 @@ def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
 
 
 if __name__ == '__main__':
+    test_plugin_owns_user_seen_write_and_failure_is_typed()
+    test_router_user_seen_adapter_is_single_attempt_and_nonterminal()
     test_plugin_projects_profile_context_and_failure_is_typed()
     test_router_validates_profile_context_receipts_without_direct_fallback()
     test_plugin_preserves_wardrobe_helper_receipt()

@@ -36,7 +36,7 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -212,6 +212,33 @@ def _persona_profile_context_for_qqma(
         ) else 'qqma_profile_context_malformed'
         audit_events.append({'event_type': event_type, 'payload': audit_payload})
     return fallback, fallback_loaded_user_id, fallback_profile_match
+
+
+def _record_user_seen(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    display_name: str,
+    card: str,
+    message_preview: str,
+) -> None:
+    """Request one nonterminal persona-owned inbound-seen update without retries."""
+    try:
+        decision = _request_plugin_decision(
+            'persona_progression',
+            'persona_progression.record_user_seen.v1',
+            {
+                'user_id': str(user_id or ''),
+                'group_id': str(group_id or ''),
+                'display_name': str(display_name or ''),
+                'card': str(card or ''),
+                'message_preview': str(message_preview or ''),
+            },
+        )
+    except Exception:
+        return
+    if decision != {'outcome': 'recorded'}:
+        return
 
 
 def _project_qqma_wardrobe_metadata(
@@ -2673,10 +2700,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         sender_card=recent_identity['sender_card'],
         nickname=recent_identity['nickname'],
     )
-    try:
-        update_user_seen(str(user_id or ''), str(group_id or ''), display_name=str(recent_identity['display_name'] or recent_identity['nickname'] or ''), card=str(recent_identity['sender_card'] or ''), message_preview=str(content or ''))
-    except Exception:
-        pass
+    _record_user_seen(
+        user_id=str(user_id or ''),
+        group_id=str(group_id or ''),
+        display_name=str(recent_identity['display_name'] or recent_identity['nickname'] or ''),
+        card=str(recent_identity['sender_card'] or ''),
+        message_preview=str(content or ''),
+    )
 
     if not str(current_speaker.get('user_id') or '').strip():
         audit_events.append({'event_type': 'current_speaker_missing_blocked', 'payload': {'sender_user_id': str(user_id or ''), 'group_id': str(group_id or '')}})

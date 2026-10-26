@@ -9,7 +9,7 @@ def _patch_router_common():
     originals = {
         'is_feature_enabled': router.is_feature_enabled,
         'get_recent': router.get_recent,
-        'update_user_seen': router.update_user_seen,
+        '_record_user_seen': router._record_user_seen,
         'append_group_memory': router.append_group_memory,
         'active_newcomer_followup': router.active_newcomer_followup,
         '_read_group_member_identity_for_prompt': router._read_group_member_identity_for_prompt,
@@ -18,7 +18,7 @@ def _patch_router_common():
     }
     router.is_feature_enabled = lambda group_id, feature: False
     router.get_recent = lambda *a, **k: [{'role': 'user', 'text': '前文'}]
-    router.update_user_seen = lambda *a, **k: None
+    router._record_user_seen = lambda *a, **k: None
     router.append_group_memory = lambda *a, **k: True
     router.active_newcomer_followup = lambda group_id, user_id: None
     router._read_group_member_identity_for_prompt = lambda **kw: {}
@@ -30,7 +30,7 @@ def _patch_router_common():
 def _restore_router_common(originals: dict) -> None:
     router.is_feature_enabled = originals['is_feature_enabled']
     router.get_recent = originals['get_recent']
-    router.update_user_seen = originals['update_user_seen']
+    router._record_user_seen = originals['_record_user_seen']
     router.append_group_memory = originals['append_group_memory']
     router.active_newcomer_followup = originals['active_newcomer_followup']
     router._read_group_member_identity_for_prompt = originals['_read_group_member_identity_for_prompt']

@@ -26,7 +26,7 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
         Patch(router, 'is_feature_enabled', lambda group_id, feature: bool(chat_gate_enabled) if feature == 'chat_gate' else False),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
-        Patch(router, 'update_user_seen', lambda *a, **k: None),
+        Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, 'get_help_reply', lambda *a, **k: ('', '')),
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),

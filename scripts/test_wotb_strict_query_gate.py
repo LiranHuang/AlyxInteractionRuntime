@@ -144,7 +144,7 @@ def test_qqbot_self_mention_bind_command_enters_wotb_hard_route(monkeypatch) -> 
 
     monkeypatch.setattr(router, '_plugin_service', lambda name: WotbService() if name == 'wotb' else None)
     monkeypatch.setattr(router, '_route_named_plugin', lambda _name, text, context: fake_route(text, context))
-    monkeypatch.setattr(router, 'update_user_seen', lambda *args, **kwargs: None)
+    monkeypatch.setattr(router, '_record_user_seen', lambda *args, **kwargs: None)
     monkeypatch.setattr(router, '_bot_self_id', lambda: '2267236706')
     reply, events = router.handle_message(
         'group',

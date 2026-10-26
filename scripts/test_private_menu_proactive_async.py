@@ -52,7 +52,7 @@ def test_hash_menu_returns_before_proactive_greeting_starts() -> None:
             router._PRIVATE_MENU_PROACTIVE_QQMA_PENDING.clear()
             with patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True), \
                  patch.object(router, 'get_recent', lambda *args, **kwargs: []), \
-                 patch.object(router, 'update_user_seen', lambda *args, **kwargs: None), \
+                 patch.object(router, '_record_user_seen', lambda *args, **kwargs: None), \
                  patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: None), \
                  patch.object(router, 'generate_model_reply', generate_model_reply), \
                  patch.object(router, 'send_private_reply', send_private_reply), \

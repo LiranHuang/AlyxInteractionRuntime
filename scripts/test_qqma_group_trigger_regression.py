@@ -145,7 +145,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False, create=True),
         patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'get_recent', lambda *args, **kwargs: [], create=True),
-        patch.object(router, 'update_user_seen', lambda *args, **kwargs: None, create=True),
+        patch.object(router, '_record_user_seen', lambda *args, **kwargs: None, create=True),
         patch.object(router, 'get_help_reply', lambda *args, **kwargs: ('', ''), create=True),
         patch.object(router, 'skill_route', lambda *args, **kwargs: None, create=True),
         patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),

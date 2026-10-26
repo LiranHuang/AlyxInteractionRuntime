@@ -26,7 +26,7 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'has_access', lambda user_id: True),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
-        Patch(router, 'update_user_seen', lambda *a, **k: None),
+        Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, 'skill_route', lambda *a, **k: None),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),

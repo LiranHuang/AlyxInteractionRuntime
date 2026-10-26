@@ -8,7 +8,7 @@ def _patch_router_basics(monkeypatch):
     monkeypatch.setattr(router, 'has_access', lambda user_id: True)
     monkeypatch.setattr(router, 'check_rate_limit', lambda *a, **k: True)
     monkeypatch.setattr(router, 'get_recent', lambda *a, **k: [])
-    monkeypatch.setattr(router, 'update_user_seen', lambda *a, **k: None)
+    monkeypatch.setattr(router, '_record_user_seen', lambda *a, **k: None)
     monkeypatch.setattr(router, 'append_group_memory', lambda *a, **k: True)
     monkeypatch.setattr(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}})
     monkeypatch.setattr(router, 'summarize_user_profile', lambda *a, **k: '')

@@ -39,7 +39,7 @@ def test_one_shot_digit_keeps_qqma_chat_and_followup_skips_menu() -> None:
 
             with patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True), \
                  patch.object(router, 'get_recent', lambda *args, **kwargs: []), \
-                 patch.object(router, 'update_user_seen', lambda *args, **kwargs: None), \
+                 patch.object(router, '_record_user_seen', lambda *args, **kwargs: None), \
                  patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: None):
                 reply, events = router.handle_message(
                     'private', '10001', '', '已购买战令为什么取消了',

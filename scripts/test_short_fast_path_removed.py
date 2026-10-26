@@ -26,7 +26,7 @@ def _assert_model_route_for_text(text: str, message_id: str):
     with Patch(router, 'has_access', lambda user_id: True), \
          Patch(router, 'check_rate_limit', lambda *a, **k: True), \
          Patch(router, 'get_recent', lambda *a, **k: []), \
-         Patch(router, 'update_user_seen', lambda *a, **k: None), \
+         Patch(router, '_record_user_seen', lambda *a, **k: None), \
          Patch(router, 'get_help_reply', lambda *a, **k: ('', '')), \
          Patch(router, 'skill_route', lambda *a, **k: None), \
          Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'private:u1', False)), \

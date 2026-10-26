@@ -147,7 +147,7 @@ def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None
 
     with patch.object(app_router, '_route_named_plugin', side_effect=route), \
          patch.object(app_router, 'append_group_memory', lambda *args, **kwargs: None), \
-         patch.object(app_router, 'update_user_seen', lambda *args, **kwargs: None), \
+         patch.object(app_router, '_record_user_seen', lambda *args, **kwargs: None), \
          patch.object(app_router, '_append_conversation_turn', lambda *args, **kwargs: None), \
          patch.object(app_router, '_submit_selected_observed_non_at', lambda **kwargs: (_ for _ in ()).throw(RuntimeError('QQMA should not own deterministic team-match commands'))):
         reply, events = app_router.handle_message(

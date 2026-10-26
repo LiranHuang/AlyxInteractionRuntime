@@ -18,6 +18,7 @@ from qq_agent_service.app.user_profile_service import (
     reset_affinity,
     set_affinity_score,
     summarize_user_profile,
+    update_user_seen,
 )
 
 
@@ -27,6 +28,7 @@ QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_meta
 AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
 QQMA_PROFILE_CONTEXT_OPERATION = 'persona_progression.qqma_profile_context.v1'
+RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
@@ -55,6 +57,7 @@ class PersonaProgressionPlugin:
             AFFINITY_COMMAND_OPERATION,
             QQMA_PROMPT_FRAGMENTS_OPERATION,
             QQMA_PROFILE_CONTEXT_OPERATION,
+            RECORD_USER_SEEN_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
@@ -75,7 +78,25 @@ class PersonaProgressionPlugin:
             return self._qqma_prompt_fragments(payload)
         if operation == QQMA_PROFILE_CONTEXT_OPERATION:
             return self._qqma_profile_context(payload)
+        if operation == RECORD_USER_SEEN_OPERATION:
+            return self._record_user_seen(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _record_user_seen(self, payload: dict[str, Any]) -> PluginResult:
+        """Own the nonterminal profile-seen mutation for one inbound message."""
+        try:
+            update_user_seen(
+                str(payload.get('user_id') or ''),
+                str(payload.get('group_id') or ''),
+                display_name=str(payload.get('display_name') or ''),
+                card=str(payload.get('card') or ''),
+                message_preview=str(payload.get('message_preview') or ''),
+            )
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'recorded'}})
+        except Exception as exc:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
+            }})
 
     def _qqma_profile_context(self, payload: dict[str, Any]) -> PluginResult:
         """Project the user-specific QQMA context without exposing profile reads to Alyx core."""
