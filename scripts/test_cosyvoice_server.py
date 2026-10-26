@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import inspect
 import sys
 from io import BytesIO
@@ -92,16 +93,6 @@ def main() -> int:
     else:
         raise AssertionError('a CPU-loaded model must fail closed')
 
-    unavailable_ort = SimpleNamespace(get_available_providers=lambda: ['CPUExecutionProvider'])
-    try:
-        _require_cuda(available, onnxruntime_module=unavailable_ort)
-    except RuntimeError as exc:
-        assert str(exc) == 'cosyvoice_cuda_onnxruntime_provider_required'
-        assert _gpu_precondition_exit_code(exc) == 78
-    else:
-        raise AssertionError('an ONNX Runtime without CUDA must fail closed')
-    available_ort = SimpleNamespace(get_available_providers=lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
-    _require_cuda(available, onnxruntime_module=available_ort)
     assert _gpu_precondition_exit_code(RuntimeError('ordinary_model_error')) is None
 
     imported_modules: list[str] = []
@@ -115,31 +106,12 @@ def main() -> int:
     else:
         raise AssertionError('a missing GPU audio runtime must fail closed')
 
-    original_argv = sys.argv
-    original_torch = sys.modules.get('torch')
-    original_ort = sys.modules.get('onnxruntime')
-    try:
-        sys.argv = ['cosyvoice_server.py', '--model-dir', '/not-reached-without-gpu-onnx']
-        sys.modules['torch'] = available
-        sys.modules['onnxruntime'] = unavailable_ort
-        assert server_main() == 78
-    finally:
-        sys.argv = original_argv
-        if original_torch is None:
-            sys.modules.pop('torch', None)
-        else:
-            sys.modules['torch'] = original_torch
-        if original_ort is None:
-            sys.modules.pop('onnxruntime', None)
-        else:
-            sys.modules['onnxruntime'] = original_ort
-
     startup_source = inspect.getsource(server_main)
     assert startup_source.count('_require_cuda(') == 2
-    assert startup_source.index('_require_cuda(torch, onnxruntime_module=onnxruntime)') < startup_source.index('AutoModel')
+    assert startup_source.index('_require_cuda(torch)') < startup_source.index('AutoModel')
     assert startup_source.index('_require_gpu_audio_runtime(importlib.import_module)') < startup_source.index('AutoModel')
     assert "onnxruntime.preload_dlls()" in startup_source
-    assert startup_source.index('_require_cuda(torch, model, onnxruntime_module=onnxruntime)') > startup_source.index('AutoModel')
+    assert startup_source.index('_require_cuda(torch, model)') > startup_source.index('AutoModel')
     assert startup_source.index('return exit_code') < startup_source.index('AutoModel')
 
     frontend_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/cli/frontend.py').read_text(encoding='utf-8')
@@ -149,12 +121,74 @@ def main() -> int:
     assert frontend_source.count('cuda_inference_session(') == 2
     assert onnx_helper_source.count('cuda_inference_session(') == 3
     assert "CPU_FALLBACK_PROVIDER = 'CPUExecutionProvider'" in onnx_helper_source
-    assert "providers=[(CUDA_PROVIDER, {'device_id': int(device_id)}), CPU_FALLBACK_PROVIDER]" in onnx_helper_source
+    assert "providers = [(CUDA_PROVIDER, {'device_id': int(device_id)}), CPU_FALLBACK_PROVIDER]" in onnx_helper_source
     assert 'session.disable_cpu_ep_fallback' not in onnx_helper_source
     assert 'selected[0] != CUDA_PROVIDER' not in onnx_helper_source
+    assert "INVALID_PROTOBUF_RETRY_DELAY_SECONDS = 0.2" in onnx_helper_source
     assert 'Restart=on-failure' in unit_source
     assert 'RestartPreventExitStatus=78' in unit_source
     assert 'Environment=LD_LIBRARY_PATH=%h/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib' in unit_source
+
+    helper_spec = importlib.util.spec_from_file_location(
+        'test_cosyvoice_onnx_helper',
+        ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py',
+    )
+    assert helper_spec is not None and helper_spec.loader is not None
+    helper = importlib.util.module_from_spec(helper_spec)
+    helper_spec.loader.exec_module(helper)
+
+    class _FakeOnnxRuntime:
+        def __init__(self, outcomes: list[object]) -> None:
+            self.outcomes = outcomes
+            self.calls: list[tuple[object, object, object]] = []
+
+        def get_available_providers(self) -> list[str]:
+            return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+        def InferenceSession(self, model_path: object, *, sess_options: object, providers: object) -> object:
+            self.calls.append((model_path, sess_options, providers))
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    helper.torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
+    sleeps: list[float] = []
+    helper.time.sleep = sleeps.append
+    session_options = object()
+    providers = [('CUDAExecutionProvider', {'device_id': 0}), 'CPUExecutionProvider']
+    retrying_ort = _FakeOnnxRuntime([RuntimeError('INVALID_PROTOBUF transient read'), 'session'])
+    helper.onnxruntime = retrying_ort
+    assert helper.cuda_inference_session('/model.onnx', sess_options=session_options) == 'session'
+    assert sleeps == [0.2]
+    assert retrying_ort.calls == [
+        ('/model.onnx', session_options, providers),
+        ('/model.onnx', session_options, providers),
+    ]
+
+    sleeps.clear()
+    permanent_ort = _FakeOnnxRuntime([RuntimeError('INVALID_PROTOBUF permanent'), RuntimeError('INVALID_PROTOBUF permanent')])
+    helper.onnxruntime = permanent_ort
+    try:
+        helper.cuda_inference_session('/model.onnx', sess_options=session_options)
+    except RuntimeError as exc:
+        assert str(exc).startswith('cosyvoice_cuda_session_required:/model.onnx:RuntimeError:INVALID_PROTOBUF permanent')
+    else:
+        raise AssertionError('a second protobuf failure must fail closed')
+    assert len(permanent_ort.calls) == 2
+    assert sleeps == [0.2]
+
+    sleeps.clear()
+    generic_ort = _FakeOnnxRuntime([RuntimeError('CUDA provider initialization failed')])
+    helper.onnxruntime = generic_ort
+    try:
+        helper.cuda_inference_session('/model.onnx', sess_options=session_options)
+    except RuntimeError as exc:
+        assert str(exc).startswith('cosyvoice_cuda_session_required:/model.onnx:RuntimeError:CUDA provider initialization failed')
+    else:
+        raise AssertionError('non-protobuf errors must fail without retry')
+    assert len(generic_ort.calls) == 1
+    assert sleeps == []
 
     upload = UploadFile(filename='reference.wav', file=BytesIO(b'RIFF-test'))
     prompt_path = asyncio.run(_stage_prompt(upload))

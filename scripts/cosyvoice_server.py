@@ -20,14 +20,9 @@ GPU_PRECONDITION_EXIT_STATUS = 78
 def _require_cuda(
     torch_module: Any,
     model: Any | None = None,
-    onnxruntime_module: Any | None = None,
 ) -> None:
     if not bool(torch_module.cuda.is_available()):
         raise RuntimeError('cosyvoice_cuda_required')
-    if onnxruntime_module is not None:
-        available_providers = list(onnxruntime_module.get_available_providers() or [])
-        if 'CUDAExecutionProvider' not in available_providers:
-            raise RuntimeError('cosyvoice_cuda_onnxruntime_provider_required')
     if model is None:
         torch_module.cuda.set_device(CUDA_DEVICE_INDEX)
         return
@@ -127,7 +122,7 @@ def main() -> int:
     import onnxruntime
 
     try:
-        _require_cuda(torch, onnxruntime_module=onnxruntime)
+        _require_cuda(torch)
         _require_gpu_audio_runtime(importlib.import_module)
         if hasattr(onnxruntime, 'preload_dlls'):
             try:
@@ -146,7 +141,7 @@ def main() -> int:
 
     try:
         model = AutoModel(model_dir=args.model_dir)
-        _require_cuda(torch, model, onnxruntime_module=onnxruntime)
+        _require_cuda(torch, model)
     except RuntimeError as exc:
         exit_code = _gpu_precondition_exit_code(exc)
         if exit_code is None:
