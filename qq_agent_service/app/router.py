@@ -36,7 +36,7 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, summarize_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -123,6 +123,95 @@ def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, au
         ) else 'qqma_cat_feeding_context_malformed'
         audit_events.append({'event_type': event_type, 'payload': audit_payload})
     return {'enabled': False, 'reason': 'economy_context_unavailable'}
+
+
+def _persona_profile_context_for_qqma(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    current_text: str,
+    task_type: str,
+    message_id: str | None,
+    audit_events: list[dict[str, Any]] | None,
+) -> tuple[dict[str, Any], str, bool]:
+    """Obtain a persona-owned, read-only profile projection for one QQMA turn."""
+    uid = str(user_id or '').strip()
+    fallback = {
+        'enabled': bool(uid),
+        'user_id': uid,
+        'profile_summary': '',
+        'profile_items': [],
+        'affinity': {'score': 50, 'level': 'neutral'},
+    }
+    fallback_loaded_user_id = uid
+    fallback_profile_match = bool(uid)
+    audit_payload = {
+        'user_id': uid,
+        'group_id': str(group_id or ''),
+        'message_id': str(message_id or ''),
+    }
+    try:
+        decision = _request_plugin_decision(
+            'persona_progression',
+            'persona_progression.qqma_profile_context.v1',
+            {
+                'user_id': uid,
+                'group_id': str(group_id or ''),
+                'current_text': str(current_text or ''),
+                'task_type': str(task_type or ''),
+            },
+        )
+    except Exception as exc:
+        if audit_events is not None:
+            audit_events.append({'event_type': 'qqma_profile_context_unavailable', 'payload': {
+                **audit_payload, 'error_type': exc.__class__.__name__,
+            }})
+        return fallback, fallback_loaded_user_id, fallback_profile_match
+    required = {
+        'user_id', 'profile_summary', 'profile_items', 'affinity',
+        'loaded_profile_user_id', 'profile_match',
+    }
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'result'}
+        and decision.get('outcome') == 'available'
+        and isinstance(decision.get('result'), dict)
+    ):
+        result = decision['result']
+        affinity = result.get('affinity')
+        score = affinity.get('score') if isinstance(affinity, dict) else None
+        level = affinity.get('level') if isinstance(affinity, dict) else None
+        if (
+            set(result) == required
+            and str(result.get('user_id') or '') == uid
+            and str(result.get('loaded_profile_user_id') or '') == uid
+            and isinstance(result.get('profile_summary'), str)
+            and isinstance(result.get('profile_items'), list)
+            and isinstance(affinity, dict)
+            and isinstance(score, int)
+            and not isinstance(score, bool)
+            and isinstance(level, str)
+            and bool(level)
+            and isinstance(result.get('profile_match'), bool)
+            and result['profile_match'] == bool(uid)
+        ):
+            return {
+                'enabled': bool(uid),
+                'user_id': uid,
+                'profile_summary': result['profile_summary'],
+                'profile_items': list(result['profile_items']),
+                'affinity': dict(affinity),
+            }, str(result['loaded_profile_user_id']), result['profile_match']
+    if audit_events is not None:
+        event_type = 'qqma_profile_context_failed' if (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'error'}
+            and decision.get('outcome') == 'failed'
+            and isinstance(decision.get('error'), str)
+            and decision['error'].strip()
+        ) else 'qqma_profile_context_malformed'
+        audit_events.append({'event_type': event_type, 'payload': audit_payload})
+    return fallback, fallback_loaded_user_id, fallback_profile_match
 
 
 def _project_qqma_wardrobe_metadata(
@@ -919,35 +1008,17 @@ def _build_qqma_prompt_payload(
         composed_user_input = f"{composed_user_input}\nquoted_context: {quoted_context}"
 
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
-    profile: dict[str, Any] = {}
-    loaded_profile_user_id = ''
     uid = str(user_id or '').strip()
-    if uid:
-        try:
-            loaded = load_user_profile(uid)
-            profile = loaded if isinstance(loaded, dict) else {}
-        except Exception as exc:
-            profile = {}
-            if audit_events is not None:
-                audit_events.append({'event_type': 'qqma_profile_context_load_failed', 'payload': {'user_id': uid, 'group_id': str(group_id or ''), 'message_id': str(payload.get('message_id') or ''), 'error_type': exc.__class__.__name__}})
-    loaded_profile_user_id = str(profile.get('user_id') or uid)
-    profile_match = bool(uid and loaded_profile_user_id == uid)
-    profile_summary = summarize_user_profile(
-        profile,
-        include_private=True,
+    user_profile_ctx, loaded_profile_user_id, profile_match = _persona_profile_context_for_qqma(
+        user_id=uid,
+        group_id=group_id,
         current_text=current_text,
         task_type=effective_task_type,
-        group_id=group_id,
-    ) if profile else ''
-    profile_items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
-    affinity_ctx = get_affinity_context(profile) if profile else {'score': 50, 'level': 'neutral'}
-    user_profile_ctx = {
-        'enabled': bool(uid),
-        'user_id': uid,
-        'profile_summary': profile_summary,
-        'profile_items': profile_items,
-        'affinity': affinity_ctx,
-    }
+        message_id=str(payload.get('message_id') or ''),
+        audit_events=audit_events,
+    )
+    profile_summary = str(user_profile_ctx.get('profile_summary') or '')
+    affinity_ctx = user_profile_ctx.get('affinity') if isinstance(user_profile_ctx.get('affinity'), dict) else {'score': 50, 'level': 'neutral'}
     recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))

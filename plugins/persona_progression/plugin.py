@@ -17,6 +17,7 @@ from qq_agent_service.app.user_profile_service import (
     load_user_profile,
     reset_affinity,
     set_affinity_score,
+    summarize_user_profile,
 )
 
 
@@ -25,6 +26,7 @@ QQMA_POSSIBLE_SCENE_METADATA_OPERATION = 'persona_progression.apply_qqma_possibl
 QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_metadata.v1'
 AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
+QQMA_PROFILE_CONTEXT_OPERATION = 'persona_progression.qqma_profile_context.v1'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
@@ -52,6 +54,7 @@ class PersonaProgressionPlugin:
             QQMA_AFFINITY_METADATA_OPERATION,
             AFFINITY_COMMAND_OPERATION,
             QQMA_PROMPT_FRAGMENTS_OPERATION,
+            QQMA_PROFILE_CONTEXT_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
@@ -70,7 +73,45 @@ class PersonaProgressionPlugin:
                 }})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             return self._qqma_prompt_fragments(payload)
+        if operation == QQMA_PROFILE_CONTEXT_OPERATION:
+            return self._qqma_profile_context(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _qqma_profile_context(self, payload: dict[str, Any]) -> PluginResult:
+        """Project the user-specific QQMA context without exposing profile reads to Alyx core."""
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        current_text = str(payload.get('current_text') or '')
+        task_type = str(payload.get('task_type') or '')
+        try:
+            profile = load_user_profile(user_id) if user_id else {}
+            profile = profile if isinstance(profile, dict) else {}
+            loaded_profile_user_id = str(profile.get('user_id') or user_id)
+            profile_match = bool(user_id and loaded_profile_user_id == user_id)
+            profile_summary = summarize_user_profile(
+                profile,
+                include_private=True,
+                current_text=current_text,
+                task_type=task_type,
+                group_id=group_id,
+            ) if profile else ''
+            profile_items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
+            affinity = get_affinity_context(profile) if profile else {'score': 50, 'level': 'neutral'}
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'available',
+                'result': {
+                    'user_id': user_id,
+                    'profile_summary': profile_summary,
+                    'profile_items': profile_items,
+                    'affinity': affinity,
+                    'loaded_profile_user_id': loaded_profile_user_id,
+                    'profile_match': profile_match,
+                },
+            }})
+        except Exception as exc:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
+            }})
 
     def _qqma_prompt_fragments(self, payload: dict[str, Any]) -> PluginResult:
         """Own Alyx's wardrobe/scene QQMA block without framework rendering."""

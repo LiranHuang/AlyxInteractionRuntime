@@ -27,6 +27,123 @@ def _possible_scene_operation_context(payload: dict) -> PluginContext:
     })
 
 
+def _profile_context_operation_context(payload: dict) -> PluginContext:
+    return PluginContext.from_legacy('', {
+        '_qqa_internal_operation': persona_progression.QQMA_PROFILE_CONTEXT_OPERATION,
+        '_qqa_internal_payload': payload,
+    })
+
+
+def test_plugin_projects_profile_context_and_failure_is_typed() -> None:
+    plugin = persona_progression.PersonaProgressionPlugin()
+    original_load = persona_progression.load_user_profile
+    original_summary = persona_progression.summarize_user_profile
+    original_affinity = persona_progression.get_affinity_context
+    try:
+        calls: list[dict] = []
+        persona_progression.load_user_profile = lambda user_id: {
+            'user_id': user_id, 'profile_items': [{'topic': 'WOTB'}],
+        }
+        persona_progression.summarize_user_profile = lambda profile, **kwargs: calls.append(kwargs) or 'profile summary'
+        persona_progression.get_affinity_context = lambda _profile: {'score': 71, 'level': 'trusted'}
+        result = plugin.on_message(_profile_context_operation_context({
+            'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
+        }))
+        assert result.type == PluginResultType.REPLY
+        assert result.payload['decision'] == {'outcome': 'available', 'result': {
+            'user_id': 'u-1', 'profile_summary': 'profile summary',
+            'profile_items': [{'topic': 'WOTB'}],
+            'affinity': {'score': 71, 'level': 'trusted'},
+            'loaded_profile_user_id': 'u-1', 'profile_match': True,
+        }}
+        assert calls == [{'include_private': True, 'current_text': 'hello', 'task_type': 'chat', 'group_id': 'g-1'}]
+
+        persona_progression.load_user_profile = lambda _user_id: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))
+        failed = plugin.on_message(_profile_context_operation_context({'user_id': 'u-1'})).payload['decision']
+        assert failed['outcome'] == 'failed'
+        assert isinstance(failed['error'], str) and failed['error']
+    finally:
+        persona_progression.load_user_profile = original_load
+        persona_progression.summarize_user_profile = original_summary
+        persona_progression.get_affinity_context = original_affinity
+
+
+def test_router_validates_profile_context_receipts_without_direct_fallback() -> None:
+    from qq_agent_service.app import router
+
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'summarize_user_profile' not in source
+    original = router._request_plugin_decision
+    calls: list[tuple[str, str, dict]] = []
+    try:
+        def valid(plugin: str, operation: str, payload: dict):
+            calls.append((plugin, operation, payload))
+            return {'outcome': 'available', 'result': {
+                'user_id': 'u-1', 'profile_summary': 'profile summary',
+                'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
+                'loaded_profile_user_id': 'u-1', 'profile_match': True,
+            }}
+
+        router._request_plugin_decision = valid
+        audits: list[dict] = []
+        context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
+            user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-1', audit_events=audits,
+        )
+        assert calls == [('persona_progression', persona_progression.QQMA_PROFILE_CONTEXT_OPERATION, {
+            'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
+        })]
+        assert context == {
+            'enabled': True, 'user_id': 'u-1', 'profile_summary': 'profile summary',
+            'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
+        }
+        assert (loaded_user_id, profile_match, audits) == ('u-1', True, [])
+
+        def only_profile_context(plugin: str, operation: str, payload: dict):
+            if plugin == 'persona_progression' and operation == persona_progression.QQMA_PROFILE_CONTEXT_OPERATION:
+                return valid(plugin, operation, payload)
+            return original(plugin, operation, payload)
+
+        router._request_plugin_decision = only_profile_context
+        payload, _context = router._build_qqma_prompt_payload(
+            base_payload={'task_type': 'chat', 'message_id': 'm-1'}, task_type='chat',
+            current_text='hello', raw_content='hello', user_id='u-1', group_id='g-1',
+            display_name='User', sender_card='', nickname='User', current_speaker={}, recent=[],
+            quoted_context_obj={'present': False, 'text': ''}, quoted_context='', audit_events=[],
+        )
+        assert payload['user_profile_context'] == context
+
+        for decision, event in [
+            (None, 'qqma_profile_context_malformed'),
+            ({'outcome': 'available', 'result': {
+                'user_id': 'other-user', 'profile_summary': 'wrong user', 'profile_items': [],
+                'affinity': {'score': 99, 'level': 'trusted'},
+                'loaded_profile_user_id': 'other-user', 'profile_match': True,
+            }}, 'qqma_profile_context_malformed'),
+            ({'outcome': 'failed', 'error': 'profile store unavailable'}, 'qqma_profile_context_failed'),
+        ]:
+            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
+            audits = []
+            context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
+                user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-2', audit_events=audits,
+            )
+            assert context == {
+                'enabled': True, 'user_id': 'u-1', 'profile_summary': '', 'profile_items': [],
+                'affinity': {'score': 50, 'level': 'neutral'},
+            }
+            assert (loaded_user_id, profile_match) == ('u-1', True)
+            assert [row['event_type'] for row in audits] == [event]
+
+        router._request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        audits = []
+        context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
+            user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-3', audit_events=audits,
+        )
+        assert context['profile_summary'] == '' and (loaded_user_id, profile_match) == ('u-1', True)
+        assert audits[0]['event_type'] == 'qqma_profile_context_unavailable'
+    finally:
+        router._request_plugin_decision = original
+
+
 def test_plugin_preserves_wardrobe_helper_receipt() -> None:
     plugin = persona_progression.PersonaProgressionPlugin()
     original = persona_progression.apply_wardrobe_update
@@ -230,6 +347,8 @@ def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
 
 
 if __name__ == '__main__':
+    test_plugin_projects_profile_context_and_failure_is_typed()
+    test_router_validates_profile_context_receipts_without_direct_fallback()
     test_plugin_preserves_wardrobe_helper_receipt()
     test_plugin_failure_is_typed_and_nonempty()
     test_plugin_preserves_possible_scene_helper_receipt_and_failure()
