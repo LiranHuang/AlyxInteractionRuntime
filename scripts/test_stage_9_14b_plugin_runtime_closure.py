@@ -3179,6 +3179,17 @@ def test_qqma_session_control_is_framework_native_and_single_owned() -> None:
     assert "'plugin': 'qqma_session_control'" not in native_source
 
 
+def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    dispatch_source = (ROOT / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'collect_qqma_prompt_context(' in router_source
+    assert 'def _cat_feeding_context_from_economy(' not in router_source
+    assert "'cat_feeding_inventory':" not in router_source
+    assert 'def collect_qqma_prompt_context(' in dispatch_source
+    assert 'def _plugin_worker_context(' in backend_source
+
+
 def test_persona_wardrobe_state_is_plugin_owned() -> None:
     legacy_path = ROOT / 'qq_agent_service/app/qqma_memory_v2/alyx_wardrobe.py'
     plugin_path = ROOT / 'plugins/persona_progression/wardrobe.py'
@@ -3257,5 +3268,6 @@ if __name__ == '__main__':
     test_router_delegates_direct_memory_fact_resolution_to_memory_plugin()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     test_qqma_session_control_is_framework_native_and_single_owned()
+    test_router_uses_generic_plugin_prompt_context_enrichment()
     test_persona_wardrobe_state_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')

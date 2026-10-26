@@ -408,6 +408,30 @@ def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
     ))
 
 
+def _plugin_worker_context(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return only bounded plugin fields already admitted by the collector."""
+    raw = payload.get('plugin_worker_context')
+    if not isinstance(raw, dict) or len(raw) > 8:
+        return {}
+    reserved = {
+        'agent_id', 'attachments', 'content', 'current_speaker', 'current_user_message',
+        'extra_system_prompt', 'idempotency_key', 'image_input_mode', 'image_tool_sources',
+        'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'qqma_access_context',
+        'quoted_context', 'session_key', 'task_type', 'user_profile_context',
+    }
+    accepted: dict[str, Any] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or key in reserved or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key):
+            continue
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        except (TypeError, ValueError):
+            continue
+        if len(encoded.encode('utf-8')) <= 16_000:
+            accepted[key] = value
+    return accepted
+
+
 def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
     evidence = metadata.get('memory_build_evidence') if isinstance(metadata, dict) else None
     if not evidence:
@@ -1625,7 +1649,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         req['agent_id'] = agent_id
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    req['cat_feeding_inventory'] = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
+    req.update(_plugin_worker_context(payload))
     req['qqma_access_context'] = payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {}
     quoted_context = payload.get('quoted_context')
     if isinstance(quoted_context, dict) and quoted_context.get('present'):

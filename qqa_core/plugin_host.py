@@ -32,6 +32,13 @@ _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
 _ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase', 'notice.poke_self'})
 _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
+_QQMA_WORKER_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
+    'agent_id', 'attachments', 'content', 'current_speaker', 'current_user_message',
+    'extra_system_prompt', 'idempotency_key', 'image_input_mode', 'image_tool_sources',
+    'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'qqma_access_context',
+    'quoted_context', 'session_key', 'task_type', 'user_profile_context',
+})
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
@@ -659,6 +666,46 @@ class PluginHost:
             })
         return contributors
 
+    def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
+        """Return closed, target-only context contributors for a QQMA turn."""
+        enrichers: list[dict[str, str | int | list[str]]] = []
+        claimed_worker_keys: set[str] = set()
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_prompt_context_enrichment
+            if raw is None:
+                continue
+            if not isinstance(raw, dict) or set(raw) != {'operation', 'worker_context_keys'}:
+                self.services.audit('qqma_prompt_context_enricher_declaration_invalid', plugin=manifest.name)
+                continue
+            operation = raw.get('operation')
+            worker_keys = raw.get('worker_context_keys')
+            if (
+                not isinstance(operation, str)
+                or not operation.startswith(f'{manifest.name}.')
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+                or not isinstance(worker_keys, list)
+                or len(worker_keys) > 8
+                or any(
+                    not isinstance(key, str)
+                    or not _QQMA_WORKER_CONTEXT_KEY.fullmatch(key)
+                    or key in _QQMA_WORKER_CONTEXT_RESERVED_KEYS
+                    for key in worker_keys
+                )
+                or len(set(worker_keys)) != len(worker_keys)
+                or any(key in claimed_worker_keys for key in worker_keys)
+            ):
+                self.services.audit('qqma_prompt_context_enricher_declaration_invalid', plugin=manifest.name)
+                continue
+            claimed_worker_keys.update(worker_keys)
+            enrichers.append({
+                'plugin': manifest.name,
+                'operation': operation,
+                'worker_context_keys': list(worker_keys),
+                'priority': int(manifest.priority),
+                'manifest_position': self._manifest_position(manifest.name),
+            })
+        return enrichers
+
     @staticmethod
     def _health_projection_unavailable(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
         result_keys = spec['result_keys']
@@ -1200,6 +1247,9 @@ class PluginRuntime:
 
     def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
         return self.host().qqma_prompt_contributors()
+
+    def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
+        return self.host().qqma_prompt_context_enrichers()
 
     async def dispatch_configured_lifecycle(self, phase: str, checkpoint: str) -> list[ConfiguredPluginLifecycleReceipt]:
         return await self.host().dispatch_configured_lifecycle(phase, checkpoint)

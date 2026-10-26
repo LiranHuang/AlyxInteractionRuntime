@@ -27,7 +27,7 @@ QQMA_PRIVATE_ACCESS_OPERATION = 'economy.qqma_private_access.v1'
 QQMA_EXTRA_USAGE_OPERATION = 'economy.qqma_extra_usage.v1'
 QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
 QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
-QQMA_CAT_FEEDING_CONTEXT_OPERATION = 'economy.qqma_cat_feeding_context.v1'
+QQMA_PROMPT_CONTEXT_OPERATION = 'economy.qqma_prompt_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
 QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES = frozenset({'unsafe', 'knowledge_rebuild_command'})
 
@@ -373,7 +373,8 @@ class EconomyPlugin:
 
     def qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Render Economy's QQMA block from the router-validated inventory snapshot."""
-        context = payload.get('cat_feeding_inventory')
+        contexts = payload.get('plugin_contexts') if isinstance(payload.get('plugin_contexts'), dict) else {}
+        context = contexts.get(self.name)
         user_id = str(payload.get('user_id') or '').strip()
         if (
             not isinstance(context, dict)
@@ -460,17 +461,19 @@ class EconomyPlugin:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
             else:
                 decision = {'outcome': 'applied', 'result': dict(result)} if isinstance(result, dict) else {'outcome': 'failed', 'error': 'invalid_cat_item_projection_result'}
-        elif operation == QQMA_CAT_FEEDING_CONTEXT_OPERATION:
+        elif operation == QQMA_PROMPT_CONTEXT_OPERATION:
             try:
-                result = self.qqma_cat_feeding_context(user_id=payload.get('user_id'))
+                if str(payload.get('task_type') or '') in {'observed_group_chat', 'group_proactive_topic'} or not str(payload.get('user_id') or '').strip():
+                    decision = {'outcome': 'available', 'context': {}, 'worker_context': {}}
+                else:
+                    result = self.qqma_cat_feeding_context(user_id=payload.get('user_id'))
+                    decision = {
+                        'outcome': 'available',
+                        'context': dict(result),
+                        'worker_context': {'cat_feeding_inventory': dict(result)},
+                    }
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
-            else:
-                decision = (
-                    {'outcome': 'available', 'result': dict(result)}
-                    if isinstance(result, dict)
-                    else {'outcome': 'failed', 'error': 'invalid_cat_feeding_context_result'}
-                )
         elif operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             decision = self.qqma_prompt_fragments(payload)
         else:

@@ -25,6 +25,9 @@ class PluginManifest:
     # plugin host applies the closed collection contract when it enumerates
     # contributors.
     qqma_prompt_injection: Any = None
+    # Opt-in pre-render context contributor. The host validates this closed
+    # declaration before target-loading the plugin for one QQMA turn.
+    qqma_prompt_context_enrichment: Any = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
@@ -48,6 +51,7 @@ class PluginManifest:
             depends_on=[str(item).strip() for item in (data.get('depends_on') or []) if str(item).strip()],
             state_dir=str(data.get('state_dir') or '').strip(),
             qqma_prompt_injection=data.get('qqma_prompt_injection'),
+            qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
         )
 
     @classmethod

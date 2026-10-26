@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 import re
 from typing import Any, Callable
 
@@ -28,6 +29,19 @@ _QQMA_PROMPT_PRIORITY_MAX = 89
 _QQMA_PROMPT_MAX_FRAGMENTS_PER_PLUGIN = 8
 _QQMA_PROMPT_MAX_LINES_PER_FRAGMENT = 19
 _QQMA_PROMPT_MAX_LINE_CHARS = 600
+_QQMA_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_CONTEXT_MAX_BYTES = 16_000
+
+
+def _valid_qqma_context(value: Any) -> dict[str, Any] | None:
+    """Accept a bounded JSON object without imposing plugin-domain schema."""
+    if not isinstance(value, dict) or len(value) > 32:
+        return None
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        return None
+    return dict(value) if len(encoded.encode('utf-8')) <= _QQMA_CONTEXT_MAX_BYTES else None
 
 
 def plugin_runtime() -> PluginRuntime:
@@ -65,6 +79,50 @@ def request_plugin_decision(
         return None
     decision = routed.get('decision')
     return dict(decision) if isinstance(decision, dict) else None
+
+
+def collect_qqma_prompt_context(
+    payload: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Collect one validated, plugin-owned context snapshot per QQMA turn."""
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    contributors = selected_runtime.qqma_prompt_context_enrichers()
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    contexts: dict[str, dict[str, Any]] = {}
+    worker_context: dict[str, Any] = {}
+    for contributor in contributors:
+        plugin = str(contributor.get('plugin') or '')
+        operation = str(contributor.get('operation') or '')
+        declared_keys = contributor.get('worker_context_keys')
+        if not plugin or not operation or not isinstance(declared_keys, list) or any(not isinstance(key, str) for key in declared_keys):
+            continue
+        try:
+            decision = request_plugin_decision(
+                plugin, operation, deepcopy(payload if isinstance(payload, dict) else {}), dispatch=target_dispatch,
+            )
+        except Exception as exc:
+            plugin_audit('qqma_prompt_context_enricher_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
+            continue
+        if not isinstance(decision, dict) or set(decision) != {'outcome', 'context', 'worker_context'} or decision.get('outcome') != 'available':
+            plugin_audit('qqma_prompt_context_enricher_receipt_invalid', plugin=plugin)
+            continue
+        context = _valid_qqma_context(decision.get('context'))
+        worker = _valid_qqma_context(decision.get('worker_context'))
+        if (
+            context is None
+            or worker is None
+            or set(worker) - set(declared_keys)
+            or any(key in worker_context for key in worker)
+            or not _QQMA_CONTEXT_KEY.fullmatch(plugin)
+        ):
+            plugin_audit('qqma_prompt_context_enricher_receipt_invalid', plugin=plugin)
+            continue
+        contexts[plugin] = context
+        worker_context.update(worker)
+    return contexts, worker_context
 
 
 def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:

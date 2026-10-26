@@ -36,6 +36,7 @@ from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.plugin_dispatch import (
+    collect_qqma_prompt_context,
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
     emit_plugin_event as shared_emit_plugin_event,
@@ -59,64 +60,6 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
 
-
-
-def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, audit_events: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Obtain the single economy-owned inventory snapshot for this QQMA turn."""
-    audit_payload = {'user_id': str(user_id or '')}
-    try:
-        decision = _request_plugin_decision(
-            'economy',
-            'economy.qqma_cat_feeding_context.v1',
-            {'user_id': str(user_id or ''), 'task_type': str(task_type or '')},
-        )
-    except Exception as exc:
-        if audit_events is not None:
-            audit_events.append({'event_type': 'qqma_cat_feeding_context_unavailable', 'payload': {
-                **audit_payload, 'error_type': exc.__class__.__name__,
-            }})
-        return {'enabled': False, 'reason': 'economy_context_unavailable'}
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result'}
-        and decision.get('outcome') == 'available'
-        and isinstance(decision.get('result'), dict)
-    ):
-        result = decision['result']
-        required = {'enabled', 'user_id', 'store', 'category', 'items', 'total_count', 'policy'}
-        items = result.get('items')
-        item_counts_are_valid = isinstance(items, list) and all(
-            isinstance(item, dict)
-            and isinstance(item.get('item_id'), str)
-            and bool(item.get('item_id'))
-            and isinstance(item.get('name'), str)
-            and bool(item.get('name'))
-            and isinstance(item.get('count'), int)
-            and not isinstance(item.get('count'), bool)
-            and item['count'] > 0
-            for item in items
-        )
-        if (
-            required.issubset(result)
-            and isinstance(result.get('enabled'), bool)
-            and str(result.get('user_id') or '') == str(user_id or '')
-            and item_counts_are_valid
-            and isinstance(result.get('total_count'), int)
-            and not isinstance(result.get('total_count'), bool)
-            and result['total_count'] == sum(item['count'] for item in items)
-            and all(isinstance(result.get(field), str) and result[field] for field in ('store', 'category', 'policy'))
-        ):
-            return dict(result)
-    if audit_events is not None:
-        event_type = 'qqma_cat_feeding_context_failed' if (
-            isinstance(decision, dict)
-            and set(decision) == {'outcome', 'error'}
-            and decision.get('outcome') == 'failed'
-            and isinstance(decision.get('error'), str)
-            and decision['error'].strip()
-        ) else 'qqma_cat_feeding_context_malformed'
-        audit_events.append({'event_type': event_type, 'payload': audit_payload})
-    return {'enabled': False, 'reason': 'economy_context_unavailable'}
 
 
 def _persona_profile_context_for_qqma(
@@ -838,12 +781,7 @@ def _build_qqma_prompt_payload(
     recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
-    cat_feeding_ctx = _cat_feeding_context_from_economy(
-        user_id=user_id,
-        task_type=effective_task_type,
-        audit_events=audit_events,
-    )
-    plugin_prompt_fragments = collect_qqma_prompt_fragments({
+    plugin_context_request = {
         'user_id': uid,
         'group_id': group_id,
         'current_text': current_text,
@@ -855,8 +793,12 @@ def _build_qqma_prompt_payload(
         'display_name': str(display_name or ''),
         'sender_card': str(sender_card or ''),
         'nickname': str(nickname or ''),
+    }
+    plugin_contexts, plugin_worker_context = collect_qqma_prompt_context(plugin_context_request)
+    plugin_prompt_fragments = collect_qqma_prompt_fragments({
+        **plugin_context_request,
         'user_profile_context': user_profile_ctx,
-        'cat_feeding_inventory': dict(cat_feeding_ctx),
+        'plugin_contexts': plugin_contexts,
     })
     direct_reply, direct_fact = _resolve_direct_memory_fact(
         current_text=current_text,
@@ -890,7 +832,8 @@ def _build_qqma_prompt_payload(
         'debug_force_persistent_fail': bool(debug_force_persistent_fail),
         'conversation_context': {'recent': [], 'summary': ''},
         'recent': [],
-        'cat_feeding_inventory': cat_feeding_ctx,
+        'plugin_contexts': plugin_contexts,
+        'plugin_worker_context': plugin_worker_context,
         'plugin_prompt_fragments': plugin_prompt_fragments,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
         'billing_note': str(payload.get('billing_note') or ''),

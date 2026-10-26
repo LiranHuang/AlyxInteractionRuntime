@@ -47,6 +47,9 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: economy.qqma_prompt_fragments.v1
+  qqma_prompt_context_enrichment:
+    operation: economy.qqma_prompt_context.v1
+    worker_context_keys: [cat_feeding_inventory]
   permissions:
   - economy.wallet
   - economy.assets

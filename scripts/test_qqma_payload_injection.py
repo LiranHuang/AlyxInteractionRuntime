@@ -29,7 +29,7 @@ def _refresh_persona_relationship_fragment(payload: dict) -> None:
         'current_text': str(payload.get('current_user_message') or payload.get('content') or ''),
         'task_type': str(payload.get('task_type') or ''),
         'user_profile_context': payload.get('user_profile_context'),
-        'cat_feeding_inventory': payload.get('cat_feeding_inventory'),
+        'plugin_contexts': payload.get('plugin_contexts'),
     }
     persona_fragments = [
         fragment for fragment in collect_qqma_prompt_fragments(persona_payload)
@@ -115,7 +115,7 @@ def build_payload(*, group_id: str) -> dict:
             'last_checkin_date': '2026-05-17',
             'last_chat_charge_date': '2026-05-17',
         },
-        'cat_feeding_inventory': {
+        'plugin_contexts': {'economy': {
             'enabled': True,
             'user_id': user_id,
             'store': '猫猫士多店',
@@ -123,7 +123,16 @@ def build_payload(*, group_id: str) -> dict:
             'items': [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}],
             'total_count': 2,
             'policy': 'Only purchased cat-feeding items count.',
-        },
+        }},
+        'plugin_worker_context': {'cat_feeding_inventory': {
+            'enabled': True,
+            'user_id': user_id,
+            'store': '猫猫士多店',
+            'category': '猫娘道具',
+            'items': [{'item_id': 'cat_feed:dried_fish', 'name': '小鱼干', 'count': 2, 'price': 1}],
+            'total_count': 2,
+            'policy': 'Only purchased cat-feeding items count.',
+        }},
         'plugin_prompt_fragments': ([{
             'slot': 'group_moderation',
             'priority': 10,

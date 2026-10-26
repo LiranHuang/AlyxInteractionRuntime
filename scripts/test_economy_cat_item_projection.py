@@ -42,7 +42,7 @@ def test_economy_cat_item_provenance_is_closed() -> None:
     ]
 
 
-def test_economy_cat_feeding_context_is_a_read_only_target_operation() -> None:
+def test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot() -> None:
     from qq_agent_service.app import cat_feeding
     plugin = economy.EconomyPlugin()
     expected = {
@@ -50,31 +50,47 @@ def test_economy_cat_feeding_context_is_a_read_only_target_operation() -> None:
         'items': [], 'total_count': 0, 'policy': 'safe',
     }
     original = cat_feeding.injection_context
+    calls = []
     try:
-        cat_feeding.injection_context = lambda user_id: dict(expected, user_id=user_id)
+        cat_feeding.injection_context = lambda user_id: calls.append(user_id) or dict(expected, user_id=user_id)
         context = PluginContext.from_legacy('', {
-            '_qqa_internal_operation': economy.QQMA_CAT_FEEDING_CONTEXT_OPERATION,
+            '_qqa_internal_operation': economy.QQMA_PROMPT_CONTEXT_OPERATION,
             '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'chat'},
         })
         decision = plugin.on_message(context).payload['decision']
-        assert decision['outcome'] == 'available' and decision['result'] == expected
-        assert set(decision) == {'outcome', 'result'}
+        assert decision == {
+            'outcome': 'available', 'context': expected,
+            'worker_context': {'cat_feeding_inventory': expected},
+        }
+        assert calls == ['u1']
         prompt_context = PluginContext.from_legacy('', {
             '_qqa_internal_operation': economy.QQMA_PROMPT_FRAGMENTS_OPERATION,
-            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'chat', 'cat_feeding_inventory': expected},
+            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'chat', 'plugin_contexts': {'economy': expected}},
         })
         assert plugin.on_message(prompt_context).payload['decision'] == {'outcome': 'available', 'fragments': [{
             'slot': 'economy_inventory', 'priority': 66,
             'lines': ['猫猫士多店库存: 无', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
         }]}
         observed_context = PluginContext.from_legacy('', {
-            '_qqa_internal_operation': economy.QQMA_CAT_FEEDING_CONTEXT_OPERATION,
+            '_qqa_internal_operation': economy.QQMA_PROMPT_CONTEXT_OPERATION,
             '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'observed_group_chat'},
         })
+        assert plugin.on_message(observed_context).payload['decision'] == {
+            'outcome': 'available', 'context': {}, 'worker_context': {},
+        }
+        assert calls == ['u1']
+        tick_context = PluginContext.from_legacy('', {
+            '_qqa_internal_operation': economy.QQMA_PROMPT_CONTEXT_OPERATION,
+            '_qqa_internal_payload': {'user_id': '', 'task_type': 'group_proactive_topic'},
+        })
+        assert plugin.on_message(tick_context).payload['decision'] == {
+            'outcome': 'available', 'context': {}, 'worker_context': {},
+        }
+        assert calls == ['u1']
         assert plugin.on_message(prompt_context).payload['decision']['fragments'][0]['lines']
         observed_prompt = PluginContext.from_legacy('', {
             '_qqa_internal_operation': economy.QQMA_PROMPT_FRAGMENTS_OPERATION,
-            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'observed_group_chat', 'cat_feeding_inventory': expected},
+            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'observed_group_chat', 'plugin_contexts': {'economy': expected}},
         })
         assert plugin.on_message(observed_prompt).payload['decision']['fragments'] == [{
             'slot': 'economy_inventory', 'priority': 66, 'lines': [],
@@ -86,66 +102,73 @@ def test_economy_cat_feeding_context_is_a_read_only_target_operation() -> None:
         cat_feeding.injection_context = original
 
 
-def test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory() -> None:
-    from qq_agent_service.app import router
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app import cat_feeding' not in source
-    assert 'cat_feeding.injection_context(' not in source
+def test_generic_context_collector_routes_economy_once_and_isolates_malformed_receipts() -> None:
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_context
+    plugin = economy.EconomyPlugin()
     expected = {
         'enabled': True, 'user_id': 'u1', 'store': '猫猫士多店', 'category': 'cat_feeding',
         'items': [], 'total_count': 0, 'policy': 'safe',
     }
-    valid_item = {'item_id': 'cat_feed:fish', 'name': '小鱼干', 'count': 1}
-    original = router._request_plugin_decision
     calls = []
+    original = plugin.qqma_cat_feeding_context
     try:
-        router._request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or {'outcome': 'available', 'result': expected}
-        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == expected
-        assert calls == [('economy', 'economy.qqma_cat_feeding_context.v1', {'user_id': 'u1', 'task_type': 'chat'})]
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=1)}
-        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == dict(expected, items=[valid_item], total_count=1)
-        for decision in (
-            None,
-            {'outcome': 'failed', 'error': 'storage'},
-            {'outcome': 'available', 'result': []},
-            {'outcome': 'available', 'result': {'enabled': True, 'items': []}},
-            {'outcome': 'available', 'result': dict(expected, user_id='other-user')},
-            {'outcome': 'available', 'result': dict(expected, total_count=True)},
-            {'outcome': 'available', 'result': dict(expected, total_count='0')},
-            {'outcome': 'available', 'result': dict(expected, items=['not-a-mapping'], total_count=1)},
-            {'outcome': 'available', 'result': dict(expected, items=[dict(valid_item, count=True)], total_count=1)},
-            {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=2)},
-        ):
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            result = router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[])
-            assert result.get('enabled') is False
+        plugin.qqma_cat_feeding_context = lambda *, user_id: dict(expected, user_id=user_id)
+        class Runtime:
+            @staticmethod
+            def qqma_prompt_context_enrichers():
+                return [{'plugin': 'economy', 'operation': economy.QQMA_PROMPT_CONTEXT_OPERATION, 'worker_context_keys': ['cat_feeding_inventory']}]
+            @staticmethod
+            def dispatch_named_legacy(name, content, context):
+                calls.append((name, context))
+                return plugin.on_message(PluginContext.from_legacy(content, context or {})).payload
+        contexts, worker = collect_qqma_prompt_context({'user_id': 'u1', 'task_type': 'chat'}, runtime=Runtime())
+        assert contexts == {'economy': expected}
+        assert worker == {'cat_feeding_inventory': expected}
+        assert len(calls) == 1
     finally:
-        router._request_plugin_decision = original
+        plugin.qqma_cat_feeding_context = original
+    malformed = collect_qqma_prompt_context(
+        {'user_id': 'u1'},
+        runtime=type('Runtime', (), {'qqma_prompt_context_enrichers': staticmethod(lambda: [{'plugin': 'economy', 'operation': 'economy.qqma_prompt_context.v1', 'worker_context_keys': ['cat_feeding_inventory']}]), 'dispatch_named_legacy': staticmethod(lambda *_args: {'decision': {'outcome': 'available', 'context': {}, 'worker_context': {'session_key': 'forbidden'}}})})(),
+    )
+    assert malformed == ({}, {})
 
 
-def test_router_cat_feeding_context_reaches_the_real_economy_target() -> None:
-    from qq_agent_service.app import cat_feeding, router
-    plugin = economy.EconomyPlugin()
-    expected = {
-        'enabled': True, 'user_id': 'u2', 'store': '猫猫士多店', 'category': 'cat_feeding',
-        'items': [], 'total_count': 0, 'policy': 'safe',
-    }
-    original_context = cat_feeding.injection_context
-    original_route = router._route_named_plugin
-    try:
-        cat_feeding.injection_context = lambda user_id: dict(expected, user_id=user_id)
-        router._route_named_plugin = lambda name, content, context: (
-            plugin.on_message(PluginContext.from_legacy(content, context or {})).payload
-            if name == 'economy' else None
-        )
-        assert router._cat_feeding_context_from_economy(user_id='u2', task_type='chat', audit_events=[]) == expected
-    finally:
-        cat_feeding.injection_context = original_context
-        router._route_named_plugin = original_route
+def test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique() -> None:
+    from qqa_core.plugin_host import PluginHost
+    from qqa_plugin_sdk import PluginManifest
+    host = PluginHost(manifests=[
+        PluginManifest.from_dict({
+            'name': 'economy', 'module': 'plugins.economy.plugin', 'enabled': True,
+            'qqma_prompt_context_enrichment': {
+                'operation': 'economy.qqma_prompt_context.v1',
+                'worker_context_keys': ['cat_feeding_inventory'],
+            },
+        }),
+        PluginManifest.from_dict({
+            'name': 'duplicate', 'module': 'plugins.duplicate.plugin', 'enabled': True,
+            'qqma_prompt_context_enrichment': {
+                'operation': 'duplicate.qqma_prompt_context.v1',
+                'worker_context_keys': ['cat_feeding_inventory'],
+            },
+        }),
+        PluginManifest.from_dict({
+            'name': 'reserved', 'module': 'plugins.reserved.plugin', 'enabled': True,
+            'qqma_prompt_context_enrichment': {
+                'operation': 'reserved.qqma_prompt_context.v1',
+                'worker_context_keys': ['session_key'],
+            },
+        }),
+    ])
+    assert host.qqma_prompt_context_enrichers() == [{
+        'plugin': 'economy', 'operation': 'economy.qqma_prompt_context.v1',
+        'worker_context_keys': ['cat_feeding_inventory'], 'priority': 100,
+        'manifest_position': 0,
+    }]
 
 
 def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
-    from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_prompt_fragments
+    from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_prompt_fragments, _plugin_worker_context
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app import cat_feeding' not in backend_source
     assert 'cat_feeding.injection_lines(' not in backend_source
@@ -171,6 +194,10 @@ def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
     blocks = collision_payload['_prompt_plan']['blocks']
     assert any(block['block_id'] == 'plugin:relationship' for block in blocks)
     assert any(block['block_id'] == 'plugin:current_message' for block in blocks)
+    assert _plugin_worker_context({'plugin_worker_context': {
+        'cat_feeding_inventory': {'enabled': True}, 'session_key': 'must_not_override',
+    }}) == {'cat_feeding_inventory': {'enabled': True}}
+    assert 'def _cat_feeding_context_from_economy(' not in (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
 
 
 def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
@@ -202,4 +229,4 @@ def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     finally: router._request_plugin_decision = original
 
 if __name__ == '__main__':
-    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_cat_feeding_context_is_a_read_only_target_operation(); test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory(); test_router_cat_feeding_context_reaches_the_real_economy_target(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')
+    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot(); test_generic_context_collector_routes_economy_once_and_isolates_malformed_receipts(); test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')
