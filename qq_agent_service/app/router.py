@@ -868,7 +868,11 @@ def _build_qqma_prompt_payload(
         'user_profile_context': user_profile_ctx,
         'cat_feeding_inventory': dict(cat_feeding_ctx),
     })
-    direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
+    direct_reply, direct_fact = _resolve_direct_memory_fact(
+        current_text=current_text,
+        profile_summary=profile_summary,
+        audit_events=audit_events,
+    )
 
     payload.update({
         '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
@@ -1046,16 +1050,37 @@ def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
     return False, 'missing_current_topic_keywords'
 
 
-def _extract_direct_memory_fact(current_text: str, user_memories: list[str], profile_summary: str) -> tuple[str, str]:
-    query = str(current_text or '')
-    if '贩鸡' in query and '谁' in query:
-        corpus = '\n'.join([str(x or '') for x in user_memories] + [str(profile_summary or '')])
-        if '贩鸡（饭鸡）是 24k 的严父' in corpus or ('贩鸡' in corpus and '24k' in corpus and '严父' in corpus):
-            return '记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。', '贩鸡（饭鸡）是 24k 的严父'
-    if '水母陆战队' in query:
-        corpus = '\n'.join([str(x or '') for x in user_memories] + [str(profile_summary or '')])
-        if '水母陆战队' not in corpus:
-            return '我目前没有找到“水母陆战队”来源的明确记录喵。你可以补充一条来源，我可以帮你记下来。', ''
+def _resolve_direct_memory_fact(
+    *,
+    current_text: str,
+    profile_summary: str,
+    audit_events: list[dict[str, Any]],
+) -> tuple[str, str]:
+    try:
+        decision = _request_plugin_decision(
+            'memory',
+            'memory.resolve_router_direct_fact.v1',
+            {'current_text': str(current_text or ''), 'profile_summary': str(profile_summary or '')},
+        )
+    except Exception as exc:
+        audit_events.append({'event_type': 'direct_memory_fact_resolution_unavailable', 'payload': {
+            'error_type': exc.__class__.__name__,
+        }})
+        return '', ''
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+        return '', ''
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'reply', 'fact'}
+        and decision.get('outcome') == 'handled'
+        and isinstance(decision.get('reply'), str)
+        and str(decision['reply']).strip()
+        and isinstance(decision.get('fact'), str)
+        and str(decision['fact']).strip()
+    ):
+        return str(decision['reply']).strip(), str(decision['fact']).strip()
+    if decision is not None:
+        audit_events.append({'event_type': 'direct_memory_fact_resolution_invalid', 'payload': {}})
     return '', ''
 
 

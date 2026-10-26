@@ -3004,6 +3004,56 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     assert 'def record_forward_incident(payload:' in memory_source
 
 
+def test_router_delegates_direct_memory_fact_resolution_to_memory_plugin() -> None:
+    from qq_agent_service.app import router
+    from plugins.memory.plugin import MemoryPlugin
+
+    plugin = MemoryPlugin()
+    handled = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
+        '_qqa_internal_payload': {
+            'current_text': '贩鸡是谁？',
+            'profile_summary': '贩鸡（饭鸡）是 24k 的严父。',
+        },
+    })).to_legacy()
+    assert isinstance(handled, dict)
+    assert handled['decision'] == {
+        'outcome': 'handled',
+        'reply': '记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。',
+        'fact': '贩鸡（饭鸡）是 24k 的严父',
+    }
+    passed = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
+        '_qqa_internal_payload': {'current_text': '普通问题', 'profile_summary': ''},
+    })).to_legacy()
+    assert isinstance(passed, dict) and passed['decision'] == {'outcome': 'pass'}
+
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda *_args, **_kwargs: handled
+        assert router._resolve_direct_memory_fact(
+            current_text='贩鸡是谁？', profile_summary='opaque', audit_events=[],
+        ) == ('记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。', '贩鸡（饭鸡）是 24k 的严父')
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'reply': 'bad'}}
+        assert router._resolve_direct_memory_fact(
+            current_text='贩鸡是谁？', profile_summary='opaque', audit_events=[],
+        ) == ('', '')
+        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'pass'}}
+        assert router._resolve_direct_memory_fact(
+            current_text='普通问题', profile_summary='opaque', audit_events=[],
+        ) == ('', '')
+    finally:
+        router._route_named_plugin = original
+
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
+    assert 'memory.resolve_router_direct_fact.v1' in source
+    assert 'def _extract_direct_memory_fact(' not in source
+    assert '贩鸡（饭鸡）是 24k 的严父' not in source
+    assert 'ROUTER_DIRECT_FACT_OPERATION' in memory_source
+    assert 'def resolve_router_direct_fact(' in memory_source
+
+
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     for symbol in (
@@ -3083,5 +3133,6 @@ if __name__ == '__main__':
     test_session_mirror_uses_typed_moderation_event_results()
     test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
     test_router_delegates_forward_incident_persistence_to_memory_plugin()
+    test_router_delegates_direct_memory_fact_resolution_to_memory_plugin()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     print('OK: Stage 9.14b PluginRuntime closure passed')
