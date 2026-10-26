@@ -511,7 +511,7 @@ def test_mirror_default_scan_uses_single_worker():
             return 1
 
         mirror._scan_route = fake_scan_route
-        assert mirror.scan_once(worker_url='http://worker', routes=routes_in) == 3
+        assert mirror.scan_once(worker_url='http://worker', routes=routes_in, poll_states=frozenset({'pending'})) == 3
     finally:
         mirror._scan_route = old_scan_route
         mirror.concurrent.futures.ThreadPoolExecutor = old_executor
@@ -1259,6 +1259,139 @@ def test_mirror_listener_wakes_immediately_on_route_activation():
         mirror.active_routes = old_active
 
 
+def test_mirror_pending_fast_cycles_exclude_observing_routes_until_full_scan():
+    old_scan = mirror.scan_once
+    old_active = mirror.active_routes
+    old_wake = mirror.POLL_WAKE
+    calls = []
+
+    class Wake:
+        def __init__(self):
+            self.waits = 0
+
+        def clear(self):
+            return None
+
+        def wait(self, seconds):
+            self.waits += 1
+            if self.waits >= 5:
+                mirror.STOP.set()
+            return self.waits == 4
+
+    wake = Wake()
+    try:
+        mirror.STOP.clear()
+        mirror.POLL_WAKE = wake
+        mirror.active_routes = lambda: [
+            {'route_key': 'private:pending', 'qqma_poll_state': 'pending', 'active_run_ids': ['run-1'], 'qqma_poll_until_ms': 9_999_999_999_999},
+            {'route_key': 'group:observing', 'qqma_poll_state': 'observing', 'active_run_ids': [], 'qqma_poll_until_ms': 0},
+        ]
+
+        def fake_scan_once(**kwargs):
+            calls.append(kwargs.get('poll_states'))
+            return 0
+
+        mirror.scan_once = fake_scan_once
+        mirror._loop('http://worker', 2.0, True, 1)
+    finally:
+        mirror.STOP.set()
+        mirror.POLL_WAKE = old_wake
+        mirror.scan_once = old_scan
+        mirror.active_routes = old_active
+    assert calls == [None, frozenset({'pending'}), frozenset({'pending'}), frozenset({'pending'}), None], calls
+
+
+def test_mirror_pending_state_scan_runs_expiry_before_excluding_observing_route():
+    old_active = mirror.active_routes
+    old_expiry = mirror._notify_expired_pending_routes
+    old_scan_route = mirror._scan_route
+    calls = []
+    expiry_calls = []
+    try:
+        mirror._notify_expired_pending_routes = lambda **kwargs: expiry_calls.append(kwargs) or 0
+        mirror.active_routes = lambda: [
+            {'route_key': 'private:pending', 'qqma_poll_state': 'pending', 'session_id': 'pending'},
+            {'route_key': 'group:observing', 'qqma_poll_state': 'observing', 'session_id': 'observing'},
+        ]
+        mirror._scan_route = lambda route, **_kwargs: calls.append(route['route_key']) or 0
+        assert mirror.scan_once(worker_url='http://worker', poll_states=frozenset({'pending'})) == 0
+    finally:
+        mirror.active_routes = old_active
+        mirror._notify_expired_pending_routes = old_expiry
+        mirror._scan_route = old_scan_route
+    assert expiry_calls == [{'dry_run': False}]
+    assert calls == ['private:pending']
+
+
+def test_mirror_worker_disconnect_keeps_pending_route_and_scans_healthy_route():
+    from http.client import RemoteDisconnected
+
+    old_post = mirror._post_json
+    old_send = mirror.send_private_reply
+    old_cursor = mirror.update_route_cursor
+    old_extend = mirror.extend_route_observe_window
+    old_claim_interim = mirror.claim_route_interim_delivery
+    old_typing = mirror._send_private_typing_status
+    old_audit = mirror.audit
+    events = []
+    send_calls = []
+    failing_route = {
+        'route_key': 'private:failing',
+        'session_id': 'sess-failing',
+        'scene': 'private',
+        'user_id': '1',
+        'qqma_poll_state': 'pending',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-failing'],
+    }
+    healthy_route = {
+        'route_key': 'private:healthy',
+        'session_id': 'sess-healthy',
+        'scene': 'private',
+        'user_id': '2',
+        'qqma_poll_state': 'pending',
+        'qqma_poll_until_ms': 9_999_999_999_999,
+        'last_seen_timestamp_ms': 100,
+        'last_seen_output_ids': [],
+        'active_run_ids': ['run-healthy'],
+    }
+    try:
+        def fake_post(_url, payload, **_kwargs):
+            if payload['session_key'] == 'sess-failing':
+                raise RemoteDisconnected('worker closed connection')
+            return {'outputs': [{
+                'id': 'out-healthy',
+                'timestamp_ms': 200,
+                'run_id': 'run-healthy',
+                'output_type': 'assistant_interim',
+                'text': '仍可投递',
+            }]}
+
+        mirror._post_json = fake_post
+        mirror.send_private_reply = lambda *args, **kwargs: send_calls.append((args, kwargs)) or {'success': True}
+        mirror.update_route_cursor = lambda *_args, **_kwargs: None
+        mirror.extend_route_observe_window = lambda *_args, **_kwargs: None
+        mirror.claim_route_interim_delivery = lambda *_args, **_kwargs: True
+        mirror._send_private_typing_status = lambda *_args, **_kwargs: True
+        mirror.audit = lambda event_type, **payload: events.append((event_type, payload))
+        delivered = mirror.scan_once(worker_url='http://worker', routes=[failing_route, healthy_route])
+    finally:
+        mirror._post_json = old_post
+        mirror.send_private_reply = old_send
+        mirror.update_route_cursor = old_cursor
+        mirror.extend_route_observe_window = old_extend
+        mirror.claim_route_interim_delivery = old_claim_interim
+        mirror._send_private_typing_status = old_typing
+        mirror.audit = old_audit
+    assert delivered == 1, (events, send_calls)
+    assert failing_route['active_run_ids'] == ['run-failing']
+    assert failing_route['last_seen_timestamp_ms'] == 100
+    assert send_calls and send_calls[0][0][:2] == ('2', '仍可投递')
+    assert any(event == 'qqma_mirror_scan_failed' for event, _payload in events)
+
+
 def test_mirror_listener_runs_expiry_before_live_route_selection():
     old_expiry = mirror._notify_expired_pending_routes
     old_active = mirror.active_routes
@@ -1378,6 +1511,9 @@ if __name__ == '__main__':
     test_mirror_does_not_poll_when_no_routes()
     test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes()
     test_mirror_listener_wakes_immediately_on_route_activation()
+    test_mirror_pending_fast_cycles_exclude_observing_routes_until_full_scan()
+    test_mirror_pending_state_scan_runs_expiry_before_excluding_observing_route()
+    test_mirror_worker_disconnect_keeps_pending_route_and_scans_healthy_route()
     test_mirror_listener_runs_expiry_before_live_route_selection()
     test_mirror_sends_private_pending_run_expiry_notice()
     test_polling_audit_cleanup_removes_only_expired_polling_events()

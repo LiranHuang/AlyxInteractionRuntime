@@ -1676,9 +1676,33 @@ def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
     return delivered
 
 
-def scan_once(*, worker_url: str, dry_run: bool = False, max_workers: int | None = None, routes: list[dict[str, Any]] | None = None) -> int:
-    expired_notices = 0 if routes is not None else _notify_expired_pending_routes(dry_run=dry_run)
-    route_list = list(routes) if routes is not None else active_routes()
+def scan_once(
+    *,
+    worker_url: str,
+    dry_run: bool = False,
+    max_workers: int | None = None,
+    routes: list[dict[str, Any]] | None = None,
+    poll_states: frozenset[str] | None = None,
+) -> int:
+    """Poll one live mirror snapshot, optionally limiting listener-owned scans.
+
+    ``routes=`` is an explicit caller/test contract: it supplies the exact
+    snapshot and intentionally bypasses route expiry and hidden resnapshotting.
+    The listener instead leaves ``routes`` unset, so expiry runs before a fresh
+    active-route snapshot is filtered to the requested live poll states.
+    """
+    if routes is not None:
+        expired_notices = 0
+        route_list = list(routes)
+    else:
+        expired_notices = _notify_expired_pending_routes(dry_run=dry_run)
+        route_list = active_routes()
+        if poll_states is not None:
+            allowed_states = {str(state).strip() for state in poll_states if str(state).strip()}
+            route_list = [
+                route for route in route_list
+                if str(route.get('qqma_poll_state') or '').strip() in allowed_states
+            ]
     if not route_list:
         return expired_notices
     requested_workers = int(max_workers) if max_workers is not None else 1
@@ -1714,23 +1738,40 @@ def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: 
     poll_interval_seconds = max(MIN_ROUTE_POLL_INTERVAL_SECONDS, float(interval_seconds or MIN_ROUTE_POLL_INTERVAL_SECONDS))
     fast_poll_seconds = min(poll_interval_seconds, ACTIVE_ROUTE_FAST_POLL_SECONDS)
     mirror_workers = max(1, int(max_workers or 1))
-    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, fast_poll_seconds=fast_poll_seconds, dry_run=bool(dry_run), polling_mode='active_route_windows_60m', max_workers=mirror_workers)
+    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, fast_poll_seconds=fast_poll_seconds, dry_run=bool(dry_run), polling_mode='pending_fast_observing_normal', max_workers=mirror_workers)
+    next_full_scan_at = 0.0
+    wake_requested = True
     while not STOP.is_set():
         try:
             POLL_WAKE.clear()
-            # Let scan_once own the live route snapshot.  In particular, it
-            # must run pending-run expiry before it selects routes to poll;
-            # passing a preselected snapshot intentionally bypasses that
-            # maintenance path for explicit/test callers.
-            scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers)
-            # Re-read after scanning: an expiry can clear the final pending
-            # run, and an old snapshot must not keep the listener at 0.5 s.
+            now = time.monotonic()
+            # Every listener cycle lets scan_once expire pending runs before it
+            # reads its live route snapshot.  A fast cycle then polls only
+            # genuine pending routes; observing subscriptions keep the normal
+            # cadence unless a source-reply wake explicitly asks for a full
+            # immediate scan.
+            full_scan = wake_requested or now >= next_full_scan_at
+            scan_once(
+                worker_url=worker_url,
+                dry_run=dry_run,
+                max_workers=mirror_workers,
+                poll_states=None if full_scan else frozenset({'pending'}),
+            )
+            if full_scan:
+                next_full_scan_at = time.monotonic() + poll_interval_seconds
+            # Re-read after scanning: expiry can clear the final pending run,
+            # and an old snapshot must not keep the listener at 0.5 seconds.
             route_list = active_routes()
-            wait_seconds = fast_poll_seconds if _has_pending_route(route_list) else poll_interval_seconds
+            now = time.monotonic()
+            wait_seconds = (
+                min(fast_poll_seconds, max(0.0, next_full_scan_at - now))
+                if _has_pending_route(route_list)
+                else max(0.0, next_full_scan_at - now)
+            )
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
             wait_seconds = poll_interval_seconds
-        POLL_WAKE.wait(wait_seconds)
+        wake_requested = POLL_WAKE.wait(wait_seconds)
     audit('qqma_mirror_listener_stopped')
 
 
