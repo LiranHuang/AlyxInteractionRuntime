@@ -12,6 +12,7 @@ from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
+from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
 from qq_agent_service.app import router as router  # noqa: E402
 
@@ -41,7 +42,7 @@ def test_economy_plugin_claims_assets() -> None:
     original_try_handle = merit_system.try_handle
     try:
         merit_system.try_handle = lambda content, context=None: {'handled': True, 'reply': f'assets handled: {content}'}
-        plugin = EconomyPlugin(config={}, services=PluginServices())
+        plugin = EconomyPlugin(config={'scope': {'enabled_groups': ['1072756612']}}, services=PluginServices())
         result = plugin.on_message(PluginContext.from_legacy('我的资产', _ctx()))
         assert result.type.value == 'REPLY'
         assert result.plugin == 'economy'
@@ -66,15 +67,92 @@ def test_economy_plugin_claims_item_usage_before_games() -> None:
 
 def test_non_at_economy_uses_top_level_plugin_boundary() -> None:
     original_try_handle = merit_system.try_handle
+
+    def dispatch_named(name: str, content: str, context: dict) -> dict | None:
+        if name != 'economy':
+            return None
+        return EconomyPlugin(config={'scope': {'enabled_groups': ['1072756612']}}, services=PluginServices()).on_message(
+            PluginContext.from_legacy(content, context)
+        ).to_legacy()
+
     try:
         merit_system.try_handle = lambda content, context=None: {'handled': True, 'reply': 'non-at economy handled'}
-        result = non_at_group_commands.route('我的资产', _ctx('我的资产'))
+        context = _ctx('我的资产')
+        context['_plugin_dispatch_named'] = dispatch_named
+        result = non_at_group_commands.route('我的资产', context)
         assert result is not None
         assert result['reply'] == 'non-at economy handled'
         assert result['non_at_handler'] == 'economy'
         assert result['source'] == 'economy_non_at'
     finally:
         merit_system.try_handle = original_try_handle
+
+
+def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() -> None:
+    original_try_handle = merit_system.try_handle
+    dispatched: list[tuple[str, str, dict]] = []
+
+    def dispatch_named(name: str, content: str, context: dict) -> dict:
+        dispatched.append((name, content, dict(context)))
+        if name == 'economy':
+            return EconomyPlugin(config={'scope': {'enabled_groups': ['1072756612']}}, services=PluginServices()).on_message(
+                PluginContext.from_legacy(content, context)
+            ).to_legacy()
+        return {'decision': {'outcome': 'pass'}}
+
+    try:
+        merit_system.try_handle = lambda content, context=None: {'handled': True, 'reply': f'assets handled: {content}'}
+        context = _ctx('我的资产')
+        context.update({
+            '_plugin_dispatch_named': dispatch_named,
+            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_qqa_internal_payload': {'content': '我的资产'},
+        })
+        result = NonAtBusinessPlugin(config={}, services=PluginServices()).on_message(
+            PluginContext.from_legacy('', context)
+        )
+        assert result.type.value == 'REPLY'
+        decision = result.payload.get('decision')
+        assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
+        local = decision.get('result')
+        assert isinstance(local, dict) and local.get('reply') == 'assets handled: 我的资产'
+
+        economy_calls = [call for call in dispatched if call[0] == 'economy']
+        assert len(economy_calls) == 1
+        economy_context = economy_calls[0][2]
+        assert '_qqa_internal_operation' not in economy_context
+        assert '_qqa_internal_payload' not in economy_context
+        assert economy_context.get('_plugin_dispatch_named') is dispatch_named
+        assert economy_context.get('scene') == 'group'
+        assert economy_context.get('group_id') == '1072756612'
+    finally:
+        merit_system.try_handle = original_try_handle
+
+
+def test_non_at_typed_operation_keeps_its_explicit_operation_envelope() -> None:
+    captured: dict[str, object] = {}
+
+    def dispatch_named(name: str, content: str, context: dict) -> dict:
+        captured.update({'name': name, 'content': content, 'context': dict(context)})
+        return {'decision': {'outcome': 'pass'}}
+
+    outer_context = _ctx('普通文本')
+    outer_context.update({
+        '_plugin_dispatch_named': dispatch_named,
+        '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+        '_qqa_internal_payload': {'content': '普通文本'},
+    })
+    result = non_at_group_commands._named_operation(
+        'wotb', 'wotb.priority_handle.v1', {'content': '普通文本'}, outer_context
+    )
+    assert result == {'outcome': 'pass'}
+    assert captured['name'] == 'wotb'
+    typed_context = captured['context']
+    assert isinstance(typed_context, dict)
+    assert typed_context.get('_qqa_internal_operation') == 'wotb.priority_handle.v1'
+    assert typed_context.get('_qqa_internal_payload') == {'content': '普通文本'}
+    assert typed_context.get('group_id') == '1072756612'
+    assert typed_context.get('_plugin_dispatch_named') is dispatch_named
 
 
 def test_economy_admin_schema() -> None:
@@ -93,5 +171,7 @@ if __name__ == '__main__':
     test_economy_plugin_claims_assets()
     test_economy_plugin_claims_item_usage_before_games()
     test_non_at_economy_uses_top_level_plugin_boundary()
+    test_non_at_ingress_strips_outer_operation_before_economy_asset_command()
+    test_non_at_typed_operation_keeps_its_explicit_operation_envelope()
     test_economy_admin_schema()
     print('OK: economy plugin verified')

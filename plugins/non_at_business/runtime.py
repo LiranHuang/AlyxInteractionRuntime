@@ -82,9 +82,18 @@ def _affinity_self_service_try_handle(content: str, context: dict[str, Any] | No
     return dict(result)
 
 
-def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
-    dispatcher = (context or {}).get('_plugin_dispatch_named')
+def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any]) -> str | dict[str, Any] | None:
+    """Invoke the framework dispatcher with the explicitly prepared context."""
+    dispatcher = context.get('_plugin_dispatch_named')
     return dispatcher(name, content, context) if callable(dispatcher) else None
+
+
+def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+    """Forward an ordinary command without inheriting the ingress operation."""
+    forwarded_context = dict(context or {})
+    forwarded_context.pop('_qqa_internal_operation', None)
+    forwarded_context.pop('_qqa_internal_payload', None)
+    return _dispatch_named_plugin(name, content, forwarded_context)
 
 
 def _named_handler(name: str):
@@ -92,7 +101,7 @@ def _named_handler(name: str):
 
 
 def _named_operation(name: str, operation: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any] | None:
-    routed = _configured_named_plugin(name, '', {
+    routed = _dispatch_named_plugin(name, '', {
         **dict(context),
         '_qqa_internal_operation': operation,
         '_qqa_internal_payload': dict(payload),
