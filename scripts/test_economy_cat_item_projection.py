@@ -125,6 +125,24 @@ def test_generic_context_collector_routes_economy_once_and_isolates_malformed_re
         assert contexts == {'economy': expected}
         assert worker == {'cat_feeding_inventory': expected}
         assert len(calls) == 1
+        valid_item = {'item_id': 'cat_feed:fish', 'name': '小鱼干', 'count': 1}
+        invalid_snapshots = (
+            dict(expected, user_id='other-user'),
+            {'enabled': True, 'user_id': 'u1'},
+            dict(expected, total_count=True),
+            dict(expected, total_count='0'),
+            dict(expected, items=['not-a-mapping'], total_count=1),
+            dict(expected, items=[dict(valid_item, count=True)], total_count=1),
+            dict(expected, items=[valid_item], total_count=2),
+        )
+        for snapshot in invalid_snapshots:
+            plugin.qqma_cat_feeding_context = lambda *, user_id, snapshot=snapshot: snapshot
+            assert collect_qqma_prompt_context({'user_id': 'u1', 'task_type': 'chat'}, runtime=Runtime()) == ({}, {})
+            prompt = plugin.on_message(PluginContext.from_legacy('', {
+                '_qqa_internal_operation': economy.QQMA_PROMPT_FRAGMENTS_OPERATION,
+                '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'chat', 'plugin_contexts': {'economy': snapshot}},
+            })).payload['decision']
+            assert prompt == {'outcome': 'available', 'fragments': []}
     finally:
         plugin.qqma_cat_feeding_context = original
     malformed = collect_qqma_prompt_context(

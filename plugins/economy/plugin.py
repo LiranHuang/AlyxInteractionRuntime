@@ -358,6 +358,35 @@ class EconomyPlugin:
         from qq_agent_service.app import cat_feeding
         return cat_feeding.injection_context(str(user_id or ''))
 
+    @staticmethod
+    def _valid_cat_feeding_context(value: object, *, user_id: object) -> bool:
+        """Keep the inventory projection fail-closed in its domain owner."""
+        if not isinstance(value, dict):
+            return False
+        required = {'enabled', 'user_id', 'store', 'category', 'items', 'total_count', 'policy'}
+        if not required.issubset(value) or type(value.get('enabled')) is not bool:
+            return False
+        if str(value.get('user_id') or '') != str(user_id or ''):
+            return False
+        if any(not isinstance(value.get(field), str) or not value[field].strip() for field in ('store', 'category', 'policy')):
+            return False
+        items = value.get('items')
+        if not isinstance(items, list):
+            return False
+        if any(
+            not isinstance(item, dict)
+            or not isinstance(item.get('item_id'), str)
+            or not item.get('item_id')
+            or not isinstance(item.get('name'), str)
+            or not item.get('name')
+            or type(item.get('count')) is not int
+            or item['count'] <= 0
+            for item in items
+        ):
+            return False
+        total_count = value.get('total_count')
+        return type(total_count) is int and total_count == sum(item['count'] for item in items)
+
     def qqma_cat_feeding_prompt_fragment(self, *, context: dict[str, Any], task_type: str | None) -> dict[str, Any]:
         """Render the economy-owned relationship prompt fragment for a QQMA turn."""
         if str(task_type or '').strip() == 'observed_group_chat' or not bool(context.get('enabled')):
@@ -378,8 +407,7 @@ class EconomyPlugin:
         user_id = str(payload.get('user_id') or '').strip()
         if (
             not isinstance(context, dict)
-            or not isinstance(context.get('enabled'), bool)
-            or str(context.get('user_id') or '') != user_id
+            or not self._valid_cat_feeding_context(context, user_id=user_id)
         ):
             return {'outcome': 'available', 'fragments': []}
         fragment = self.qqma_cat_feeding_prompt_fragment(
@@ -467,11 +495,14 @@ class EconomyPlugin:
                     decision = {'outcome': 'available', 'context': {}, 'worker_context': {}}
                 else:
                     result = self.qqma_cat_feeding_context(user_id=payload.get('user_id'))
-                    decision = {
-                        'outcome': 'available',
-                        'context': dict(result),
-                        'worker_context': {'cat_feeding_inventory': dict(result)},
-                    }
+                    if not self._valid_cat_feeding_context(result, user_id=payload.get('user_id')):
+                        decision = {'outcome': 'failed', 'error': 'invalid_cat_feeding_context_result'}
+                    else:
+                        decision = {
+                            'outcome': 'available',
+                            'context': dict(result),
+                            'worker_context': {'cat_feeding_inventory': dict(result)},
+                        }
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
         elif operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
