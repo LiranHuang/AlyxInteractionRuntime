@@ -289,15 +289,24 @@ def handle_qqma_session_control(
     content that may proceed to QQMA.
     """
     reservation_identity = {
-        # Keep the existing opaque namespace so an already-issued /models
-        # selection stays protected across this ownership migration.
-        'plugin': 'qqma_session_control',
+        'namespace': 'native.qqma_session_control',
         'transport': str(transport or ''),
         'scene': str(scene or ''),
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
     }
-    reserved_input = control_reservations.matches(content, **reservation_identity)
+    legacy_reservation_identity = {
+        # Reservations produced before native ownership used this namespace.
+        # They can remain live for at most the generic five-minute TTL, and
+        # must stay fail-closed until then rather than leaking a numeric model
+        # choice to normal QQMA routing.
+        **reservation_identity,
+        'namespace': 'qqma_session_control',
+    }
+    reserved_input = (
+        control_reservations.matches(content, **reservation_identity)
+        or control_reservations.matches(content, **legacy_reservation_identity)
+    )
     try:
         handled, reply, reason, reservation = _handle_command(
             scene=str(scene or ''),
@@ -318,6 +327,7 @@ def handle_qqma_session_control(
             return {'outcome': 'failed', 'error': 'session_control_unavailable'}
         if reserved_input:
             control_reservations.clear_matching(content, **reservation_identity)
+            control_reservations.clear_matching(content, **legacy_reservation_identity)
         return {'outcome': 'handled', 'reply': reply, 'reason': reason}
 
     if handled:

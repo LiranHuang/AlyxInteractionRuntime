@@ -3175,6 +3175,8 @@ def test_qqma_session_control_is_framework_native_and_single_owned() -> None:
     assert 'SLASH_COMMANDS' in native_source
     assert 'rotate_conversation_session' in native_source
     assert '_reset_current_conversation' in native_source
+    assert "'namespace': 'native.qqma_session_control'" in native_source
+    assert "'plugin': 'qqma_session_control'" not in native_source
 
 
 def test_persona_wardrobe_state_is_plugin_owned() -> None:

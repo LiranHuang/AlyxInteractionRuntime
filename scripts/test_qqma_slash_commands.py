@@ -108,7 +108,7 @@ def test_models_command_lists_configured_candidates() -> None:
         assert '2. provider/model-b' in decision['reply']
         store.assert_called_once()
         assert control_reservations.matches(
-            '2', plugin='qqma_session_control', transport='snowluma', scene='private',
+            '2', namespace='native.qqma_session_control', transport='snowluma', scene='private',
             user_id='534612161', group_id='',
         )
     finally:
@@ -197,7 +197,7 @@ def _reservation_state() -> tuple[tempfile.TemporaryDirectory[str], object]:
 def test_pending_selection_reservation_fails_closed_in_the_native_owner() -> None:
     temporary, original = _reservation_state()
     identity = {
-        'plugin': 'qqma_session_control', 'transport': 'snowluma', 'scene': 'group',
+        'namespace': 'native.qqma_session_control', 'transport': 'snowluma', 'scene': 'group',
         'user_id': '534612161', 'group_id': 'group-1',
     }
     try:
@@ -205,20 +205,40 @@ def test_pending_selection_reservation_fails_closed_in_the_native_owner() -> Non
         failure_receipts = (None, {'outcome': 'failed', 'error': 'session_control_execution_failed'}, {'unexpected': 'receipt'})
         for failure_receipt in failure_receipts:
             with patch.object(runtime, '_handle_command', return_value=(False, '', '', None) if failure_receipt is None else (True, '', '', None)):
-                failed = runtime.handle_qqma_session_control(content='2', message_id='reserved-unavailable', **{key: value for key, value in identity.items() if key != 'plugin'})
+                failed = runtime.handle_qqma_session_control(content='2', message_id='reserved-unavailable', **{key: value for key, value in identity.items() if key != 'namespace'})
             assert failed == {'outcome': 'failed', 'error': 'session_control_unavailable'}
         with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
-            ordinary = runtime.handle_qqma_session_control(content='普通问题', message_id='ordinary', **{key: value for key, value in identity.items() if key != 'plugin'})
+            ordinary = runtime.handle_qqma_session_control(content='普通问题', message_id='ordinary', **{key: value for key, value in identity.items() if key != 'namespace'})
             other_group = runtime.handle_qqma_session_control(content='2', message_id='other-group', scene='group', user_id='534612161', group_id='group-2', transport='snowluma')
         assert ordinary is None
         assert other_group is None
         with patch.object(runtime, '_handle_command', return_value=(True, 'MODEL_SWITCHED', 'pending_model_selection', None)):
-            handled = runtime.handle_qqma_session_control(content='2', message_id='reserved-success', **{key: value for key, value in identity.items() if key != 'plugin'})
+            handled = runtime.handle_qqma_session_control(content='2', message_id='reserved-success', **{key: value for key, value in identity.items() if key != 'namespace'})
         assert handled == {'outcome': 'handled', 'reply': 'MODEL_SWITCHED', 'reason': 'pending_model_selection'}
         with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
-            assert runtime.handle_qqma_session_control(content='2', message_id='cleared', **{key: value for key, value in identity.items() if key != 'plugin'}) is None
+            assert runtime.handle_qqma_session_control(content='2', message_id='cleared', **{key: value for key, value in identity.items() if key != 'namespace'}) is None
         assert control_reservations.record({'tokens': ['7'], 'expires_at': 101}, **identity, now=100)
         assert not control_reservations.matches('7', **identity, now=102)
+    finally:
+        control_reservations._STATE_PATH = original
+        temporary.cleanup()
+
+
+def test_legacy_plugin_namespace_reservation_remains_fail_closed_until_expiry() -> None:
+    temporary, original = _reservation_state()
+    legacy_identity = {
+        'namespace': 'qqma_session_control', 'transport': 'snowluma', 'scene': 'group',
+        'user_id': '534612161', 'group_id': 'group-legacy',
+    }
+    try:
+        assert control_reservations.record({'tokens': ['2'], 'expires_at': int(time.time()) + 60}, **legacy_identity)
+        with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
+            blocked = runtime.handle_qqma_session_control(
+                scene='group', user_id='534612161', group_id='group-legacy', content='2',
+                message_id='legacy-reserved', transport='snowluma',
+            )
+        assert blocked == {'outcome': 'failed', 'error': 'session_control_unavailable'}
+        assert control_reservations.matches('2', **legacy_identity)
     finally:
         control_reservations._STATE_PATH = original
         temporary.cleanup()
@@ -270,7 +290,7 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         'send_group': main_runtime.send_group_text,
         'audit': main_runtime.audit,
     }
-    identity = {'plugin': 'qqma_session_control', 'transport': 'snowluma', 'scene': 'group', 'user_id': '534612161', 'group_id': '111840729'}
+    identity = {'namespace': 'native.qqma_session_control', 'transport': 'snowluma', 'scene': 'group', 'user_id': '534612161', 'group_id': '111840729'}
     try:
         assert control_reservations.record({'tokens': ['2'], 'expires_at': int(time.time()) + 60}, **identity)
         main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
@@ -393,11 +413,12 @@ def main() -> None:
     test_unrecognized_ordinary_content_passes()
     test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed()
     test_pending_selection_reservation_fails_closed_in_the_native_owner()
+    test_legacy_plugin_namespace_reservation_remains_fail_closed_until_expiry()
     test_history_ingress_reservation_is_stable_across_the_router_transport_seam()
     test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_unavailable()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 17/17 passed')
+    print('qqma native session-control tests: 18/18 passed')
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
-"""Generic opaque control-input reservations issued by configured plugins.
+"""Generic opaque control-input reservations for framework or plugin owners.
 
-The transport knows only the normalized tokens a plugin declares.  It never
-interprets those tokens as command grammar, model choices, or plugin state.
+The transport knows only the normalized tokens an owner declares.  It never
+interprets those tokens as command grammar, model choices, or owner state.
 """
 
 from __future__ import annotations
@@ -30,10 +30,10 @@ def canonical_transport(value: object) -> str:
     return 'snowluma' if transport in {'snowluma', 'snowluma_history'} else transport
 
 
-def _identity(*, plugin: object, transport: object, scene: object, user_id: object, group_id: object) -> str:
+def _identity(*, namespace: object, transport: object, scene: object, user_id: object, group_id: object) -> str:
     """Build a stable opaque namespace; callers never inspect its contents."""
     return json.dumps([
-        _normalized(plugin), canonical_transport(transport), _normalized(scene),
+        _normalized(namespace), canonical_transport(transport), _normalized(scene),
         _normalized(user_id), _normalized(group_id),
     ], ensure_ascii=True, separators=(',', ':'))
 
@@ -83,21 +83,21 @@ def _validated_descriptor(descriptor: object, *, now: int) -> dict[str, Any] | N
 def record(
     descriptor: object,
     *,
-    plugin: object,
+    namespace: object,
     transport: object,
     scene: object,
     user_id: object,
     group_id: object,
     now: int | None = None,
 ) -> bool:
-    """Persist one validated plugin-issued opaque reservation."""
+    """Persist one validated owner-issued opaque reservation."""
     current = int(time.time()) if now is None else int(now)
     normalized = _validated_descriptor(descriptor, now=current)
     if normalized is None:
         return False
     store = _load()
     _purge_expired(store, now=current)
-    store['entries'][_identity(plugin=plugin, transport=transport, scene=scene, user_id=user_id, group_id=group_id)] = normalized
+    store['entries'][_identity(namespace=namespace, transport=transport, scene=scene, user_id=user_id, group_id=group_id)] = normalized
     _write(store)
     return True
 
@@ -105,27 +105,27 @@ def record(
 def matches(
     content: object,
     *,
-    plugin: object,
+    namespace: object,
     transport: object,
     scene: object,
     user_id: object,
     group_id: object,
     now: int | None = None,
 ) -> bool:
-    """Return whether content equals a live plugin-issued opaque token."""
+    """Return whether content equals a live owner-issued opaque token."""
     current = int(time.time()) if now is None else int(now)
     store = _load()
     changed = _purge_expired(store, now=current)
     if changed:
         _write(store)
-    entry = store['entries'].get(_identity(plugin=plugin, transport=transport, scene=scene, user_id=user_id, group_id=group_id))
+    entry = store['entries'].get(_identity(namespace=namespace, transport=transport, scene=scene, user_id=user_id, group_id=group_id))
     return isinstance(entry, dict) and _normalized(content) in set(entry.get('tokens') or [])
 
 
 def clear_matching(
     content: object,
     *,
-    plugin: object,
+    namespace: object,
     transport: object,
     scene: object,
     user_id: object,
@@ -136,7 +136,7 @@ def clear_matching(
     current = int(time.time()) if now is None else int(now)
     store = _load()
     changed = _purge_expired(store, now=current)
-    key = _identity(plugin=plugin, transport=transport, scene=scene, user_id=user_id, group_id=group_id)
+    key = _identity(namespace=namespace, transport=transport, scene=scene, user_id=user_id, group_id=group_id)
     entry = store['entries'].get(key)
     matched = isinstance(entry, dict) and _normalized(content) in set(entry.get('tokens') or [])
     if matched:
