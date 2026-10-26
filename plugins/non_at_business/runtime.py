@@ -9,6 +9,11 @@ class _AffinitySelfServiceFailure(RuntimeError):
     """Stop this non-@ selector pass when its canonical service is unavailable."""
 
 
+def _acl_admin_command_candidate(content: str) -> bool:
+    text = str(content or '').strip()
+    return text.startswith(('干部列表', '干部天团', '授权团长', '授权副团长', '撤销团长', '撤销副团长'))
+
+
 def _acl_admin_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     ctx = dict(context or {})
     if not callable(ctx.get('_plugin_dispatch_named')):
@@ -17,7 +22,9 @@ def _acl_admin_try_handle(content: str, context: dict[str, Any] | None = None) -
     if classified == {'outcome': 'pass'}:
         return None
     if classified != {'outcome': 'recognized'}:
-        return None
+        if not _acl_admin_command_candidate(content):
+            return None
+        return {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'}
     decision = _named_operation('acl_admin', 'acl_admin.handle_command.v1', {
         'content': str(content or ''),
         'actor_user_id': str(ctx.get('user_id') or ''),

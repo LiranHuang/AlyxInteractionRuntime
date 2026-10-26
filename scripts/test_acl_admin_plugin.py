@@ -58,6 +58,15 @@ def test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed()
     assert [entry['acl_command'] for entry in received] == [True, False]
     with Patch(router, '_request_plugin_decision', lambda *_args: None):
         assert router._chat_gate_bypass_decision('干部列表', []) is False
+        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') == (
+            '权限管理功能暂不可用，请稍后再试喵。',
+            [{'event_type': 'acl_admin_command_unavailable', 'payload': {'actor_user_id': 'u1'}}],
+        )
+        assert router._acl_admin_command_result(content='普通聊天', user_id='u1', message_segments=[], bot_self_id='bot') is None
+    with Patch(router, '_request_plugin_decision', lambda *_args: {'outcome': 'failed', 'error': 'unavailable'}):
+        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') is not None
+    with Patch(router, '_request_plugin_decision', lambda *_args: {'outcome': 'unknown'}):
+        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') is not None
 
 
 def test_router_command_receipt_is_typed_and_unavailable_is_terminal() -> None:
@@ -86,6 +95,9 @@ def test_non_at_reuses_named_acl_operation_for_list_only() -> None:
     result = non_at._acl_admin_try_handle('干部列表', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': dispatch})
     assert result == {'handled': True, 'reply': '列表', 'action': 'acl_list'}
     assert calls == [('acl_admin', ACL_ADMIN_CLASSIFY_OPERATION), ('acl_admin', ACL_ADMIN_HANDLE_OPERATION)]
+    unavailable = non_at._acl_admin_try_handle('干部列表', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': lambda *_args: None})
+    assert unavailable == {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'}
+    assert non_at._acl_admin_try_handle('普通聊天', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': lambda *_args: {'decision': {'outcome': 'failed', 'error': 'unavailable'}}}) is None
 
 
 if __name__ == '__main__':

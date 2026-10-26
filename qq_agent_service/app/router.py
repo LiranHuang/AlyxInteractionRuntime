@@ -63,13 +63,28 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
 
 def _acl_admin_command_classified(content: str) -> bool:
     """Ask the command-owner plugin for a fail-closed chat-gate bypass fact."""
+    return _acl_admin_command_classification(content) == 'recognized'
+
+
+def _acl_admin_command_classification(content: str) -> str:
+    """Return the typed command classification without collapsing service failure into pass."""
     try:
         decision = _request_plugin_decision('acl_admin', 'acl_admin.classify_command.v1', {
             'content': str(content or ''),
         })
     except Exception:
-        return False
-    return decision == {'outcome': 'recognized'}
+        return 'unavailable'
+    if decision == {'outcome': 'recognized'}:
+        return 'recognized'
+    if decision == {'outcome': 'pass'}:
+        return 'pass'
+    return 'unavailable'
+
+
+def _acl_admin_command_candidate(content: str) -> bool:
+    """Conservatively protect command-shaped input while its plugin is unavailable."""
+    text = str(content or '').strip()
+    return text.startswith(('干部列表', '干部天团', '授权团长', '授权副团长', '撤销团长', '撤销副团长'))
 
 
 def _acl_admin_command_result(
@@ -80,8 +95,16 @@ def _acl_admin_command_result(
     bot_self_id: str | None,
 ) -> tuple[str, list[dict[str, Any]]] | None:
     """Route a command receipt without restoring framework command ownership."""
-    if not _acl_admin_command_classified(content):
+    classification = _acl_admin_command_classification(content)
+    if classification == 'pass':
         return None
+    if classification != 'recognized':
+        if not _acl_admin_command_candidate(content):
+            return None
+        return '权限管理功能暂不可用，请稍后再试喵。', [{
+            'event_type': 'acl_admin_command_unavailable',
+            'payload': {'actor_user_id': str(user_id or '')},
+        }]
     payload = {
         'content': str(content or ''),
         'actor_user_id': str(user_id or ''),
