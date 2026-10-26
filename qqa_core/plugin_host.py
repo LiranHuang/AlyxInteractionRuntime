@@ -32,6 +32,7 @@ _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
 _ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase'})
 _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
+_ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -52,6 +53,10 @@ class ConfiguredPluginOneBotInboundHookError(ValueError):
 
 class ConfiguredPluginHealthProjectionError(ValueError):
     """A manifest-declared health projection is malformed or conflicts."""
+
+
+class ConfiguredPluginAdmittedMessageIngressGateError(ValueError):
+    """A manifest-declared post-admission message gate is malformed or conflicts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -741,6 +746,77 @@ class PluginHost:
                 continue
             projected.update(fallback)
         return projected
+
+    @classmethod
+    def _validate_admitted_message_ingress_gate_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('admitted_message_ingress_gate') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'operation', 'response_key', 'order'}:
+            raise ConfiguredPluginAdmittedMessageIngressGateError(f'admitted_message_ingress_gate_spec_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginAdmittedMessageIngressGateError(f'admitted_message_ingress_gate_operation_invalid:{manifest.name}')
+        response_key = raw.get('response_key')
+        if (
+            not isinstance(response_key, str)
+            or not _HTTP_ERROR_TOKEN.fullmatch(response_key)
+            or response_key in _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS
+        ):
+            raise ConfiguredPluginAdmittedMessageIngressGateError(f'admitted_message_ingress_gate_response_key_invalid:{manifest.name}')
+        order = raw.get('order')
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise ConfiguredPluginAdmittedMessageIngressGateError(f'admitted_message_ingress_gate_order_invalid:{manifest.name}')
+        return {'operation': operation, 'response_key': response_key, 'order': order}
+
+    def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
+        """Run ordered, manifest-declared gates after generic admission and dedupe.
+
+        The returned response plan is opaque to the transport layer: only the
+        manifest-declared response key and the plugin-owned gate result can be
+        emitted.  Nonterminal or unavailable gates deliberately fall through.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        claimed_response_keys: set[str] = set()
+        claimed_orders: set[int] = set()
+        for manifest in self.manifests:
+            spec = self._validate_admitted_message_ingress_gate_spec(manifest)
+            if spec is None:
+                continue
+            response_key = spec['response_key']
+            order = spec['order']
+            if response_key in claimed_response_keys:
+                raise ConfiguredPluginAdmittedMessageIngressGateError('admitted_message_ingress_gate_response_key_ambiguous')
+            if order in claimed_orders:
+                raise ConfiguredPluginAdmittedMessageIngressGateError('admitted_message_ingress_gate_order_ambiguous')
+            claimed_response_keys.add(response_key)
+            claimed_orders.add(order)
+            declarations.append((manifest, spec))
+
+        normalized_event = dict(event) if isinstance(event, dict) else {}
+        for manifest, spec in sorted(declarations, key=lambda item: (item[1]['order'], self._manifest_position(item[0].name))):
+            if not manifest.enabled:
+                continue
+            try:
+                result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                    '_qqa_internal_operation': spec['operation'],
+                    '_qqa_internal_payload': {'event': dict(normalized_event)},
+                }))
+            except Exception as exc:
+                self.services.audit('configured_admitted_message_ingress_gate_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+                continue
+            if result.type == PluginResultType.PASS:
+                continue
+            routed = result.to_legacy()
+            decision = routed.get('decision') if isinstance(routed, dict) else None
+            gate_result = decision.get('gate_result') if isinstance(decision, dict) and set(decision) == {'gate_result'} else None
+            if isinstance(gate_result, dict) and gate_result.get('handled') is True:
+                return {'response_key': spec['response_key'], 'result': dict(gate_result)}
+        return None
 
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:

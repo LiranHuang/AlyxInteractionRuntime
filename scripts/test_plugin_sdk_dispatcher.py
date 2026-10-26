@@ -577,6 +577,78 @@ def test_configured_health_projections_are_target_only_and_preserve_failure_cont
         raise AssertionError('duplicate health projection keys must fail closed')
 
 
+def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered():
+    class GatePlugin:
+        def __init__(self, name, decision, calls):
+            self.name = name
+            self.priority = 10
+            self.decision = decision
+            self.calls = calls
+
+        def on_message(self, context):
+            self.calls.append((self.name, context.extras))
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    first_spec = {'operation': 'first.gate.v1', 'response_key': 'first_gate', 'order': 10}
+    second_spec = {'operation': 'second.gate.v1', 'response_key': 'second_gate', 'order': 20}
+    first = PluginManifest(name='first', module='plugins.first', config={'admitted_message_ingress_gate': first_spec})
+    second = PluginManifest(name='second', module='plugins.second', config={'admitted_message_ingress_gate': second_spec})
+    calls = []
+    first_plugin = GatePlugin('first', {'gate_result': {'handled': False}}, calls)
+    second_plugin = GatePlugin('second', {'gate_result': {'handled': True, 'reason': 'approved'}}, calls)
+    host = PluginHost([first, second, PluginManifest(name='unrelated', module='plugins.unrelated')])
+    host.plugins = [
+        type('Loaded', (), {'manifest': first, 'instance': first_plugin, 'name': 'first', 'priority': first.priority})(),
+        type('Loaded', (), {'manifest': second, 'instance': second_plugin, 'name': 'second', 'priority': second.priority})(),
+    ]
+    event = {'post_type': 'message', 'message_id': 'm1'}
+    assert host.dispatch_configured_admitted_message_ingress_gates(event) == {
+        'response_key': 'second_gate', 'result': {'handled': True, 'reason': 'approved'},
+    }
+    assert [name for name, _extras in calls] == ['first', 'second']
+    assert calls[0][1]['_qqa_internal_operation'] == 'first.gate.v1'
+    assert calls[0][1]['_qqa_internal_payload'] == {'event': event}
+
+    for decision in ({}, {'gate_result': 'bad'}, {'gate_result': {'handled': 1}}, {'gate_result': {'handled': 'true'}}):
+        calls.clear()
+        first_plugin.decision = decision
+        second_plugin.decision = {'gate_result': {'handled': False}}
+        assert host.dispatch_configured_admitted_message_ingress_gates(event) is None
+        assert [name for name, _extras in calls] == ['first', 'second']
+
+    disabled = PluginManifest(name='first', module='plugins.first', enabled=False, config={'admitted_message_ingress_gate': first_spec})
+    assert PluginHost([disabled]).dispatch_configured_admitted_message_ingress_gates(event) is None
+    unloadable = PluginManifest(name='first', module='plugins.missing', config={'admitted_message_ingress_gate': first_spec})
+    assert PluginHost([unloadable]).dispatch_configured_admitted_message_ingress_gates(event) is None
+
+    invalid_specs = (
+        {'operation': 'second.gate.v1', 'response_key': 'first_gate', 'order': 10},
+        {'operation': 'first.gate.v1', 'response_key': 'handled', 'order': 10},
+        {'operation': 'first.gate.v1', 'response_key': 'first_gate', 'order': True},
+    )
+    for invalid_spec in invalid_specs:
+        invalid = PluginManifest(name='first', module='plugins.first', config={'admitted_message_ingress_gate': invalid_spec})
+        try:
+            PluginHost([invalid]).dispatch_configured_admitted_message_ingress_gates(event)
+        except Exception as exc:
+            assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageIngressGateError'
+        else:
+            raise AssertionError('invalid admitted-message gate must fail closed')
+    duplicate_key = PluginManifest(name='third', module='plugins.third', config={'admitted_message_ingress_gate': {
+        'operation': 'third.gate.v1', 'response_key': 'first_gate', 'order': 30,
+    }})
+    duplicate_order = PluginManifest(name='third', module='plugins.third', config={'admitted_message_ingress_gate': {
+        'operation': 'third.gate.v1', 'response_key': 'third_gate', 'order': 10,
+    }})
+    for invalid in ([first, duplicate_key], [first, duplicate_order]):
+        try:
+            PluginHost(invalid).dispatch_configured_admitted_message_ingress_gates(event)
+        except Exception as exc:
+            assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageIngressGateError'
+        else:
+            raise AssertionError('ambiguous admitted-message gates must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -592,4 +664,5 @@ if __name__ == '__main__':
     test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_responses()
     test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_declarations()
     test_configured_health_projections_are_target_only_and_preserve_failure_contracts()
+    test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
     print('OK: plugin SDK dispatcher verified')

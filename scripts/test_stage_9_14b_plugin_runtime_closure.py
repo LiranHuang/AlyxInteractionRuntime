@@ -1857,6 +1857,7 @@ def test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract() 
 def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -> None:
     from app import main
     from plugins.arsenal.plugin import ArsenalPlugin
+    from qqa_core import PluginHost, load_plugin_manifests
 
     plugin = ArsenalPlugin()
     event = {'post_type': 'message', 'message_type': 'private', 'user_id': 'u1', 'message_id': 'm1'}
@@ -1885,19 +1886,36 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
         async def json(self):
             return self.body
 
-    original = main._arsenal_launch_notice_gate_decision
+    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
+    host = PluginHost([manifests['arsenal']])
+    host.plugins = [type('Loaded', (), {'manifest': manifests['arsenal'], 'instance': plugin, 'name': 'arsenal', 'priority': 35})()]
     original_gate = main._message_user_reception_gate
     original_dedupe = main.should_suppress_duplicate_inbound
     original_normalize = main.normalize_snowluma_event
+    original_runtime = main.plugin_runtime
     try:
         main._message_user_reception_gate = lambda _user_id: (True, '')
         main.should_suppress_duplicate_inbound = lambda **_kwargs: False
-        main._arsenal_launch_notice_gate_decision = lambda _event: {'handled': True, 'reason': 'approved'}
+        main.plugin_runtime = lambda: host
+        gate_calls: list[dict] = []
+        plugin.service.handle_launch_notice = lambda received: gate_calls.append(dict(received)) or {'handled': True, 'reason': 'approved'}
         response = asyncio.run(main.snowluma_webhook(JsonRequest(event)))
         assert response.status_code == 200
         assert response.body == b'{"accepted":true,"handled":true,"arsenal_launch_notice_gate":{"handled":true,"reason":"approved"}}'
+        assert gate_calls == [event]
+        gate_calls.clear()
+        main._message_user_reception_gate = lambda _user_id: (False, 'denied')
+        denied = asyncio.run(main.snowluma_webhook(JsonRequest({**event, 'message_id': 'denied'})))
+        assert denied.body == b'{"accepted":true,"ignored":true,"reason":"denied"}'
+        assert gate_calls == []
+        main._message_user_reception_gate = lambda _user_id: (True, '')
+        main.should_suppress_duplicate_inbound = lambda **_kwargs: True
+        duplicate = asyncio.run(main.snowluma_webhook(JsonRequest({**event, 'message_id': 'duplicate'})))
+        assert duplicate.body == b'{"accepted":true,"ignored":true,"reason":"inbound_duplicate"}'
+        assert gate_calls == []
+        main.should_suppress_duplicate_inbound = lambda **_kwargs: False
         for gate_result in (None, {}, {'handled': False}, {'handled': 1}, {'handled': 'true'}):
-            main._arsenal_launch_notice_gate_decision = lambda _event, gate_result=gate_result: gate_result
+            plugin.service.handle_launch_notice = lambda _received, gate_result=gate_result: gate_result
             main.normalize_snowluma_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('ordinary_ingress_reached'))
             try:
                 asyncio.run(main.snowluma_webhook(JsonRequest({**event, 'message_id': f"m-{str(gate_result)}"})))
@@ -1905,15 +1923,17 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
             except RuntimeError as exc:
                 assert str(exc) == 'ordinary_ingress_reached'
     finally:
-        main._arsenal_launch_notice_gate_decision = original
         main._message_user_reception_gate = original_gate
         main.should_suppress_duplicate_inbound = original_dedupe
         main.normalize_snowluma_event = original_normalize
+        main.plugin_runtime = original_runtime
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
     assert "_plugin_route_service('arsenal')" not in inbound_source
     assert '.handle_launch_notice(' not in inbound_source
+    for retired in ('_arsenal_launch_notice_gate_decision', 'arsenal.launch_notice_gate.v1', 'arsenal_launch_notice_gate'):
+        assert retired not in inbound_source
 
 
 def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_contract() -> None:

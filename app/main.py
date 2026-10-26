@@ -124,12 +124,6 @@ def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] |
     return dict(decision)
 
 
-def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    decision = _named_plugin_mapping_decision('arsenal', 'arsenal.launch_notice_gate.v1', {'event': dict(event)})
-    gate_result = decision.get('gate_result') if isinstance(decision, dict) else None
-    return dict(gate_result) if isinstance(gate_result, dict) else None
-
-
 def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, chat_gate_enabled: bool) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision(
         'non_at_business',
@@ -1359,9 +1353,14 @@ async def snowluma_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
 
-        gate_result = _arsenal_launch_notice_gate_decision(body)
-        if isinstance(gate_result, dict) and gate_result.get('handled') is True:
-            return JSONResponse({'accepted': True, 'handled': True, 'arsenal_launch_notice_gate': gate_result})
+        ingress_gate = plugin_runtime().dispatch_configured_admitted_message_ingress_gates(body)
+        if (
+            isinstance(ingress_gate, dict)
+            and set(ingress_gate) == {'response_key', 'result'}
+            and isinstance(ingress_gate.get('response_key'), str)
+            and isinstance(ingress_gate.get('result'), dict)
+        ):
+            return JSONResponse({'accepted': True, 'handled': True, ingress_gate['response_key']: ingress_gate['result']})
 
     route_key = SNOWLUMA_CFG['snowluma']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else SNOWLUMA_CFG['snowluma']['mapping']['private_scene_route']
     envelope = normalize_snowluma_event(body, route_key)

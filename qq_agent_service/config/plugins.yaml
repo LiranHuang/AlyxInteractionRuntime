@@ -106,6 +106,10 @@ plugins:
         qqma_recharge_session_lifecycle:
           unavailable: {alive: false, reason: arsenal_plugin_unavailable}
       on_failed: raise
+    admitted_message_ingress_gate:
+      operation: arsenal.launch_notice_gate.v1
+      response_key: arsenal_launch_notice_gate
+      order: 35
     external_webhooks:
       telegram/recharge:
         operation: arsenal.telegram_recharge_update.v1
