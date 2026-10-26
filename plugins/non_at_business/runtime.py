@@ -5,18 +5,35 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit
 
-from qq_agent_service.app.acl import acl_summary, parse_acl_command
-
-
 class _AffinitySelfServiceFailure(RuntimeError):
     """Stop this non-@ selector pass when its canonical service is unavailable."""
 
 
-def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    action, target = parse_acl_command(str(content or '').strip())
-    if action != 'list':
+def _acl_admin_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    ctx = dict(context or {})
+    if not callable(ctx.get('_plugin_dispatch_named')):
         return None
-    return {'handled': True, 'reply': acl_summary(target), 'action': 'acl_list'}
+    classified = _named_operation('acl_admin', 'acl_admin.classify_command.v1', {'content': str(content or '')}, ctx)
+    if classified == {'outcome': 'pass'}:
+        return None
+    if classified != {'outcome': 'recognized'}:
+        return None
+    decision = _named_operation('acl_admin', 'acl_admin.handle_command.v1', {
+        'content': str(content or ''),
+        'actor_user_id': str(ctx.get('user_id') or ''),
+        'message_segments': list(ctx.get('message_segments') or []),
+        'bot_self_id': str(ctx.get('bot_self_id') or ''),
+        'allowed_actions': ['list'],
+    }, ctx)
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'reply', 'audit_events'}
+        and decision.get('outcome') == 'handled'
+        and isinstance(decision.get('reply'), str)
+        and isinstance(decision.get('audit_events'), list)
+    ):
+        return {'handled': True, 'reply': str(decision['reply']), 'action': 'acl_list'}
+    return {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'}
 
 
 def _affinity_self_service_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -209,8 +226,8 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'extract_leading_mentions': True,
     },
     {
-        'name': 'acl_list',
-        'handler': _acl_list_try_handle,
+        'name': 'acl_admin',
+        'handler': _acl_admin_try_handle,
         'source': 'acl_list_non_at',
         'reason': 'acl_list',
     },

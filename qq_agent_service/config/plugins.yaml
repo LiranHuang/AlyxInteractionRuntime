@@ -940,3 +940,16 @@ plugins:
         on_invalid: audit
         on_failed: audit
         on_dispatch_error: audit
+- name: acl_admin
+  module: plugins.acl_admin.plugin
+  factory: create_plugin
+  priority: 62
+  enabled: true
+  permissions:
+  - acl.admin
+  state_dir: qq_agent_service/state/plugins/acl_admin
+  config:
+    scope:
+      default: enabled
+      enabled_groups: []
+      disabled_groups: []

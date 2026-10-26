@@ -17,7 +17,7 @@ import threading
 import yaml
 from typing import Any
 
-from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
+from qq_agent_service.app.acl import extract_acl_target_from_segments, has_access, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app import inbound_image_sources
@@ -59,6 +59,58 @@ def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None 
 def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
+
+
+def _acl_admin_command_classified(content: str) -> bool:
+    """Ask the command-owner plugin for a fail-closed chat-gate bypass fact."""
+    try:
+        decision = _request_plugin_decision('acl_admin', 'acl_admin.classify_command.v1', {
+            'content': str(content or ''),
+        })
+    except Exception:
+        return False
+    return decision == {'outcome': 'recognized'}
+
+
+def _acl_admin_command_result(
+    *,
+    content: str,
+    user_id: str | None,
+    message_segments: list[dict] | None,
+    bot_self_id: str | None,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Route a command receipt without restoring framework command ownership."""
+    if not _acl_admin_command_classified(content):
+        return None
+    payload = {
+        'content': str(content or ''),
+        'actor_user_id': str(user_id or ''),
+        'message_segments': list(message_segments or []),
+        'bot_self_id': str(bot_self_id or ''),
+    }
+    try:
+        decision = _request_plugin_decision('acl_admin', 'acl_admin.handle_command.v1', payload)
+    except Exception:
+        decision = None
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'reply', 'audit_events'}
+        and decision.get('outcome') == 'handled'
+        and isinstance(decision.get('reply'), str)
+        and isinstance(decision.get('audit_events'), list)
+        and all(
+            isinstance(event, dict)
+            and set(event) == {'event_type', 'payload'}
+            and isinstance(event.get('event_type'), str)
+            and isinstance(event.get('payload'), dict)
+            for event in decision['audit_events']
+        )
+    ):
+        return str(decision['reply']), [dict(event) for event in decision['audit_events']]
+    return '权限管理功能暂不可用，请稍后再试喵。', [{
+        'event_type': 'acl_admin_command_unavailable',
+        'payload': {'actor_user_id': str(user_id or '')},
+    }]
 
 
 
@@ -1415,7 +1467,7 @@ def _chat_gate_bypass_decision(content: str, message_segments: list[dict] | None
     return _wotb_chat_gate_bypass_decision(
         text=text,
         help_command=_is_help_command(content, message_segments),
-        acl_command=parse_acl_command(text)[0] is True,
+        acl_command=_acl_admin_command_classified(text),
     )
 
 
@@ -1856,52 +1908,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }})
         return str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。'), audit_events
 
-    action, target = parse_acl_command(content)
-    if action and not target:
-        target = extract_acl_target_from_segments(message_segments, self_id=bot_self_id)
-    if action:
-        if action == 'list':
-            return acl_summary(target), audit_events
-        role = 'leader' if action in {'grant_leader', 'revoke_leader'} else 'deputy'
-        auth_action = 'grant' if action.startswith('grant') else ('revoke' if action.startswith('revoke') else action)
-        audit_events.append({'event_type': 'role_auth_command_received', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'actor_is_system_master': bool(is_system_master(user_id))}})
-
-        if action in {'grant_leader', 'grant_deputy', 'revoke_leader', 'revoke_deputy'} and not target:
-            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': '', 'role': role, 'action': auth_action, 'actor_is_system_master': bool(is_system_master(user_id)), 'reason': 'target_missing'}})
-            return '请指定要授权的用户喵。', audit_events
-
-        if not is_system_master(user_id):
-            audit_events.append({'event_type': 'role_auth_denied', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target or ''), 'role': role, 'action': auth_action, 'actor_is_system_master': False, 'reason': 'system_master_required'}})
-            return '授权/撤销角色只能由系统维护者执行喵。', audit_events
-
-        if action == 'grant_leader' and target:
-            if target in role_members('leader'):
-                return '该用户已经是团长喵。', audit_events
-            grant(target, role='leader')
-            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'grant', 'actor_is_system_master': bool(is_system_master(user_id))}})
-            return '授权团长成功喵。', audit_events
-        if action == 'grant_deputy' and target:
-            if target in role_members('deputy'):
-                return '该用户已经是副团长喵。', audit_events
-            grant(target, role='deputy')
-            audit_events.append({'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'grant', 'actor_is_system_master': bool(is_system_master(user_id))}})
-            return '授权副团长成功喵。', audit_events
-        if action == 'revoke_leader' and target:
-            if is_system_master(target):
-                return '不能撤销系统维护者喵。', audit_events
-            if target not in role_members('leader'):
-                return '该用户不是团长喵。', audit_events
-            revoke_role(target, 'leader')
-            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'leader', 'action': 'revoke', 'actor_is_system_master': bool(is_system_master(user_id))}})
-            return '已撤销该用户的团长权限喵。', audit_events
-        if action == 'revoke_deputy' and target:
-            if is_system_master(target):
-                return '不能撤销系统维护者喵。', audit_events
-            if target not in role_members('deputy'):
-                return '该用户不是副团长喵。', audit_events
-            revoke_role(target, 'deputy')
-            audit_events.append({'event_type': 'role_auth_target_removed', 'payload': {'actor_user_id': str(user_id or ''), 'target_user_id': str(target), 'role': 'deputy', 'action': 'revoke', 'actor_is_system_master': bool(is_system_master(user_id))}})
-            return '已撤销该用户的副团长权限喵。', audit_events
+    acl_admin_result = _acl_admin_command_result(
+        content=content,
+        user_id=user_id,
+        message_segments=message_segments,
+        bot_self_id=bot_self_id,
+    )
+    if acl_admin_result is not None:
+        reply, command_events = acl_admin_result
+        audit_events.extend(command_events)
+        return reply, audit_events
 
     cfg = load_config()
     _forward_image_segments: list[dict] = []

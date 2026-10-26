@@ -123,6 +123,8 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     assert 'dispatch_named_plugin_legacy' in source
     assert 'render_text_preserving_context_mentions' in source
     assert 'hashlib.sha256(' in source
+    assert 'from qq_agent_service.app.acl import acl_summary' not in source
+    assert 'parse_acl_command(content)' not in source
 
 
 def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
@@ -432,7 +434,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
         'wotb', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
         'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
-        'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice',
+        'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
     }
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
     for priority, expected_names in {

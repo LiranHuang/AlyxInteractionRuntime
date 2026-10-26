@@ -14,7 +14,7 @@ from qqa_core import build_default_plugin_host
 from qqa_plugin_sdk import PluginContext
 
 EXPECTED_TAIL = [
-    'join_workflows', 'non_at_business', 'proactive', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice',
+    'join_workflows', 'non_at_business', 'proactive', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
 ]
 
 
