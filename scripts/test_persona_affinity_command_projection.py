@@ -71,7 +71,8 @@ def test_real_target_operation_owns_authorization_mutation_and_failure() -> None
         persona_progression.is_affinity_external_query_protected = lambda _uid: False
         persona_progression.reset_affinity = lambda user_id, *, operator_user_id: {'new_score': 50, 'level': 'neutral'} if (user_id, operator_user_id) == ('target', 'master') else {}
         assert _request('重置 @目标 好感度', actor_user_id='master', target_user_id='target') == {'outcome': 'handled', 'reply': '已重置好感度到 50 (neutral)'}
-        assert _request('查看 @目标 好感度', actor_user_id='master', target_user_id='') == {'outcome': 'handled', 'reply': '请先 @目标用户喵。'}
+        for ordinary_discussion in ('查看好感度怎么计算', '调整好感度有什么用', '重置好感度是不是会影响章节'):
+            assert _request(ordinary_discussion, actor_user_id='master', target_user_id='') == {'outcome': 'pass'}
         persona_progression.get_affinity_status_text = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('profile storage unavailable'))
         failed = _request('查看我的好感度')
         assert isinstance(failed, dict) and failed.get('outcome') == 'failed' and isinstance(failed.get('error'), str) and failed['error']

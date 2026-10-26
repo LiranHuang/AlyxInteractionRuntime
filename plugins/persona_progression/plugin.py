@@ -114,11 +114,6 @@ class PersonaProgressionPlugin:
                 f"已重置好感度到 {result.get('new_score', 50)} ({result.get('level', 'neutral')})",
             )
 
-        command_hint = ('好感度' in content) or content in {
-            '回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册', '本周结算', '章节结算', '周结算',
-        }
-        if command_hint and (content.startswith('查看') or content.startswith('调整') or content.startswith('重置')) and not target_user_id:
-            return self._affinity_command_reply('请先 @目标用户喵。')
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
 
     def _affinity_command_reply(self, reply: str) -> PluginResult:
