@@ -1183,6 +1183,9 @@ class PluginRuntime:
     def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
         return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)
 
+    def collect_configured_health_projections(self) -> dict[str, dict[str, Any]]:
+        return self.host().collect_configured_health_projections()
+
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
 

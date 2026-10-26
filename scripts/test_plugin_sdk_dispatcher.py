@@ -10,6 +10,7 @@ from qqa_core.plugin_host import (
     ConfiguredPluginHttpCapabilityError,
     ConfiguredPluginOneBotInboundHookError,
     PluginHost,
+    PluginRuntime,
     build_default_plugin_host,
 )
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
@@ -782,6 +783,34 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     assert configured_plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
 
 
+def test_runtime_health_projection_facade_delegates_without_translation():
+    class HealthHost:
+        def __init__(self):
+            self.calls = 0
+            self.failure = None
+            self.projection = {'wotb': {'status': 'ok'}}
+
+        def collect_configured_health_projections(self):
+            self.calls += 1
+            if self.failure is not None:
+                raise self.failure
+            return self.projection
+
+    host = HealthHost()
+    runtime = PluginRuntime()
+    runtime._host = host
+    assert runtime.collect_configured_health_projections() is host.projection
+    assert host.calls == 1
+    host.failure = RuntimeError('health projection failed')
+    try:
+        runtime.collect_configured_health_projections()
+    except RuntimeError as exc:
+        assert str(exc) == 'health projection failed'
+    else:
+        raise AssertionError('health projection failures must not be translated by the runtime facade')
+    assert host.calls == 2
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -800,4 +829,5 @@ if __name__ == '__main__':
     test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
     test_configured_admitted_message_actions_are_closed_and_targeted()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
+    test_runtime_health_projection_facade_delegates_without_translation()
     print('OK: plugin SDK dispatcher verified')
