@@ -36,7 +36,6 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
@@ -576,25 +575,24 @@ def _record_arsenal_instruction_interaction(
     sender_card: str = '',
     nickname: str = '',
 ) -> bool:
-    """Upgrade an already-recorded command turn inside the sole L1 owner."""
+    """Ask the sole L1 owner to upgrade an already-recorded command turn."""
     if not isinstance(skill_reply, dict):
         return False
     if skill_reply.get('qqma_unread_instruction_interaction') is not True:
         return False
     try:
-        record_user_recent_context(
-            user_id,
-            group_id=group_id,
-            scene='group' if str(group_id or '').strip() else 'private',
-            role='user',
-            text=user_text,
-            message_id=message_id,
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-            instruction_interaction=True,
-        )
-        return True
+        decision = _request_plugin_decision('memory', 'memory.mark_router_instruction_interaction.v1', {
+            'user_id': user_id,
+            'group_id': group_id,
+            'scene': 'group' if str(group_id or '').strip() else 'private',
+            'role': 'user',
+            'text': user_text,
+            'message_id': message_id,
+            'display_name': display_name,
+            'sender_card': sender_card,
+            'nickname': nickname,
+        })
+        return isinstance(decision, dict) and decision.get('outcome') == 'success'
     except Exception:
         return False
 

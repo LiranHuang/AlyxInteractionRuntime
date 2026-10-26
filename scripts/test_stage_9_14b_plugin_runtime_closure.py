@@ -2982,6 +2982,19 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
     assert source.count('_moderation_event_results(') == 3
 
 
+def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
+    assert 'memory.mark_router_instruction_interaction.v1' in source
+    assert 'from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context' not in source
+    assert 'ROUTER_INSTRUCTION_INTERACTION_OPERATION' in memory_source
+    assert 'def mark_router_instruction_interaction(' in memory_source
+    operation_body = memory_source.split('def mark_router_instruction_interaction(', 1)[1].split('    @staticmethod', 1)[0]
+    assert 'record_user_recent_context(' in operation_body
+    assert 'upgrade_only=True' in operation_body
+    assert 'append_user_memory(' not in operation_body
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
@@ -3040,4 +3053,5 @@ if __name__ == '__main__':
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()
+    test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
     print('OK: Stage 9.14b PluginRuntime closure passed')

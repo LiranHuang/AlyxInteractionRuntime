@@ -20,6 +20,7 @@ INSPECT_PREFIXES = ('查看稳定记忆', 'inspect l2')
 AUDIT_COMMANDS = {'记忆审计', 'memory audit'}
 GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
 ROUTER_TURN_CONTEXT_OPERATION = 'memory.record_router_turn_context.v1'
+ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_interaction.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -63,6 +64,22 @@ class MemoryPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'memory_operation': operation,
                 'decision': {'outcome': 'success'},
+            })
+        if operation == ROUTER_INSTRUCTION_INTERACTION_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='router_instruction_interaction_invalid')
+            try:
+                upgraded = self.mark_router_instruction_interaction(payload)
+            except Exception as exc:
+                self.services.audit('router_instruction_interaction_mark_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'memory_operation': operation,
+                    'decision': {'outcome': 'failed', 'error_type': exc.__class__.__name__},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': {'outcome': 'success', 'upgraded': bool(upgraded)},
             })
         if operation == GROUP_CAPTURE_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
@@ -148,6 +165,39 @@ class MemoryPlugin:
                 )
             except Exception as exc:
                 self.services.audit('router_turn_user_memory_append_failed', error_type=exc.__class__.__name__)
+
+    def mark_router_instruction_interaction(self, payload: dict[str, Any]) -> bool:
+        """Upgrade the current L1 user turn without writing stable memory.
+
+        Router invokes this only after it has already persisted the inbound turn.
+        ``record_user_recent_context`` therefore upgrades that matching tail entry
+        in place when the instruction flag is supplied; this operation deliberately
+        never calls ``append_user_memory`` or the general turn recorder.
+        """
+        user_id = payload.get('user_id')
+        group_id = payload.get('group_id')
+        role = str(payload.get('role') or '')
+        if role.strip().lower() != 'user':
+            raise ValueError('instruction_interaction_requires_user_role')
+        text = payload.get('text')
+        message_id = str(payload.get('message_id') or '')
+        display_name = str(payload.get('display_name') or '')
+        sender_card = str(payload.get('sender_card') or '')
+        nickname = str(payload.get('nickname') or '')
+        scene = str(payload.get('scene') or ('group' if str(group_id or '').strip() else 'private'))
+        return record_user_recent_context(
+            user_id,
+            group_id=group_id,
+            scene=scene,
+            role='user',
+            text=text,
+            message_id=message_id,
+            display_name=display_name,
+            sender_card=sender_card,
+            nickname=nickname,
+            instruction_interaction=True,
+            upgrade_only=True,
+        )
 
     @staticmethod
     def _context_text(text: str, segments: list[dict], self_id: str, image_sources: list[dict], *, stickers: bool, message_id: str) -> str:

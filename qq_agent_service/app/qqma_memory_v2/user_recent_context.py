@@ -139,17 +139,19 @@ def record_user_recent_context(
     display_name: str | None = '',
     sender_card: str | None = '',
     instruction_interaction: bool = False,
-) -> None:
+    upgrade_only: bool = False,
+) -> bool:
+    """Record one L1 entry, or strictly upgrade an existing matching tail entry."""
     uid = _safe_user_id(user_id)
     if not uid:
-        return
+        return False
     trimmed = _trim_text(text)
     if not trimmed:
-        return
+        return False
     role_value = 'assistant' if str(role or '').strip().lower() == 'assistant' else 'user'
     path = _path(uid)
     if path is None:
-        return
+        return False
     entries = _read_entries(path)
     scope = 'group' if str(scene or '').strip().lower() == 'group' and str(group_id or '').strip() else 'private'
     item = {
@@ -168,6 +170,8 @@ def record_user_recent_context(
     if instruction_interaction:
         item['instruction_interaction'] = True
     if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')):
+        if upgrade_only and (not mid or _normalize_message_id(entries[-1].get('message_id')) != mid):
+            return False
         changed = False
         if mid and not _normalize_message_id(entries[-1].get('message_id')):
             entries[-1]['message_id'] = mid
@@ -177,9 +181,12 @@ def record_user_recent_context(
             changed = True
         if changed:
             _write_entries(path, uid, entries)
-        return
+        return changed
+    if upgrade_only:
+        return False
     entries.append(item)
     _write_entries(path, uid, entries)
+    return True
 
 
 def normalize_all_user_recent_message_ids() -> dict[str, Any]:
