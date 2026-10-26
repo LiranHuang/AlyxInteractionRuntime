@@ -19,6 +19,12 @@ class PluginManifest:
     permissions: list[str] = field(default_factory=list)
     depends_on: list[str] = field(default_factory=list)
     state_dir: str = ''
+    # Opt-in capability declaration consumed by the neutral QQMA prompt
+    # collector.  It stays opaque at manifest parsing time so a malformed
+    # contributor cannot prevent the rest of the runtime from starting; the
+    # plugin host applies the closed collection contract when it enumerates
+    # contributors.
+    qqma_prompt_injection: Any = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
@@ -41,6 +47,7 @@ class PluginManifest:
             permissions=[str(item) for item in (data.get('permissions') or [])],
             depends_on=[str(item).strip() for item in (data.get('depends_on') or []) if str(item).strip()],
             state_dir=str(data.get('state_dir') or '').strip(),
+            qqma_prompt_injection=data.get('qqma_prompt_injection'),
         )
 
     @classmethod

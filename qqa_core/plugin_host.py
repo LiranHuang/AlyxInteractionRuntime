@@ -396,6 +396,39 @@ class PluginHost:
         self.services.audit('plugin_event_emitted', emitted_event_type=event_type, listener_count=len(outcomes), error_count=sum(item.result.type == PluginResultType.ERROR for item in outcomes))
         return outcomes
 
+    def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
+        """Return manifest-declared, target-only QQMA prompt contributors.
+
+        This deliberately does not call ``load`` or resolve a plugin instance.
+        QQMA payload assembly must never fan out through every enabled plugin;
+        the caller will target-load only these explicitly declared operations.
+        Invalid declarations are isolated to their plugin and are not a reason
+        to reject an otherwise valid chat turn.
+        """
+        contributors: list[dict[str, str | int]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_prompt_injection
+            if raw is None:
+                continue
+            if not isinstance(raw, dict) or set(raw) != {'operation'}:
+                self.services.audit('qqma_prompt_contributor_declaration_invalid', plugin=manifest.name)
+                continue
+            operation = raw.get('operation')
+            if (
+                not isinstance(operation, str)
+                or not operation.startswith(f'{manifest.name}.')
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+            ):
+                self.services.audit('qqma_prompt_contributor_declaration_invalid', plugin=manifest.name)
+                continue
+            contributors.append({
+                'plugin': manifest.name,
+                'operation': operation,
+                'priority': int(manifest.priority),
+                'manifest_position': self._manifest_position(manifest.name),
+            })
+        return contributors
+
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
         if expected_type == 'mapping':
@@ -605,6 +638,9 @@ class PluginRuntime:
 
     def emit_event(self, event: dict[str, Any]) -> list[PluginEventOutcome]:
         return self.host().emit_event(event)
+
+    def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
+        return self.host().qqma_prompt_contributors()
 
     async def dispatch_configured_lifecycle(self, phase: str, checkpoint: str) -> list[ConfiguredPluginLifecycleReceipt]:
         return await self.host().dispatch_configured_lifecycle(phase, checkpoint)

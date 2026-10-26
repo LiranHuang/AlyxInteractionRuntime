@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+import re
 from typing import Any, Callable
 
 from qqa_core import PluginRuntime
@@ -20,6 +22,12 @@ _PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
     memory=MemoryServiceAdapter(),
     multimodal=build_multimodal_service(),
 ))
+_QQMA_PROMPT_SLOT = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_PROMPT_PRIORITY_MIN = 1
+_QQMA_PROMPT_PRIORITY_MAX = 89
+_QQMA_PROMPT_MAX_FRAGMENTS_PER_PLUGIN = 8
+_QQMA_PROMPT_MAX_LINES_PER_FRAGMENT = 19
+_QQMA_PROMPT_MAX_LINE_CHARS = 600
 
 
 def plugin_runtime() -> PluginRuntime:
@@ -57,6 +65,95 @@ def request_plugin_decision(
         return None
     decision = routed.get('decision')
     return dict(decision) if isinstance(decision, dict) else None
+
+
+def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:
+    """Validate the narrow public receipt shape for one opted-in plugin."""
+    if not isinstance(value, list) or len(value) > _QQMA_PROMPT_MAX_FRAGMENTS_PER_PLUGIN:
+        return None
+    fragments: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, dict) or set(raw) != {'slot', 'priority', 'lines'}:
+            return None
+        slot = raw.get('slot')
+        priority = raw.get('priority')
+        lines = raw.get('lines')
+        if (
+            not isinstance(slot, str)
+            or not _QQMA_PROMPT_SLOT.fullmatch(slot)
+            or isinstance(priority, bool)
+            or not isinstance(priority, int)
+            or not (_QQMA_PROMPT_PRIORITY_MIN <= priority <= _QQMA_PROMPT_PRIORITY_MAX)
+            or not isinstance(lines, list)
+            or len(lines) > _QQMA_PROMPT_MAX_LINES_PER_FRAGMENT
+            or any(not isinstance(line, str) or not line.strip() or len(line) > _QQMA_PROMPT_MAX_LINE_CHARS for line in lines)
+        ):
+            return None
+        fragments.append({'slot': slot, 'priority': priority, 'lines': list(lines)})
+    return fragments
+
+
+def collect_qqma_prompt_fragments(
+    payload: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Collect prompt blocks from manifest-declared plugins without event fan-out.
+
+    Each contributor is loaded only through its declared named operation. A
+    bad declaration, dispatch failure, malformed receipt, or slot collision is
+    isolated to the contributor and cannot prevent QQMA payload construction.
+    """
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    contributors = selected_runtime.qqma_prompt_contributors()
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    candidates: list[dict[str, Any]] = []
+    for contributor in contributors:
+        plugin = str(contributor.get('plugin') or '')
+        operation = str(contributor.get('operation') or '')
+        if not plugin or not operation:
+            continue
+        try:
+            decision = request_plugin_decision(
+                plugin,
+                operation,
+                deepcopy(payload if isinstance(payload, dict) else {}),
+                dispatch=target_dispatch,
+            )
+        except Exception as exc:
+            plugin_audit('qqma_prompt_contributor_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
+            continue
+        if not isinstance(decision, dict) or set(decision) != {'outcome', 'fragments'} or decision.get('outcome') != 'available':
+            plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            continue
+        fragments = _valid_qqma_prompt_fragments(decision.get('fragments'))
+        if fragments is None:
+            plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            continue
+        for fragment in fragments:
+            candidates.append({
+                **fragment,
+                'owner': plugin,
+                'manifest_position': int(contributor.get('manifest_position') or 0),
+            })
+    slot_counts: dict[str, int] = {}
+    for fragment in candidates:
+        slot = str(fragment['slot'])
+        slot_counts[slot] = slot_counts.get(slot, 0) + 1
+    accepted = [fragment for fragment in candidates if slot_counts[str(fragment['slot'])] == 1]
+    for slot, count in slot_counts.items():
+        if count > 1:
+            plugin_audit('qqma_prompt_contributor_slot_collision', slot=slot, contributor_count=count)
+    return sorted(
+        accepted,
+        key=lambda fragment: (
+            int(fragment['priority']),
+            int(fragment['manifest_position']),
+            str(fragment['owner']),
+            str(fragment['slot']),
+        ),
+    )
 
 
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
