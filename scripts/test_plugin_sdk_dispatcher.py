@@ -811,6 +811,24 @@ def test_runtime_health_projection_facade_delegates_without_translation():
     assert host.calls == 2
 
 
+def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
+    from plugins.proactive.plugin import ProactivePlugin
+
+    collector = lambda _payload: []
+    manifest = PluginManifest(
+        name='proactive',
+        module='plugins.proactive.plugin',
+        factory='create_plugin',
+    )
+    host = PluginHost(
+        manifests=[manifest],
+        services=PluginServices(qqma_prompt_fragment_collector=collector),
+    )
+    plugin = host.get_plugin('proactive')
+    assert isinstance(plugin, ProactivePlugin)
+    assert plugin.services.qqma_prompt_fragment_collector is collector
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -830,4 +848,5 @@ if __name__ == '__main__':
     test_configured_admitted_message_actions_are_closed_and_targeted()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
     test_runtime_health_projection_facade_delegates_without_translation()
+    test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive()
     print('OK: plugin SDK dispatcher verified')

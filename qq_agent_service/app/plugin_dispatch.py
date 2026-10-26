@@ -18,12 +18,18 @@ def _audit_plugin_event(event_type: str, payload: dict[str, Any]) -> None:
     plugin_audit(event_type, **payload)
 
 
+def _configured_qqma_prompt_fragment_collector(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Defer the canonical collector lookup until a configured plugin needs it."""
+    return collect_qqma_prompt_fragments(payload)
+
+
 _PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
     logger=_audit_plugin_event,
     framework=build_framework_bridge(),
     economy=EconomyServiceAdapter(),
     memory=MemoryServiceAdapter(),
     multimodal=build_multimodal_service(),
+    qqma_prompt_fragment_collector=_configured_qqma_prompt_fragment_collector,
 ))
 _QQMA_PROMPT_SLOT = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_PROMPT_PRIORITY_MIN = 1

@@ -168,6 +168,7 @@ class PluginHost:
             logger=self.services.logger, framework=self.services.framework, transport=self.services.transport, backend=self.services.backend,
             storage=self.services.storage, scheduler=self.services.scheduler, media=self.services.media,
             economy=self.services.economy, memory=self.services.memory, multimodal=self.services.multimodal,
+            qqma_prompt_fragment_collector=self.services.qqma_prompt_fragment_collector,
             service_lookup=self.get_service,
         )
         plugin = factory(manifest.config, plugin_services)

@@ -12,7 +12,9 @@ from qqa_plugin_sdk import PluginServices
 
 
 def _topic_payload() -> dict:
-    ProactivePlugin().setup(PluginServices())
+    ProactivePlugin().setup(PluginServices(
+        qqma_prompt_fragment_collector=collect_qqma_prompt_fragments,
+    ))
     return runtime._topic_payload("123456789", {"entries": []})
 
 
@@ -45,6 +47,13 @@ def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
     assert moderation_fragments[0]['priority'] == 10
     assert moderation_fragments[0]['lines'] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
     assert _message_text_for_payload(payload).count('【QQMA群管上下文】') == 1
+
+
+def test_root_runtime_exposes_the_single_prompt_fragment_collector() -> None:
+    from qq_agent_service.app import plugin_dispatch
+
+    services = plugin_dispatch.plugin_runtime().services
+    assert services.qqma_prompt_fragment_collector is plugin_dispatch._configured_qqma_prompt_fragment_collector
 
 
 def test_tick_carries_plugin_moderation_fragment_and_executes_model_actions() -> None:
@@ -125,6 +134,7 @@ def test_tick_without_model_actions_does_not_execute_group_moderation() -> None:
 
 if __name__ == "__main__":
     test_direct_group_carries_manifest_moderation_fragment_once()
+    test_root_runtime_exposes_the_single_prompt_fragment_collector()
     test_tick_carries_plugin_moderation_fragment_and_executes_model_actions()
     test_tick_isolates_prompt_fragment_collection_failure()
     test_tick_without_model_actions_does_not_execute_group_moderation()

@@ -26,6 +26,7 @@ class PluginServices:
     economy: EconomyService | None = None
     memory: MemoryService | None = None
     multimodal: MultimodalService | None = None
+    qqma_prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
     service_lookup: Callable[[str], Any | None] | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:

@@ -468,6 +468,7 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': []}
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    proactive_source = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
     assert 'def _prompt_plugin_fragments' not in source
     assert 'moderation.qqma_prompt_capability.v1' not in source
     assert 'meme_learning.qqma_prompt_context.v1' not in source
@@ -476,6 +477,7 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert 'QQMA_GROUP_MODERATION_CONTEXT_BLOCK' not in backend_source
     assert 'def _group_moderation_context_lines' not in backend_source
     assert 'meme_learning_prompt_context' not in backend_source
+    assert 'qq_agent_service.app.plugin_dispatch' not in proactive_source
     assert "_plugin_service('moderation')" not in source
     assert "_plugin_service('meme_learning')" not in source
 
