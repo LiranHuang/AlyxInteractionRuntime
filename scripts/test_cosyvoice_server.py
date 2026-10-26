@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 from scripts.cosyvoice_server import (
     _pcm_chunks,
     _gpu_precondition_exit_code,
+    _require_gpu_audio_runtime,
     _require_cuda,
     _stage_prompt,
     create_app,
@@ -103,6 +104,17 @@ def main() -> int:
     _require_cuda(available, onnxruntime_module=available_ort)
     assert _gpu_precondition_exit_code(RuntimeError('ordinary_model_error')) is None
 
+    imported_modules: list[str] = []
+    _require_gpu_audio_runtime(imported_modules.append)
+    assert imported_modules == ['torchcodec']
+    try:
+        _require_gpu_audio_runtime(lambda _name: (_ for _ in ()).throw(OSError('libnvrtc.so.13 missing')))
+    except RuntimeError as exc:
+        assert str(exc) == 'cosyvoice_cuda_audio_runtime_required'
+        assert _gpu_precondition_exit_code(exc) == 78
+    else:
+        raise AssertionError('a missing GPU audio runtime must fail closed')
+
     original_argv = sys.argv
     original_torch = sys.modules.get('torch')
     original_ort = sys.modules.get('onnxruntime')
@@ -125,6 +137,7 @@ def main() -> int:
     startup_source = inspect.getsource(server_main)
     assert startup_source.count('_require_cuda(') == 2
     assert startup_source.index('_require_cuda(torch, onnxruntime_module=onnxruntime)') < startup_source.index('AutoModel')
+    assert startup_source.index('_require_gpu_audio_runtime(importlib.import_module)') < startup_source.index('AutoModel')
     assert "onnxruntime.preload_dlls()" in startup_source
     assert startup_source.index('_require_cuda(torch, model, onnxruntime_module=onnxruntime)') > startup_source.index('AutoModel')
     assert startup_source.index('return exit_code') < startup_source.index('AutoModel')
@@ -140,6 +153,7 @@ def main() -> int:
     assert 'selected[0] != CUDA_PROVIDER' in onnx_helper_source
     assert 'Restart=on-failure' in unit_source
     assert 'RestartPreventExitStatus=78' in unit_source
+    assert 'Environment=LD_LIBRARY_PATH=%h/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib' in unit_source
 
     upload = UploadFile(filename='reference.wav', file=BytesIO(b'RIFF-test'))
     prompt_path = asyncio.run(_stage_prompt(upload))

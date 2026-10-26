@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,13 @@ def _gpu_precondition_exit_code(error: BaseException) -> int | None:
     if str(error).startswith('cosyvoice_cuda_'):
         return GPU_PRECONDITION_EXIT_STATUS
     return None
+
+
+def _require_gpu_audio_runtime(import_module: Callable[[str], Any]) -> None:
+    try:
+        import_module('torchcodec')
+    except (ImportError, OSError) as exc:
+        raise RuntimeError('cosyvoice_cuda_audio_runtime_required') from exc
 
 
 def _pcm_chunks(model_output: Iterable[dict[str, Any]], prompt_path: Path) -> Iterator[bytes]:
@@ -120,6 +128,7 @@ def main() -> int:
 
     try:
         _require_cuda(torch, onnxruntime_module=onnxruntime)
+        _require_gpu_audio_runtime(importlib.import_module)
         if hasattr(onnxruntime, 'preload_dlls'):
             try:
                 onnxruntime.preload_dlls()

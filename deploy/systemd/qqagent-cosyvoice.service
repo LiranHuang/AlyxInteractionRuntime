@@ -10,6 +10,7 @@ Type=simple
 WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
 Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent:/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/repo:/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/repo/third_party/Matcha-TTS
 Environment=MODELSCOPE_CACHE=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/modelscope
+Environment=LD_LIBRARY_PATH=%h/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib
 Environment=OMP_NUM_THREADS=4
 Environment=MKL_NUM_THREADS=4
 Environment=TOKENIZERS_PARALLELISM=false
