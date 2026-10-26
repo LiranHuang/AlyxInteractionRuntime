@@ -146,12 +146,12 @@ def main() -> int:
     onnx_helper_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py').read_text(encoding='utf-8')
     unit_source = (ROOT / 'deploy/systemd/qqagent-cosyvoice.service').read_text(encoding='utf-8')
     assert 'CPUExecutionProvider' not in frontend_source
-    assert 'CPUExecutionProvider' not in onnx_helper_source
     assert frontend_source.count('cuda_inference_session(') == 2
     assert onnx_helper_source.count('cuda_inference_session(') == 3
-    assert "sess_options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')" in onnx_helper_source
-    assert "providers=[(CUDA_PROVIDER, {'device_id': int(device_id)})]" in onnx_helper_source
-    assert 'selected[0] != CUDA_PROVIDER' in onnx_helper_source
+    assert "CPU_FALLBACK_PROVIDER = 'CPUExecutionProvider'" in onnx_helper_source
+    assert "providers=[(CUDA_PROVIDER, {'device_id': int(device_id)}), CPU_FALLBACK_PROVIDER]" in onnx_helper_source
+    assert 'session.disable_cpu_ep_fallback' not in onnx_helper_source
+    assert 'selected[0] != CUDA_PROVIDER' not in onnx_helper_source
     assert 'Restart=on-failure' in unit_source
     assert 'RestartPreventExitStatus=78' in unit_source
     assert 'Environment=LD_LIBRARY_PATH=%h/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib' in unit_source
@@ -201,7 +201,7 @@ def main() -> int:
         ('instruct2', '指令', '轻柔', 1.0, b'instruct'),
     ]
 
-    print('PASS: CosyVoice requires CUDA-selected ONNX sessions, fails closed without GPU, stages prompts, forwards speed, and removes staged files')
+    print('PASS: CosyVoice requires a CUDA-resident main model, prefers CUDA ONNX with bounded CPU fallback, stages prompts, forwards speed, and removes staged files')
     return 0
 
 
