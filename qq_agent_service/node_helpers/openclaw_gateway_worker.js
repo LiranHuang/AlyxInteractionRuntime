@@ -702,6 +702,7 @@ export function collectAssistantOutputs(sess, afterTimestampMs = 0, opts = {}) {
       timestamp_ms: timestampMs,
       run_id: fallbackRunIdForOutput(msg, timestampMs, fallbackRunIds, turnRunIds, opts?.activeRunContexts),
       role: String(msg?.role || msg?.author || msg?.sender || ''),
+      output_type: 'assistant_final',
       provider: String(msg?.provider || ''),
       model: String(msg?.model || ''),
       api: String(msg?.api || ''),
@@ -740,6 +741,16 @@ export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 2
       .map((output) => String(output?.text || '').replace(/\s+/g, ' ').trim())
       .filter(Boolean)
   );
+  const sourceTerminalFinals = new Set(
+    knownSourceReplies
+      .filter((output) => output?.output_type === 'assistant_final')
+      .map((output) => {
+        const runId = String(output?.run_id || '').trim();
+        const normalizedText = String(output?.text || '').replace(/\s+/g, ' ').trim();
+        return runId && normalizedText ? `${runId}\u0000${normalizedText}` : '';
+      })
+      .filter(Boolean)
+  );
   const seenIds = new Set();
   const ordered = [...eventOutputs, ...transcriptOutputs]
     .filter((output) => {
@@ -747,10 +758,18 @@ export function mergeAssistantOutputs(eventOutputs, transcriptOutputs, limit = 2
       if (!id || seenIds.has(id)) return false;
       const toolCallId = String(output?.tool_call_id || '').trim();
       const normalizedText = String(output?.text || '').replace(/\s+/g, ' ').trim();
+      const runId = String(output?.run_id || '').trim();
       if (
         output?.output_type === 'assistant_interim' &&
         !id.startsWith('source-reply:') &&
         ((toolCallId && sourceToolCallIds.has(toolCallId)) || (normalizedText && sourceReplyTexts.has(normalizedText)))
+      ) return false;
+      if (
+        output?.output_type === 'assistant_final' &&
+        !id.startsWith('source-reply:') &&
+        runId &&
+        normalizedText &&
+        sourceTerminalFinals.has(`${runId}\u0000${normalizedText}`)
       ) return false;
       seenIds.add(id);
       return true;

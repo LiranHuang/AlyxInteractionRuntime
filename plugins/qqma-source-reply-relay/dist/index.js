@@ -3,6 +3,8 @@ export const PLUGIN_ID = "qqma-source-reply-relay";
 const DEFAULT_WORKER_URL = "http://127.0.0.1:18910/internal/qqma-source-reply-event";
 const DEFAULT_AGENT_ID = "qqmanageragent";
 const DEFAULT_TIMEOUT_MS = 1500;
+const MAX_REPLY_CHARS = 5000;
+const MAX_PENDING_FINALS = 256;
 const configSchema = buildJsonPluginConfigSchema({
     type: "object",
     properties: {
@@ -38,34 +40,31 @@ function readConfig(value) {
         timeoutMs: Number.isFinite(timeout) ? Math.max(1, Math.min(5000, Math.floor(timeout))) : DEFAULT_TIMEOUT_MS,
     };
 }
-export function extractSourceReplyRelayPayload(event, context, expectedAgentId = DEFAULT_AGENT_ID, timestampMs = Date.now()) {
-    const toolName = firstText(event.toolName, event.tool_name, event.name, event.tool);
-    if (toolName !== "message" || firstText(event.error, event.errorMessage, event.error_message))
-        return null;
+export function extractFinalReplyRelayPayload(event, context, expectedAgentId = DEFAULT_AGENT_ID, timestampMs = Date.now()) {
     const sessionKey = firstText(context.sessionKey, context.session_key, event.sessionKey, event.session_key);
     const observedAgentId = firstText(context.agentId, context.agent_id, event.agentId, event.agent_id) || agentIdFromSessionKey(sessionKey);
-    if (!sessionKey || observedAgentId !== expectedAgentId)
-        return null;
-    const result = record(event.result);
-    const details = record(result?.details) ?? record(event.details);
-    const sourceReply = record(details?.sourceReply ?? details?.source_reply);
-    const deliveryStatus = text(details?.deliveryStatus ?? details?.delivery_status).toLowerCase();
-    if (!details || text(details.sourceReplySink ?? details.source_reply_sink) !== "internal-ui")
-        return null;
-    const successStatuses = new Set(["sent", "queued", "accepted", "ok", "success"]);
-    if (deliveryStatus && !successStatuses.has(deliveryStatus))
-        return null;
-    const replyText = text(sourceReply?.text ?? sourceReply?.message ?? sourceReply?.content);
-    if (!replyText)
+    const runId = firstText(event.runId, event.run_id, context.runId, context.run_id);
+    const replyText = firstText(event.lastAssistantMessage, event.last_assistant_message);
+    if (!sessionKey || !runId || observedAgentId !== expectedAgentId ||
+        agentIdFromSessionKey(sessionKey) !== expectedAgentId || !replyText ||
+        replyText === "NO_REPLY" || replyText.length > MAX_REPLY_CHARS)
         return null;
     return {
         session_key: sessionKey,
         text: replyText,
         timestamp_ms: Math.floor(timestampMs),
-        run_id: firstText(event.runId, event.run_id, context.runId, context.run_id),
-        tool_call_id: firstText(event.toolCallId, event.tool_call_id, context.toolCallId, context.tool_call_id),
-        idempotency_key: text(details.idempotencyKey ?? details.idempotency_key),
+        run_id: runId,
+        tool_call_id: "",
+        idempotency_key: `final:${runId}`,
     };
+}
+export function takeFinalReplyForCompletedRun(pending, event, context) {
+    const runId = firstText(event.runId, event.run_id, context.runId, context.run_id);
+    if (!runId)
+        return null;
+    const payload = pending.get(runId) ?? null;
+    pending.delete(runId);
+    return event.success === true ? payload : null;
 }
 async function postSourceReply(workerUrl, payload, timeoutMs) {
     const response = await fetch(workerUrl, {
@@ -83,20 +82,30 @@ async function postSourceReply(workerUrl, payload, timeoutMs) {
 const plugin = definePluginEntry({
     id: PLUGIN_ID,
     name: "QQMA Source Reply Relay",
-    description: "Relays completed QQMA internal source replies to the canonical QQAgent mirror queue.",
+    description: "Relays each successful QQMA terminal reply once to the canonical QQAgent mirror queue.",
     configSchema,
     register(api) {
         const config = readConfig(api.pluginConfig);
-        api.on("after_tool_call", async (event, context) => {
-            const payload = extractSourceReplyRelayPayload(event, context, config.agentId);
+        const pendingFinals = new Map();
+        api.on("before_agent_finalize", async (event, context) => {
+            const payload = extractFinalReplyRelayPayload(event, context, config.agentId);
+            if (!payload)
+                return;
+            pendingFinals.set(payload.run_id, payload);
+            while (pendingFinals.size > MAX_PENDING_FINALS)
+                pendingFinals.delete(pendingFinals.keys().next().value);
+            api.logger.info(`qqma_final_reply_captured session=${payload.session_key} run=${payload.run_id}`);
+        }, { priority: 50, timeoutMs: 5000 });
+        api.on("agent_end", async (event, context) => {
+            const payload = takeFinalReplyForCompletedRun(pendingFinals, event, context);
             if (!payload)
                 return;
             try {
                 await postSourceReply(config.workerUrl, payload, config.timeoutMs);
-                api.logger.info(`qqma_source_reply_relayed session=${payload.session_key} run=${payload.run_id} tool_call=${payload.tool_call_id}`);
+                api.logger.info(`qqma_final_reply_relayed session=${payload.session_key} run=${payload.run_id}`);
             }
             catch (error) {
-                api.logger.error(`qqma_source_reply_relay_failed session=${payload.session_key} run=${payload.run_id} tool_call=${payload.tool_call_id} error=${String(error)}`);
+                api.logger.error(`qqma_final_reply_relay_failed session=${payload.session_key} run=${payload.run_id} error=${String(error)}`);
             }
         }, { priority: 50, timeoutMs: 5000 });
     },

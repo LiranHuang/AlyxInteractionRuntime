@@ -1,4 +1,4 @@
-import { mergeAssistantOutputs } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { collectAssistantOutputs, mergeAssistantOutputs } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
 
 const eventOutput = {
   id: 'source-reply:event-1',
@@ -57,4 +57,43 @@ if (
   throw new Error(`source reply text dedupe failed: ${JSON.stringify(mergedWithoutToolCallId)}`);
 }
 
-console.log(JSON.stringify({ ok: true, merged_count: merged.length, merged_without_tool_call_id_count: mergedWithoutToolCallId.length }));
+const terminalSourceEvent = {
+  id: 'source-reply:terminal-1',
+  text: '{"reply":"终回复喵。"}',
+  timestamp_ms: 1787526403977,
+  run_id: 'run-terminal-1',
+  tool_call_id: '',
+  role: 'assistant',
+  output_type: 'assistant_final',
+};
+const [terminalTranscriptDuplicate] = collectAssistantOutputs({
+  messages: [{
+    id: 'transcript:terminal-1',
+    role: 'assistant',
+    runId: 'run-terminal-1',
+    timestamp: 1787526403978,
+    content: [{ type: 'text', text: terminalSourceEvent.text }],
+  }],
+}, 0);
+if (terminalTranscriptDuplicate?.output_type !== 'assistant_final') {
+  throw new Error(`collector did not classify terminal assistant output: ${JSON.stringify(terminalTranscriptDuplicate)}`);
+}
+const terminalTranscriptSameTextOtherRun = {
+  ...terminalTranscriptDuplicate,
+  id: 'transcript:terminal-other-run',
+  run_id: 'run-terminal-2',
+};
+const terminalMerged = mergeAssistantOutputs(
+  [terminalSourceEvent],
+  [terminalTranscriptDuplicate, terminalTranscriptSameTextOtherRun],
+  20,
+);
+if (
+  terminalMerged.length !== 2 ||
+  terminalMerged[0]?.id !== terminalSourceEvent.id ||
+  terminalMerged[1]?.id !== terminalTranscriptSameTextOtherRun.id
+) {
+  throw new Error(`terminal source/transcript dedupe failed: ${JSON.stringify(terminalMerged)}`);
+}
+
+console.log(JSON.stringify({ ok: true, merged_count: merged.length, merged_without_tool_call_id_count: mergedWithoutToolCallId.length, terminal_merged_count: terminalMerged.length }));

@@ -145,6 +145,7 @@ function normalizeSourceReplyEvent(body) {
   const runId = String(body?.run_id || body?.runId || '').trim();
   const toolCallId = String(body?.tool_call_id || body?.toolCallId || '').trim();
   const idempotencyKey = String(body?.idempotency_key || body?.idempotencyKey || '').trim();
+  const isTerminalFinal = !!runId && !toolCallId && idempotencyKey === `final:${runId}`;
   const id = idempotencyKey
     ? `source-reply:${hashSourceReplyEvent({ sessionKey, idempotencyKey, text })}`
     : `source-reply:${hashSourceReplyEvent({ sessionKey, runId, toolCallId, text, timestampMs })}`;
@@ -155,7 +156,7 @@ function normalizeSourceReplyEvent(body) {
     run_id: runId,
     tool_call_id: toolCallId,
     role: 'assistant',
-    output_type: 'assistant_interim',
+    output_type: isTerminalFinal ? 'assistant_final' : 'assistant_interim',
     session_key: sessionKey,
   };
 }

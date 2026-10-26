@@ -9,6 +9,7 @@ export type SourceReplyRelayPayload = {
     tool_call_id: string;
     idempotency_key: string;
 };
-export declare function extractSourceReplyRelayPayload(event: JsonRecord, context: JsonRecord, expectedAgentId?: string, timestampMs?: number): SourceReplyRelayPayload | null;
+export declare function extractFinalReplyRelayPayload(event: JsonRecord, context: JsonRecord, expectedAgentId?: string, timestampMs?: number): SourceReplyRelayPayload | null;
+export declare function takeFinalReplyForCompletedRun(pending: Map<string, SourceReplyRelayPayload>, event: JsonRecord, context: JsonRecord): SourceReplyRelayPayload | null;
 declare const plugin: OpenClawPluginDefinition;
 export default plugin;

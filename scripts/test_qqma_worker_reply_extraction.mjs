@@ -129,7 +129,7 @@ if (!extractReply(mixedTranscript).includes('审计流失败主人')) {
 }
 
 const outputs = collectAssistantOutputs(mixedTranscript, 0);
-if (outputs.length !== 3 || outputs[0].output_type !== 'assistant_interim' || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || !outputs[2].text.includes('审计流失败主人')) {
+if (outputs.length !== 3 || outputs[0].output_type !== 'assistant_interim' || !outputs[0].text.includes('好的主人，猫猫开始动工！') || outputs[1].output_type !== 'tool_activity' || outputs[2].output_type !== 'assistant_final' || !outputs[2].text.includes('审计流失败主人')) {
   throw new Error(`mirror output collection failed: ${JSON.stringify(outputs)}`);
 }
 
