@@ -3318,7 +3318,6 @@ def test_group_arsenal_keyword_instruction_routes_to_qqma():
         Patch(router, 'summarize_user_profile', lambda *args, **kwargs: ''),
         Patch(router, 'get_group_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
         Patch(router, 'get_affinity_context', lambda *args, **kwargs: {'level': 'neutral'}),
-        Patch(router, 'record_user_recent_context', lambda *args, **kwargs: None),
         Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})),
         Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append(payload) or {'reply': 'NO_REPLY'}),
     ]

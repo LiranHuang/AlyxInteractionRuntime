@@ -14,7 +14,6 @@ def _patch_router_basics(monkeypatch):
     monkeypatch.setattr(router, 'summarize_user_profile', lambda *a, **k: '')
     monkeypatch.setattr(router, 'get_group_recent_context', lambda *a, **k: {'path': '', 'entries': []})
     monkeypatch.setattr(router, 'get_affinity_context', lambda *a, **k: {'level': 'neutral'})
-    monkeypatch.setattr(router, 'record_user_recent_context', lambda *a, **k: None)
     monkeypatch.setattr(router.wotb_stats, '_looks_like_wotb_command', lambda *a, **k: False)
     monkeypatch.setattr(router, 'generate_model_reply', lambda *a, **k: {'reply': '', 'reply_suppressed': True})
 

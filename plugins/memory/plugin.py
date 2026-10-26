@@ -9,6 +9,8 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
+from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.router import _prepare_image_tool_sources
 
 
@@ -17,6 +19,7 @@ RECALL_PREFIXES = ('记忆召回 ', 'memory recall ')
 INSPECT_PREFIXES = ('查看稳定记忆', 'inspect l2')
 AUDIT_COMMANDS = {'记忆审计', 'memory audit'}
 GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
+ROUTER_TURN_CONTEXT_OPERATION = 'memory.record_router_turn_context.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -52,6 +55,15 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == ROUTER_TURN_CONTEXT_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='router_turn_context_invalid')
+            self.record_router_turn_context(payload)
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': {'outcome': 'success'},
+            })
         if operation == GROUP_CAPTURE_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
@@ -80,6 +92,62 @@ class MemoryPlugin:
         if text in AUDIT_COMMANDS:
             return self._daily_audit(context)
         return PluginResult.pass_(plugin=self.name, reason='not_memory')
+
+    def record_router_turn_context(self, payload: dict[str, Any]) -> None:
+        """Persist one normalized framework turn with the prior best-effort semantics."""
+        user_id = payload.get('user_id')
+        group_id = payload.get('group_id')
+        role = str(payload.get('role') or '')
+        text = payload.get('text')
+        message_id = str(payload.get('message_id') or '')
+        display_name = str(payload.get('display_name') or '')
+        sender_card = str(payload.get('sender_card') or '')
+        nickname = str(payload.get('nickname') or '')
+        scene = str(payload.get('scene') or ('group' if str(group_id or '').strip() else 'private'))
+        user_name = display_name or nickname or ''
+        try:
+            record_user_recent_context(
+                user_id,
+                group_id=group_id,
+                scene=scene,
+                role=role,
+                text=text,
+                message_id=message_id,
+                user_name=user_name,
+                display_name=display_name,
+                sender_card=sender_card,
+                nickname=nickname,
+                instruction_interaction=bool(payload.get('instruction_interaction')),
+            )
+        except Exception as exc:
+            self.services.audit('router_turn_user_recent_context_failed', error_type=exc.__class__.__name__)
+        if role.strip().lower() != 'user':
+            try:
+                record_group_recent_context(
+                    group_id,
+                    user_id,
+                    role=role,
+                    text=text,
+                    message_id=message_id,
+                    user_name=user_name,
+                    display_name=display_name,
+                    sender_card=sender_card,
+                    nickname=nickname,
+                )
+            except Exception as exc:
+                self.services.audit('router_turn_group_recent_context_failed', error_type=exc.__class__.__name__)
+        if role.strip().lower() == 'user':
+            try:
+                append_user_memory(
+                    str(user_id or ''),
+                    str(text or ''),
+                    group_id=group_id if str(group_id or '').strip() else 'private',
+                    message_id=message_id,
+                    source='live_user_turn',
+                    confidence=0.82,
+                )
+            except Exception as exc:
+                self.services.audit('router_turn_user_memory_append_failed', error_type=exc.__class__.__name__)
 
     @staticmethod
     def _context_text(text: str, segments: list[dict], self_id: str, image_sources: list[dict], *, stickers: bool, message_id: str) -> str:

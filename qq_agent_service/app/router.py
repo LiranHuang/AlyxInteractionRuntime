@@ -37,8 +37,7 @@ from qq_agent_service.app.quota_overage import daily_access_insufficient_text, f
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
-from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
+from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
@@ -591,48 +590,20 @@ def _append_conversation_turn(
     append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(qqa_message_id) or prompt_message_id(message_id)
     try:
-        record_user_recent_context(
-            user_id,
-            group_id=group_id,
-            scene=scene or ('group' if str(group_id or '').strip() else 'private'),
-            role=role,
-            text=text,
-            message_id=recent_message_id,
-            user_name=display_name or nickname or '',
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-            instruction_interaction=instruction_interaction,
-        )
+        _request_plugin_decision('memory', 'memory.record_router_turn_context.v1', {
+            'user_id': user_id,
+            'group_id': group_id,
+            'scene': scene or ('group' if str(group_id or '').strip() else 'private'),
+            'role': role,
+            'text': text,
+            'message_id': recent_message_id,
+            'display_name': display_name,
+            'sender_card': sender_card,
+            'nickname': nickname,
+            'instruction_interaction': instruction_interaction,
+        })
     except Exception:
         pass
-    if str(role or '').strip().lower() != 'user':
-        try:
-            record_group_recent_context(
-                group_id,
-                user_id,
-                role=role,
-                text=text,
-                message_id=recent_message_id,
-                user_name=display_name or nickname or '',
-                display_name=display_name,
-                sender_card=sender_card,
-                nickname=nickname,
-            )
-        except Exception:
-            pass
-    if str(role or '').strip().lower() == 'user':
-        try:
-            append_user_memory(
-                str(user_id or ''),
-                str(text or ''),
-                group_id=group_id if str(group_id or '').strip() else 'private',
-                message_id=recent_message_id,
-                source='live_user_turn',
-                confidence=0.82,
-            )
-        except Exception:
-            pass
 
 
 def _record_arsenal_instruction_interaction(

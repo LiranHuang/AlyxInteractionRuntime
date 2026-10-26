@@ -161,11 +161,18 @@ def main() -> None:
 
         captured: dict[str, str] = {}
         router.append_turn = lambda *args, **kwargs: None  # type: ignore[assignment]
-        router.record_group_recent_context = lambda *args, **kwargs: None  # type: ignore[assignment]
-        router.record_user_recent_context = lambda *args, **kwargs: captured.update({'message_id': str(kwargs.get('message_id') or ''), 'user_name': str(kwargs.get('user_name') or ''), 'sender_card': str(kwargs.get('sender_card') or '')})  # type: ignore[assignment]
+        router._request_plugin_decision = lambda plugin, operation, payload: captured.update({
+            'plugin': plugin,
+            'operation': operation,
+            'message_id': str(payload.get('message_id') or ''),
+            'user_name': str(payload.get('display_name') or payload.get('nickname') or ''),
+            'sender_card': str(payload.get('sender_card') or ''),
+        }) or {'outcome': 'success'}  # type: ignore[assignment]
         router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='qqa-in-unit', qqa_message_id='1440273785', display_name='Display', sender_card='Card', nickname='Nick')
         assert captured.get('message_id') == '1440273785', 'router recent append path should prefer the short raw QQ message_id'
-        assert captured.get('user_name') == 'Card'
+        assert captured.get('plugin') == 'memory'
+        assert captured.get('operation') == 'memory.record_router_turn_context.v1'
+        assert captured.get('user_name') == 'Display'
         assert captured.get('sender_card') == 'Card'
 
         envelope = normalize_snowluma_event({'post_type': 'message', 'message_type': 'private', 'user_id': '534612161', 'message_id': 1440273785, 'message': '入口测试'}, 'private')
