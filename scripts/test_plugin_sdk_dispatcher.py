@@ -670,6 +670,58 @@ def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_order
             raise AssertionError('ambiguous admitted-message gates must fail closed')
 
 
+def test_configured_admitted_message_actions_are_closed_and_targeted():
+    class ActionPlugin:
+        name = 'memory'
+        priority = 10
+
+        def __init__(self):
+            self.payloads = []
+            self.decision = {'outcome': 'success', 'wrote': True}
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'}
+    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_action': spec})
+    plugin = ActionPlugin()
+    host = PluginHost([manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 10})()]
+    payload = {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
+    assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is True
+    assert plugin.payloads == [{
+        '_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': payload,
+    }]
+    for decision in ({}, {'outcome': 'success'}, {'outcome': 'success', 'wrote': 1}, {'outcome': 'failed', 'wrote': True}):
+        plugin.decision = decision
+        assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    assert PluginHost([PluginManifest(name='memory', module='plugins.memory', enabled=False, config={'admitted_message_action': spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    assert PluginHost([PluginManifest(name='memory', module='plugins.missing', config={'admitted_message_action': spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    invalid_specs = (
+        {'action': 'group-memory-capture', 'operation': 'other.capture.v1', 'receipt': 'wrote_boolean'},
+        {'action': 'bad action', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'},
+        {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'unknown'},
+    )
+    for invalid_spec in invalid_specs:
+        try:
+            PluginHost([PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_action': invalid_spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
+        except Exception as exc:
+            assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageActionError'
+        else:
+            raise AssertionError('invalid admitted-message action must fail closed')
+    duplicate = PluginManifest(name='second', module='plugins.second', config={'admitted_message_action': {
+        'action': 'group-memory-capture', 'operation': 'second.capture.v1', 'receipt': 'wrote_boolean',
+    }})
+    try:
+        PluginHost([manifest, duplicate]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
+    except Exception as exc:
+        assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageActionError'
+        assert str(exc) == 'admitted_message_action_ambiguous:group-memory-capture'
+    else:
+        raise AssertionError('duplicate admitted-message action must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -686,4 +738,5 @@ if __name__ == '__main__':
     test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_declarations()
     test_configured_health_projections_are_target_only_and_preserve_failure_contracts()
     test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
+    test_configured_admitted_message_actions_are_closed_and_targeted()
     print('OK: plugin SDK dispatcher verified')

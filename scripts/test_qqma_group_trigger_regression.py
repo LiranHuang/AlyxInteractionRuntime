@@ -98,7 +98,7 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         'validate': main.validate_snowluma_inbound_account,
         'gate': main.group_message_access_decision,
         'reply': main._message_replies_to_bot,
-        'capture': main._capture_group_memory,
+        'runtime': main.plugin_runtime,
         'moderation': main._moderation_group_recall_policy,
         'non_at': main._non_at_business_ingress_decision,
         'handle': main.handle_message,
@@ -109,7 +109,10 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
         main.group_message_access_decision = lambda _group_id: (True, '')
         main._message_replies_to_bot = lambda *_args: (False, {'ok': True, 'quoted_user_id': 'not-the-bot'})
-        main._capture_group_memory = lambda *args, **kwargs: True
+        main.plugin_runtime = lambda: type('Runtime', (), {
+            'dispatch_configured_admitted_message_action': lambda self, _action, _payload: True,
+            'dispatch_configured_admitted_message_ingress_gates': lambda self, _event: None,
+        })()
         main._moderation_group_recall_policy = lambda _payload: None
         main._non_at_business_ingress_decision = lambda *args, **kwargs: None
         main.handle_message = lambda *args, **kwargs: dispatched.append((args, kwargs)) or ('__NO_REPLY__', [])
@@ -129,7 +132,7 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.validate_snowluma_inbound_account = original['validate']
         main.group_message_access_decision = original['gate']
         main._message_replies_to_bot = original['reply']
-        main._capture_group_memory = original['capture']
+        main.plugin_runtime = original['runtime']
         main._moderation_group_recall_policy = original['moderation']
         main._non_at_business_ingress_decision = original['non_at']
         main.handle_message = original['handle']

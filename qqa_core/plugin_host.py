@@ -33,6 +33,7 @@ _ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notic
 _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
+_ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -57,6 +58,10 @@ class ConfiguredPluginHealthProjectionError(ValueError):
 
 class ConfiguredPluginAdmittedMessageIngressGateError(ValueError):
     """A manifest-declared post-admission message gate is malformed or conflicts."""
+
+
+class ConfiguredPluginAdmittedMessageActionError(ValueError):
+    """A manifest-declared post-normalization message action is malformed or ambiguous."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -832,6 +837,65 @@ class PluginHost:
                 return {'response_key': spec['response_key'], 'result': dict(gate_result)}
         return None
 
+    @classmethod
+    def _validate_admitted_message_action_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
+        raw = manifest.config.get('admitted_message_action') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'action', 'operation', 'receipt'}:
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_spec_invalid:{manifest.name}')
+        action = raw.get('action')
+        if not isinstance(action, str) or not _HTTP_CAPABILITY.fullmatch(action):
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_name_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_operation_invalid:{manifest.name}')
+        receipt = raw.get('receipt')
+        if not isinstance(receipt, str) or receipt not in _ADMITTED_MESSAGE_ACTION_RECEIPTS:
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest.name}')
+        return {'action': action, 'operation': operation, 'receipt': receipt}
+
+    def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
+        """Run one closed, target-only post-normalization action and project its mechanical receipt."""
+        target = str(action or '').strip()
+        declared: tuple[PluginManifest, dict[str, str]] | None = None
+        for manifest in self.manifests:
+            spec = self._validate_admitted_message_action_spec(manifest)
+            if spec is None or spec['action'] != target:
+                continue
+            if declared is not None:
+                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{target}')
+            declared = (manifest, spec)
+        if declared is None:
+            return False
+        manifest, spec = declared
+        if not manifest.enabled:
+            return False
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': dict(payload) if isinstance(payload, dict) else {},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_admitted_message_action_dispatch_error', action=target, plugin=manifest.name, error_type=exc.__class__.__name__)
+            return False
+        if result.type == PluginResultType.PASS:
+            return False
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        return (
+            spec['receipt'] == 'wrote_boolean'
+            and isinstance(decision, dict)
+            and set(decision) == {'outcome', 'wrote'}
+            and decision.get('outcome') == 'success'
+            and isinstance(decision.get('wrote'), bool)
+            and decision['wrote']
+        )
+
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
         if expected_type == 'mapping':
@@ -1049,6 +1113,12 @@ class PluginRuntime:
             dry_run=dry_run,
             effective_self_id=effective_self_id,
         )
+
+    def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
+        return self.host().dispatch_configured_admitted_message_action(action, payload)
+
+    def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
+        return self.host().dispatch_configured_admitted_message_ingress_gates(event)
 
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)

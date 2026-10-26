@@ -498,19 +498,6 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
     return bool(quoted_user_id and (quoted_user_id == sid or is_bot_user_id(quoted_user_id))), info
 
 
-def _capture_group_memory(group_id: str, user_id: str, message_id: str, raw_text: str, message_segments: list[dict] | None, self_id: str, *, sender_card: str = '', display_name: str = '', nickname: str = '', media: dict | None = None) -> bool:
-    routed = _dispatch_named_plugin('memory', '', {'_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': {
-        'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''),
-        'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
-        'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
-        'media': dict(media or {}),
-    }})
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'wrote'} and decision.get('outcome') == 'success' and isinstance(decision.get('wrote'), bool)):
-        return False
-    return bool(decision['wrote'])
-
-
 def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
     return prompt_message_id(metadata.get('raw_message_id'))
@@ -1497,12 +1484,12 @@ async def snowluma_webhook(request: Request):
     if scene == 'group' and str(user_id or '') != str(self_id or ''):
         try:
             group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
-            group_memory_recorded = _capture_group_memory(
-                str(group_id or ''), str(user_id or ''), group_context_message_id,
-                str(raw_text or ''), message_segments, str(self_id or ''),
-                sender_card=str(sender_card or ''), display_name=str(display_name or ''),
-                nickname=str(nickname or ''), media=media,
-            )
+            group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
+                'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
+                'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
+                'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
+                'media': dict(media or {}),
+            })
         except Exception as exc:
             audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
     if scene == 'group':
@@ -1519,18 +1506,12 @@ async def snowluma_webhook(request: Request):
         try:
             if str(user_id or '') != str(self_id or ''):
                 group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
-                group_memory_recorded = _capture_group_memory(
-                    str(group_id or ''),
-                    str(user_id or ''),
-                    group_context_message_id,
-                    str(raw_text or ''),
-                    message_segments,
-                    str(self_id or ''),
-                    sender_card=str(sender_card or ''),
-                    display_name=str(display_name or ''),
-                    nickname=str(nickname or ''),
-                    media=media,
-                )
+                group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
+                    'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
+                    'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
+                    'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
+                    'media': dict(media or {}),
+                })
         except Exception as exc:
             group_memory_recorded = False
             audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})

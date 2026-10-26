@@ -1645,6 +1645,16 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
     assert 'moderation.user_poke_reply.v1' not in source
 
 
+def test_group_memory_capture_is_a_manifest_declared_admitted_action() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    config = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
+    assert 'def _capture_group_memory(' not in source
+    assert 'memory.group_capture.v1' not in source
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
+    assert 'action: group-memory-capture' in config
+    assert 'operation: memory.group_capture.v1' in config
+
+
 def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
     from app import main
     from qq_agent_service.app import knowledge_base
@@ -3183,6 +3193,7 @@ if __name__ == '__main__':
     test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
     test_moderation_group_recall_policy_is_plugin_owned()
     test_moderation_user_poke_reply_is_plugin_owned()
+    test_group_memory_capture_is_a_manifest_declared_admitted_action()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()

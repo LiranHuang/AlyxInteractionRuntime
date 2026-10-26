@@ -150,20 +150,15 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
     assert calls[0][1]['text'] == 'hello {sticker}'
 
 
-def test_main_group_capture_requires_strict_memory_receipt() -> None:
-    original = main._dispatch_named_plugin
-    try:
-        for routed in (None, {}, {'decision': {'outcome': 'success'}}, {'decision': {'outcome': 'failed', 'error': 'x'}}):
-            main._dispatch_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
-            assert main._capture_group_memory('g', 'u', 'm', 'hello', [], 'bot') is False
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'success', 'wrote': True}}
-        assert main._capture_group_memory('g', 'u', 'm', 'hello', [], 'bot') is True
-    finally:
-        main._dispatch_named_plugin = original
+def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert 'def _capture_group_memory(' not in source
+    assert 'memory.group_capture.v1' not in source
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
 
 
 if __name__ == '__main__':
     test_memory_plugin_group_capture_owns_context_and_batch_order()
-    test_main_group_capture_requires_strict_memory_receipt()
+    test_main_uses_declared_admitted_message_action_for_group_capture()
     test_group_memory_allows_only_inbound_image_file_paths()
     print('OK: group recent context sticker placeholders verified')
