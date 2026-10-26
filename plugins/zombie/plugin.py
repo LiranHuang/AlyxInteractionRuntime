@@ -33,9 +33,11 @@ class ZombiePlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        zombie_base.configure(framework=self.services.framework)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        zombie_base.configure(framework=services.framework)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()

@@ -10,12 +10,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.group_registry import is_feature_enabled
+from qqa_plugin_sdk import FrameworkBridge
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'zombie_base.json'
 LOCK_PATH = STATE_DIR / 'zombie_base.lock'
+_FRAMEWORK: FrameworkBridge | None = None
 
 ACTION_MAX = 5
 MAX_FACILITY_LEVEL = 5
@@ -23,6 +24,17 @@ ACTION_RECOVER_SECONDS = 10 * 60
 POOL_REPLENISH_SECONDS = 15 * 60
 CONFLICT_WINDOW_SECONDS = 10
 BEIJING = timezone(timedelta(hours=8))
+
+
+def configure(*, framework: FrameworkBridge | None = None) -> None:
+    global _FRAMEWORK
+    _FRAMEWORK = framework
+
+
+def _framework() -> FrameworkBridge:
+    if _FRAMEWORK is None:
+        raise RuntimeError('zombie framework bridge is not configured')
+    return _FRAMEWORK
 
 START_RESOURCES = {'food': 18, 'water': 18, 'medicine': 4, 'ammo': 8, 'materials': 12, 'power': 0}
 RESOURCE_NAMES = {'food': '食物', 'water': '水', 'medicine': '药品', 'ammo': '弹药', 'materials': '建材', 'power': '电力'}
@@ -829,7 +841,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     passive = {'基地仓库', '末日仓库', '基地资源', '幸存者', '基地幸存者', '资源点', '资源池', '我的盟友', '盟友'}
     if text not in command_aliases and text not in passive and text.replace(' 展开', '') not in help_aliases and not text.startswith(starts) and not _is_zombie_build_command(text):
         return None
-    if str(ctx.get('scene') or '') == 'group' and not is_feature_enabled(str(ctx.get('group_id') or ''), 'zombie_base'):
+    if str(ctx.get('scene') or '') == 'group' and not _framework().feature_enabled(str(ctx.get('group_id') or ''), 'zombie_base'):
         return {'handled': True, 'reply': '最后据点暂未在本群开启喵。', 'action': 'zombie_base_disabled'}
     uid = str(ctx.get('user_id') or '').strip()
     if not uid:
