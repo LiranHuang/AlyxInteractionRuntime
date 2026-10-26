@@ -271,10 +271,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
 
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
 
-QQMA_EXECUTED_MESSAGE_TTL_SECONDS = 30 * 60
-QQMA_EXECUTED_MESSAGE_MAX = 2000
-QQMA_EXECUTED_MESSAGE_LOCK = threading.Lock()
-QQMA_EXECUTED_MESSAGE_IDS: dict[str, float] = {}
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 
@@ -410,42 +406,6 @@ async def telegram_recharge_webhook(request: Request):
         )
         raise HTTPException(status_code=500, detail=str(exc)[:300])
     return result
-
-
-def _prune_qqma_executed_message_ids(now: float | None = None) -> None:
-    ts = float(now if now is not None else time.time())
-    expired = [mid for mid, seen_at in QQMA_EXECUTED_MESSAGE_IDS.items() if ts - float(seen_at or 0) > QQMA_EXECUTED_MESSAGE_TTL_SECONDS]
-    for mid in expired:
-        QQMA_EXECUTED_MESSAGE_IDS.pop(mid, None)
-    if len(QQMA_EXECUTED_MESSAGE_IDS) > QQMA_EXECUTED_MESSAGE_MAX:
-        overflow = len(QQMA_EXECUTED_MESSAGE_IDS) - QQMA_EXECUTED_MESSAGE_MAX
-        for mid, _seen_at in sorted(QQMA_EXECUTED_MESSAGE_IDS.items(), key=lambda item: item[1])[:overflow]:
-            QQMA_EXECUTED_MESSAGE_IDS.pop(mid, None)
-
-
-def _mark_qqma_message_executing_once(message_id: str, *, group_id: str, user_id: str, reason: str) -> bool:
-    mid = str(message_id or '').strip()
-    if not mid:
-        return True
-    with QQMA_EXECUTED_MESSAGE_LOCK:
-        now = time.time()
-        _prune_qqma_executed_message_ids(now)
-        if mid in QQMA_EXECUTED_MESSAGE_IDS:
-            audit('qqma_message_execution_duplicate_skipped', {
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
-                'message_id': mid,
-                'reason': str(reason or ''),
-            })
-            return False
-        QQMA_EXECUTED_MESSAGE_IDS[mid] = now
-    audit('qqma_message_execution_marked', {
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'message_id': mid,
-        'reason': str(reason or ''),
-    })
-    return True
 
 
 @app.on_event('startup')

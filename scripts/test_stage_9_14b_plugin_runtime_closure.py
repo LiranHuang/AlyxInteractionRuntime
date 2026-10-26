@@ -101,8 +101,10 @@ def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
 
 def test_main_has_no_retired_unowned_helpers() -> None:
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    for helper in ('_guess_task_type', '_read_json', '_write_json'):
+    for helper in ('_guess_task_type', '_read_json', '_write_json', '_prune_qqma_executed_message_ids', '_mark_qqma_message_executing_once'):
         assert f'def {helper}(' not in source
+    for symbol in ('QQMA_EXECUTED_MESSAGE_TTL_SECONDS', 'QQMA_EXECUTED_MESSAGE_MAX', 'QQMA_EXECUTED_MESSAGE_LOCK', 'QQMA_EXECUTED_MESSAGE_IDS'):
+        assert symbol not in source
 
 
 def test_router_has_no_unreferenced_legacy_helpers() -> None:
