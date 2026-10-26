@@ -73,10 +73,10 @@ def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     }
 
 
-def test_proactive_tick_uses_single_5_minute_window() -> None:
-    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 300
-    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 300
-    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_5m'
+def test_proactive_tick_uses_single_3_minute_window() -> None:
+    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 180
+    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 180
+    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_3m'
     assert scheduler.MEMORY_BUILD_DRAIN_STEP_SECONDS == 60
     assert scheduler.MEMORY_BUILD_WAKE_WINDOW_SECONDS == 300
     assert scheduler.L1_RECENT_INGRESS_TRIGGER_MESSAGES == 5
@@ -1363,7 +1363,7 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 
 if __name__ == '__main__':
-    test_proactive_tick_uses_single_5_minute_window()
+    test_proactive_tick_uses_single_3_minute_window()
     test_pocket_palou_automatic_announcements_can_be_disabled()
     test_arsenal_catalog_update_runs_once_at_beijing_1510()
     test_arsenal_catalog_update_accepts_each_calendar_day()
