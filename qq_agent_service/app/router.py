@@ -27,7 +27,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.manager_core import is_persona_question
+from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
@@ -2634,6 +2634,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
 
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
+    quota_task_type = classify_task_type(content)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
     if async_enabled and image_route_needs_sync:
@@ -2691,7 +2692,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not newcomer_direct_qqma_chat:
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
                 group_id, user_id, content, message_id, audit_events,
-                task_type=task_type, weekly_report_control=weekly_report_control,
+                task_type=quota_task_type, weekly_report_control=weekly_report_control,
             )
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
@@ -2724,7 +2725,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not newcomer_direct_qqma_chat:
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
                 group_id, user_id, content, message_id, audit_events,
-                task_type=task_type, weekly_report_control=weekly_report_control,
+                task_type=quota_task_type, weekly_report_control=weekly_report_control,
             )
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}

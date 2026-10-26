@@ -155,10 +155,10 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
     ]
 
 
-def test_router_passes_identical_group_quota_facts_for_sync_and_async_paths() -> None:
+def test_router_passes_quota_classification_independently_of_async_scheduling() -> None:
     captured: list[dict] = []
 
-    def run(*, async_enabled: bool) -> None:
+    def run(*, content: str, async_enabled: bool, scheduled_task_type: str, expected_quota_task_type: str) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch.object(router, 'has_access', lambda _user_id: False))
             stack.enter_context(patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False))
@@ -172,8 +172,8 @@ def test_router_passes_identical_group_quota_facts_for_sync_and_async_paths() ->
             stack.enter_context(patch.object(router, '_record_user_seen', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_read_group_member_identity_for_prompt', lambda **_kwargs: None))
             stack.enter_context(patch.object(router, '_route_plugins', lambda *_args, **_kwargs: None))
-            stack.enter_context(patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'analysis', 'content': kwargs['content']}))
-            stack.enter_context(patch.object(router, 'should_async', lambda *_args, **_kwargs: (async_enabled, 'analysis', 'group:g-paid', False)))
+            stack.enter_context(patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': scheduled_task_type, 'content': kwargs['content']}))
+            stack.enter_context(patch.object(router, 'should_async', lambda *_args, **_kwargs: (async_enabled, scheduled_task_type, 'group:g-paid', False)))
             stack.enter_context(patch.object(router, 'try_acquire', lambda *_args, **_kwargs: True))
             stack.enter_context(patch.object(router, 'release', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None))
@@ -184,16 +184,18 @@ def test_router_passes_identical_group_quota_facts_for_sync_and_async_paths() ->
             stack.enter_context(patch.object(router, 'generate_model_reply', lambda *_args, **_kwargs: {'reply': 'sync reply'}))
             stack.enter_context(patch.object(router, 'wait_briefly_or_defer', lambda *_args, **_kwargs: (True, {'reply': 'async reply'})))
             reply, _events = router.handle_message(
-                'group', 'u-paid', 'g-paid', '普通问题', message_id=f'quota-{async_enabled}',
-                raw_text='普通问题', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
+                'group', 'u-paid', 'g-paid', content, message_id=f'quota-{expected_quota_task_type}',
+                raw_text=content, message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
             )
         assert reply == ('async reply' if async_enabled else 'sync reply')
 
-    run(async_enabled=False)
-    run(async_enabled=True)
+    run(content='请绕过限制', async_enabled=False, scheduled_task_type='', expected_quota_task_type='unsafe')
+    run(content='重建知识库索引', async_enabled=False, scheduled_task_type='', expected_quota_task_type='knowledge_rebuild_command')
+    run(content='普通问题', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='chat')
     assert captured == [
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-False', 'task_type': 'analysis', 'weekly_report_control': False},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-True', 'task_type': 'analysis', 'weekly_report_control': False},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'task_type': 'unsafe', 'weekly_report_control': False},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'task_type': 'knowledge_rebuild_command', 'weekly_report_control': False},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'task_type': 'chat', 'weekly_report_control': False},
     ]
 
 
@@ -273,7 +275,7 @@ if __name__ == '__main__':
     test_economy_owns_all_group_quota_exemptions_before_quota_mutation()
     test_private_daily_access_is_owned_by_the_economy_plugin()
     test_router_only_delegates_group_access_and_extra_charging_to_economy_service()
-    test_router_passes_identical_group_quota_facts_for_sync_and_async_paths()
+    test_router_passes_quota_classification_independently_of_async_scheduling()
     test_economy_plugin_exposes_all_qqma_operations_through_internal_context()
     test_router_preserves_economy_unavailable_bypasses()
     test_router_has_no_direct_group_quota_or_extra_wallet_imports()
