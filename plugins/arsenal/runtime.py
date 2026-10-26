@@ -1056,6 +1056,8 @@ def _payment_reply(order: dict[str, Any]) -> str:
 def _order_create_error_reply(exc: Exception) -> str:
     if str(exc) == 'product purchase limit reached':
         return '你当前可购买数量已经是 0 喵，这件商品不能继续下单啦。\n回复 0 返回。'
+    if str(exc) == 'steam balance insufficient':
+        return '当前库存不足，这件商品暂时不能下单喵。\n回复 0 返回。'
     return f'下单失败：{exc}'
 
 

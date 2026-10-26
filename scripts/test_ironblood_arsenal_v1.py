@@ -50,6 +50,9 @@ def reset_paths(root: Path) -> None:
     arsenal_steam_balance.ARSENAL_DIR = root
     arsenal_steam_balance.ACCOUNT_PATH = root / 'steam_balance_account.json'
     arsenal_steam_balance.LOCK_PATH = root / 'steam_balance_account.lock'
+    account = arsenal_steam_balance.ensure_account()
+    account['balance_usd'] = 10000.0
+    arsenal_steam_balance.ACCOUNT_PATH.write_text(json.dumps(account, ensure_ascii=False), encoding='utf-8')
 
 
 def ctx(user_id: str = '10001', **extra):
@@ -811,6 +814,67 @@ def test_merit_recharge_can_complete_after_processing_started():
             assert not calls.get('deducts'), calls
 
 
+def test_order_creation_rejects_insufficient_steam_balance_without_writing_order():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        reset_paths(root)
+        catalog = {
+            'version': 1,
+            'products': [
+                {
+                    'sku': 'wotb_usd_9539',
+                    'name': '95.39 USD bundle',
+                    'category': 'gold',
+                    'base_price_cny': 680,
+                    'usd_price': 95.39,
+                    'status': 'available',
+                }
+            ],
+        }
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps(catalog, ensure_ascii=False), encoding='utf-8')
+        account = arsenal_steam_balance.load_account()
+        account['balance_usd'] = 95.38
+        arsenal_steam_balance.ACCOUNT_PATH.write_text(json.dumps(account, ensure_ascii=False), encoding='utf-8')
+
+        arsenal_orders.set_session('10001', {'step': 'discount', 'sku': 'wotb_usd_9539'})
+        with Patch(arsenal_orders, 'get_wallet', lambda _user_id: {'available': 0}):
+            result = route('2', user_id='10001')
+
+        assert result['action'] == 'arsenal_order_create_failed', result
+        assert '当前库存不足' in result['reply'], result
+        assert 'steam balance insufficient' not in result['reply'], result
+        assert arsenal_orders.load_orders()['orders'] == {}
+
+
+def test_order_creation_allows_price_equal_to_steam_balance():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        reset_paths(root)
+        catalog = {
+            'version': 1,
+            'products': [
+                {
+                    'sku': 'wotb_usd_9538',
+                    'name': '95.38 USD bundle',
+                    'category': 'gold',
+                    'base_price_cny': 680,
+                    'usd_price': 95.38,
+                    'status': 'available',
+                }
+            ],
+        }
+        arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps(catalog, ensure_ascii=False), encoding='utf-8')
+        account = arsenal_steam_balance.load_account()
+        account['balance_usd'] = 95.38
+        arsenal_steam_balance.ACCOUNT_PATH.write_text(json.dumps(account, ensure_ascii=False), encoding='utf-8')
+
+        with Patch(arsenal_orders, 'get_wallet', lambda _user_id: {'available': 0}):
+            order = arsenal_orders.create_order('10001', 'NormalUser', 'wotb_usd_9538', 0)
+
+        assert order['status'] == 'pending_pay'
+        assert len(arsenal_orders.load_orders()['orders']) == 1
+
+
 def test_completed_non_master_order_deducts_steam_balance_once():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -834,7 +898,8 @@ def test_completed_non_master_order_deducts_steam_balance_once():
         account['balance_usd'] = 120.0
         arsenal_steam_balance.ACCOUNT_PATH.write_text(json.dumps(account, ensure_ascii=False), encoding='utf-8')
 
-        order = arsenal_orders.create_order('10001', 'NormalUser', 'wotb_usd_999', 0)
+        with Patch(arsenal_orders, 'get_wallet', lambda _user_id: {'available': 0}):
+            order = arsenal_orders.create_order('10001', 'NormalUser', 'wotb_usd_999', 0)
         arsenal_orders.confirm_payment(order['order_id'], '534612161')
         done = arsenal_orders.complete_order(order['order_id'], '534612161')
 
@@ -869,15 +934,16 @@ def test_completed_master_order_is_steam_balance_exempt():
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps(catalog, ensure_ascii=False), encoding='utf-8')
         arsenal_steam_balance.ensure_account()
         account = arsenal_steam_balance.load_account()
-        account['balance_usd'] = 120.0
+        account['balance_usd'] = 0.0
         arsenal_steam_balance.ACCOUNT_PATH.write_text(json.dumps(account, ensure_ascii=False), encoding='utf-8')
 
-        order = arsenal_orders.create_order('534612161', 'LeonYellow', 'wotb_usd_599', 0)
+        with Patch(arsenal_orders, 'get_wallet', lambda _user_id: {'available': 0}):
+            order = arsenal_orders.create_order('534612161', 'LeonYellow', 'wotb_usd_599', 0)
         arsenal_orders.confirm_payment(order['order_id'], '534612161')
         done = arsenal_orders.complete_order(order['order_id'], '534612161')
 
         assert 'steam_balance_debited_usd' not in done
-        assert arsenal_steam_balance.load_account()['balance_usd'] == 120.0
+        assert arsenal_steam_balance.load_account()['balance_usd'] == 0.0
 
 
 def test_master_notice_includes_next_order_commands():
@@ -5708,6 +5774,10 @@ if __name__ == '__main__':
     test_old_category_menu_is_removed_and_shortcuts_still_work()
     test_hot_category_and_blitz_time_resource_catalog_entries()
     test_merit_recharge_fixed_and_custom_orders_complete_to_merit_grant()
+    test_order_creation_rejects_insufficient_steam_balance_without_writing_order()
+    test_order_creation_allows_price_equal_to_steam_balance()
+    test_completed_non_master_order_deducts_steam_balance_once()
+    test_completed_master_order_is_steam_balance_exempt()
     test_master_notice_includes_next_order_commands()
     test_arsenal_accepts_single_line_email_com_password_credentials()
     test_arsenal_single_line_email_com_without_password_is_rejected()

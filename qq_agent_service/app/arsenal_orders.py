@@ -10,10 +10,11 @@ import re
 import secrets
 import tempfile
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_catalog
+from qq_agent_service.app import arsenal_catalog, arsenal_steam_balance
 from qq_agent_service.app.audit_logger import audit, preview_text
 from qq_agent_service.app.merit_economy import EconomyError, fund_refund_user
 from qq_agent_service.app.merit_ledger import STATE_DIR
@@ -684,6 +685,15 @@ def create_order(
         limit = _product_purchase_limit(product)
         if USER_SCOPED_PURCHASE_LIMITS_ENABLED and limit is not None and _user_product_order_count_unlocked(data, uid, str(product.get('sku') or '')) >= limit:
             raise ArsenalOrderError('product purchase limit reached')
+        if uid != arsenal_steam_balance.MASTER_USER_ID:
+            account = arsenal_steam_balance.load_account()
+            try:
+                balance_usd = Decimal(str(account.get('balance_usd') or 0)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                order_usd = Decimal(str(arsenal_steam_balance.order_usd_amount(order))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except (InvalidOperation, TypeError, ValueError):
+                raise ArsenalOrderError('steam balance insufficient')
+            if order_usd > balance_usd:
+                raise ArsenalOrderError('steam balance insufficient')
         saved = _save_order_unlocked(order)
     _append_audit('order_created', {'order_id': saved['order_id'], 'user_id': uid, 'sku': saved['sku'], 'payable_cny': saved['payable_cny'], 'merit_used': saved['merit_used']})
     return saved

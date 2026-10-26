@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import tempfile
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +97,7 @@ def load_account() -> dict[str, Any]:
     return ensure_account()
 
 
-def _order_usd_amount(order: dict[str, Any]) -> float:
+def order_usd_amount(order: dict[str, Any]) -> float:
     product = arsenal_catalog.get_product(str(order.get('sku') or '')) or {}
     candidates = (
         order.get('steam_balance_debit_usd'),
@@ -106,11 +107,11 @@ def _order_usd_amount(order: dict[str, Any]) -> float:
     )
     for value in candidates:
         try:
-            amount = round(float(value or 0), 2)
-        except (TypeError, ValueError):
+            amount = Decimal(str(value or 0)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, TypeError, ValueError):
             continue
         if amount > 0:
-            return amount
+            return float(amount)
     return 0.0
 
 
@@ -120,7 +121,7 @@ def record_completed_order_debit(order: dict[str, Any], operator_user_id: str) -
     if str(order.get('user_id') or '') == MASTER_USER_ID:
         return {'deducted': False, 'reason': 'master_order_exempt'}
     order_id = str(order.get('order_id') or '').strip()
-    amount = _order_usd_amount(order)
+    amount = order_usd_amount(order)
     if not order_id:
         return {'deducted': False, 'reason': 'missing_order_id'}
     if amount <= 0:
