@@ -29,7 +29,7 @@ def _possible_scene_operation_context(payload: dict) -> PluginContext:
 
 def _profile_context_operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_PROFILE_CONTEXT_OPERATION,
+        '_qqa_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
         '_qqa_internal_payload': payload,
     })
 
@@ -115,7 +115,7 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
         router._request_plugin_decision = original
 
 
-def test_plugin_projects_profile_context_and_failure_is_typed() -> None:
+def test_plugin_projects_identity_augmentation_and_failure_is_typed() -> None:
     plugin = persona_progression.PersonaProgressionPlugin()
     original_load = persona_progression.load_user_profile
     original_summary = persona_progression.summarize_user_profile
@@ -131,11 +131,12 @@ def test_plugin_projects_profile_context_and_failure_is_typed() -> None:
             'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
         }))
         assert result.type == PluginResultType.REPLY
-        assert result.payload['decision'] == {'outcome': 'available', 'result': {
-            'user_id': 'u-1', 'profile_summary': 'profile summary',
-            'profile_items': [{'topic': 'WOTB'}],
-            'affinity': {'score': 71, 'level': 'trusted'},
-            'loaded_profile_user_id': 'u-1', 'profile_match': True,
+        assert result.payload['decision'] == {'outcome': 'available', 'identity': {
+            'user_id': 'u-1',
+            'augmentation': {
+                'enabled': True, 'user_id': 'u-1', 'profile_summary': 'profile summary',
+                'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
+            },
         }}
         assert calls == [{'include_private': True, 'current_text': 'hello', 'task_type': 'chat', 'group_id': 'g-1'}]
 
@@ -149,116 +150,40 @@ def test_plugin_projects_profile_context_and_failure_is_typed() -> None:
         persona_progression.get_affinity_context = original_affinity
 
 
-def test_router_validates_profile_context_receipts_without_direct_fallback() -> None:
+def test_router_uses_generic_identity_augmentation_without_persona_reader() -> None:
     from qq_agent_service.app import router
 
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    assert 'summarize_user_profile' not in source
-    assert "'user_profile_context': user_profile_ctx" in source
+    assert 'collect_qqma_identity_augmentation(' in source
+    assert '_persona_profile_context_for_qqma' not in source
+    assert 'persona_progression.qqma_profile_context.v1' not in source
+    assert "'profile_summary':" not in source
+    assert 'def _identity_augmentation_profile_context(' in backend_source
     for retired_symbol in (
         '_AFFINITY_DETAIL_MARKERS', '_user_affinity_prompt_lines',
         '_user_profile_and_affinity_prompt_lines', "plan.add('relationship'", 'CHAPTER_STORYLINE',
     ):
         assert retired_symbol not in backend_source, f'framework retained persona relationship rendering: {retired_symbol}'
-    original = router._request_plugin_decision
-    original_collect = router.collect_qqma_prompt_fragments
-    calls: list[tuple[str, str, dict]] = []
-    try:
-        def valid(plugin: str, operation: str, payload: dict):
-            calls.append((plugin, operation, payload))
-            return {'outcome': 'available', 'result': {
-                'user_id': 'u-1', 'profile_summary': 'profile summary',
-                'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
-                'loaded_profile_user_id': 'u-1', 'profile_match': True,
-            }}
-
-        router._request_plugin_decision = valid
-        audits: list[dict] = []
-        context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
-            user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-1', audit_events=audits,
-        )
-        assert calls == [('persona_progression', persona_progression.QQMA_PROFILE_CONTEXT_OPERATION, {
-            'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
-        })]
-        assert context == {
-            'enabled': True, 'user_id': 'u-1', 'profile_summary': 'profile summary',
-            'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
-        }
-        assert (loaded_user_id, profile_match, audits) == ('u-1', True, [])
-
-        def only_profile_context(plugin: str, operation: str, payload: dict):
-            if plugin == 'persona_progression' and operation == persona_progression.QQMA_PROFILE_CONTEXT_OPERATION:
-                return valid(plugin, operation, payload)
-            return original(plugin, operation, payload)
-
-        router._request_plugin_decision = only_profile_context
-        captured_fragment_payloads: list[dict] = []
-        router.collect_qqma_prompt_fragments = lambda payload: captured_fragment_payloads.append(dict(payload)) or []
-        payload, _context = router._build_qqma_prompt_payload(
-            base_payload={'task_type': 'chat', 'message_id': 'm-1'}, task_type='chat',
-            current_text='hello', raw_content='hello', user_id='u-1', group_id='g-1',
-            display_name='User', sender_card='', nickname='User', current_speaker={}, recent=[],
-            quoted_context_obj={'present': False, 'text': ''}, quoted_context='', audit_events=[],
-        )
-        assert payload['user_profile_context'] == context
-        assert len(captured_fragment_payloads) == 1
-        contributor_payload = captured_fragment_payloads[0]
-        assert {key: contributor_payload[key] for key in ('user_id', 'group_id', 'current_text', 'task_type')} == {
-            'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
-        }
-        assert contributor_payload['user_profile_context'] == context, (
-            'the contributor must receive the same validated profile snapshot without a second read'
-        )
-
-        for decision, event in [
-            (None, 'qqma_profile_context_malformed'),
-            ({'outcome': 'available', 'result': {
-                'user_id': 'other-user', 'profile_summary': 'wrong user', 'profile_items': [],
-                'affinity': {'score': 99, 'level': 'trusted'},
-                'loaded_profile_user_id': 'other-user', 'profile_match': True,
-            }}, 'qqma_profile_context_malformed'),
-            ({'outcome': 'failed', 'error': 'profile store unavailable'}, 'qqma_profile_context_failed'),
-        ]:
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            audits = []
-            context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
-                user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-2', audit_events=audits,
-            )
-            assert context == {
-                'enabled': True, 'user_id': 'u-1', 'profile_summary': '', 'profile_items': [],
-                'affinity': {'score': 50, 'level': 'neutral'},
-            }
-            assert (loaded_user_id, profile_match) == ('u-1', True)
-            assert [row['event_type'] for row in audits] == [event]
-
-        router._request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
-        audits = []
-        context, loaded_user_id, profile_match = router._persona_profile_context_for_qqma(
-            user_id='u-1', group_id='g-1', current_text='hello', task_type='chat', message_id='m-3', audit_events=audits,
-        )
-        assert context['profile_summary'] == '' and (loaded_user_id, profile_match) == ('u-1', True)
-        assert audits[0]['event_type'] == 'qqma_profile_context_unavailable'
-    finally:
-        router._request_plugin_decision = original
-        router.collect_qqma_prompt_fragments = original_collect
 
 
 def test_plugin_owns_relationship_prompt_fragment_from_router_projection() -> None:
     plugin = persona_progression.PersonaProgressionPlugin()
     payload = {
         'user_id': 'u-1', 'group_id': 'g-1', 'current_text': '讲讲我们的关系和剧情', 'task_type': 'chat',
-        'user_profile_context': {'enabled': True, 'user_id': 'u-1', 'affinity': {
-            'level': 'neutral', 'key_memories': ['第一次一起修复故障'],
-            'status': {
-                'level': 'trusted', 'stage': '普通', 'score': 57, 'trust_score': 62,
-                'tone_rule': '自然稳妥，低强度友好',
-                'storyline': {
-                    'chapter': 3, 'title': '信任建立', 'chapter_progress': 40, 'chapter_boundary_progress': 59,
-                    'chapter_unlock_interaction': {
-                        'target_chapter': 4, 'field': 'chapter_3_to_4_unlock',
-                        'event_id': 'chapter_3_trust_bridge', 'title': '建立羁绊',
-                        'requirement': '完成一次能证明用户可靠、认真倾听或兑现承诺的门槛互动。',
+        'identity_augmentation': {'user_id': 'u-1', 'augmentation': {
+            'enabled': True, 'user_id': 'u-1', 'affinity': {
+                'level': 'neutral', 'key_memories': ['第一次一起修复故障'],
+                'status': {
+                    'level': 'trusted', 'stage': '普通', 'score': 57, 'trust_score': 62,
+                    'tone_rule': '自然稳妥，低强度友好',
+                    'storyline': {
+                        'chapter': 3, 'title': '信任建立', 'chapter_progress': 40, 'chapter_boundary_progress': 59,
+                        'chapter_unlock_interaction': {
+                            'target_chapter': 4, 'field': 'chapter_3_to_4_unlock',
+                            'event_id': 'chapter_3_trust_bridge', 'title': '建立羁绊',
+                            'requirement': '完成一次能证明用户可靠、认真倾听或兑现承诺的门槛互动。',
+                        },
                     },
                 },
             },
@@ -279,7 +204,8 @@ def test_plugin_owns_relationship_prompt_fragment_from_router_projection() -> No
         ],
     }
     no_affinity_decision = plugin.on_message(_prompt_fragment_operation_context({
-        'user_id': 'u-1', 'task_type': 'chat', 'user_profile_context': {'affinity': {}},
+        'user_id': 'u-1', 'task_type': 'chat',
+        'identity_augmentation': {'user_id': 'u-1', 'augmentation': {'affinity': {}}},
     })).payload['decision']
     assert no_affinity_decision['outcome'] == 'available'
     assert all(fragment['slot'] != 'relationship' for fragment in no_affinity_decision['fragments']), (
@@ -294,7 +220,10 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
     """Exercise router -> configured collector -> plugin -> generic prompt rendering."""
     from qq_agent_service.app import openclaw_persistent_backend, router
 
-    original = router._request_plugin_decision
+    original_load = persona_progression.load_user_profile
+    original_summary = persona_progression.summarize_user_profile
+    original_affinity = persona_progression.get_affinity_context
+    loads: list[str] = []
     profile_snapshot = {
         'user_id': 'u-router',
         'profile_summary': 'controlled profile snapshot',
@@ -320,13 +249,12 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
         'profile_match': True,
     }
 
-    def profile_context_only(plugin: str, operation: str, payload: dict):
-        if plugin == 'persona_progression' and operation == persona_progression.QQMA_PROFILE_CONTEXT_OPERATION:
-            return {'outcome': 'available', 'result': profile_snapshot}
-        return original(plugin, operation, payload)
-
     try:
-        router._request_plugin_decision = profile_context_only
+        persona_progression.load_user_profile = lambda user_id: loads.append(user_id) or {
+            'user_id': user_id, 'profile_items': list(profile_snapshot['profile_items']),
+        }
+        persona_progression.summarize_user_profile = lambda _profile, **_kwargs: profile_snapshot['profile_summary']
+        persona_progression.get_affinity_context = lambda _profile: dict(profile_snapshot['affinity'])
         payload, _context = router._build_qqma_prompt_payload(
             base_payload={'task_type': 'chat', 'message_id': 'm-router'}, task_type='chat',
             current_text='讲讲我们的关系和剧情', raw_content='讲讲我们的关系和剧情',
@@ -335,6 +263,22 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
             recent=[], quoted_context_obj={'present': False, 'text': ''},
             quoted_context='', audit_events=[],
         )
+        assert loads == ['u-router'], 'the identity provider must read Persona state once per turn'
+        assert payload['identity_augmentation']['user_id'] == 'u-router'
+        assert 'user_profile_context' not in payload
+        worker_request = openclaw_persistent_backend._build_worker_request(
+            payload, 45, 'agent:qqmanageragent:persona-cutover', False, 'test', {'timeout_seconds': 45},
+        )
+        assert worker_request['user_profile_context']['user_id'] == 'u-router'
+        assert worker_request['user_profile_context']['profile_summary'] == 'controlled profile snapshot'
+        mismatched_projection = dict(payload)
+        mismatched_projection['identity_augmentation'] = {
+            'user_id': 'u-router', 'augmentation': {'user_id': 'other-user', 'profile_summary': 'must remain bound'},
+        }
+        safe_worker_request = openclaw_persistent_backend._build_worker_request(
+            mismatched_projection, 45, 'agent:qqmanageragent:persona-cutover', False, 'test', {'timeout_seconds': 45},
+        )
+        assert safe_worker_request['user_profile_context']['user_id'] == 'u-router'
         relationship = [
             fragment for fragment in payload['plugin_prompt_fragments']
             if fragment.get('owner') == 'persona_progression' and fragment.get('slot') == 'relationship'
@@ -355,6 +299,7 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
             quoted_context='', audit_events=[],
         )
         proactive_fragments = proactive_payload['plugin_prompt_fragments']
+        assert loads == ['u-router'], 'proactive ticks must not read Persona user state'
         assert not any(fragment.get('owner') == 'persona_progression' for fragment in proactive_fragments), (
             'proactive ticks must not receive user-specific persona prompt fragments'
         )
@@ -369,7 +314,9 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
         assert '【用户好感度】' not in proactive_rendered
         assert proactive_rendered.count('【QQMA群管上下文】') == 1
     finally:
-        router._request_plugin_decision = original
+        persona_progression.load_user_profile = original_load
+        persona_progression.summarize_user_profile = original_summary
+        persona_progression.get_affinity_context = original_affinity
 
 
 def test_plugin_preserves_wardrobe_helper_receipt() -> None:
@@ -577,8 +524,8 @@ def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
 if __name__ == '__main__':
     test_plugin_owns_user_seen_write_and_failure_is_typed()
     test_router_user_seen_adapter_is_single_attempt_and_nonterminal()
-    test_plugin_projects_profile_context_and_failure_is_typed()
-    test_router_validates_profile_context_receipts_without_direct_fallback()
+    test_plugin_projects_identity_augmentation_and_failure_is_typed()
+    test_router_uses_generic_identity_augmentation_without_persona_reader()
     test_plugin_owns_relationship_prompt_fragment_from_router_projection()
     test_router_real_collector_renders_persona_relationship_once()
     test_plugin_preserves_wardrobe_helper_receipt()

@@ -892,6 +892,8 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: persona_progression.qqma_prompt_fragments.v1
+  qqma_identity_augmentation:
+    operation: persona_progression.qqma_identity_augmentation.v1
   permissions:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression

@@ -36,6 +36,7 @@ from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.plugin_dispatch import (
+    collect_qqma_identity_augmentation,
     collect_qqma_prompt_context,
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
@@ -60,95 +61,6 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
 
-
-
-def _persona_profile_context_for_qqma(
-    *,
-    user_id: str | None,
-    group_id: str | None,
-    current_text: str,
-    task_type: str,
-    message_id: str | None,
-    audit_events: list[dict[str, Any]] | None,
-) -> tuple[dict[str, Any], str, bool]:
-    """Obtain a persona-owned, read-only profile projection for one QQMA turn."""
-    uid = str(user_id or '').strip()
-    fallback = {
-        'enabled': bool(uid),
-        'user_id': uid,
-        'profile_summary': '',
-        'profile_items': [],
-        'affinity': {'score': 50, 'level': 'neutral'},
-    }
-    fallback_loaded_user_id = uid
-    fallback_profile_match = bool(uid)
-    audit_payload = {
-        'user_id': uid,
-        'group_id': str(group_id or ''),
-        'message_id': str(message_id or ''),
-    }
-    try:
-        decision = _request_plugin_decision(
-            'persona_progression',
-            'persona_progression.qqma_profile_context.v1',
-            {
-                'user_id': uid,
-                'group_id': str(group_id or ''),
-                'current_text': str(current_text or ''),
-                'task_type': str(task_type or ''),
-            },
-        )
-    except Exception as exc:
-        if audit_events is not None:
-            audit_events.append({'event_type': 'qqma_profile_context_unavailable', 'payload': {
-                **audit_payload, 'error_type': exc.__class__.__name__,
-            }})
-        return fallback, fallback_loaded_user_id, fallback_profile_match
-    required = {
-        'user_id', 'profile_summary', 'profile_items', 'affinity',
-        'loaded_profile_user_id', 'profile_match',
-    }
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result'}
-        and decision.get('outcome') == 'available'
-        and isinstance(decision.get('result'), dict)
-    ):
-        result = decision['result']
-        affinity = result.get('affinity')
-        score = affinity.get('score') if isinstance(affinity, dict) else None
-        level = affinity.get('level') if isinstance(affinity, dict) else None
-        if (
-            set(result) == required
-            and str(result.get('user_id') or '') == uid
-            and str(result.get('loaded_profile_user_id') or '') == uid
-            and isinstance(result.get('profile_summary'), str)
-            and isinstance(result.get('profile_items'), list)
-            and isinstance(affinity, dict)
-            and isinstance(score, int)
-            and not isinstance(score, bool)
-            and isinstance(level, str)
-            and bool(level)
-            and isinstance(result.get('profile_match'), bool)
-            and result['profile_match'] == bool(uid)
-        ):
-            return {
-                'enabled': bool(uid),
-                'user_id': uid,
-                'profile_summary': result['profile_summary'],
-                'profile_items': list(result['profile_items']),
-                'affinity': dict(affinity),
-            }, str(result['loaded_profile_user_id']), result['profile_match']
-    if audit_events is not None:
-        event_type = 'qqma_profile_context_failed' if (
-            isinstance(decision, dict)
-            and set(decision) == {'outcome', 'error'}
-            and decision.get('outcome') == 'failed'
-            and isinstance(decision.get('error'), str)
-            and decision['error'].strip()
-        ) else 'qqma_profile_context_malformed'
-        audit_events.append({'event_type': event_type, 'payload': audit_payload})
-    return fallback, fallback_loaded_user_id, fallback_profile_match
 
 
 def _record_user_seen(
@@ -768,16 +680,6 @@ def _build_qqma_prompt_payload(
 
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
     uid = str(user_id or '').strip()
-    user_profile_ctx, loaded_profile_user_id, profile_match = _persona_profile_context_for_qqma(
-        user_id=uid,
-        group_id=group_id,
-        current_text=current_text,
-        task_type=effective_task_type,
-        message_id=str(payload.get('message_id') or ''),
-        audit_events=audit_events,
-    )
-    profile_summary = str(user_profile_ctx.get('profile_summary') or '')
-    affinity_ctx = user_profile_ctx.get('affinity') if isinstance(user_profile_ctx.get('affinity'), dict) else {'score': 50, 'level': 'neutral'}
     recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
@@ -795,14 +697,17 @@ def _build_qqma_prompt_payload(
         'nickname': str(nickname or ''),
     }
     plugin_contexts, plugin_worker_context = collect_qqma_prompt_context(plugin_context_request)
+    identity_augmentation = collect_qqma_identity_augmentation(plugin_context_request) if effective_task_type not in {
+        'group_proactive_topic', 'observed_group_chat',
+    } else {}
     plugin_prompt_fragments = collect_qqma_prompt_fragments({
         **plugin_context_request,
-        'user_profile_context': user_profile_ctx,
+        'identity_augmentation': identity_augmentation,
         'plugin_contexts': plugin_contexts,
     })
     direct_reply, direct_fact = _resolve_direct_memory_fact(
         current_text=current_text,
-        profile_summary=profile_summary,
+        identity_augmentation=identity_augmentation,
         audit_events=audit_events,
     )
 
@@ -821,7 +726,7 @@ def _build_qqma_prompt_payload(
             'group_role': str(current_speaker.get('group_role') or ''),
             'group_id': str(group_id or ''),
         },
-        'user_profile_context': user_profile_ctx,
+        'identity_augmentation': identity_augmentation,
         'current_speaker': current_speaker,
         'mentioned_users': referenced_users,
         'user_input_with_ids': composed_user_input,
@@ -851,11 +756,8 @@ def _build_qqma_prompt_payload(
         },
     })
     return payload, {
-        'profile_summary': profile_summary,
         'recent_user_memory_count': recent_user_memory_count,
-        'affinity_ctx': affinity_ctx,
-        'loaded_profile_user_id': loaded_profile_user_id,
-        'profile_match': profile_match,
+        'identity_augmentation': identity_augmentation,
         'direct_reply': direct_reply,
         'direct_fact': direct_fact,
         'mentioned_users': referenced_users,
@@ -931,16 +833,13 @@ def _audit_main_qqma_payload_context(
     quoted_context_obj: dict[str, Any],
     current_text: str,
     recent_user_memory_count: int,
-    affinity_ctx: dict[str, Any],
-    loaded_profile_user_id: str,
-    profile_match: bool,
+    identity_augmentation: dict[str, Any],
 ) -> None:
     audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
-    audit_events.append({'event_type': 'user_profile_context_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'operation': 'read', 'recent_user_memory_count': recent_user_memory_count}})
+    audit_events.append({'event_type': 'identity_augmentation_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'available': bool(identity_augmentation), 'recent_user_memory_count': recent_user_memory_count}})
     audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
     audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'has_wotb_binding': bool((current_speaker.get('wotb_binding') or {}).get('nickname'))}})
-    audit_events.append({'event_type': 'persistent_payload_user_profile_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'profile_user_id_loaded': loaded_profile_user_id, 'match': profile_match}})
-    audit_events.append({'event_type': 'affinity_context_attached', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'score': int(affinity_ctx.get('score', 50) or 50), 'level': str(affinity_ctx.get('level', 'neutral') or 'neutral')}})
+    audit_events.append({'event_type': 'persistent_payload_identity_augmentation_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'available': bool(identity_augmentation)}})
     audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
     audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': str(current_text or '')[:300], 'current_text_chars': len(str(current_text or ''))}})
 
@@ -962,14 +861,14 @@ def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
 def _resolve_direct_memory_fact(
     *,
     current_text: str,
-    profile_summary: str,
+    identity_augmentation: dict[str, Any],
     audit_events: list[dict[str, Any]],
 ) -> tuple[str, str]:
     try:
         decision = _request_plugin_decision(
             'memory',
             'memory.resolve_router_direct_fact.v1',
-            {'current_text': str(current_text or ''), 'profile_summary': str(profile_summary or '')},
+            {'current_text': str(current_text or ''), 'identity_augmentation': dict(identity_augmentation or {})},
         )
     except Exception as exc:
         audit_events.append({'event_type': 'direct_memory_fact_resolution_unavailable', 'payload': {
@@ -2664,11 +2563,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events=audit_events,
         )
         _append_ingress_perf(audit_events, stage='qqma_payload_built', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type)
-        profile_summary = str(payload_context.get('profile_summary') or '')
         recent_user_memory_count = int(payload_context.get('recent_user_memory_count') or 0)
-        affinity_ctx = payload_context.get('affinity_ctx') if isinstance(payload_context.get('affinity_ctx'), dict) else {}
-        loaded_profile_user_id = str(payload_context.get('loaded_profile_user_id') or '')
-        profile_match = bool(payload_context.get('profile_match'))
+        identity_augmentation = payload_context.get('identity_augmentation') if isinstance(payload_context.get('identity_augmentation'), dict) else {}
         direct_reply = str(payload_context.get('direct_reply') or '')
         direct_fact = str(payload_context.get('direct_fact') or '')
         _audit_main_qqma_payload_context(
@@ -2679,9 +2575,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             quoted_context_obj=quoted_context_obj,
             current_text=current_text,
             recent_user_memory_count=recent_user_memory_count,
-            affinity_ctx=affinity_ctx,
-            loaded_profile_user_id=loaded_profile_user_id,
-            profile_match=profile_match,
+            identity_augmentation=identity_augmentation,
         )
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})

@@ -3101,7 +3101,10 @@ def test_router_delegates_direct_memory_fact_resolution_to_memory_plugin() -> No
         '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
         '_qqa_internal_payload': {
             'current_text': '贩鸡是谁？',
-            'profile_summary': '贩鸡（饭鸡）是 24k 的严父。',
+            'identity_augmentation': {
+                'user_id': 'u-1',
+                'augmentation': {'profile_summary': '贩鸡（饭鸡）是 24k 的严父。'},
+            },
         },
     })).to_legacy()
     assert isinstance(handled, dict)
@@ -3112,7 +3115,7 @@ def test_router_delegates_direct_memory_fact_resolution_to_memory_plugin() -> No
     }
     passed = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
-        '_qqa_internal_payload': {'current_text': '普通问题', 'profile_summary': ''},
+        '_qqa_internal_payload': {'current_text': '普通问题', 'identity_augmentation': {}},
     })).to_legacy()
     assert isinstance(passed, dict) and passed['decision'] == {'outcome': 'pass'}
 
@@ -3120,15 +3123,15 @@ def test_router_delegates_direct_memory_fact_resolution_to_memory_plugin() -> No
     try:
         router._route_named_plugin = lambda *_args, **_kwargs: handled
         assert router._resolve_direct_memory_fact(
-            current_text='贩鸡是谁？', profile_summary='opaque', audit_events=[],
+            current_text='贩鸡是谁？', identity_augmentation={'user_id': 'u-1', 'augmentation': {}}, audit_events=[],
         ) == ('记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。', '贩鸡（饭鸡）是 24k 的严父')
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'reply': 'bad'}}
         assert router._resolve_direct_memory_fact(
-            current_text='贩鸡是谁？', profile_summary='opaque', audit_events=[],
+            current_text='贩鸡是谁？', identity_augmentation={'user_id': 'u-1', 'augmentation': {}}, audit_events=[],
         ) == ('', '')
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'pass'}}
         assert router._resolve_direct_memory_fact(
-            current_text='普通问题', profile_summary='opaque', audit_events=[],
+            current_text='普通问题', identity_augmentation={}, audit_events=[],
         ) == ('', '')
     finally:
         router._route_named_plugin = original
@@ -3184,10 +3187,15 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
     dispatch_source = (ROOT / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'collect_qqma_prompt_context(' in router_source
+    assert 'collect_qqma_identity_augmentation(' in router_source
     assert 'def _cat_feeding_context_from_economy(' not in router_source
+    assert 'def _persona_profile_context_for_qqma(' not in router_source
+    assert 'persona_progression.qqma_profile_context.v1' not in router_source
     assert "'cat_feeding_inventory':" not in router_source
     assert 'def collect_qqma_prompt_context(' in dispatch_source
+    assert 'def collect_qqma_identity_augmentation(' in dispatch_source
     assert 'def _plugin_worker_context(' in backend_source
+    assert 'def _identity_augmentation_profile_context(' in backend_source
 
 
 def test_persona_wardrobe_state_is_plugin_owned() -> None:

@@ -145,8 +145,24 @@ def _observed_group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
 
 def _current_user_id_from_payload(payload: dict[str, Any]) -> str:
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    return str(speaker.get('user_id') or profile_ctx.get('user_id') or '').strip()
+    return str(speaker.get('user_id') or '').strip()
+
+
+def _identity_augmentation_profile_context(payload: dict[str, Any]) -> dict[str, Any]:
+    """Project the validated generic identity packet into Worker compatibility data."""
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    expected_user_id = str(speaker.get('user_id') or '').strip()
+    identity = payload.get('identity_augmentation') if isinstance(payload.get('identity_augmentation'), dict) else {}
+    if (
+        not expected_user_id
+        or set(identity) != {'user_id', 'augmentation'}
+        or str(identity.get('user_id') or '').strip() != expected_user_id
+        or not isinstance(identity.get('augmentation'), dict)
+    ):
+        return {}
+    projected = dict(identity['augmentation'])
+    projected['user_id'] = expected_user_id
+    return projected
 
 
 def _mentioned_user_context_lines(payload: dict[str, Any]) -> list[str]:
@@ -198,8 +214,8 @@ def _is_memory_build_only_request(text: str) -> bool:
 def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str) -> list[str]:
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    uid = str(speaker.get('user_id') or profile_ctx.get('user_id') or '').strip()
+    profile_ctx = _identity_augmentation_profile_context(payload)
+    uid = str(speaker.get('user_id') or '').strip()
     recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
     gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
     if not uid:
@@ -1648,7 +1664,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     if agent_id:
         req['agent_id'] = agent_id
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    req['user_profile_context'] = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+    req['user_profile_context'] = _identity_augmentation_profile_context(payload)
     req.update(_plugin_worker_context(payload))
     req['qqma_access_context'] = payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {}
     quoted_context = payload.get('quoted_context')

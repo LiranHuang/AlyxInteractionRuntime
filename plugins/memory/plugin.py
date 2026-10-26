@@ -200,7 +200,9 @@ class MemoryPlugin:
     @staticmethod
     def resolve_router_direct_fact(payload: dict[str, Any]) -> dict[str, str]:
         current_text = payload.get('current_text')
-        profile_summary = payload.get('profile_summary')
+        identity = payload.get('identity_augmentation')
+        profile = identity.get('augmentation') if isinstance(identity, dict) and isinstance(identity.get('augmentation'), dict) else {}
+        profile_summary = profile.get('profile_summary')
         if not isinstance(current_text, str) or not isinstance(profile_summary, str):
             return {'outcome': 'pass'}
         if '贩鸡' not in current_text or '谁' not in current_text:

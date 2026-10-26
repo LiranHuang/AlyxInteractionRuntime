@@ -23,12 +23,18 @@ from qq_agent_service.app.user_profile_service import get_affinity_context, load
 
 def _refresh_persona_relationship_fragment(payload: dict) -> None:
     """Refresh only persona-owned blocks through the configured contributor manifest."""
+    profile_context = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+    identity_augmentation = {
+        'user_id': str(profile_context.get('user_id') or ''),
+        'augmentation': dict(profile_context),
+    } if profile_context else {}
+    payload['identity_augmentation'] = identity_augmentation
     persona_payload = {
-        'user_id': str((payload.get('user_profile_context') or {}).get('user_id') or ''),
+        'user_id': str(profile_context.get('user_id') or ''),
         'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
         'current_text': str(payload.get('current_user_message') or payload.get('content') or ''),
         'task_type': str(payload.get('task_type') or ''),
-        'user_profile_context': payload.get('user_profile_context'),
+        'identity_augmentation': identity_augmentation,
         'plugin_contexts': payload.get('plugin_contexts'),
     }
     persona_fragments = [
@@ -51,7 +57,7 @@ def build_payload(*, group_id: str) -> dict:
     profile['profile_summary'] = '该用户近期主要关注：WOTB与技术排障。'
     profile['interests'] = [{'topic': 'WOTB'}, {'topic': '技术排障'}]
     profile_summary = summarize_user_profile(profile, include_private=True)
-    return {
+    payload = {
         'task_type': 'chat',
         'current_user_message': '帮我查一下本群成员名片情况',
         'content': '帮我查一下本群成员名片情况',
@@ -158,6 +164,11 @@ def build_payload(*, group_id: str) -> dict:
         'source_facts': [],
         'attachments': [],
     }
+    payload['identity_augmentation'] = {
+        'user_id': user_id,
+        'augmentation': dict(payload['user_profile_context']),
+    }
+    return payload
 
 
 def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
