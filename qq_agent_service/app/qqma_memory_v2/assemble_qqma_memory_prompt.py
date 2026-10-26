@@ -85,7 +85,7 @@ _PROFILE_TERM_HINTS = {
     'wotb', '绑定', '年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '自称', '中考', '高考', '未成年', '成年',
 }
 OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
-PROMPT_MEMORY_MIN_SCOPE_SCORE = 0.40
+PROMPT_MEMORY_MIN_SCORE = 0.40
 L2_RECALL_BACKEND_LOCAL = 'single_model_vector'
 RECALL_COMBINED_TOP_K = 6
 RECALL_FAIR_MIN_PER_LAYER = 2
@@ -139,7 +139,7 @@ def assemble_front_prompt(
             *recall_l3_group_profile(group_id=group_id, query=recall_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable, current_user_id=user_id, resolved_subject_user_ids=l3_subject_user_ids),
         ]
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
-    # selector. Do not apply the L2/L3 scope threshold a second time here.
+    # selector. Do not apply the L2/L3 semantic threshold a second time here.
     l1_candidates = _l1_prompt_candidates(l1_packet)
     if is_forward_incident_history_query(current_text):
         for subject_user_id in list(recall_plan.get('resolved_subject_user_ids') or [])[:4]:
@@ -538,16 +538,20 @@ def _fair_allocate_recall_candidates(
 
 
 def _filter_prompt_section_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [item for item in items if _passes_prompt_scope_threshold(item)]
+    return [item for item in items if _passes_prompt_relevance_threshold(item)]
 
 
-def _passes_prompt_scope_threshold(item: dict[str, Any]) -> bool:
-    score = _prompt_scope_score(item)
-    return score is None or score >= PROMPT_MEMORY_MIN_SCOPE_SCORE
+def _passes_prompt_relevance_threshold(item: dict[str, Any]) -> bool:
+    score = _prompt_relevance_score(item)
+    return score is None or score >= PROMPT_MEMORY_MIN_SCORE
 
 
-def _prompt_scope_score(item: dict[str, Any]) -> float | None:
-    for key in ('scope_score', 'score', 'l1_score'):
+def _prompt_relevance_score(item: dict[str, Any]) -> float | None:
+    # Modern L2/L3 recall uses ``score`` for semantic admission. ``scope_score``
+    # is only a small ranking bonus, so it must never mask a valid semantic
+    # score. Keep it as a fallback for legacy provided candidates that do not
+    # carry the modern score field.
+    for key in ('score', 'scope_score', 'l1_score'):
         if key not in item or item.get(key) in (None, ''):
             continue
         return _safe_float(item.get(key), default=0.0)

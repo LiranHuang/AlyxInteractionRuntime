@@ -48,7 +48,9 @@ def main() -> None:
             ],
         },
         recalled_l2=[
-            {'content': '低 scope 稳定记忆不应注入', 'score': 0.90, 'scope_score': 0.39},
+            {'content': '高语义低 scope 稳定记忆应注入', 'score': 0.90, 'scope_score': 0.08},
+            {'content': '低语义高 scope 稳定记忆不应注入', 'score': 0.39, 'scope_score': 0.90},
+            {'content': '旧格式低 scope 稳定记忆不应注入', 'scope_score': 0.39},
             {'content': '边界稳定记忆应注入', 'score': 0.40},
         ],
         recalled_l3=[
@@ -59,11 +61,15 @@ def main() -> None:
     )
     threshold_prompt = threshold_packet['prompt_text']
     assert 'selector 已准入的临时记忆应注入' in threshold_prompt
-    assert '低 scope 稳定记忆不应注入' not in threshold_prompt
+    assert '高语义低 scope 稳定记忆应注入' in threshold_prompt
+    assert '低语义高 scope 稳定记忆不应注入' not in threshold_prompt
+    assert '旧格式低 scope 稳定记忆不应注入' not in threshold_prompt
     assert '低分长期记忆不应注入' not in threshold_prompt
     assert '边界临时记忆应注入' in threshold_prompt
     assert '边界稳定记忆应注入' in threshold_prompt
     assert '边界长期记忆应注入' in threshold_prompt
+    assert threshold_packet['front_prompt']['sections']['stable_memory']['items'] == 2
+    assert threshold_packet['front_prompt']['sections']['long_term_memory']['items'] == 1
 
     legacy_l1_packet = assemble_front_prompt(
         user_id='u1',
