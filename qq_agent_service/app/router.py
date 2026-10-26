@@ -407,20 +407,6 @@ def _arsenal_private_main_menu(user_id: str | None) -> dict[str, Any] | None:
     return dict(menu) if isinstance(menu, dict) else None
 
 
-def _prompt_plugin_fragments(group_id: str | None) -> tuple[dict[str, Any] | None, str]:
-    gid = str(group_id or '')
-    moderation_capability: dict[str, Any] | None = None
-    if gid:
-        moderation_decision = _request_plugin_decision('moderation', 'moderation.qqma_prompt_capability.v1', {})
-        candidate = moderation_decision.get('moderation_capability') if isinstance(moderation_decision, dict) else None
-        moderation_capability = dict(candidate) if isinstance(candidate, dict) else None
-    meme_decision = _request_plugin_decision('meme_learning', 'meme_learning.qqma_prompt_context.v1', {
-        'group_id': gid, 'limit': 8,
-    })
-    candidate = meme_decision.get('meme_learning_prompt_context') if isinstance(meme_decision, dict) else None
-    return moderation_capability, candidate if isinstance(candidate, str) else ''
-
-
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
     """Broadcast a framework-neutral plugin event and return listener outcomes."""
     return shared_emit_plugin_event(event_type, payload)
@@ -843,7 +829,7 @@ def _build_qqma_prompt_payload(
         task_type=effective_task_type,
         audit_events=audit_events,
     )
-    plugin_prompt_fragments = [] if effective_task_type == 'group_proactive_topic' else collect_qqma_prompt_fragments({
+    plugin_prompt_fragments = collect_qqma_prompt_fragments({
         'user_id': uid,
         'group_id': group_id,
         'current_text': current_text,
@@ -860,7 +846,6 @@ def _build_qqma_prompt_payload(
     })
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
 
-    moderation_capability, meme_learning_prompt_context = _prompt_plugin_fragments(group_id)
     payload.update({
         '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
         'task_type': effective_task_type,
@@ -890,7 +875,6 @@ def _build_qqma_prompt_payload(
         'cat_feeding_inventory': cat_feeding_ctx,
         'plugin_prompt_fragments': plugin_prompt_fragments,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-        **({'moderation_capability': moderation_capability} if moderation_capability is not None else {}),
         'billing_note': str(payload.get('billing_note') or ''),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
@@ -904,9 +888,6 @@ def _build_qqma_prompt_payload(
             'must_not_contradict_source_facts': False,
             'no_external_homonym': bool(effective_task_type == 'knowledge_native'),
         },
-        # One canonical, thresholded prompt block. QQMA owns proposal semantics;
-        # the plugin only renders already-promoted reusable rules.
-        'meme_learning_prompt_context': meme_learning_prompt_context,
     })
     return payload, {
         'profile_summary': profile_summary,

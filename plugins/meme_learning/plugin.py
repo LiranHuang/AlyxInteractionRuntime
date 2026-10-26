@@ -7,7 +7,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.meme_learning import runtime as meme_learning
 
 OWNER_USER_ID = meme_learning.OWNER_USER_ID
-QQMA_PROMPT_CONTEXT_OPERATION = 'meme_learning.qqma_prompt_context.v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'meme_learning.qqma_prompt_fragments.v1'
 HTTP_MANAGEMENT_ACTION_OPERATION = 'meme_learning.http_management_action.v1'
 
 
@@ -45,6 +45,14 @@ class MemeLearningPlugin:
     def prompt_context(self, *, group_id: str = '', limit: int = 8) -> str:
         return meme_learning.prompt_context(group_id=group_id, limit=limit, config=self.config, state_dir=self.state_dir)
 
+    def qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if str(payload.get('task_type') or '').strip() == 'group_proactive_topic':
+            return {'outcome': 'available', 'fragments': []}
+        context = self.prompt_context(group_id=str(payload.get('group_id') or ''), limit=8).strip()
+        return {'outcome': 'available', 'fragments': ([{
+            'slot': 'meme_learning', 'priority': 74, 'lines': context.splitlines(),
+        }] if context else [])}
+
     def observe_qqma_metadata(self, metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str) -> dict[str, Any]:
         return meme_learning.observe_qqma_metadata(
             metadata, group_id=group_id, user_id=user_id, message_id=message_id, text=text,
@@ -78,14 +86,12 @@ class MemeLearningPlugin:
             body = {'ok': bool(result.get('ok')), **result}
             self.services.audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_success', 'status': 200, 'body': body}})
-        if operation == QQMA_PROMPT_CONTEXT_OPERATION:
+        if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             return PluginResult.reply_('', plugin=self.name, payload={
-                'meme_learning_operation': QQMA_PROMPT_CONTEXT_OPERATION,
-                'decision': {'meme_learning_prompt_context': self.prompt_context(
-                    group_id=str(payload.get('group_id') or ''), limit=int(payload.get('limit') or 8),
-                )},
+                'meme_learning_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+                'decision': self.qqma_prompt_fragments(payload),
             })
         text = _strip(context.content)
         management = text in {'梗学习状态', '梗学习列表', 'meme learning status', 'meme learning list'}

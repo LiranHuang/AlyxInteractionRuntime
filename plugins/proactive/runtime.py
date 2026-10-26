@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
@@ -30,6 +30,7 @@ _LOCK = threading.RLock()
 _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
+_PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 5 * 60
 TICK_SECONDS = 15
@@ -646,12 +647,6 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         **({'idempotency_key': f'qqma-group-tick:{batch_id}'} if batch_id else {}),
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
-        'moderation_capability': {
-            'schema_version': 'qqma_group_moderation_v1',
-            'allowed_actions': ['recall', 'mute', 'unmute', 'kick', 'set_group_card', 'set_group_special_title', 'set_essence', 'poke', 'niuniu_penalty'],
-            'decision': 'QQMA decides from complete group_recent_context; no evidence means normal chat/NO_REPLY.',
-            'context_required': ['current_user_message', 'current_speaker', 'quoted_context', 'group_recent_context'],
-        },
         'group_proactive_topic': {
             'decision_mode': 'sealed_batch_pseudorandom_topic_gate',
             'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],
@@ -677,6 +672,31 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'quote_from_metadata_message_id': True,
         },
     }
+    collector = _PROMPT_FRAGMENT_COLLECTOR
+    if callable(collector):
+        try:
+            fragments = collector({
+                'task_type': _TOPIC_TASK,
+                'scene': 'group',
+                'group_id': group_id,
+                'user_id': '',
+                'message_id': str(payload['message_id']),
+                'current_text': message,
+                'current_user_message': message,
+                'group': dict(payload['group']),
+                'current_speaker': {},
+                'quoted_context': dict(payload['quoted_context']),
+                'group_recent_context': dict(recent_ctx),
+                'batch_id': batch_id,
+                'batch_message_ids': list(batch_message_ids),
+                'batch_seal': dict(payload['batch_seal']),
+            })
+            payload['plugin_prompt_fragments'] = list(fragments) if isinstance(fragments, list) else []
+        except Exception as exc:
+            audit('qqma_proactive_prompt_fragments_unavailable', group_id=safe_group_id(group_id), error_type=exc.__class__.__name__)
+            payload['plugin_prompt_fragments'] = []
+    else:
+        payload['plugin_prompt_fragments'] = []
     return payload
 
 
@@ -1254,13 +1274,18 @@ def _mark_checked(state: dict[str, Any], now: float) -> str:
     return checked_at
 
 
-def configure(config: dict[str, Any] | None = None) -> None:
+def configure(
+    config: dict[str, Any] | None = None,
+    *,
+    prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
-    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED
+    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
     )
+    _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
 
 
 def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:

@@ -11,11 +11,11 @@ if str(ROOT) not in sys.path:
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
-    QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _build_worker_request,
     _extra_system_prompt_for_payload,
     _message_text_for_payload,
 )
+from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from qq_agent_service.app import router
 from qq_agent_service.app.router import _build_qqma_prompt_payload
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
@@ -45,6 +45,7 @@ def _refresh_persona_relationship_fragment(payload: dict) -> None:
 
 def build_payload(*, group_id: str) -> dict:
     user_id = '534612161'
+    is_group = str(group_id or '').strip().lower() not in {'', 'private'}
     profile = load_user_profile(user_id)
     profile = dict(profile)
     profile['profile_summary'] = '该用户近期主要关注：WOTB与技术排障。'
@@ -70,8 +71,8 @@ def build_payload(*, group_id: str) -> dict:
             'profile_summary': profile_summary,
             'recent_context_path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/{user_id}.md',
             'recent_context_entries': [
-                {'role': 'user', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'message_id': 'user-recent-001', 'text': '上一次我说喜欢短回复'},
-                {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'message_id': 'user-recent-002', 'text': '记住了，会短一点'},
+                {'role': 'user', 'scope': 'group' if is_group else 'private', 'group_id': group_id, 'message_id': 'user-recent-001', 'text': '上一次我说喜欢短回复'},
+                {'role': 'assistant', 'scope': 'group' if is_group else 'private', 'group_id': group_id, 'message_id': 'user-recent-002', 'text': '记住了，会短一点'},
             ],
             'recent_user_memory_count': int(((profile.get('consolidation') or {}) if isinstance(profile, dict) else {}).get('source_memory_count', 0) or 0),
             'groups_seen': list((profile.get('groups_seen') or {}).keys())[:5] if isinstance(profile.get('groups_seen'), dict) else [],
@@ -80,30 +81,30 @@ def build_payload(*, group_id: str) -> dict:
             'affinity': get_affinity_context(profile if isinstance(profile, dict) else {'user_id': user_id}),
         },
         'group_memory_context': {
-            'enabled': bool(group_id),
+            'enabled': is_group,
             'group_id': group_id,
             'path': str(group_memory_path(group_id)) if group_id else '',
             'address': str(group_memory_path(group_id)) if group_id else '',
-            'status': 'available' if group_id else 'absent_for_private_turn',
+            'status': 'available' if is_group else 'absent_for_private_turn',
         },
         'user_recent_context': {
             'enabled': True,
             'user_id': user_id,
             'path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/{user_id}.md',
             'entries': [
-                {'role': 'user', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'message_id': 'user-recent-001', 'text': '上一次我说喜欢短回复'},
-                {'role': 'assistant', 'scope': 'group' if group_id else 'private', 'group_id': group_id, 'message_id': 'user-recent-002', 'text': '记住了，会短一点'},
+                {'role': 'user', 'scope': 'group' if is_group else 'private', 'group_id': group_id, 'message_id': 'user-recent-001', 'text': '上一次我说喜欢短回复'},
+                {'role': 'assistant', 'scope': 'group' if is_group else 'private', 'group_id': group_id, 'message_id': 'user-recent-002', 'text': '记住了，会短一点'},
             ],
         },
         'group_recent_context': {
-            'enabled': bool(group_id),
+            'enabled': is_group,
             'group_id': group_id,
             'path': f'/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/group_recent_context/{group_id}.md' if group_id else '',
             'entries': [
                 {'ts': '2026-05-29T08:00:00+00:00', 'role': 'user', 'user_id': '111', 'group_id': group_id, 'message_id': 'group-msg-001', 'text': '别的群友先说了一句'},
                 {'ts': '2026-05-29T08:01:00+00:00', 'role': 'user', 'user_id': user_id, 'group_id': group_id, 'message_id': 'group-msg-002', 'text': 'Leon 接着回答'},
                 {'ts': '2026-05-29T08:02:00+00:00', 'role': 'assistant', 'user_id': user_id, 'group_id': group_id, 'message_id': 'group-msg-003', 'text': 'Alyx 也回复了一句'},
-            ] if group_id else [],
+            ] if is_group else [],
         },
         'qqma_access_context': {
             'type': 'qqma_daily_access_context',
@@ -123,7 +124,13 @@ def build_payload(*, group_id: str) -> dict:
             'total_count': 2,
             'policy': 'Only purchased cat-feeding items count.',
         },
-        'plugin_prompt_fragments': [{
+        'plugin_prompt_fragments': ([{
+            'slot': 'group_moderation',
+            'priority': 10,
+            'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+            'owner': 'moderation',
+            'manifest_position': 0,
+        }] if is_group else []) + [{
             'slot': 'relationship',
             'priority': 65,
             'lines': ['【用户好感度】', '关系=neutral；好感=50；信任=50；语气=自然友好'],
@@ -914,7 +921,7 @@ def test_prompt_plan_scene_contracts() -> None:
         assert plan_audit['total_chars'] == len(group_request['message'])
         assert all(row['selected_reason'] and 'sha256' in row and 'budget_chars' in row for row in plan_audit['blocks'])
 
-        memory_build = build_payload(group_id='private')
+        memory_build = build_payload(group_id='')
         memory_build['current_user_message'] = '请记住我以后偏好短回复'
         memory_build['message_id'] = '123456'
         memory_build_message = _message_text_for_payload(memory_build)
@@ -922,7 +929,7 @@ def test_prompt_plan_scene_contracts() -> None:
             assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
         assert memory_build_message.count('【记忆构建】') == 1, 'memory trigger rule should have one canonical owner'
 
-        private = build_payload(group_id='private')
+        private = build_payload(group_id='')
         private_message = _message_text_for_payload(private)
         assert private['_prompt_plan']['scene'] == 'private_chat'
         assert private_message.count('【QQMA群管上下文】') == 0
@@ -939,6 +946,13 @@ def test_prompt_plan_scene_contracts() -> None:
             'group_recent_context': {'group_id': '987654321', 'entries': []},
             'group_proactive_topic': {'poke_candidates': [{'user_id': '1001'}]},
         }
+        tick['plugin_prompt_fragments'] = collect_qqma_prompt_fragments({
+            'task_type': tick['task_type'],
+            'scene': 'group',
+            'group_id': tick['group']['group_id'],
+            'current_text': tick['current_user_message'],
+            'current_user_message': tick['current_user_message'],
+        })
         tick_message = _message_text_for_payload(tick)
         assert tick['_prompt_plan']['scene'] == 'group_tick'
         assert tick_message.count('【QQMA群管上下文】') == 1

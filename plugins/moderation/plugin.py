@@ -5,11 +5,16 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
-QQMA_PROMPT_CAPABILITY_OPERATION = 'moderation.qqma_prompt_capability.v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'moderation.qqma_prompt_fragments.v1'
 GROUP_RECALL_POLICY_OPERATION = 'moderation.group_recall_policy.v1'
 USER_POKE_REPLY_OPERATION = 'moderation.user_poke_reply.v1'
 GROUP_SESSION_REFUSAL_OPERATION = 'moderation.group_session_refusal.v1'
 GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
+QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
+    '【QQMA群管上下文】\n'
+    'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
+    '`moderation_actions`仅请求，执行层校验；无动作省略；@/tick同规，禁关键词/计数预判。'
+)
 
 
 class ModerationPlugin:
@@ -42,10 +47,12 @@ class ModerationPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             result = GroupRecallPolicy(self.services.audit).evaluate(payload if isinstance(payload, dict) else {})
             return PluginResult.reply_('', plugin=self.name, payload={'moderation_operation': operation, 'decision': {'outcome': 'success', **result}})
-        if operation == QQMA_PROMPT_CAPABILITY_OPERATION:
+        if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
             return PluginResult.reply_('', plugin=self.name, payload={
-                'moderation_operation': QQMA_PROMPT_CAPABILITY_OPERATION,
-                'decision': {'moderation_capability': self.moderation_capability()},
+                'moderation_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+                'decision': self.qqma_prompt_fragments(payload),
             })
         if operation == USER_POKE_REPLY_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
@@ -127,9 +134,18 @@ class ModerationPlugin:
             self.services.audit('qqma_moderation_actions_applied', group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), results=results[:3])
         return PluginResult.handoff(plugin=self.name, reason='qqma_moderation_actions_processed', payload={'results': results})
 
-    def moderation_capability(self) -> dict[str, Any]:
-        from plugins.moderation.actions import QQMA_GROUP_MODERATION_CAPABILITY
-        return dict(QQMA_GROUP_MODERATION_CAPABILITY)
+    def qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
+        task_type = str(payload.get('task_type') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        scene = str(payload.get('scene') or '').strip()
+        if not group_id or scene != 'group':
+            return {'outcome': 'available', 'fragments': []}
+        priority = 20 if task_type == 'group_proactive_topic' else 10
+        return {'outcome': 'available', 'fragments': [{
+            'slot': 'group_moderation',
+            'priority': priority,
+            'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+        }]}
 
     def normalize_actions(self, value: Any) -> list[dict[str, Any]]:
         from plugins.moderation.actions import normalize_moderation_actions

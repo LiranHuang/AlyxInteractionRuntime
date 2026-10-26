@@ -354,8 +354,20 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
             recent=[], quoted_context_obj={'present': False, 'text': ''},
             quoted_context='', audit_events=[],
         )
-        assert proactive_payload['plugin_prompt_fragments'] == [], 'proactive ticks must bypass prompt contributors'
-        assert '【用户好感度】' not in openclaw_persistent_backend._message_text_for_payload(proactive_payload)
+        proactive_fragments = proactive_payload['plugin_prompt_fragments']
+        assert not any(fragment.get('owner') == 'persona_progression' for fragment in proactive_fragments), (
+            'proactive ticks must not receive user-specific persona prompt fragments'
+        )
+        moderation = [
+            fragment for fragment in proactive_fragments
+            if fragment.get('owner') == 'moderation' and fragment.get('slot') == 'group_moderation'
+        ]
+        assert len(moderation) == 1 and moderation[0]['priority'] == 20, (
+            'the configured moderation contributor must remain available to group proactive ticks'
+        )
+        proactive_rendered = openclaw_persistent_backend._message_text_for_payload(proactive_payload)
+        assert '【用户好感度】' not in proactive_rendered
+        assert proactive_rendered.count('【QQMA群管上下文】') == 1
     finally:
         router._request_plugin_decision = original
 

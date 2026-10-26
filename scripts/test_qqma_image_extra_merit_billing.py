@@ -8,12 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SERVICE_ROOT = ROOT / 'qq_agent_service'
-if str(SERVICE_ROOT) not in sys.path:
-    sys.path.insert(0, str(SERVICE_ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import quota_overage, router
+from plugins.economy import plugin as economy_plugin
 
 
 class Patch:
@@ -72,143 +70,95 @@ def test_extra_usage_dedupes_and_does_not_pollute_daily_access_index():
     assert [item['tx_type'] for item in calls] == ['qqma_image_recognition_extra', 'qqma_daily_access']
 
 
-def test_router_master_bypass_reuses_existing_system_master_gate():
+def _economy_for_extra_usage(*, image_recognition_cost: int = 0, image_generation_cost: int = 1):
+    return economy_plugin.EconomyPlugin(config={
+        'scope': {'default': 'disabled', 'enabled_groups': ['g1']},
+        'qqma_access': {'extra_usage': {
+            'image_recognition_cost': image_recognition_cost,
+            'image_generation_cost': image_generation_cost,
+        }},
+    })
+
+
+def test_economy_master_bypass_never_calls_wallet():
+    economy = _economy_for_extra_usage()
     calls: list[dict] = []
-
-    def fake_charge(*args, **kwargs):
-        calls.append({'args': args, 'kwargs': kwargs})
-        return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'}
-
-    audit_events: list[dict] = []
-    quota_info = {'billing_note': ''}
-    with Patch(router, 'charge_qqma_extra_usage', fake_charge):
-        ok, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_generation',
-            label='图片生成',
-            amount=1,
-            scene='group',
-            user_id='534612161',
-            group_id='1072756612',
-            message_id='m-master',
-            quota_info=quota_info,
-            audit_events=audit_events,
+    with Patch(economy_plugin, 'is_system_master', lambda user_id: str(user_id) == '534612161'), Patch(
+        economy_plugin, 'charge_qqma_extra_usage', lambda *args, **kwargs: calls.append({'args': args, 'kwargs': kwargs})
+    ):
+        decision = economy.qqma_extra_usage(
+            charge_type='image_generation', label='图片生成', scene='group',
+            user_id='534612161', group_id='g1', message_id='m-master',
         )
 
-    assert ok is True
-    assert reply is None
+    assert decision['allowed'] is True and decision['billing_note'] == ''
     assert calls == []
-    assert audit_events[-1]['event_type'] == 'qqma_image_generation_extra_master_bypassed'
-    assert quota_info['billing_note'] == ''
+    assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_master_bypassed'
 
 
-def test_router_non_master_extra_charge_appends_billing_note():
-    def fake_charge(*args, **kwargs):
-        return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'}
-
-    audit_events: list[dict] = []
-    quota_info = {'billing_note': '已自动扣除 1 功勋与Alyx对话。'}
-    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
-        ok, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_generation',
-            label='图片生成',
-            amount=1,
-            scene='private',
-            user_id='10001',
-            group_id='',
-            message_id='m-gen',
-            quota_info=quota_info,
-            audit_events=audit_events,
+def test_economy_non_master_extra_charge_produces_billing_note():
+    economy = _economy_for_extra_usage()
+    with Patch(economy_plugin, 'is_system_master', lambda _user_id: False), Patch(
+        economy_plugin, 'charge_qqma_extra_usage',
+        lambda *args, **kwargs: {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'},
+    ):
+        decision = economy.qqma_extra_usage(
+            charge_type='image_generation', label='图片生成', scene='private',
+            user_id='10001', group_id='', message_id='m-gen',
         )
 
-    assert ok is True
-    assert reply is None
-    assert '已自动扣除 1 功勋与Alyx对话。；图片生成额外扣除 1 功勋。当前可用功勋 8。' == quota_info['billing_note']
-    assert audit_events[-1]['event_type'] == 'qqma_image_generation_extra_charged'
+    assert decision['allowed'] is True
+    assert decision['billing_note'] == '图片生成额外扣除 1 功勋。当前可用功勋 8。'
+    assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_charged'
 
 
-def test_router_image_recognition_extra_charge_is_disabled_without_wallet_call():
-    calls: list[dict] = []
+def test_economy_zero_cost_recognition_never_calls_wallet():
+    economy = _economy_for_extra_usage(image_recognition_cost=0)
+    with Patch(economy_plugin, 'charge_qqma_extra_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('zero cost must not charge'))):
+        decision = economy.qqma_extra_usage(
+            charge_type='image_recognition', label='图片识别', scene='private',
+            user_id='10001', group_id='', message_id='m-image-disabled',
+        )
 
-    def fake_charge(*args, **kwargs):
-        calls.append({'args': args, 'kwargs': kwargs})
-        return {'ok': False, 'error': 'should_not_charge'}
+    assert decision['allowed'] is True and decision['billing_note'] == ''
+    assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_disabled'
 
-    audit_events: list[dict] = []
+
+def test_economy_insufficient_extra_usage_preserves_private_reply_contract():
+    economy = _economy_for_extra_usage(image_recognition_cost=1)
+    with Patch(economy_plugin, 'is_system_master', lambda _user_id: False), Patch(
+        economy_plugin, 'charge_qqma_extra_usage',
+        lambda *args, **kwargs: {'ok': False, 'error': 'insufficient_funds', 'access_context': {'wallet_available': 0}},
+    ):
+        decision = economy.qqma_extra_usage(
+            charge_type='image_recognition', label='图片识别', scene='private',
+            user_id='10001', group_id='', message_id='m-image',
+        )
+
+    assert decision['allowed'] is False
+    assert '图片识别需要 1 功勋' in decision['reply']
+    assert '解锁本轮 5 次对话' not in decision['reply']
+    assert '回复#返回主菜单' in decision['reply']
+    assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_failed'
+
+
+def test_router_hides_economy_recognition_note_after_plugin_decision():
     quota_info = {'billing_note': ''}
-    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
-        ok, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_recognition',
-            label='图片识别',
-            amount=router.QQMA_IMAGE_RECOGNITION_EXTRA_COST,
-            scene='private',
-            user_id='10001',
-            group_id='',
-            message_id='m-image-disabled',
-            quota_info=quota_info,
-            audit_events=audit_events,
-        )
-
-    assert router.QQMA_IMAGE_RECOGNITION_EXTRA_COST == 0
-    assert ok is True
-    assert reply is None
-    assert calls == []
-    assert quota_info['billing_note'] == ''
-    assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charge_disabled'
-
-
-def test_router_image_recognition_extra_charge_failure_uses_specific_reply():
-    def fake_charge(*args, **kwargs):
-        return {
-            'ok': False,
-            'error': 'insufficient_funds',
-            'access_context': {'wallet_available': 0},
-        }
-
     audit_events: list[dict] = []
-    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
-        ok, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_recognition',
-            label='图片识别',
-            amount=1,
-            scene='private',
-            user_id='10001',
-            group_id='',
-            message_id='m-image',
-            quota_info={},
-            audit_events=audit_events,
+    decision = {
+        'allowed': True,
+        'billing_note': '图片识别额外扣除 1 功勋。当前可用功勋 8。',
+        'audit_events': [{'event_type': 'qqma_image_recognition_extra_charged', 'payload': {}}],
+    }
+    with Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: decision):
+        allowed, reply = router._charge_qqma_extra_usage_for_turn(
+            charge_type='image_recognition', label='图片识别', scene='private',
+            user_id='10001', group_id='', message_id='m-image-ok', quota_info=quota_info, audit_events=audit_events,
         )
 
-    assert ok is False
-    assert reply is not None
-    assert '图片识别需要 1 功勋' in reply
-    assert '解锁本轮 5 次对话' not in reply
-    assert '回复#返回主菜单' in reply
-    assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charge_failed'
-
-
-def test_router_image_recognition_extra_charge_keeps_backend_note_hidden_frontend():
-    def fake_charge(*args, **kwargs):
-        return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-image'}
-
-    audit_events: list[dict] = []
-    quota_info = {'billing_note': ''}
-    with Patch(router, 'charge_qqma_extra_usage', fake_charge), Patch(router, 'is_system_master', lambda user_id: False):
-        ok, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_recognition',
-            label='图片识别',
-            amount=1,
-            scene='private',
-            user_id='10001',
-            group_id='',
-            message_id='m-image-ok',
-            quota_info=quota_info,
-            audit_events=audit_events,
-        )
-
-    assert ok is True
-    assert reply is None
+    assert (allowed, reply) == (True, None)
     assert quota_info['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
-    assert router.frontend_billing_note_text(quota_info['billing_note']) == ''
+    assert router._append_billing_note('回复内容', quota_info) == '回复内容'
     assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charged'
 
 
@@ -245,7 +195,19 @@ def test_private_affinity_prompt_does_not_inherit_group_image_generation_gate():
         },
     }
 
-    prompt = '\n'.join(backend._user_affinity_prompt_lines(payload))
+    from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
+    from qqa_plugin_sdk import PluginContext
+
+    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {
+            'task_type': 'chat',
+            'current_text': '',
+            'user_profile_context': payload['user_profile_context'],
+        },
+    })).payload['decision']
+    relationship = next((item for item in decision['fragments'] if item.get('slot') == 'relationship'), {})
+    prompt = '\n'.join(relationship.get('lines') or [])
 
     assert '关系=neutral/普通' in prompt
     assert '图片生成关系门槛' not in prompt
@@ -290,11 +252,11 @@ def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
 
 if __name__ == '__main__':
     test_extra_usage_dedupes_and_does_not_pollute_daily_access_index()
-    test_router_master_bypass_reuses_existing_system_master_gate()
-    test_router_non_master_extra_charge_appends_billing_note()
-    test_router_image_recognition_extra_charge_is_disabled_without_wallet_call()
-    test_router_image_recognition_extra_charge_failure_uses_specific_reply()
-    test_router_image_recognition_extra_charge_keeps_backend_note_hidden_frontend()
+    test_economy_master_bypass_never_calls_wallet()
+    test_economy_non_master_extra_charge_produces_billing_note()
+    test_economy_zero_cost_recognition_never_calls_wallet()
+    test_economy_insufficient_extra_usage_preserves_private_reply_contract()
+    test_router_hides_economy_recognition_note_after_plugin_decision()
     test_image_generation_detection_uses_manager_tool_names()
     test_router_no_longer_owns_image_generation_keyword_gate()
     test_backend_no_longer_owns_image_generation_affinity_gate()

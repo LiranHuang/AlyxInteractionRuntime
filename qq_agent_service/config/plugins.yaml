@@ -540,6 +540,8 @@ plugins:
   factory: create_plugin
   priority: 46
   enabled: true
+  qqma_prompt_injection:
+    operation: meme_learning.qqma_prompt_fragments.v1
   permissions:
   - meme_learning.candidates
   - meme_learning.feedback
@@ -859,6 +861,8 @@ plugins:
   factory: create_plugin
   priority: 60
   enabled: true
+  qqma_prompt_injection:
+    operation: moderation.qqma_prompt_fragments.v1
   permissions:
   - moderation.spam_guard
   - moderation.qqma_actions

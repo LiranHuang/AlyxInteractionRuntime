@@ -42,11 +42,6 @@ QQMA_IMAGE_TOOL_SOURCE_LIMIT = 10
 QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
-QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
-    '【QQMA群管上下文】\n'
-    'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
-    '`moderation_actions`仅请求，执行层校验；无动作省略；@/tick同规，禁关键词/计数预判。'
-)
 QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
 QQMA_REPLY_MODE_THRESHOLD = 0.2
@@ -122,19 +117,6 @@ def _canonical_group_id(group_id: Any) -> str:
     value = str(group_id or '').strip()
     return '' if value.lower() == 'private' else value
 
-
-
-def _group_moderation_context_lines(payload: dict[str, Any]) -> list[str]:
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
-    group_id = _canonical_group_id(
-        speaker.get('group_id')
-        or group_obj.get('group_id')
-        or recent_ctx.get('group_id')
-        or ''
-    ).strip()
-    return [QQMA_GROUP_MODERATION_CONTEXT_BLOCK] if group_id else []
 
 
 def _observed_group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
@@ -1382,7 +1364,12 @@ def _message_text_for_payload(payload: dict) -> str:
             f"task_type: {str(payload.get('task_type') or '')}",
         ], source='proactive_payload', priority=10)
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='proactive_topic_tick_reply_mode')
-        plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=20, selected_reason='tick_requires_moderation')
+        for fragment in _plugin_prompt_fragments(payload):
+            plan.add(
+                f"plugin:{str(fragment['slot'])}", list(fragment['lines']),
+                source=f"plugin_prompt_fragment:{str(fragment['owner'])}",
+                priority=int(fragment['priority']), selected_reason='plugin_declared_qqma_prompt_fragment',
+            )
         plan.add('tick_memory', _qqma_tick_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_tick_prompt', priority=30, selected_reason='tick_group_memory_required')
         plan.add('current_task', ['【当前任务消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()
@@ -1398,8 +1385,6 @@ def _message_text_for_payload(payload: dict) -> str:
         is_group = bool(group_id)
         is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
-        if is_group:
-            plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=10, selected_reason='group_scene_requires_moderation')
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='direct_bot_mention_reply_mode')
         plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
         for fragment in _plugin_prompt_fragments(payload):
@@ -1443,9 +1428,6 @@ def _message_text_for_payload(payload: dict) -> str:
         speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
-        meme_context = str(payload.get('meme_learning_prompt_context') or '').strip()
-        if meme_context:
-            plan.add('meme_learning', meme_context.splitlines(), source='meme_learning.promoted_context', priority=74, selected_reason='single_thresholded_injection')
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
         plan.add('current_message', ['【当前用户消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()

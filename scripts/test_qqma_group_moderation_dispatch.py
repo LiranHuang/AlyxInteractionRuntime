@@ -2,12 +2,51 @@
 from __future__ import annotations
 
 from plugins.moderation import actions
+from plugins.proactive.plugin import ProactivePlugin
 from plugins.proactive import runtime
+from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
+from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
+from qqa_plugin_sdk import PluginServices
 
 
-def test_tick_carries_shared_capability_and_executes_model_actions() -> None:
-    payload = runtime._topic_payload("123456789", {"entries": []})
-    assert payload["moderation_capability"]["schema_version"] == "qqma_group_moderation_v1"
+def _topic_payload() -> dict:
+    ProactivePlugin().setup(PluginServices())
+    return runtime._topic_payload("123456789", {"entries": []})
+
+
+def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
+    payload = {
+        'task_type': 'chat', 'scene': 'group', 'group_id': '123456789', 'user_id': 'u1',
+        'current_text': '普通群消息', 'current_user_message': '普通群消息',
+        'current_speaker': {'user_id': 'u1', 'group_id': '123456789'},
+        'plugin_prompt_fragments': collect_qqma_prompt_fragments({
+            'task_type': 'chat', 'scene': 'group', 'group_id': '123456789', 'user_id': 'u1',
+            'current_text': '普通群消息', 'current_user_message': '普通群消息',
+        }),
+    }
+    moderation_fragments = [fragment for fragment in payload['plugin_prompt_fragments'] if fragment.get('owner') == 'moderation']
+    assert len(moderation_fragments) == 1
+    assert moderation_fragments[0]['priority'] == 10
+    assert moderation_fragments[0]['lines'] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
+    assert _message_text_for_payload(payload).count('【QQMA群管上下文】') == 1
+
+
+def test_tick_carries_plugin_moderation_fragment_and_executes_model_actions() -> None:
+    payload = _topic_payload()
+    assert "moderation_capability" not in payload
+    assert "meme_learning_prompt_context" not in payload
+    moderation_fragments = [
+        fragment for fragment in payload["plugin_prompt_fragments"]
+        if fragment.get("owner") == "moderation"
+    ]
+    assert moderation_fragments == [{
+        "slot": "group_moderation", "priority": 20,
+        "lines": QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+        "owner": "moderation", "manifest_position": 31,
+    }]
+    rendered = _message_text_for_payload(payload)
+    assert rendered.count("【QQMA群管上下文】") == 1
     assert payload["quoted_context"]["present"] is False
 
     executed = []
@@ -29,8 +68,27 @@ def test_tick_carries_shared_capability_and_executes_model_actions() -> None:
     assert executed and executed[0][0][0]["action"] == "mute"
 
 
+def test_tick_isolates_prompt_fragment_collection_failure() -> None:
+    captured = []
+
+    def _broken_collector(payload: dict) -> list[dict]:
+        captured.append(payload)
+        raise RuntimeError("collector unavailable")
+
+    runtime.configure({}, prompt_fragment_collector=_broken_collector)
+    try:
+        payload = runtime._topic_payload("123456789", {"entries": []})
+    finally:
+        ProactivePlugin().setup(PluginServices())
+
+    assert len(captured) == 1
+    assert captured[0]["task_type"] == "group_proactive_topic"
+    assert captured[0]["scene"] == "group"
+    assert payload["plugin_prompt_fragments"] == []
+
+
 def test_tick_without_model_actions_does_not_execute_group_moderation() -> None:
-    payload = runtime._topic_payload("123456789", {"entries": []})
+    payload = _topic_payload()
     called = []
     old_generate = runtime.generate_model_reply
     old_apply = runtime.apply_qqma_moderation_actions
@@ -51,6 +109,8 @@ def test_tick_without_model_actions_does_not_execute_group_moderation() -> None:
 
 
 if __name__ == "__main__":
-    test_tick_carries_shared_capability_and_executes_model_actions()
+    test_direct_group_carries_manifest_moderation_fragment_once()
+    test_tick_carries_plugin_moderation_fragment_and_executes_model_actions()
+    test_tick_isolates_prompt_fragment_collection_failure()
     test_tick_without_model_actions_does_not_execute_group_moderation()
     print("OK: QQMA tick moderation dispatch and no-action behavior")

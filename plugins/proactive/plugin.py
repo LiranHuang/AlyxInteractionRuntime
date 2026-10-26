@@ -22,7 +22,8 @@ class ProactivePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        proactive_runtime.configure(self.config)
+        from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+        proactive_runtime.configure(self.config, prompt_fragment_collector=collect_qqma_prompt_fragments)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()

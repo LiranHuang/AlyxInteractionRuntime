@@ -460,11 +460,19 @@ def test_chapter_unlock_with_explicit_zero_progress_advances_once_and_moves_prom
         assert storyline['chapter_unlock_interaction']['target_chapter'] == 4
         assert storyline['chapter_unlock_interaction']['field'] == 'chapter_3_to_4_unlock'
         assert 'chapter_2_to_3_unlock' not in storyline['internal_next_hint']
-        from qq_agent_service.app.openclaw_persistent_backend import _user_affinity_prompt_lines
+        from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
+        from qqa_plugin_sdk import PluginContext
 
-        prompt = '\n'.join(_user_affinity_prompt_lines({
-            'user_profile_context': {'affinity': affinity_context},
-        }))
+        decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+            '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+            '_qqa_internal_payload': {
+                'task_type': 'chat',
+                'current_text': '',
+                'user_profile_context': {'affinity': affinity_context},
+            },
+        })).payload['decision']
+        relationship = next((item for item in decision['fragments'] if item.get('slot') == 'relationship'), {})
+        prompt = '\n'.join(relationship.get('lines') or [])
         assert '剧情=C3《信任建立》@40%' in prompt
         assert 'field=chapter_3_to_4_unlock' in prompt
         assert 'field=chapter_2_to_3_unlock' not in prompt

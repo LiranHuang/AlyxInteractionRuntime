@@ -4,17 +4,17 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from qqa_plugin_sdk import PluginContext
+from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app.openclaw_persistent_backend import (
-    QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     _memory_build_evidence_contract_lines,
     _message_text_for_payload,
-    _user_affinity_prompt_lines,
 )
+from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
 
 
-def _presence_lines(payload: dict, *, current_text: str) -> list[str]:
+def _presence_lines(payload: dict, *, current_text: str, slot: str = 'alyx_presence') -> list[str]:
     decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
         '_qqa_internal_payload': {
@@ -22,10 +22,12 @@ def _presence_lines(payload: dict, *, current_text: str) -> list[str]:
             'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
             'current_text': current_text,
             'task_type': str(payload.get('task_type') or ''),
+            'user_profile_context': payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {},
         },
     })).payload['decision']
     fragments = decision['fragments']
-    return list(fragments[0]['lines']) if fragments else []
+    fragment = next((item for item in fragments if item.get('slot') == slot), {})
+    return list(fragment.get('lines') or [])
 
 
 def test_memory_prompt_drops_ranking_internals_but_keeps_evidence() -> None:
@@ -117,7 +119,7 @@ def test_story_state_and_unlock_output_contract_remain_complete() -> None:
             },
         }}},
     }
-    rendered = '\n'.join(_user_affinity_prompt_lines(payload, current_text='今晚一起兑现承诺'))
+    rendered = '\n'.join(_presence_lines(payload, current_text='今晚一起兑现承诺', slot='relationship'))
     for required in (
         '剧情=C3《信任建立》@59%', '下一章=C4；解锁状态=', '门槛=',
         '印象画=chapter_3_trust_bridge《建立羁绊》',
@@ -168,16 +170,18 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     ):
         group = payload('g1')
         private = payload('')
-        group['plugin_prompt_fragments'] = [{
-            'slot': 'alyx_presence', 'priority': 25,
-            'lines': _presence_lines(group, current_text=group['current_user_message']),
-            'owner': 'persona_progression', 'manifest_position': 0,
-        }]
-        private['plugin_prompt_fragments'] = [{
-            'slot': 'alyx_presence', 'priority': 25,
-            'lines': _presence_lines(private, current_text=private['current_user_message']),
-            'owner': 'persona_progression', 'manifest_position': 0,
-        }]
+        for current in (group, private):
+            current['plugin_prompt_fragments'] = collect_qqma_prompt_fragments({
+                'task_type': current['task_type'],
+                'scene': 'group' if current['current_speaker']['group_id'] else 'private',
+                'message_id': current['message_id'],
+                'user_id': current['current_speaker']['user_id'],
+                'group_id': current['current_speaker']['group_id'],
+                'current_text': current['current_user_message'],
+                'current_user_message': current['current_user_message'],
+                'current_speaker': current['current_speaker'],
+                'user_profile_context': current['user_profile_context'],
+            })
         _message_text_for_payload(group)
         private_message = _message_text_for_payload(private)
 
@@ -185,9 +189,9 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     private_blocks = {row['block_id']: row['chars'] for row in private['_prompt_plan']['blocks']}
     assert group['_prompt_plan']['total_chars'] <= 1000
     assert private['_prompt_plan']['total_chars'] <= 1050
-    assert group_blocks['relationship'] <= 540
+    assert group_blocks['plugin:relationship'] <= 540
     assert group_blocks['plugin:alyx_presence'] <= 250
-    assert group_blocks['group_moderation'] <= 130
+    assert group_blocks['plugin:group_moderation'] <= 130
     assert group_blocks['reply_strategy'] <= 75
     assert group_blocks['speaker_identity'] <= 110
     assert private_blocks['memory_build'] <= 210

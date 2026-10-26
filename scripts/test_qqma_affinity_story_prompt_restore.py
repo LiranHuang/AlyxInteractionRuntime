@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from qq_agent_service.app.openclaw_persistent_backend import _user_affinity_prompt_lines
+from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
+from qqa_plugin_sdk import PluginContext
 
 
 def _payload() -> dict:
@@ -40,8 +41,21 @@ def _payload() -> dict:
     }
 
 
+def _relationship_prompt_lines(payload: dict, *, current_text: str) -> list[str]:
+    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {
+            'task_type': str(payload.get('task_type') or 'chat'),
+            'current_text': current_text,
+            'user_profile_context': payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {},
+        },
+    })).payload['decision']
+    fragment = next((item for item in decision['fragments'] if item.get('slot') == 'relationship'), {})
+    return list(fragment.get('lines') or [])
+
+
 def test_ordinary_turn_keeps_story_state_and_unlock_contract() -> None:
-    text = '\n'.join(_user_affinity_prompt_lines(_payload(), current_text='今晚一起把答应过的事情完成吧'))
+    text = '\n'.join(_relationship_prompt_lines(_payload(), current_text='今晚一起把答应过的事情完成吧'))
     assert '剧情=C3《信任建立》@59%' in text
     assert '下一章=C4；解锁状态=关系数值已达/章节边界已达' in text
     assert '解锁C4需' not in text and '进度59%' not in text
@@ -52,7 +66,7 @@ def test_ordinary_turn_keeps_story_state_and_unlock_contract() -> None:
 
 
 def test_explicit_relationship_query_still_includes_key_memories() -> None:
-    text = '\n'.join(_user_affinity_prompt_lines(_payload(), current_text='我们的关系和剧情进度怎么样'))
+    text = '\n'.join(_relationship_prompt_lines(_payload(), current_text='我们的关系和剧情进度怎么样'))
     assert '剧情=C3《信任建立》@59%' in text
     assert '关键记忆=用户曾认真兑现承诺' in text
 

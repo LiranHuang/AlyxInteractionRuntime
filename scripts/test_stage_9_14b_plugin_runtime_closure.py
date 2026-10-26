@@ -382,54 +382,35 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
         assert tuple(entry['name'] for entry in plugins if entry['priority'] == priority) == expected_names
 
 
-def test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks() -> None:
-    from qq_agent_service.app import router
-
-    calls: list[tuple[str, str, dict]] = []
-    original = router._route_named_plugin
-
-    def fake_route(name, _content, context):
-        operation = context['_qqa_internal_operation']
-        payload = context['_qqa_internal_payload']
-        calls.append((name, operation, payload))
-        if operation == 'moderation.qqma_prompt_capability.v1':
-            return {'decision': {'moderation_capability': {'supported': True}}}
-        return {'decision': {'meme_learning_prompt_context': 'meme prompt'}}
-
-    router._route_named_plugin = fake_route
-    try:
-        capability, meme_context = router._prompt_plugin_fragments('g1')
-        assert capability == {'supported': True}
-        assert meme_context == 'meme prompt'
-        assert calls == [
-            ('moderation', 'moderation.qqma_prompt_capability.v1', {}),
-            ('meme_learning', 'meme_learning.qqma_prompt_context.v1', {'group_id': 'g1', 'limit': 8}),
-        ]
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'moderation_capability': 'bad', 'meme_learning_prompt_context': ['bad']}}
-        capability, meme_context = router._prompt_plugin_fragments('g1')
-        assert capability is None and meme_context == ''
-        calls.clear()
-        router._route_named_plugin = fake_route
-        capability, meme_context = router._prompt_plugin_fragments('')
-        assert capability is None and meme_context == 'meme prompt'
-        assert calls == [('meme_learning', 'meme_learning.qqma_prompt_context.v1', {'group_id': '', 'limit': 8})]
-    finally:
-        router._route_named_plugin = original
-
-
 def test_prompt_fragment_operations_are_plugin_owned() -> None:
     from plugins.meme_learning.plugin import MemeLearningPlugin
-    from plugins.moderation.plugin import ModerationPlugin
+    from plugins.moderation.plugin import ModerationPlugin, QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 
     moderation = ModerationPlugin()
-    moderation.moderation_capability = lambda: {'can_mute': True}
-    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_capability.v1'})).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'moderation_capability': {'can_mute': True}}
+    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': [{
+        'slot': 'group_moderation', 'priority': 10, 'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+    }]}
+    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
+    assert isinstance(result, dict) and result['decision']['fragments'][0]['priority'] == 20
     meme = MemeLearningPlugin()
     meme.prompt_context = lambda *, group_id, limit: f'{group_id}:{limit}'
-    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_context.v1', '_qqa_internal_payload': {'group_id': 'g1', 'limit': 8}})).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'meme_learning_prompt_context': 'g1:8'}
+    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': [{
+        'slot': 'meme_learning', 'priority': 74, 'lines': ['g1:8'],
+    }]}
+    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
+    assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': []}
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'def _prompt_plugin_fragments' not in source
+    assert 'moderation.qqma_prompt_capability.v1' not in source
+    assert 'meme_learning.qqma_prompt_context.v1' not in source
+    assert 'moderation_capability' not in source
+    assert 'meme_learning_prompt_context' not in source
+    assert 'QQMA_GROUP_MODERATION_CONTEXT_BLOCK' not in backend_source
+    assert 'def _group_moderation_context_lines' not in backend_source
+    assert 'meme_learning_prompt_context' not in backend_source
     assert "_plugin_service('moderation')" not in source
     assert "_plugin_service('meme_learning')" not in source
 
@@ -3012,7 +2993,6 @@ if __name__ == '__main__':
     test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load()
     test_domain_plugins_own_their_qqma_event_effects_and_audits()
     test_router_only_emits_generic_events_for_plugin_owned_effects()
-    test_prompt_fragments_use_named_plugin_operations_and_preserve_safe_fallbacks()
     test_prompt_fragment_operations_are_plugin_owned()
     test_meme_learning_management_operation_is_plugin_owned_and_fails_closed()
     test_wotb_soft_route_operations_are_plugin_owned()
