@@ -300,6 +300,19 @@ class EconomyPlugin:
         from qq_agent_service.app import cat_feeding
         return cat_feeding.injection_context(str(user_id or ''))
 
+    def qqma_cat_feeding_prompt_fragment(self, *, context: dict[str, Any], task_type: str | None) -> dict[str, Any]:
+        """Render the economy-owned relationship prompt fragment for a QQMA turn."""
+        if str(task_type or '').strip() == 'observed_group_chat' or not bool(context.get('enabled')):
+            return {'slot': 'relationship', 'lines': []}
+        from qq_agent_service.app import cat_feeding
+        raw_lines = cat_feeding.injection_lines(context)
+        inventory_line = next((line for line in raw_lines if line.startswith('猫猫士多店库存:')), '')
+        policy_line = next((line for line in raw_lines if line.startswith('猫猫士多店道具:')), '')
+        lines = [inventory_line] if inventory_line else []
+        if policy_line:
+            lines.append('道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。')
+        return {'slot': 'relationship', 'lines': lines}
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation_result = self._handle_qqma_operation(context)
         if operation_result is not None:
@@ -370,10 +383,18 @@ class EconomyPlugin:
         elif operation == QQMA_CAT_FEEDING_CONTEXT_OPERATION:
             try:
                 result = self.qqma_cat_feeding_context(user_id=payload.get('user_id'))
+                prompt_fragment = self.qqma_cat_feeding_prompt_fragment(
+                    context=result if isinstance(result, dict) else {},
+                    task_type=payload.get('task_type'),
+                )
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
             else:
-                decision = {'outcome': 'available', 'result': dict(result)} if isinstance(result, dict) else {'outcome': 'failed', 'error': 'invalid_cat_feeding_context_result'}
+                decision = (
+                    {'outcome': 'available', 'result': dict(result), 'prompt_fragment': dict(prompt_fragment)}
+                    if isinstance(result, dict) and isinstance(prompt_fragment, dict)
+                    else {'outcome': 'failed', 'error': 'invalid_cat_feeding_context_result'}
+                )
         else:
             return PluginResult.pass_(plugin=self.name, reason='unknown_internal_operation')
         # Named legacy dispatch serializes REPLY payloads, while HANDOFF is

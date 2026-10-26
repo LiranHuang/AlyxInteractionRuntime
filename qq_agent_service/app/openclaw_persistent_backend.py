@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 
-from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_session_binding_matches, session_key_for_route
@@ -387,16 +386,21 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     ]
 
 
-def _cat_feeding_inventory_lines(payload: dict[str, Any]) -> list[str]:
-    if str(payload.get('task_type') or '').strip() == 'observed_group_chat':
+def _plugin_prompt_fragment_lines(payload: dict[str, Any], *, slot: str) -> list[str]:
+    fragments = payload.get('plugin_prompt_fragments')
+    if not isinstance(fragments, list):
         return []
-    inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
-    if not bool(inventory.get('enabled')):
-        return ['【猫娘道具库存】', '库存状态不可用；禁止推断、虚构、投喂或消耗任何道具。']
-    raw_lines = cat_feeding.injection_lines(inventory)
-    if not raw_lines:
-        return ['【猫娘道具库存】', '库存为空；禁止虚构或投喂不存在的道具。']
-    return ['【猫娘道具库存】', *raw_lines]
+    lines: list[str] = []
+    for fragment in fragments[:8]:
+        if not isinstance(fragment, dict) or fragment.get('slot') != slot:
+            continue
+        raw_lines = fragment.get('lines')
+        if not isinstance(raw_lines, list):
+            continue
+        for line in raw_lines[:4]:
+            if isinstance(line, str) and line.strip() and len(line) <= 600:
+                lines.append(line)
+    return lines
 
 
 _AFFINITY_DETAIL_MARKERS = (
@@ -512,15 +516,7 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if include_details and clean_key_memories:
         lines.append('关键记忆=' + '；'.join(clean_key_memories[:3])[:220])
-    inventory = payload.get('cat_feeding_inventory') if isinstance(payload.get('cat_feeding_inventory'), dict) else {}
-    if str(payload.get('task_type') or '').strip() != 'observed_group_chat' and bool(inventory.get('enabled')):
-        inventory_lines = cat_feeding.injection_lines(inventory)
-        if inventory_lines:
-            if inventory_lines[0].startswith('猫猫士多店库存:'):
-                lines.append(inventory_lines[0])
-            policy = next((line for line in inventory_lines if line.startswith('猫猫士多店道具:')), '')
-            if policy:
-                lines.append('道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。')
+    lines.extend(_plugin_prompt_fragment_lines(payload, slot='relationship'))
     if len(lines) == 1:
         lines.append('- 无')
     return lines

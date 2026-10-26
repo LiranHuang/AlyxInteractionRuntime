@@ -95,6 +95,10 @@ def build_payload(*, group_id: str) -> dict:
             'total_count': 2,
             'policy': 'Only purchased cat-feeding items count.',
         },
+        'plugin_prompt_fragments': [{
+            'slot': 'relationship',
+            'lines': ['猫猫士多店库存: 小鱼干×2', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
+        }],
         'quoted_context': {'present': True, 'text': '这是一段被引用内容', 'author': '引用者A', 'user_id': '111222333'},
         'quoted_context_text': '这是一段被引用内容',
         'knowledge_context': [],
@@ -124,6 +128,7 @@ def main() -> None:
     tick_payload = build_payload(group_id='987654321')
     tick_payload['task_type'] = 'group_proactive_topic'
     tick_payload.pop('current_speaker', None)
+    tick_payload['plugin_prompt_fragments'] = []
     tick_worker_req = _build_worker_request(tick_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     image_payload = build_payload(group_id='987654321')
     image_payload['task_type'] = 'chat'
@@ -521,6 +526,7 @@ def main() -> None:
     assert group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'quoted context should precede current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
+    observed_payload['plugin_prompt_fragments'] = []
     observed_payload['observed_group_chat'] = {
         'source': 'qqa_observed_non_at_text',
         'decision_mode': 'autonomous_reply_or_silent',
