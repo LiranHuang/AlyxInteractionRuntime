@@ -42,7 +42,7 @@ from qq_agent_service.app.plugin_dispatch import (
     plugin_runtime,
     request_plugin_decision as shared_request_plugin_decision,
 )
-from qqa_core import control_reservations
+from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
@@ -59,67 +59,6 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
 
-
-def _qqma_session_control_decision(
-    *,
-    scene: str,
-    user_id: str | None,
-    group_id: str | None,
-    content: str,
-    message_id: str,
-    transport: str,
-) -> dict[str, str] | None:
-    """Decode the plugin-owned control receipt before QQMA model dispatch."""
-    reservation_identity = {
-        'plugin': 'qqma_session_control', 'transport': transport, 'scene': scene,
-        'user_id': user_id, 'group_id': group_id,
-    }
-    reserved_input = control_reservations.matches(content, **reservation_identity)
-    try:
-        decision = _request_plugin_decision(
-            'qqma_session_control',
-            'qqma_session_control.handle_command.v1',
-            {
-                'scene': str(scene or ''),
-                'user_id': str(user_id or ''),
-                'group_id': str(group_id or ''),
-                'content': str(content or ''),
-                'message_id': str(message_id or ''),
-                'transport': str(transport or ''),
-            },
-        )
-    except Exception:
-        decision = None
-    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
-        if reserved_input:
-            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        return {'outcome': 'pass'}
-    if (
-        isinstance(decision, dict)
-        and set(decision) in ({'outcome', 'reply', 'reason'}, {'outcome', 'reply', 'reason', 'reservation'})
-        and decision.get('outcome') == 'handled'
-        and isinstance(decision.get('reply'), str)
-        and bool(decision['reply'].strip())
-        and isinstance(decision.get('reason'), str)
-        and bool(decision['reason'])
-        and ('reservation' not in decision or control_reservations.record(decision['reservation'], **reservation_identity))
-    ):
-        if reserved_input:
-            control_reservations.clear_matching(content, **reservation_identity)
-        return {'outcome': 'handled', 'reply': decision['reply'], 'reason': decision['reason']}
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'error'}
-        and decision.get('outcome') == 'failed'
-        and isinstance(decision.get('error'), str)
-        and bool(decision['error'])
-    ):
-        if reserved_input:
-            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        return {'outcome': 'failed', 'error': decision['error']}
-    if reserved_input or str(content or '').strip().startswith('/'):
-        return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-    return None
 
 
 def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, audit_events: list[dict[str, Any]] | None) -> dict[str, Any]:
@@ -2247,7 +2186,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'private_qq_auto_reply_suppressed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or raw_text or '')[:120]}})
         return '', audit_events
 
-    session_control = _qqma_session_control_decision(
+    session_control = handle_qqma_session_control(
         scene=scene,
         user_id=user_id,
         group_id=group_id,

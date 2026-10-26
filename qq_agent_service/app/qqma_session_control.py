@@ -9,6 +9,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from qqa_core import control_reservations
+
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.config_service import (
     active_agent_session_key,
@@ -32,9 +34,8 @@ from qq_agent_service.app.openclaw_persistent_backend import (
 )
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parent
-QQAGENT_ROOT = PLUGIN_ROOT.parents[1]
-SERVICE_ROOT = QQAGENT_ROOT / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+QQAGENT_ROOT = SERVICE_ROOT.parent
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
@@ -218,15 +219,15 @@ def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | 
 
 
 def _pending_model_reservation(expires_at: int) -> dict[str, Any]:
-    """Return opaque tokens consumed by this plugin's legacy pending selector."""
+    """Return opaque tokens consumed by the native pending selector."""
     return {
         'tokens': [str(value) for value in range(10)] + [f'{value:02d}' for value in range(100)],
         'expires_at': int(expires_at),
     }
 
 
-def handle_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str, str, dict[str, Any] | None]:
-    """Return ``(handled, reply, reason, reservation)`` for this plugin's owner path."""
+def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str, str, dict[str, Any] | None]:
+    """Return ``(handled, reply, reason, reservation)`` for the native owner path."""
     text = str(content or '').strip()
     if not text.startswith('/'):
         handled, reply = _maybe_apply_pending_model(scene, user_id, group_id, text)
@@ -269,3 +270,58 @@ def handle_command(*, scene: str, user_id: str | None, group_id: str | None, con
     if cmd == '/restart':
         return True, _restart_gateway(), 'restart', None
     return False, '', 'not_session_control'
+
+
+
+def handle_qqma_session_control(
+    *,
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    content: str,
+    message_id: str,
+    transport: str,
+) -> dict[str, str] | None:
+    """Handle native QQMA control input before ordinary model routing.
+
+    This is the single framework boundary for command grammar and the opaque
+    pending-model reservation. It returns None only for ordinary, unreserved
+    content that may proceed to QQMA.
+    """
+    reservation_identity = {
+        # Keep the existing opaque namespace so an already-issued /models
+        # selection stays protected across this ownership migration.
+        'plugin': 'qqma_session_control',
+        'transport': str(transport or ''),
+        'scene': str(scene or ''),
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+    }
+    reserved_input = control_reservations.matches(content, **reservation_identity)
+    try:
+        handled, reply, reason, reservation = _handle_command(
+            scene=str(scene or ''),
+            user_id=str(user_id or ''),
+            group_id=str(group_id or ''),
+            content=str(content or ''),
+            message_id=str(message_id or ''),
+        )
+    except Exception as exc:
+        _log(
+            'qqma_session_control_failed',
+            {'error_type': exc.__class__.__name__, 'message_id': str(message_id or '')},
+        )
+        handled, reply, reason, reservation = False, '', '', None
+
+    if handled and isinstance(reply, str) and reply.strip() and isinstance(reason, str) and reason:
+        if reservation is not None and not control_reservations.record(reservation, **reservation_identity):
+            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+        if reserved_input:
+            control_reservations.clear_matching(content, **reservation_identity)
+        return {'outcome': 'handled', 'reply': reply, 'reason': reason}
+
+    if handled:
+        return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+    if reserved_input or str(content or '').strip().startswith('/'):
+        return {'outcome': 'failed', 'error': 'session_control_unavailable'}
+    return None

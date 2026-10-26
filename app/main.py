@@ -73,7 +73,7 @@ from app.adapters.qqbot_adapter import (
     qqbot_payload_to_snowluma,
 )
 from qq_agent_service.app.qqbot_transport import message_transport
-from qqa_core import control_reservations
+from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
 from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments, is_allowed_outbound_image_path, outbound_image_url
 from bridge.envelope import normalize_snowluma_event
@@ -132,70 +132,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
         return None
     return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
 
-
-def _qqma_session_control_decision(
-    *,
-    scene: str,
-    user_id: str,
-    group_id: str,
-    content: str,
-    message_id: str,
-    transport: str,
-) -> dict[str, str] | None:
-    """Decode the plugin-owned session-control receipt at the transport seam."""
-    reservation_identity = {
-        'plugin': 'qqma_session_control', 'transport': transport, 'scene': scene,
-        'user_id': user_id, 'group_id': group_id,
-    }
-    reserved_input = control_reservations.matches(content, **reservation_identity)
-    try:
-        decision = _named_plugin_mapping_decision(
-            'qqma_session_control',
-            'qqma_session_control.handle_command.v1',
-            {
-                'scene': str(scene or ''),
-                'user_id': str(user_id or ''),
-                'group_id': str(group_id or ''),
-                'content': str(content or ''),
-                'message_id': str(message_id or ''),
-                'transport': str(transport or ''),
-            },
-        )
-    except Exception:
-        decision = None
-    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
-        if reserved_input:
-            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        return {'outcome': 'pass'}
-    if (
-        isinstance(decision, dict)
-        and set(decision) in ({'outcome', 'reply', 'reason'}, {'outcome', 'reply', 'reason', 'reservation'})
-        and decision.get('outcome') == 'handled'
-        and isinstance(decision.get('reply'), str)
-        and bool(decision['reply'].strip())
-        and isinstance(decision.get('reason'), str)
-        and bool(decision['reason'])
-        and ('reservation' not in decision or control_reservations.record(decision['reservation'], **reservation_identity))
-    ):
-        if reserved_input:
-            control_reservations.clear_matching(content, **reservation_identity)
-        return {'outcome': 'handled', 'reply': decision['reply'], 'reason': decision['reason']}
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'error'}
-        and decision.get('outcome') == 'failed'
-        and isinstance(decision.get('error'), str)
-        and bool(decision['error'])
-    ):
-        if reserved_input:
-            return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        return {'outcome': 'failed', 'error': decision['error']}
-    # A missing or malformed plugin receipt must not send a recognized slash
-    # command to QQMA as ordinary prompt content.  The framework deliberately
-    # knows no command grammar beyond this generic control-message boundary.
-    if reserved_input or str(content or '').strip().startswith('/'):
-        return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-    return None
 
 
 snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
@@ -1526,7 +1462,7 @@ async def snowluma_webhook(request: Request):
         if metadata.get('snowluma_account_generation') is not None:
             tm_ctx['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
     if not mentioned:
-        session_control = _qqma_session_control_decision(
+        session_control = handle_qqma_session_control(
             scene=scene,
             user_id=str(user_id or ''),
             group_id=str(group_id or ''),

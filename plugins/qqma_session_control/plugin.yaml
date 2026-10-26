@@ -1,4 +1,0 @@
-# Package identity metadata. Runtime policy is owned by qq_agent_service/config/plugins.yaml.
-name: qqma_session_control
-module: plugins.qqma_session_control.plugin
-factory: create_plugin

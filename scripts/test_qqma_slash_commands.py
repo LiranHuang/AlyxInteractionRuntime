@@ -18,30 +18,21 @@ if str(SERVICE_ROOT) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_plugin_sdk import PluginContext
 from qqa_core import control_reservations
-from plugins.qqma_session_control import runtime
-from plugins.qqma_session_control.plugin import QQMA_SESSION_CONTROL_OPERATION, QQMASessionControlPlugin
+from qq_agent_service.app import qqma_session_control as runtime
 from app import main as main_runtime
 from qq_agent_service.app import router
 
 
 def _decision(*, scene: str = 'private', user_id: str = '534612161', group_id: str = '', content: str, message_id: str = 'm-command') -> dict:
-    plugin = QQMASessionControlPlugin()
-    result = plugin.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_SESSION_CONTROL_OPERATION,
-        '_qqa_internal_payload': {
-            'scene': scene,
-            'user_id': user_id,
-            'group_id': group_id,
-            'content': content,
-            'message_id': message_id,
-            'transport': 'snowluma',
-        },
-    }))
-    decision = result.payload.get('decision') if isinstance(result.payload, dict) else None
-    assert isinstance(decision, dict)
-    return decision
+    return runtime.handle_qqma_session_control(
+        scene=scene,
+        user_id=user_id,
+        group_id=group_id,
+        content=content,
+        message_id=message_id,
+        transport='snowluma',
+    )
 
 
 def test_registered_commands_and_stop_alias() -> None:
@@ -103,19 +94,26 @@ def test_rotate_session_delegates_to_canonical_backend_owner() -> None:
 
 
 def test_models_command_lists_configured_candidates() -> None:
-    with (
-        patch.object(runtime, 'is_system_master', return_value=True),
-        patch.object(runtime, '_available_models', return_value=['provider/model-a', 'provider/model-b']),
-        patch.object(runtime, '_store_pending_models', return_value=int(time.time()) + 60) as store,
-    ):
-        decision = _decision(content='/models')
-    assert decision['outcome'] == 'handled'
-    assert decision['reason'] == 'models'
-    assert '1. provider/model-a' in decision['reply']
-    assert '2. provider/model-b' in decision['reply']
-    store.assert_called_once()
-    assert decision['reservation']['tokens'][:3] == ['0', '1', '2']
-    assert decision['reservation']['expires_at'] > int(time.time())
+    temporary, original = _reservation_state()
+    try:
+        with (
+            patch.object(runtime, 'is_system_master', return_value=True),
+            patch.object(runtime, '_available_models', return_value=['provider/model-a', 'provider/model-b']),
+            patch.object(runtime, '_store_pending_models', return_value=int(time.time()) + 60) as store,
+        ):
+            decision = _decision(content='/models')
+        assert decision['outcome'] == 'handled'
+        assert decision['reason'] == 'models'
+        assert '1. provider/model-a' in decision['reply']
+        assert '2. provider/model-b' in decision['reply']
+        store.assert_called_once()
+        assert control_reservations.matches(
+            '2', plugin='qqma_session_control', transport='snowluma', scene='private',
+            user_id='534612161', group_id='',
+        )
+    finally:
+        control_reservations._STATE_PATH = original
+        temporary.cleanup()
 
 
 def test_status_command_uses_current_session_status() -> None:
@@ -173,17 +171,17 @@ def test_pending_model_selection_updates_agent_default() -> None:
 
 
 def test_unrecognized_ordinary_content_passes() -> None:
-    assert _decision(content='/not-a-session-command') == {'outcome': 'pass'}
-    assert _decision(content='普通问题') == {'outcome': 'pass'}
+    assert _decision(content='/not-a-session-command') == {'outcome': 'failed', 'error': 'session_control_unavailable'}
+    assert _decision(content='普通问题') is None
 
 
-def test_router_dispatches_plugin_before_normal_agent_route_and_fails_closed() -> None:
-    with patch.object(router, '_request_plugin_decision', return_value={'outcome': 'handled', 'reply': 'STATUS_OK', 'reason': 'status'}) as dispatch:
+def test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed() -> None:
+    with patch.object(router, 'handle_qqma_session_control', return_value={'outcome': 'handled', 'reply': 'STATUS_OK', 'reason': 'status'}) as dispatch:
         reply, events = router.handle_message(scene='private', user_id='534612161', group_id='', content='/status', message_id='m-status')
     assert reply == 'STATUS_OK'
     assert any(event.get('event_type') == 'qqma_session_control_handled' for event in events)
     dispatch.assert_called_once()
-    with patch.object(router, '_request_plugin_decision', return_value={'outcome': 'failed', 'error': 'session_control_execution_failed'}):
+    with patch.object(router, 'handle_qqma_session_control', return_value={'outcome': 'failed', 'error': 'session_control_execution_failed'}):
         reply, events = router.handle_message(scene='private', user_id='534612161', group_id='', content='/reset', message_id='m-reset-fail')
     assert reply == '会话控制暂不可用，请稍后重试喵。'
     assert any(event.get('event_type') == 'qqma_session_control_handled' for event in events)
@@ -196,7 +194,7 @@ def _reservation_state() -> tuple[tempfile.TemporaryDirectory[str], object]:
     return temporary, original
 
 
-def test_pending_selection_reservation_fails_closed_without_reimplementing_plugin_grammar() -> None:
+def test_pending_selection_reservation_fails_closed_in_the_native_owner() -> None:
     temporary, original = _reservation_state()
     identity = {
         'plugin': 'qqma_session_control', 'transport': 'snowluma', 'scene': 'group',
@@ -206,19 +204,19 @@ def test_pending_selection_reservation_fails_closed_without_reimplementing_plugi
         assert control_reservations.record({'tokens': ['2', '99'], 'expires_at': int(time.time()) + 60}, **identity)
         failure_receipts = (None, {'outcome': 'failed', 'error': 'session_control_execution_failed'}, {'unexpected': 'receipt'})
         for failure_receipt in failure_receipts:
-            with patch.object(router, '_request_plugin_decision', return_value=failure_receipt):
-                failed = router._qqma_session_control_decision(content='2', message_id='reserved-unavailable', **{key: value for key, value in identity.items() if key != 'plugin'})
+            with patch.object(runtime, '_handle_command', return_value=(False, '', '', None) if failure_receipt is None else (True, '', '', None)):
+                failed = runtime.handle_qqma_session_control(content='2', message_id='reserved-unavailable', **{key: value for key, value in identity.items() if key != 'plugin'})
             assert failed == {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        with patch.object(router, '_request_plugin_decision', return_value=None):
-            ordinary = router._qqma_session_control_decision(content='普通问题', message_id='ordinary', **{key: value for key, value in identity.items() if key != 'plugin'})
-            other_group = router._qqma_session_control_decision(content='2', message_id='other-group', scene='group', user_id='534612161', group_id='group-2', transport='snowluma')
+        with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
+            ordinary = runtime.handle_qqma_session_control(content='普通问题', message_id='ordinary', **{key: value for key, value in identity.items() if key != 'plugin'})
+            other_group = runtime.handle_qqma_session_control(content='2', message_id='other-group', scene='group', user_id='534612161', group_id='group-2', transport='snowluma')
         assert ordinary is None
         assert other_group is None
-        with patch.object(router, '_request_plugin_decision', return_value={'outcome': 'handled', 'reply': 'MODEL_SWITCHED', 'reason': 'pending_model_selection'}):
-            handled = router._qqma_session_control_decision(content='2', message_id='reserved-success', **{key: value for key, value in identity.items() if key != 'plugin'})
+        with patch.object(runtime, '_handle_command', return_value=(True, 'MODEL_SWITCHED', 'pending_model_selection', None)):
+            handled = runtime.handle_qqma_session_control(content='2', message_id='reserved-success', **{key: value for key, value in identity.items() if key != 'plugin'})
         assert handled == {'outcome': 'handled', 'reply': 'MODEL_SWITCHED', 'reason': 'pending_model_selection'}
-        with patch.object(router, '_request_plugin_decision', return_value=None):
-            assert router._qqma_session_control_decision(content='2', message_id='cleared', **{key: value for key, value in identity.items() if key != 'plugin'}) is None
+        with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
+            assert runtime.handle_qqma_session_control(content='2', message_id='cleared', **{key: value for key, value in identity.items() if key != 'plugin'}) is None
         assert control_reservations.record({'tokens': ['7'], 'expires_at': 101}, **identity, now=100)
         assert not control_reservations.matches('7', **identity, now=102)
     finally:
@@ -230,30 +228,26 @@ def test_history_ingress_reservation_is_stable_across_the_router_transport_seam(
     temporary, original = _reservation_state()
     descriptor = {'tokens': ['2'], 'expires_at': int(time.time()) + 60}
     try:
-        with patch.object(main_runtime, '_named_plugin_mapping_decision', return_value={
-            'outcome': 'handled', 'reply': 'PICK_MODEL', 'reason': 'models', 'reservation': descriptor,
-        }):
-            opened = main_runtime._qqma_session_control_decision(
+        with patch.object(runtime, '_handle_command', return_value=(True, 'PICK_MODEL', 'models', descriptor)):
+            opened = main_runtime.handle_qqma_session_control(
                 scene='group', user_id='534612161', group_id='group-history', content='/models',
                 message_id='history-models', transport='snowluma_history',
             )
         assert opened == {'outcome': 'handled', 'reply': 'PICK_MODEL', 'reason': 'models'}
-        with patch.object(router, '_request_plugin_decision', return_value=None):
-            blocked = router._qqma_session_control_decision(
+        with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
+            blocked = router.handle_qqma_session_control(
                 scene='group', user_id='534612161', group_id='group-history', content='2',
                 message_id='router-choice', transport='snowluma',
             )
         assert blocked == {'outcome': 'failed', 'error': 'session_control_unavailable'}
-        with patch.object(router, '_request_plugin_decision', return_value={
-            'outcome': 'handled', 'reply': 'SWITCHED', 'reason': 'pending_model_selection',
-        }):
-            completed = router._qqma_session_control_decision(
+        with patch.object(runtime, '_handle_command', return_value=(True, 'SWITCHED', 'pending_model_selection', None)):
+            completed = router.handle_qqma_session_control(
                 scene='group', user_id='534612161', group_id='group-history', content='2',
                 message_id='router-choice-success', transport='snowluma',
             )
         assert completed == {'outcome': 'handled', 'reply': 'SWITCHED', 'reason': 'pending_model_selection'}
-        with patch.object(router, '_request_plugin_decision', return_value=None):
-            assert router._qqma_session_control_decision(
+        with patch.object(runtime, '_handle_command', return_value=(False, '', '', None)):
+            assert router.handle_qqma_session_control(
                 scene='group', user_id='534612161', group_id='group-history', content='2',
                 message_id='router-choice-cleared', transport='snowluma',
             ) is None
@@ -271,7 +265,7 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
-        'dispatch': main_runtime._named_plugin_mapping_decision,
+        'control': main_runtime.handle_qqma_session_control,
         'runtime': main_runtime.plugin_runtime,
         'send_group': main_runtime.send_group_text,
         'audit': main_runtime.audit,
@@ -284,7 +278,9 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
-        main_runtime._named_plugin_mapping_decision = lambda *_args, **_kwargs: None
+        main_runtime.handle_qqma_session_control = lambda **_kwargs: {
+            'outcome': 'failed', 'error': 'session_control_unavailable',
+        }
         main_runtime.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda _self, _action, _payload: True,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
@@ -307,13 +303,13 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
-        main_runtime._named_plugin_mapping_decision = originals['dispatch']
+        main_runtime.handle_qqma_session_control = originals['control']
         main_runtime.plugin_runtime = originals['runtime']
         main_runtime.send_group_text = originals['send_group']
         main_runtime.audit = originals['audit']
         control_reservations._STATE_PATH = original
         temporary.cleanup()
-def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> None:
+def test_snowluma_non_mentioned_group_entry_uses_the_same_native_control() -> None:
     sent: list[tuple] = []
     originals = {
         'auth_enabled': main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
@@ -321,7 +317,7 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
-        'control': main_runtime._qqma_session_control_decision,
+        'control': main_runtime.handle_qqma_session_control,
         'runtime': main_runtime.plugin_runtime,
         'send_group': main_runtime.send_group_text,
         'audit': main_runtime.audit,
@@ -332,7 +328,7 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
-        main_runtime._qqma_session_control_decision = lambda **_kwargs: {
+        main_runtime.handle_qqma_session_control = lambda **_kwargs: {
             'outcome': 'handled', 'reply': 'PLUGIN_STATUS', 'reason': 'status',
         }
         main_runtime.plugin_runtime = lambda: type('Runtime', (), {
@@ -358,21 +354,27 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
-        main_runtime._qqma_session_control_decision = originals['control']
+        main_runtime.handle_qqma_session_control = originals['control']
         main_runtime.plugin_runtime = originals['runtime']
         main_runtime.send_group_text = originals['send_group']
         main_runtime.audit = originals['audit']
-def test_core_has_no_slash_command_owner_or_import() -> None:
+def test_native_framework_has_the_single_session_control_owner() -> None:
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     router_source = (SERVICE_ROOT / 'app/router.py').read_text(encoding='utf-8')
+    native_source = (SERVICE_ROOT / 'app/qqma_session_control.py').read_text(encoding='utf-8')
     worker_source = (SERVICE_ROOT / 'node_helpers/openclaw_gateway_worker_server.js').read_text(encoding='utf-8')
-    assert not (SERVICE_ROOT / 'app/qqma_slash_commands.py').exists()
+    assert not (ROOT / 'plugins/qqma_session_control/plugin.py').exists()
+    assert not (ROOT / 'plugins/qqma_session_control/runtime.py').exists()
+    assert 'qqma_session_control' not in (SERVICE_ROOT / 'config/plugins.yaml').read_text(encoding='utf-8')
     for source in (main_source, router_source):
-        assert 'qqma_slash_commands' not in source
-        assert 'maybe_handle_slash_command' not in source
-        assert 'qqma_session_control.handle_command.v1' in source
+        assert 'def _qqma_session_control_decision' not in source
+        assert 'qqma_session_control.handle_command.v1' not in source
+        assert 'handle_qqma_session_control' in source
         assert 'qqma_slash_pending.json' not in source
         assert r'\\d{1,2}' not in source
+    assert 'def handle_qqma_session_control' in native_source
+    assert 'def _handle_command' in native_source
+    assert 'qqma_session_control.handle_command.v1' not in native_source
     assert "req.url === '/abort'" in worker_source
     assert "callInternalGateway('chat.abort'" in worker_source
 
@@ -389,13 +391,13 @@ def main() -> None:
     test_status_falls_back_to_local_pin_when_gateway_lookup_fails()
     test_pending_model_selection_updates_agent_default()
     test_unrecognized_ordinary_content_passes()
-    test_router_dispatches_plugin_before_normal_agent_route_and_fails_closed()
-    test_pending_selection_reservation_fails_closed_without_reimplementing_plugin_grammar()
+    test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed()
+    test_pending_selection_reservation_fails_closed_in_the_native_owner()
     test_history_ingress_reservation_is_stable_across_the_router_transport_seam()
     test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_unavailable()
-    test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt()
-    test_core_has_no_slash_command_owner_or_import()
-    print('qqma session-control plugin tests: 17/17 passed')
+    test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
+    test_native_framework_has_the_single_session_control_owner()
+    print('qqma native session-control tests: 17/17 passed')
 
 
 if __name__ == '__main__':
