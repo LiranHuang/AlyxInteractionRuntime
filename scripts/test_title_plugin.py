@@ -87,7 +87,12 @@ def test_non_at_title_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at title handled'}
 
         title_customization.try_handle = fake_try_handle
-        result = non_at_group_commands.route('本群南梁 确认', _ctx())
+        context = _ctx()
+        context['_plugin_dispatch_named'] = lambda name, content, legacy_context: (
+            TitlePlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, legacy_context)).to_legacy()
+            if name == 'title' else None
+        )
+        result = non_at_group_commands.route('本群南梁 确认', context)
         assert result is not None
         assert result['reply'] == 'non-at title handled'
         assert result['non_at_handler'] == 'title'

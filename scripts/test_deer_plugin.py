@@ -81,7 +81,12 @@ def test_non_at_deer_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at deer handled'}
 
         deer_checkin.try_handle = fake_try_handle
-        result = non_at_group_commands.route('鹿', _ctx('鹿'))
+        context = _ctx('鹿')
+        context['_plugin_dispatch_named'] = lambda name, content, legacy_context: (
+            DeerPlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, legacy_context)).to_legacy()
+            if name == 'deer' else None
+        )
+        result = non_at_group_commands.route('鹿', context)
         assert result is not None
         assert result['reply'] == 'non-at deer handled'
         assert result['non_at_handler'] == 'deer'

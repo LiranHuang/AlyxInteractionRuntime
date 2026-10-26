@@ -22,6 +22,15 @@ def _acl_list_try_handle(content: str, context: dict[str, Any] | None = None) ->
 def _affinity_self_service_try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Forward the non-@ affinity lane to its persona-owned typed operation."""
     ctx = dict(context or {})
+    # ``route`` is also the plugin-owned selector API used by bounded callers
+    # outside the application ingress.  Only the app ingress can provide the
+    # named-plugin dispatcher required to reach the Persona owner.  Its absence
+    # is therefore not a Persona service failure and must not block later
+    # independent selectors.  Once the dispatcher exists, its result remains
+    # fail-closed below: missing, failed, or malformed Persona receipts stop
+    # this selector pass rather than falling through to another owner.
+    if not callable(ctx.get('_plugin_dispatch_named')):
+        return None
     payload = {
         'content': str(content or ''),
         'user_id': str(ctx.get('user_id') or ''),

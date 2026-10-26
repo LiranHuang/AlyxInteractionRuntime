@@ -84,7 +84,12 @@ def test_non_at_farm_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at farm handled'}
 
         ironblood_farm.try_handle = fake_try_handle
-        result = non_at_group_commands.route('我的农场', _ctx('我的农场'))
+        context = _ctx('我的农场')
+        context['_plugin_dispatch_named'] = lambda name, content, legacy_context: (
+            FarmPlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, legacy_context)).to_legacy()
+            if name == 'farm' else None
+        )
+        result = non_at_group_commands.route('我的农场', context)
         assert result is not None
         assert result['reply'] == 'non-at farm handled'
         assert result['non_at_handler'] == 'farm'

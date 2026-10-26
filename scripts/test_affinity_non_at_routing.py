@@ -88,6 +88,41 @@ def test_affinity_plugin_failures_stop_the_current_non_at_selector_pass() -> Non
         assert outer.reason == 'non_at_business_handle_failed'
 
 
+def test_missing_host_dispatcher_passes_to_later_selector() -> None:
+    """A standalone selector has no Persona capability, not a failed Persona service."""
+    calls: list[str] = []
+    original_handlers = non_at_group_commands._HANDLERS
+    try:
+        non_at_group_commands._HANDLERS = (
+            {
+                'name': 'affinity_self_service',
+                'handler': non_at_group_commands._affinity_self_service_try_handle,
+                'source': 'affinity_self_service_non_at',
+                'reason': 'affinity_self_service',
+            },
+            {
+                'name': 'later_plugin',
+                'handler': lambda _content, _context: calls.append('later_plugin') or {
+                    'handled': True,
+                    'reply': 'later selector handled',
+                },
+                'source': 'later_plugin_non_at',
+                'reason': 'later_plugin',
+            },
+        )
+        result = non_at_group_commands.route('ordinary plugin command', {
+            'scene': 'group',
+            'user_id': 'u-no-host',
+            'group_id': 'g-no-host',
+        })
+    finally:
+        non_at_group_commands._HANDLERS = original_handlers
+
+    assert result and result['handled'] is True
+    assert result['non_at_handler'] == 'later_plugin'
+    assert calls == ['later_plugin']
+
+
 def main() -> None:
     with TemporaryDirectory() as td:
         with PatchProfiles(Path(td)):
@@ -207,6 +242,7 @@ def main() -> None:
         assert retired not in source
 
     test_affinity_plugin_failures_stop_the_current_non_at_selector_pass()
+    test_missing_host_dispatcher_passes_to_later_selector()
 
     print('OK: affinity non-at routing verified')
 

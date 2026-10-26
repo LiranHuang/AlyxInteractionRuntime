@@ -83,7 +83,12 @@ def test_non_at_zombie_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at zombie handled'}
 
         zombie_base.try_handle = fake_try_handle
-        result = non_at_group_commands.route('末日', _ctx('末日'))
+        context = _ctx('末日')
+        context['_plugin_dispatch_named'] = lambda name, content, legacy_context: (
+            ZombiePlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, legacy_context)).to_legacy()
+            if name == 'zombie' else None
+        )
+        result = non_at_group_commands.route('末日', context)
         assert result is not None
         assert result['reply'] == 'non-at zombie handled'
         assert result['non_at_handler'] == 'zombie'

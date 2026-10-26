@@ -81,7 +81,12 @@ def test_non_at_niuniu_uses_top_level_plugin_boundary() -> None:
             return {'handled': True, 'reply': 'non-at niuniu handled'}
 
         niuniu_duel.try_handle = fake_try_handle
-        result = non_at_group_commands.route('我的牛牛', _ctx('我的牛牛'))
+        context = _ctx('我的牛牛')
+        context['_plugin_dispatch_named'] = lambda name, content, legacy_context: (
+            NiuniuPlugin(services=PluginServices()).on_message(PluginContext.from_legacy(content, legacy_context)).to_legacy()
+            if name == 'niuniu' else None
+        )
+        result = non_at_group_commands.route('我的牛牛', context)
         assert result is not None
         assert result['reply'] == 'non-at niuniu handled'
         assert result['non_at_handler'] == 'niuniu'
