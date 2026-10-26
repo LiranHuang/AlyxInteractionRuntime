@@ -1625,6 +1625,15 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
             'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
         }
         assert calls == [('u1', 'g1')]
+        bridge_fallback = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_qqa_internal_payload': {
+                'event': {'sender_id': 'bot', 'user_id': 'u3', 'group_id': 'g1'},
+                'hook': 'notice.poke_self', 'transport': 'qqbot', 'effective_self_id': 'bot',
+            },
+        })).to_legacy()
+        assert isinstance(bridge_fallback, dict) and bridge_fallback['decision']['body']['success'] is True
+        assert calls == [('u1', 'g1'), ('u3', 'g1')]
     finally:
         actions.get_snowluma_client = original_client
 

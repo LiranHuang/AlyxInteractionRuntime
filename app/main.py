@@ -396,11 +396,25 @@ def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict
     )
 
 
-def _onebot_inbound_hook_response(hook: str, event: dict[str, Any], transport: str, *, dry_run: bool = False) -> JSONResponse:
+def _onebot_inbound_hook_response(
+    hook: str,
+    event: dict[str, Any],
+    transport: str,
+    *,
+    dry_run: bool = False,
+    effective_self_id: str = '',
+) -> JSONResponse:
     """Project one manifest-declared trusted adapter hook without plugin coupling."""
     runtime = plugin_runtime()
-    if dry_run:
-        routed = runtime.dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport, dry_run=True)
+    normalized_self_id = str(effective_self_id or '').strip()
+    if dry_run or normalized_self_id:
+        routed = runtime.dispatch_configured_onebot_inbound_hook_legacy(
+            hook,
+            event,
+            transport,
+            **({'dry_run': True} if dry_run else {}),
+            **({'effective_self_id': normalized_self_id} if normalized_self_id else {}),
+        )
     else:
         routed = runtime.dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport)
     decision = routed.get('decision') if isinstance(routed, dict) else None
@@ -1021,6 +1035,7 @@ def _poke_actor_user_id(body: dict[str, Any]) -> str:
 
 def _handle_user_poke_to_self(body: dict[str, Any], transport: str) -> JSONResponse:
     group_id = str(body.get('group_id') or '').strip()
+    effective_self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
     user_id = _poke_actor_user_id(body)
     if not user_id:
         audit('inbound_transport_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
@@ -1030,7 +1045,13 @@ def _handle_user_poke_to_self(body: dict[str, Any], transport: str) -> JSONRespo
         if not allowed:
             audit('inbound_transport_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
-    return _onebot_inbound_hook_response('notice.poke_self', body, transport, dry_run=staging_outbound_dry_run())
+    return _onebot_inbound_hook_response(
+        'notice.poke_self',
+        body,
+        transport,
+        dry_run=staging_outbound_dry_run(),
+        effective_self_id=effective_self_id,
+    )
 
 
 def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:

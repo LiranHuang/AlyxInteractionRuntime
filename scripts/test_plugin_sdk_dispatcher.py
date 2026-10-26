@@ -447,14 +447,27 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
     }
     group = host.dispatch_configured_onebot_inbound_hook('request.group_add', {'flag': 'g1'}, 'snowluma').to_legacy()
     assert group['decision']['body']['status'] == 'manual_review'
+    assert plugin.contexts[1].extras['_qqa_internal_payload'] == {
+        'event': {'flag': 'g1'}, 'hook': 'request.group_add', 'transport': 'snowluma',
+    }
     increase = host.dispatch_configured_onebot_inbound_hook('notice.group_increase', {'user_id': 'u1'}, 'snowluma').to_legacy()
     assert increase['decision']['body'] == {
         'accepted': True, 'handled': True, 'rename_result': {'handled': True},
     }
-    poke = host.dispatch_configured_onebot_inbound_hook('notice.poke_self', {'target_id': 'bot'}, 'qqbot', dry_run=True).to_legacy()
+    assert plugin.contexts[2].extras['_qqa_internal_payload'] == {
+        'event': {'user_id': 'u1'}, 'hook': 'notice.group_increase', 'transport': 'snowluma',
+    }
+    poke = host.dispatch_configured_onebot_inbound_hook(
+        'notice.poke_self',
+        {'target_id': 'bot'},
+        'qqbot',
+        dry_run=True,
+        effective_self_id='bot',
+    ).to_legacy()
     assert poke['decision']['body'] == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True}
     assert plugin.contexts[3].extras['_qqa_internal_payload'] == {
         'event': {'target_id': 'bot'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True,
+        'effective_self_id': 'bot',
     }
     assert host.dispatch_configured_onebot_inbound_hook('notice.unknown', {}, 'snowluma').type.value == 'PASS'
 

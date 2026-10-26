@@ -452,7 +452,15 @@ class PluginHost:
         status, body = unavailable_response
         return self._onebot_inbound_hook_response(status, body)
 
-    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> PluginResult:
+    def dispatch_configured_onebot_inbound_hook(
+        self,
+        hook: str,
+        event: Any,
+        transport: str,
+        *,
+        dry_run: bool = False,
+        effective_self_id: str = '',
+    ) -> PluginResult:
         """Target-dispatch one trusted adapter event under a closed manifest contract."""
         resolved = self._configured_onebot_inbound_hook(hook)
         if resolved is None:
@@ -468,6 +476,9 @@ class PluginHost:
             }
             if dry_run:
                 payload['dry_run'] = True
+            normalized_self_id = str(effective_self_id or '').strip()
+            if normalized_self_id:
+                payload['effective_self_id'] = normalized_self_id
             result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
                 '_qqa_internal_operation': operation,
                 '_qqa_internal_payload': payload,
@@ -1022,8 +1033,22 @@ class PluginRuntime:
     def dispatch_configured_external_webhook(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> PluginResult:
         return self.host().dispatch_configured_external_webhook(webhook, body, query)
 
-    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> PluginResult:
-        return self.host().dispatch_configured_onebot_inbound_hook(hook, event, transport, dry_run=dry_run)
+    def dispatch_configured_onebot_inbound_hook(
+        self,
+        hook: str,
+        event: Any,
+        transport: str,
+        *,
+        dry_run: bool = False,
+        effective_self_id: str = '',
+    ) -> PluginResult:
+        return self.host().dispatch_configured_onebot_inbound_hook(
+            hook,
+            event,
+            transport,
+            dry_run=dry_run,
+            effective_self_id=effective_self_id,
+        )
 
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
@@ -1057,8 +1082,22 @@ class PluginRuntime:
     def dispatch_configured_external_webhook_legacy(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         return self.dispatch_configured_external_webhook(webhook, body, query).to_legacy()
 
-    def dispatch_configured_onebot_inbound_hook_legacy(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> str | dict[str, Any] | None:
-        return self.dispatch_configured_onebot_inbound_hook(hook, event, transport, dry_run=dry_run).to_legacy()
+    def dispatch_configured_onebot_inbound_hook_legacy(
+        self,
+        hook: str,
+        event: Any,
+        transport: str,
+        *,
+        dry_run: bool = False,
+        effective_self_id: str = '',
+    ) -> str | dict[str, Any] | None:
+        return self.dispatch_configured_onebot_inbound_hook(
+            hook,
+            event,
+            transport,
+            dry_run=dry_run,
+            effective_self_id=effective_self_id,
+        ).to_legacy()
 
     async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))

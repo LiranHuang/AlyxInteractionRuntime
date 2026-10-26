@@ -58,7 +58,7 @@ class ModerationPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
-            self_id = str(event.get('self_id') or '').strip()
+            self_id = str(payload.get('effective_self_id') or event.get('self_id') or '').strip()
             user_id = next((str(event.get(key) or '').strip() for key in ('operator_id', 'sender_id', 'user_id') if str(event.get(key) or '').strip() and str(event.get(key) or '').strip() != self_id), '')
             group_id = str(event.get('group_id') or '').strip()
             if not user_id:
