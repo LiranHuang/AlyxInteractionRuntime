@@ -32,9 +32,6 @@ ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
 ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classification.v1'
 ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
-ARSENAL_ADMIN_CATALOG_OPERATION = 'arsenal.admin_catalog.v1'
-ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION = 'arsenal.admin_product_delete.v1'
-ARSENAL_ADMIN_PRODUCT_SAVE_OPERATION = 'arsenal.admin_product_save.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_QQMA_RECHARGE_ACTION_OPERATION = 'arsenal.qqma_recharge_action.v1'
 ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION = 'arsenal.telegram_recharge_update.v1'
@@ -540,88 +537,6 @@ class ArsenalPlugin:
                     'body': {'ok': bool(result.get('ok')), 'result': result},
                 },
             })
-        if operation == ARSENAL_ADMIN_CATALOG_OPERATION:
-            try:
-                result = self.service.admin_catalog()
-            except Exception as exc:
-                self.services.audit('arsenal_admin_catalog_failed', error_type=exc.__class__.__name__)
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
-                    },
-                })
-            if not isinstance(result, dict):
-                self.services.audit('arsenal_admin_catalog_failed', error_type='plugin_result_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
-                })
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
-            })
-        if operation == ARSENAL_ADMIN_PRODUCT_DELETE_OPERATION:
-            request = payload.get('request')
-            sku = request.get('sku') if isinstance(request, dict) else ''
-            try:
-                result = self.service.delete_admin_product(str(sku or '').strip())
-            except ValueError as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
-                })
-            except Exception as exc:
-                self.services.audit('arsenal_admin_product_delete_failed', error_type=exc.__class__.__name__)
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
-                    },
-                })
-            if not isinstance(result, dict):
-                self.services.audit('arsenal_admin_product_delete_failed', error_type='plugin_result_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
-                })
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
-            })
-        if operation == ARSENAL_ADMIN_PRODUCT_SAVE_OPERATION:
-            request = payload.get('request')
-            try:
-                result = self.service.save_admin_product(dict(request) if isinstance(request, dict) else {})
-            except ValueError as exc:
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'rejected', 'detail': str(exc)[:200]},
-                })
-            except Exception as exc:
-                self.services.audit('arsenal_admin_product_save_failed', error_type=exc.__class__.__name__)
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {
-                        'outcome': 'failed',
-                        'detail': str(exc)[:300],
-                        'error_type': exc.__class__.__name__,
-                    },
-                })
-            if not isinstance(result, dict):
-                self.services.audit('arsenal_admin_product_save_failed', error_type='plugin_result_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'failed'},
-                })
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'outcome': 'success', 'result': dict(result)},
-            })
         if operation == ARSENAL_CATALOG_ACTION_OPERATION:
             request = payload.get('request')
             action = str(request.get('action') or '').strip() if isinstance(request, dict) else ''
@@ -880,12 +795,12 @@ class ArsenalPlugin:
                     {
                         'key': 'catalog',
                         'title': '商品目录实时状态',
-                        'endpoint': '/admin/api/arsenal/catalog',
+                        'read_action': 'catalog_get',
                         'items_path': 'products',
                         'editable': True,
                         'identity_key': 'sku',
-                        'save_endpoint': '/admin/api/arsenal/products',
-                        'delete_endpoint': '/admin/api/arsenal/products/{sku}',
+                        'save_action': 'product_save',
+                        'delete_action': 'product_delete',
                         'columns': [
                             {'key': 'sku', 'label': 'SKU'},
                             {'key': 'name', 'label': '商品'},
@@ -911,7 +826,25 @@ class ArsenalPlugin:
                 {'key': 'catalog.mode', 'type': 'select', 'label': 'Catalog mode', 'options': ['legacy', 'locked', 'custom'], 'default': str(catalog.get('mode') or 'legacy')},
                 {'key': 'orders.review_mode', 'type': 'select', 'label': 'Order review mode', 'options': ['legacy', 'manual', 'strict'], 'default': str(orders.get('review_mode') or 'legacy')},
             ],
-            'actions': [],
+            'actions': [
+                {'key': 'catalog_get', 'label': 'Read catalog', 'danger': False},
+                {
+                    'key': 'product_save', 'label': 'Save catalog product', 'danger': False,
+                    'fields': [
+                        {'key': 'sku', 'label': 'SKU', 'type': 'text', 'required': True},
+                        {'key': 'name', 'label': '商品名称', 'type': 'text', 'required': True},
+                        {'key': 'category', 'label': '分类', 'type': 'text', 'required': True},
+                        {'key': 'status', 'label': '状态', 'type': 'select', 'options': ['available', 'hidden', 'disabled']},
+                        {'key': 'base_price_cny', 'label': '人民币价格', 'type': 'number', 'min': 0},
+                        {'key': 'aliases', 'label': '商品别名', 'type': 'string_list'},
+                        {'key': 'image_paths', 'label': '图片路径', 'type': 'string_list'},
+                    ],
+                },
+                {
+                    'key': 'product_delete', 'label': 'Delete catalog product', 'danger': True,
+                    'fields': [{'key': 'sku', 'label': 'SKU', 'type': 'text', 'required': True}],
+                },
+            ],
             'status': {
                 'handlers': [ARSENAL_HANDLER_KEY],
                 'state_dir': str(self.services.state_dir or ''),
@@ -919,6 +852,22 @@ class ArsenalPlugin:
                 'catalog_live_update': self._catalog_update_status(),
             },
         }
+
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Expose Arsenal administration solely through the generic plugin action API."""
+        request = dict(params or {})
+        if action == 'catalog_get':
+            result = self.service.admin_catalog()
+        elif action == 'product_save':
+            result = self.service.save_admin_product(request)
+        elif action == 'product_delete':
+            result = self.service.delete_admin_product(str(request.get('sku') or '').strip())
+        else:
+            raise ValueError('unknown_action')
+        if not isinstance(result, dict):
+            raise RuntimeError('arsenal_admin_action_result_invalid')
+        self.services.audit('arsenal_admin_action_completed', action=action, result_keys=sorted(str(key) for key in result))
+        return dict(result)
 
 
 def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> ArsenalPlugin:

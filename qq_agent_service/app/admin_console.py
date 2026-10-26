@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib
 import json
 import os
@@ -32,6 +33,48 @@ _DISPATCH_TAIL_MAX_BYTES = 8 * 1024 * 1024
 _DISPATCH_CACHE_TTL_SECONDS = 2.0
 _DISPATCH_CACHE_LOCK = threading.Lock()
 _DISPATCH_CACHE: dict[str, Any] = {'expires_at': 0.0, 'limit': 0, 'value': None}
+
+
+class PluginActionUnavailableError(RuntimeError):
+    """Raised when an admin action has no enabled, loaded plugin owner."""
+
+
+class PluginActionExecutionError(RuntimeError):
+    """Raised when a declared plugin admin action fails after admission."""
+
+
+def _schema_resources(schema: dict[str, Any], action_keys: set[str]) -> dict[str, Any]:
+    """Publish only resources backed by this plugin's declared generic actions."""
+    normalized = deepcopy(schema)
+    page = normalized.get('page')
+    if not isinstance(page, dict):
+        return normalized
+    raw_resources = page.get('resources')
+    if not isinstance(raw_resources, list):
+        return normalized
+    resources: list[dict[str, Any]] = []
+    for raw in raw_resources:
+        if not isinstance(raw, dict):
+            continue
+        read_action = str(raw.get('read_action') or '').strip()
+        save_action = str(raw.get('save_action') or '').strip()
+        delete_action = str(raw.get('delete_action') or '').strip()
+        editable = raw.get('editable') is True
+        if not read_action or read_action not in action_keys:
+            continue
+        if editable and not save_action:
+            continue
+        if (save_action and save_action not in action_keys) or (delete_action and delete_action not in action_keys):
+            continue
+        if set(raw) - {
+            'key', 'title', 'read_action', 'save_action', 'delete_action', 'items_path', 'editable',
+            'identity_key', 'columns', 'fields',
+        }:
+            continue
+        resources.append(deepcopy(raw))
+    page['resources'] = resources
+    normalized['page'] = page
+    return normalized
 
 
 def _plugin_version(name: str) -> str:
@@ -89,6 +132,13 @@ def plugin_catalog(runtime: PluginRuntime) -> dict[str, Any]:
                 status = dict(schema.get('status') or {})
                 status['admin_actions'] = 'handler_missing'
                 schema['status'] = status
+            if isinstance(schema, dict):
+                action_keys = {
+                    str(item.get('key') or '').strip()
+                    for item in list(schema.get('actions') or [])
+                    if isinstance(item, dict) and str(item.get('key') or '').strip()
+                }
+                schema = _schema_resources(schema, action_keys)
         except Exception as exc:
             schema_error = exc.__class__.__name__
             action_handler = False
@@ -236,9 +286,21 @@ def run_plugin_action(
     manifest = next((item for item in load_plugin_manifests(runtime.config_path) if item.name == plugin_name), None)
     if manifest is None:
         raise KeyError(plugin_name)
-    instance = _plugin_instance(runtime, manifest)
+    if not manifest.enabled:
+        raise PluginActionUnavailableError('plugin_unavailable')
+    try:
+        instance = runtime.host().get_plugin(plugin_name)
+    except Exception as exc:
+        audit('admin_plugin_action_unavailable', plugin=plugin_name, action=action, error_type=exc.__class__.__name__)
+        raise PluginActionUnavailableError('plugin_unavailable') from exc
+    if instance is None:
+        raise PluginActionUnavailableError('plugin_unavailable')
     schema_provider = getattr(instance, 'admin_schema', None)
-    schema = schema_provider() if callable(schema_provider) else {}
+    try:
+        schema = schema_provider() if callable(schema_provider) else {}
+    except Exception as exc:
+        audit('admin_plugin_action_schema_failed', plugin=plugin_name, action=action, error_type=exc.__class__.__name__)
+        raise PluginActionExecutionError('plugin_action_schema_failed') from exc
     action_spec = next((
         item for item in list((schema or {}).get('actions') or [])
         if isinstance(item, dict) and str(item.get('key')) == action
@@ -274,7 +336,14 @@ def run_plugin_action(
     if not callable(handler):
         audit('admin_plugin_action_rejected', plugin=plugin_name, action=action, reason='handler_missing')
         raise ValueError('action_not_implemented')
-    result = handler(action, validated)
+    try:
+        result = handler(action, validated)
+    except ValueError:
+        audit('admin_plugin_action_rejected', plugin=plugin_name, action=action, reason='invalid_action_input')
+        raise
+    except Exception as exc:
+        audit('admin_plugin_action_failed', plugin=plugin_name, action=action, error_type=exc.__class__.__name__)
+        raise PluginActionExecutionError('plugin_action_failed') from exc
     audit('admin_plugin_action_completed', plugin=plugin_name, action=action, success=True)
     return {'success': True, 'plugin': plugin_name, 'action': action, 'result': result}
 

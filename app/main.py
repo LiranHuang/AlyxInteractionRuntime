@@ -27,6 +27,8 @@ from qq_agent_service.app.router import complete_private_main_menu_proactive_qqm
 from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
     CONSOLE_ROOT,
+    PluginActionExecutionError,
+    PluginActionUnavailableError,
     load_preferences as load_admin_preferences,
     plugin_catalog as admin_plugin_catalog,
     recent_dispatches as admin_recent_dispatches,
@@ -164,24 +166,6 @@ def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(error, str) and error.strip():
         raise RuntimeError(error)
     return unavailable
-
-
-def _weekly_legion_report_admin_status_decision() -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('weekly_legion_report', 'weekly_legion_report.admin_status.v1', {})
-
-
-def _arsenal_admin_catalog_decision() -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_catalog.v1', {})
-
-
-def _arsenal_admin_product_delete_decision(sku: str) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_delete.v1', {
-        'request': {'sku': str(sku or '').strip()},
-    })
-
-
-def _arsenal_admin_product_save_decision(body: dict[str, Any]) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.admin_product_save.v1', {'request': dict(body)})
 
 
 def _arsenal_telegram_recharge_update_decision(update: dict[str, Any], dry_run: bool) -> dict[str, Any] | None:
@@ -1910,6 +1894,10 @@ async def admin_plugin_action(plugin_name: str, action_name: str, request: Reque
         )
     except KeyError:
         raise HTTPException(status_code=404, detail='plugin_not_found')
+    except PluginActionUnavailableError:
+        raise HTTPException(status_code=503, detail='plugin_unavailable')
+    except PluginActionExecutionError:
+        raise HTTPException(status_code=502, detail='plugin_action_failed')
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1979,96 +1967,6 @@ async def admin_logs(request: Request):
         'audit': safe_log_excerpt(AUDIT_PATH),
         'qqagent': safe_log_excerpt(QQ_LOG_PATH),
     }
-
-
-@app.get('/admin/api/arsenal/catalog')
-async def admin_arsenal_catalog(request: Request):
-    ensure_admin_request(request)
-    decision = _arsenal_admin_catalog_decision()
-    if decision is None:
-        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
-    if not isinstance(result, dict):
-        raise HTTPException(status_code=500, detail='arsenal_admin_catalog_failed')
-    return result
-
-
-@app.post('/admin/api/arsenal/products')
-async def admin_arsenal_product_save(request: Request):
-    ensure_admin_request(request)
-    body = await request.json()
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='product_object_required')
-    decision = _arsenal_admin_product_save_decision(body)
-    if decision is None:
-        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    if str(decision.get('outcome') or '') == 'rejected' and isinstance(decision.get('detail'), str):
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
-    product = result.get('product') if isinstance(result, dict) else None
-    if (
-        not isinstance(result, dict)
-        or result.get('ok') is not True
-        or not isinstance(result.get('sku'), str)
-        or not result['sku'].strip()
-        or not isinstance(result.get('replaced'), bool)
-        or not isinstance(product, dict)
-        or product.get('sku') != result['sku']
-    ):
-        raise HTTPException(status_code=500, detail='arsenal_admin_product_save_failed')
-    audit('admin_arsenal_product_saved', {'sku': result['sku'], 'replaced': result['replaced']})
-    return result
-
-
-@app.delete('/admin/api/arsenal/products/{sku}')
-async def admin_arsenal_product_delete(sku: str, request: Request):
-    ensure_admin_request(request)
-    key = str(sku or '').strip()
-    if not key:
-        raise HTTPException(status_code=400, detail='sku_required')
-    decision = _arsenal_admin_product_delete_decision(key)
-    if decision is None:
-        raise HTTPException(status_code=503, detail='arsenal_plugin_unavailable')
-    if str(decision.get('outcome') or '') == 'rejected' and isinstance(decision.get('detail'), str):
-        raise HTTPException(status_code=400, detail=str(decision['detail'])[:200])
-    result = decision.get('result') if str(decision.get('outcome') or '') == 'success' else None
-    if (
-        not isinstance(result, dict)
-        or result.get('ok') is not True
-        or not isinstance(result.get('sku'), str)
-        or result['sku'] != key
-        or not isinstance(result.get('removed'), bool)
-    ):
-        raise HTTPException(status_code=500, detail='arsenal_admin_product_delete_failed')
-    audit('admin_arsenal_product_deleted', {'sku': key, 'removed': result['removed']})
-    return result
-
-
-@app.get('/admin/api/weekly-report')
-async def admin_weekly_report(request: Request):
-    ensure_admin_request(request)
-    try:
-        decision = _weekly_legion_report_admin_status_decision()
-    except Exception as exc:
-        audit('admin_weekly_report_plugin_unavailable', {'error_type': exc.__class__.__name__})
-        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
-    if not isinstance(decision, dict):
-        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
-    if (
-        set(decision) == {'outcome', 'error'}
-        and decision.get('outcome') == 'failed'
-        and isinstance(decision.get('error'), str)
-        and bool(decision['error'].strip())
-    ):
-        raise HTTPException(status_code=502, detail='weekly_report_plugin_failed')
-    result = decision.get('result') if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' else None
-    if not (
-        isinstance(result, dict)
-        and set(result) == {'status', 'pending_download_count', 'rejected_invalid_image', 'subgroups'}
-        and isinstance(result.get('subgroups'), list)
-    ):
-        raise HTTPException(status_code=503, detail='weekly_report_plugin_unavailable')
-    return result
 
 
 @app.get('/admin/api/knowledge')

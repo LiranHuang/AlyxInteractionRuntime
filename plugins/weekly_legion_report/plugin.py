@@ -164,8 +164,6 @@ class WeeklyLegionReportPlugin:
             ],
             'actions': [
                 {'key': 'inspect_weekly_report_state', 'label': 'Inspect weekly report state', 'danger': False},
-                {'key': 'resolve_pending_weekly_images', 'label': 'Resolve pending images', 'danger': False},
-                {'key': 'resend_weekly_report_image', 'label': 'Resend weekly report image', 'danger': False},
             ],
             'status': {
                 'handler': WEEKLY_LEGION_REPORT_HANDLER_KEY,
@@ -174,6 +172,18 @@ class WeeklyLegionReportPlugin:
                 'qqma_image_timeout_seconds': 180,
             },
         }
+
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if action != 'inspect_weekly_report_state':
+            raise ValueError('unknown_action')
+        result = weekly_legion_report.legacy_admin_status()
+        if not (
+            isinstance(result, dict)
+            and set(result) == {'status', 'pending_download_count', 'rejected_invalid_image', 'subgroups'}
+            and isinstance(result.get('subgroups'), list)
+        ):
+            raise RuntimeError('weekly_report_admin_status_invalid')
+        return dict(result)
 
 
 def create_plugin(config: dict[str, Any] | None = None, services: PluginServices | None = None) -> WeeklyLegionReportPlugin:

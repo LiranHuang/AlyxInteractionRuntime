@@ -258,10 +258,13 @@ def main() -> None:
         assert "'page': {" in source
         featured[plugin_name] = source
     assert "'resources': [" in featured['arsenal']
-    assert "/admin/api/arsenal/catalog" in featured['arsenal']
+    assert "'read_action': 'catalog_get'" in featured['arsenal']
     assert "'editable': True" in featured['arsenal']
-    assert "'save_endpoint': '/admin/api/arsenal/products'" in featured['arsenal']
-    assert "'delete_endpoint': '/admin/api/arsenal/products/{sku}'" in featured['arsenal']
+    assert "'save_action': 'product_save'" in featured['arsenal']
+    assert "'delete_action': 'product_delete'" in featured['arsenal']
+    assert '/admin/api/arsenal/' not in featured['arsenal']
+    assert 'pluginAction(plugin,action,params={})' in js
+    assert 'resource.read_action' in js and 'resource.save_action' in js and 'resource.delete_action' in js
     assert 'readResourceForm' in js and 'resource-editor' in css
 
     with tempfile.TemporaryDirectory() as temp_dir:

@@ -176,12 +176,17 @@ function resourceField(spec,value){
 function readResourceForm(form,draft){
   const value={...draft};form.querySelectorAll("[data-key]").forEach(input=>{let next=input.value.trim();if(input.dataset.kind==="number")next=next===""?"":Number(next);else if(input.dataset.kind==="string_list")next=next.split(",").map(item=>item.trim()).filter(Boolean);value[input.dataset.key]=next});return value;
 }
-async function renderResource(container,resource){
+async function pluginAction(plugin,action,params={}){
+  const response=await api("/admin/api/plugins/"+encodeURIComponent(plugin.name)+"/actions/"+encodeURIComponent(action),{method:"POST",body:JSON.stringify({params})});
+  if(!response||response.success!==true)throw new Error("plugin_action_failed");
+  return response.result;
+}
+async function renderResource(container,plugin,resource){
   const card=node("section","form-section resource-section");card.append(node("h3","",resource.title||resource.key||"数据"));
   const body=node("div","resource-body");body.append(node("p","muted","加载中…"));card.append(body);container.append(card);
   const reload=async()=>{
     try{
-      const data=await api(resource.endpoint);body.replaceChildren();
+      const data=await pluginAction(plugin,resource.read_action);body.replaceChildren();
       const rows=resource.items_path?resource.items_path.split(".").reduce((value,key)=>value?.[key],data):data;
       if(!Array.isArray(rows)){body.append(node("pre","resource-json",JSON.stringify(data,null,2)));return}
       const columns=resource.columns||[],table=node("div","resource-table");
@@ -192,12 +197,12 @@ async function renderResource(container,resource){
         if(!editor)return;draft={...row};editor.replaceChildren(node("h4","",Object.keys(row).length?"编辑条目":"新增条目"));
         const grid=node("div","form-grid");(resource.fields||[]).forEach(spec=>grid.append(resourceField(spec,row[spec.key])));editor.append(grid);
         const actions=node("div","form-actions"),save=node("button","primary","保存条目"),clear=node("button","ghost","新建空白");save.type="submit";clear.type="button";clear.onclick=()=>drawEditor({});actions.append(save,clear);
-        const identity=String(row[resource.identity_key]||"");if(identity&&resource.delete_endpoint){const remove=node("button","danger","删除条目");remove.type="button";remove.onclick=async()=>{if(!confirm("确认删除 "+identity+"？"))return;try{await api(resource.delete_endpoint.replace("{"+resource.identity_key+"}",encodeURIComponent(identity)),{method:"DELETE"});toast("条目已删除");await reload()}catch(error){toast("删除失败："+error.message)}};actions.append(remove)}
+        const identity=String(row[resource.identity_key]||"");if(identity&&resource.delete_action){const remove=node("button","danger","删除条目");remove.type="button";remove.onclick=async()=>{if(!confirm("确认删除 "+identity+"？"))return;try{await pluginAction(plugin,resource.delete_action,{[resource.identity_key]:identity});toast("条目已删除");await reload()}catch(error){toast("删除失败："+error.message)}};actions.append(remove)}
         editor.append(actions);
       };
       rows.slice(0,100).forEach(row=>{const item=node(resource.editable?"button":"div","resource-row");if(resource.editable){item.type="button";item.onclick=()=>drawEditor(row)}columns.forEach(column=>item.append(node("span","",safeValue(row[column.key]))));table.append(item)});
       body.append(table);if(!rows.length)body.append(node("p","muted","暂无数据。"));
-      if(editor){editor.onsubmit=async event=>{event.preventDefault();try{await api(resource.save_endpoint,{method:"POST",body:JSON.stringify(readResourceForm(editor,draft))});toast("条目已保存");await reload()}catch(error){toast("保存失败："+error.message)}};drawEditor({});body.append(editor)}
+      if(editor){editor.onsubmit=async event=>{event.preventDefault();try{await pluginAction(plugin,resource.save_action,readResourceForm(editor,draft));toast("条目已保存");await reload()}catch(error){toast("保存失败："+error.message)}};drawEditor({});body.append(editor)}
     }catch(error){body.replaceChildren(node("p","error","加载失败："+error.message))}
   };
   await reload();
@@ -208,7 +213,7 @@ function renderFeature(plugin){
   const meta=node("div","feature-meta");[plugin.enabled?"已启用":"已禁用","v"+plugin.version,"priority "+plugin.priority].forEach(value=>meta.append(node("span","",value)));hero.append(meta);
   const settings=$("featureSettings");appendSettings(settings,schema.settings||[]);
   const save=node("button","primary","保存并重载");save.type="button";save.onclick=async()=>{try{await api("/admin/api/plugins/"+encodeURIComponent(plugin.name),{method:"PATCH",body:JSON.stringify({settings:readSettings(settings)})});toast("业务配置已更新");await loadAll(false);const fresh=state.plugins.find(item=>item.name===plugin.name);setView("feature",fresh)}catch(error){toast("保存失败："+error.message)}};settings.append(save);
-  (page.resources||[]).forEach(resource=>renderResource(settings,resource));
+  (page.resources||[]).forEach(resource=>renderResource(settings,plugin,resource));
   renderFacts($("featureStatus"),schema.status||{});renderActions($("featureActions"),plugin);
 }
 function renderPreferences(){
