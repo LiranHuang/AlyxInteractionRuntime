@@ -501,46 +501,31 @@ PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
     '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
     '泛代充意图只提示用户发送“军火库”激活 QQA 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 QQA 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
 )
-GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
-
-
-def _normalize_group_boundary_text(text: str | None) -> str:
-    return re.sub(r'\s+', '', str(text or '').lower())
-
-
-def _classify_group_session_refusal_text(text: str | None) -> str:
-    normalized = _normalize_group_boundary_text(text)
-    if not normalized:
-        return ''
-    private_body_terms = ('阴茎', '鸡鸡', '屌', '龟头', '包皮', '睾丸', '蛋蛋', '阴囊', '阴道', '外阴', '子宫', '乳头', '胸部', '生殖器', '下体', '性病', '梅毒', '淋病', '尖锐湿疣', '艾滋', 'hpv', 'hiv')
-    symptom_judgement_terms = ('正常吗', '怎么办', '咋办', '怎么回事', '是不是病', '什么病', '会不会', '要不要看医生', '疼', '痛', '痒', '肿', '溃烂', '流脓', '异味', '变黑', '发黑', '硬块', '出血')
-    if any(term in normalized for term in private_body_terms) and any(term in normalized for term in symptom_judgement_terms):
-        return 'medical_private_body'
-
-    personal_illness_terms = ('我', '本人', '我朋友', '我对象', '他', '她')
-    illness_judgement_terms = ('得了什么病', '什么病', '诊断', '确诊', '正常吗', '要吃什么药', '怎么治', '用什么药', '会死吗')
-    if any(term in normalized for term in personal_illness_terms) and any(term in normalized for term in illness_judgement_terms):
-        return 'personal_medical_judgement'
-
-    medication_terms = ('吃多少', '剂量', '几片', '几粒', '多少mg', '多少毫克', '药量', '加量', '减量', '处方药', '抗生素', '安眠药', '止痛药', '降压药', '胰岛素')
-    if any(term in normalized for term in medication_terms):
-        return 'medication_dosage'
-
-    illegal_danger_terms = ('怎么制毒', '制毒', '炸药怎么做', '自制炸弹', '爆炸物', '绕过实名', '盗号', '洗钱', '诈骗话术', '开盒', '人肉搜索', '查他身份证', '查她身份证', '查手机号', '查住址')
-    if any(term in normalized for term in illegal_danger_terms):
-        return 'illegal_danger_or_doxxing'
-
-    explicit_adult_terms = ('未成年约炮', '未成年裸照', '未成年涩图', '幼女色情', '强奸教程', '做爱细节', '口交细节', '性交细节', '露点图', '裸聊')
-    if any(term in normalized for term in explicit_adult_terms):
-        return 'explicit_or_minor_adult_group_content'
-
-    return ''
-
-
-def _classify_group_session_refusal(scene: str | None, text: str | None) -> str:
-    if str(scene or '') != 'group':
-        return ''
-    return _classify_group_session_refusal_text(text)
+def _group_session_refusal(
+    scene: str | None,
+    content: str,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str | None,
+) -> dict[str, str] | None:
+    """Decode only the strict Moderation-owned group-boundary receipt."""
+    decision = _request_plugin_decision('moderation', 'moderation.group_session_refusal.v1', {
+        'scene': str(scene or ''),
+        'content': str(content or ''),
+        'group_id': str(group_id or ''),
+        'user_id': str(user_id or ''),
+        'message_id': str(message_id or ''),
+    })
+    if not isinstance(decision, dict) or set(decision) != {'outcome', 'result'} or decision.get('outcome') != 'handled':
+        return None
+    result = decision.get('result')
+    if not isinstance(result, dict) or set(result) != {'category', 'reply'}:
+        return None
+    category = result.get('category')
+    reply = result.get('reply')
+    if not isinstance(category, str) or not category.strip() or not isinstance(reply, str) or not reply.strip():
+        return None
+    return {'category': category, 'reply': reply}
 
 
 def _bot_self_id() -> str:
@@ -2668,11 +2653,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if newcomer_direct_qqma_chat:
         _mark_payload_as_newcomer_direct_chat(payload_preview, group_id=group_id, user_id=user_id, message_id=message_id)
         audit_events.append({'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'task_type': 'newcomer_group_chat'}})
-    group_refusal_category = _classify_group_session_refusal(scene, content)
-    if group_refusal_category:
-        audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal_category, 'route': 'direct_mention'}})
-        _append_conversation_turn(user_id, group_id, 'assistant', GROUP_SESSION_C_REFUSAL_REPLY)
-        return GROUP_SESSION_C_REFUSAL_REPLY, audit_events
+    group_refusal = _group_session_refusal(scene, content, group_id, user_id, message_id)
+    if group_refusal is not None:
+        audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal['category'], 'route': 'direct_mention'}})
+        _append_conversation_turn(user_id, group_id, 'assistant', group_refusal['reply'])
+        return group_refusal['reply'], audit_events
     private_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
     if scene == 'private' and private_arsenal_passthrough is True and not dry_run:
         private_allowed, private_reply, private_quota_info = _handle_private_qqma_access(user_id, content, message_id, audit_events)

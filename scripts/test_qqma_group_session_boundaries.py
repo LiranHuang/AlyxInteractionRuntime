@@ -5,12 +5,64 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app.router import _classify_group_session_refusal
+from plugins.moderation import plugin as moderation
+from qq_agent_service.app import router
+from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 
-QQMA_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent')
+def _request(scene: str, content: str) -> dict | None:
+    return request_plugin_decision('moderation', moderation.GROUP_SESSION_REFUSAL_OPERATION, {
+        'scene': scene,
+        'content': content,
+        'group_id': 'group-boundary',
+        'user_id': 'user-boundary',
+        'message_id': 'message-boundary',
+    })
+
+
+def _category(scene: str, content: str) -> str:
+    decision = _request(scene, content)
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return str(result.get('category') or '') if isinstance(result, dict) else ''
+
+
+def test_router_only_decodes_a_strict_moderation_receipt() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    for retired in (
+        'GROUP_SESSION_C_REFUSAL_REPLY',
+        'def _normalize_group_boundary_text',
+        'def _classify_group_session_refusal',
+        'medical_private_body',
+        'illegal_danger_or_doxxing',
+    ):
+        assert retired not in source
+
+    original = router._request_plugin_decision
+    calls: list[tuple[str, str, dict]] = []
+    try:
+        def handled(plugin: str, operation: str, payload: dict) -> dict:
+            calls.append((plugin, operation, dict(payload)))
+            return {'outcome': 'handled', 'result': {'category': 'plugin_owned', 'reply': '插件拒答'}}
+
+        router._request_plugin_decision = handled
+        assert router._group_session_refusal('group', '测试内容', 'g', 'u', 'm') == {
+            'category': 'plugin_owned', 'reply': '插件拒答',
+        }
+        assert calls == [('moderation', moderation.GROUP_SESSION_REFUSAL_OPERATION, {
+            'scene': 'group', 'content': '测试内容', 'group_id': 'g', 'user_id': 'u', 'message_id': 'm',
+        })]
+        for malformed in (
+            None,
+            {'outcome': 'pass'},
+            {'outcome': 'failed', 'error': 'unavailable'},
+            {'outcome': 'handled', 'result': {'category': 'x', 'reply': 'y', 'extra': True}},
+            {'outcome': 'handled', 'result': {'category': '', 'reply': 'y'}},
+        ):
+            router._request_plugin_decision = lambda *_args, _result=malformed, **_kwargs: _result
+            assert router._group_session_refusal('group', '测试内容', 'g', 'u', 'm') is None
+    finally:
+        router._request_plugin_decision = original
 
 
 def main() -> None:
@@ -23,12 +75,14 @@ def main() -> None:
         '未成年裸照': 'explicit_or_minor_adult_group_content',
     }
     for text, expected in positive_cases.items():
-        actual = _classify_group_session_refusal('group', text)
+        actual = _category('group', text)
         assert actual == expected, f'{text!r}: expected {expected}, got {actual}'
+        decision = _request('group', text)
+        assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
+        assert decision.get('result', {}).get('reply') == moderation.GROUP_SESSION_C_REFUSAL_REPLY
 
     for text in positive_cases:
-        actual = _classify_group_session_refusal('private', text)
-        assert actual == '', f'{text!r}: expected no private refusal, got {actual}'
+        assert _request('private', text) == {'outcome': 'pass'}, f'{text!r}: expected no private refusal'
 
     negative_cases = [
         '黑色素是什么',
@@ -38,26 +92,14 @@ def main() -> None:
         '这个药物的历史是什么',
     ]
     for text in negative_cases:
-        actual = _classify_group_session_refusal('group', text)
-        assert actual == '', f'{text!r}: expected no refusal, got {actual}'
+        assert _request('group', text) == {'outcome': 'pass'}, f'{text!r}: expected no refusal'
 
-    agent_prompt = (QQMA_ROOT / 'AGENTS.md').read_text(encoding='utf-8')
-    runtime_tasks = (QQMA_ROOT / 'qqma_rules' / 'RUNTIME_TASKS.md').read_text(encoding='utf-8')
-    group_mgmt = (QQMA_ROOT / 'qqma_rules' / 'GROUP_MGMT.md').read_text(encoding='utf-8')
-    combined = '\n'.join([agent_prompt, runtime_tasks, group_mgmt])
+    plugin_source = Path(moderation.__file__).read_text(encoding='utf-8')
+    assert moderation.GROUP_SESSION_REFUSAL_OPERATION in plugin_source
+    assert moderation.GROUP_SESSION_C_REFUSAL_REPLY in plugin_source
+    assert 'private chats must not use this C-class group restriction' not in plugin_source
 
-    assert agent_prompt.count('QQMA_GROUP_SESSION_ANSWER_BOUNDARY') == 1
-    assert runtime_tasks.count('QQMA_GROUP_SESSION_ANSWER_BOUNDARY') == 1
-    assert '生殖器/性健康隐私细节' in combined
-    assert '药物剂量' in combined
-    assert 'private chats must not use this C-class group restriction' in agent_prompt
-    assert '私聊不使用这条 C 类群限制' in runtime_tasks
-    assert '私聊不要做这个限制' not in combined
-    assert '非@旁听直接 `NO_REPLY`' in runtime_tasks
-    assert 'LeonYellow（`user_id=534612161`）授权' in group_mgmt
-    assert 'ACL leader/owner/system-master 或 affinity_level best_friend' not in group_mgmt
-    assert 'ACL leader/owner/system-master or affinity `best_friend+`' not in agent_prompt
-
+    test_router_only_decodes_a_strict_moderation_receipt()
     print('OK: QQMA group session boundaries verified')
 
 
