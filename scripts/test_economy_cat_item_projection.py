@@ -42,6 +42,88 @@ def test_economy_cat_item_provenance_is_closed() -> None:
     ]
 
 
+def test_economy_cat_feeding_context_is_a_read_only_target_operation() -> None:
+    from qq_agent_service.app import cat_feeding
+    plugin = economy.EconomyPlugin()
+    expected = {
+        'enabled': True, 'user_id': 'u1', 'store': '猫猫士多店', 'category': 'cat_feeding',
+        'items': [], 'total_count': 0, 'policy': 'safe',
+    }
+    original = cat_feeding.injection_context
+    try:
+        cat_feeding.injection_context = lambda user_id: dict(expected, user_id=user_id)
+        context = PluginContext.from_legacy('', {
+            '_qqa_internal_operation': economy.QQMA_CAT_FEEDING_CONTEXT_OPERATION,
+            '_qqa_internal_payload': {'user_id': 'u1'},
+        })
+        assert plugin.on_message(context).payload['decision'] == {
+            'outcome': 'available', 'result': expected,
+        }
+        cat_feeding.injection_context = lambda _user_id: (_ for _ in ()).throw(RuntimeError('inventory unavailable'))
+        failed = plugin.on_message(context).payload['decision']
+        assert failed['outcome'] == 'failed' and 'RuntimeError:inventory unavailable' in failed['error']
+    finally:
+        cat_feeding.injection_context = original
+
+
+def test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory() -> None:
+    from qq_agent_service.app import router
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app import cat_feeding' not in source
+    assert 'cat_feeding.injection_context(' not in source
+    expected = {
+        'enabled': True, 'user_id': 'u1', 'store': '猫猫士多店', 'category': 'cat_feeding',
+        'items': [], 'total_count': 0, 'policy': 'safe',
+    }
+    valid_item = {'item_id': 'cat_feed:fish', 'name': '小鱼干', 'count': 1}
+    original = router._request_plugin_decision
+    calls = []
+    try:
+        router._request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or {'outcome': 'available', 'result': expected}
+        assert router._cat_feeding_context_from_economy(user_id='u1', audit_events=[]) == expected
+        assert calls == [('economy', 'economy.qqma_cat_feeding_context.v1', {'user_id': 'u1'})]
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=1)}
+        assert router._cat_feeding_context_from_economy(user_id='u1', audit_events=[]) == dict(expected, items=[valid_item], total_count=1)
+        for decision in (
+            None,
+            {'outcome': 'failed', 'error': 'storage'},
+            {'outcome': 'available', 'result': []},
+            {'outcome': 'available', 'result': {'enabled': True, 'items': []}},
+            {'outcome': 'available', 'result': dict(expected, user_id='other-user')},
+            {'outcome': 'available', 'result': dict(expected, total_count=True)},
+            {'outcome': 'available', 'result': dict(expected, total_count='0')},
+            {'outcome': 'available', 'result': dict(expected, items=['not-a-mapping'], total_count=1)},
+            {'outcome': 'available', 'result': dict(expected, items=[dict(valid_item, count=True)], total_count=1)},
+            {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=2)},
+        ):
+            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
+            result = router._cat_feeding_context_from_economy(user_id='u1', audit_events=[])
+            assert result.get('enabled') is False
+    finally:
+        router._request_plugin_decision = original
+
+
+def test_router_cat_feeding_context_reaches_the_real_economy_target() -> None:
+    from qq_agent_service.app import cat_feeding, router
+    plugin = economy.EconomyPlugin()
+    expected = {
+        'enabled': True, 'user_id': 'u2', 'store': '猫猫士多店', 'category': 'cat_feeding',
+        'items': [], 'total_count': 0, 'policy': 'safe',
+    }
+    original_context = cat_feeding.injection_context
+    original_route = router._route_named_plugin
+    try:
+        cat_feeding.injection_context = lambda user_id: dict(expected, user_id=user_id)
+        router._route_named_plugin = lambda name, content, context: (
+            plugin.on_message(PluginContext.from_legacy(content, context or {})).payload
+            if name == 'economy' else None
+        )
+        assert router._cat_feeding_context_from_economy(user_id='u2', audit_events=[]) == expected
+    finally:
+        cat_feeding.injection_context = original_context
+        router._route_named_plugin = original_route
+
+
 def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
     from qq_agent_service.app import qqma_session_mirror as mirror
     source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
@@ -71,4 +153,4 @@ def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     finally: router._request_plugin_decision = original
 
 if __name__ == '__main__':
-    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')
+    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_cat_feeding_context_is_a_read_only_target_operation(); test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory(); test_router_cat_feeding_context_reaches_the_real_economy_target(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')

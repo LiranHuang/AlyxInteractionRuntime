@@ -21,7 +21,6 @@ from typing import Any
 
 from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
-from qq_agent_service.app import cat_feeding
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
@@ -65,6 +64,64 @@ def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None 
 def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
+
+
+def _cat_feeding_context_from_economy(*, user_id: str | None, audit_events: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Obtain cat-feeding state from its economy owner without fabricating inventory."""
+    audit_payload = {'user_id': str(user_id or '')}
+    try:
+        decision = _request_plugin_decision(
+            'economy',
+            'economy.qqma_cat_feeding_context.v1',
+            {'user_id': str(user_id or '')},
+        )
+    except Exception as exc:
+        if audit_events is not None:
+            audit_events.append({'event_type': 'qqma_cat_feeding_context_unavailable', 'payload': {
+                **audit_payload, 'error_type': exc.__class__.__name__,
+            }})
+        return {'enabled': False, 'reason': 'economy_context_unavailable'}
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'result'}
+        and decision.get('outcome') == 'available'
+        and isinstance(decision.get('result'), dict)
+    ):
+        result = decision['result']
+        required = {'enabled', 'user_id', 'store', 'category', 'items', 'total_count', 'policy'}
+        items = result.get('items')
+        item_counts_are_valid = isinstance(items, list) and all(
+            isinstance(item, dict)
+            and isinstance(item.get('item_id'), str)
+            and bool(item.get('item_id'))
+            and isinstance(item.get('name'), str)
+            and bool(item.get('name'))
+            and isinstance(item.get('count'), int)
+            and not isinstance(item.get('count'), bool)
+            and item['count'] > 0
+            for item in items
+        )
+        if (
+            required.issubset(result)
+            and isinstance(result.get('enabled'), bool)
+            and str(result.get('user_id') or '') == str(user_id or '')
+            and item_counts_are_valid
+            and isinstance(result.get('total_count'), int)
+            and not isinstance(result.get('total_count'), bool)
+            and result['total_count'] == sum(item['count'] for item in items)
+            and all(isinstance(result.get(field), str) and result[field] for field in ('store', 'category', 'policy'))
+        ):
+            return dict(result)
+    if audit_events is not None:
+        event_type = 'qqma_cat_feeding_context_failed' if (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'error'}
+            and decision.get('outcome') == 'failed'
+            and isinstance(decision.get('error'), str)
+            and decision['error'].strip()
+        ) else 'qqma_cat_feeding_context_malformed'
+        audit_events.append({'event_type': event_type, 'payload': audit_payload})
+    return {'enabled': False, 'reason': 'economy_context_unavailable'}
 
 
 def _project_qqma_wardrobe_metadata(
@@ -893,7 +950,7 @@ def _build_qqma_prompt_payload(
     recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
-    cat_feeding_ctx = cat_feeding.injection_context(str(user_id or ''))
+    cat_feeding_ctx = _cat_feeding_context_from_economy(user_id=user_id, audit_events=audit_events)
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
     scene = 'group' if group_id else 'private'
     arsenal_tool_context = _arsenal_qqa_tool_context(
