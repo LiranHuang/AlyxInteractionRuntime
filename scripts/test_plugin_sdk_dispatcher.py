@@ -722,6 +722,40 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         raise AssertionError('duplicate admitted-message action must fail closed')
 
 
+def test_configured_post_normalization_message_gates_are_closed_and_targeted():
+    class GatePlugin:
+        name = 'moderation'
+        priority = 10
+
+        def __init__(self):
+            self.payloads = []
+            self.decision = {'outcome': 'terminal', 'status': 200, 'body': {'accepted': True, 'handled': True}}
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {'gate': 'moderation-recall', 'operation': 'moderation.group_recall_policy.v1', 'unavailable': 'pass'}
+    manifest = PluginManifest(name='moderation', module='plugins.moderation', config={'post_normalization_message_gate': spec})
+    plugin = GatePlugin()
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'moderation', 'priority': 10})()]
+    payload = {'scene': 'group', 'group_id': 'g1'}
+    assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) == (200, {'accepted': True, 'handled': True})
+    assert plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
+    for decision in ({}, {'outcome': 'pass'}, {'outcome': 'terminal', 'status': True, 'body': {}}, {'outcome': 'terminal', 'status': 200, 'body': 'bad'}):
+        plugin.decision = decision
+        assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
+    assert PluginHost([PluginManifest(name='moderation', module='plugins.moderation', enabled=False, config={'post_normalization_message_gate': spec})]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
+    for invalid_spec in ({'gate': 'moderation-recall', 'operation': 'other.policy.v1', 'unavailable': 'pass'}, {'gate': 'bad gate', 'operation': 'moderation.group_recall_policy.v1', 'unavailable': 'pass'}, {'gate': 'moderation-recall', 'operation': 'moderation.group_recall_policy.v1', 'unavailable': 'closed'}):
+        try:
+            PluginHost([PluginManifest(name='moderation', module='plugins.moderation', config={'post_normalization_message_gate': invalid_spec})]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload)
+        except Exception as exc:
+            assert exc.__class__.__name__ == 'ConfiguredPluginPostNormalizationMessageGateError'
+        else:
+            raise AssertionError('invalid post-normalization gate must fail closed')
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -739,4 +773,5 @@ if __name__ == '__main__':
     test_configured_health_projections_are_target_only_and_preserve_failure_contracts()
     test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
     test_configured_admitted_message_actions_are_closed_and_targeted()
+    test_configured_post_normalization_message_gates_are_closed_and_targeted()
     print('OK: plugin SDK dispatcher verified')

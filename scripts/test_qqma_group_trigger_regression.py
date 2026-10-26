@@ -99,7 +99,6 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         'gate': main.group_message_access_decision,
         'reply': main._message_replies_to_bot,
         'runtime': main.plugin_runtime,
-        'moderation': main._moderation_group_recall_policy,
         'non_at': main._non_at_business_ingress_decision,
         'handle': main.handle_message,
         'audit': main.audit,
@@ -112,8 +111,8 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda self, _action, _payload: True,
             'dispatch_configured_admitted_message_ingress_gates': lambda self, _event: None,
+            'dispatch_configured_post_normalization_message_gate': lambda self, _gate, _payload: None,
         })()
-        main._moderation_group_recall_policy = lambda _payload: None
         main._non_at_business_ingress_decision = lambda *args, **kwargs: None
         main.handle_message = lambda *args, **kwargs: dispatched.append((args, kwargs)) or ('__NO_REPLY__', [])
         main.audit = lambda *args, **kwargs: None
@@ -133,7 +132,6 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.group_message_access_decision = original['gate']
         main._message_replies_to_bot = original['reply']
         main.plugin_runtime = original['runtime']
-        main._moderation_group_recall_policy = original['moderation']
         main._non_at_business_ingress_decision = original['non_at']
         main.handle_message = original['handle']
         main.audit = original['audit']

@@ -759,6 +759,10 @@ plugins:
   - group.join_welcome
   state_dir: qq_agent_service/state/join_request
   config:
+    post_normalization_message_gate:
+      gate: moderation-recall
+      operation: moderation.group_recall_policy.v1
+      unavailable: pass
     onebot_inbound_hooks:
       request.friend:
         operation: join_workflows.friend_request_approval.v1

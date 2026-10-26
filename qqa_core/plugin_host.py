@@ -34,6 +34,7 @@ _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
+_POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -62,6 +63,10 @@ class ConfiguredPluginAdmittedMessageIngressGateError(ValueError):
 
 class ConfiguredPluginAdmittedMessageActionError(ValueError):
     """A manifest-declared post-normalization message action is malformed or ambiguous."""
+
+
+class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
+    """A manifest-declared post-normalization message gate is malformed or ambiguous."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -896,6 +901,61 @@ class PluginHost:
             and decision['wrote']
         )
 
+    @classmethod
+    def _validate_post_normalization_message_gate_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
+        raw = manifest.config.get('post_normalization_message_gate') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'gate', 'operation', 'unavailable'}:
+            raise ConfiguredPluginPostNormalizationMessageGateError(f'post_normalization_message_gate_spec_invalid:{manifest.name}')
+        gate = raw.get('gate')
+        operation = raw.get('operation')
+        unavailable = raw.get('unavailable')
+        if not isinstance(gate, str) or not _HTTP_CAPABILITY.fullmatch(gate):
+            raise ConfiguredPluginPostNormalizationMessageGateError(f'post_normalization_message_gate_name_invalid:{manifest.name}')
+        if not isinstance(operation, str) or not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+            raise ConfiguredPluginPostNormalizationMessageGateError(f'post_normalization_message_gate_operation_invalid:{manifest.name}')
+        if not isinstance(unavailable, str) or unavailable not in _POST_NORMALIZATION_MESSAGE_GATE_POLICIES:
+            raise ConfiguredPluginPostNormalizationMessageGateError(f'post_normalization_message_gate_unavailable_invalid:{manifest.name}')
+        return {'gate': gate, 'operation': operation, 'unavailable': unavailable}
+
+    def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
+        target = str(gate or '').strip()
+        declared: tuple[PluginManifest, dict[str, str]] | None = None
+        for manifest in self.manifests:
+            spec = self._validate_post_normalization_message_gate_spec(manifest)
+            if spec is None or spec['gate'] != target:
+                continue
+            if declared is not None:
+                raise ConfiguredPluginPostNormalizationMessageGateError(f'post_normalization_message_gate_ambiguous:{target}')
+            declared = (manifest, spec)
+        if declared is None:
+            return None
+        manifest, spec = declared
+        if not manifest.enabled:
+            return None
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': dict(payload) if isinstance(payload, dict) else {},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_post_normalization_message_gate_dispatch_error', gate=target, plugin=manifest.name, error_type=exc.__class__.__name__)
+            return None
+        if result.type == PluginResultType.PASS:
+            return None
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+            return None
+        if not (isinstance(decision, dict) and set(decision) == {'outcome', 'status', 'body'} and decision.get('outcome') == 'terminal'):
+            return None
+        status = decision.get('status')
+        body = decision.get('body')
+        if isinstance(status, int) and not isinstance(status, bool) and isinstance(body, dict):
+            return status, dict(body)
+        return None
+
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
         if expected_type == 'mapping':
@@ -1119,6 +1179,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_ingress_gates(event)
+
+    def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
+        return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)
 
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)

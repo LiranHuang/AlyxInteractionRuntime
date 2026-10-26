@@ -46,7 +46,16 @@ class ModerationPlugin:
             from plugins.moderation.group_recall_policy import GroupRecallPolicy
             payload = context.extras.get('_qqa_internal_payload')
             result = GroupRecallPolicy(self.services.audit).evaluate(payload if isinstance(payload, dict) else {})
-            return PluginResult.reply_('', plugin=self.name, payload={'moderation_operation': operation, 'decision': {'outcome': 'success', **result}})
+            group_result = result.get('group_result') if isinstance(result, dict) else None
+            if isinstance(group_result, dict) and group_result.get('handled') is True:
+                reason = str(group_result.get('reason') or '')
+                key = {'target_group_message_recall': 'target_group_recall', 'main_group_target_image_recall': 'target_image_recall'}.get(reason)
+                if key:
+                    return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                        'outcome': 'terminal', 'status': 200,
+                        'body': {'accepted': True, 'handled': True, 'reason': reason, key: group_result},
+                    }})
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}

@@ -31,7 +31,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'guarded': main._process_snowluma_message_guarded,
-        'moderation': main._moderation_group_recall_policy,
         'non_at_ingress': main._non_at_business_ingress_decision,
         'audit': main.audit,
     }
@@ -42,9 +41,9 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
+            'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
         })()
         main._process_snowluma_message_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
-        main._moderation_group_recall_policy = lambda _payload: None
         main._non_at_business_ingress_decision = lambda *_args, **_kwargs: None
         main.audit = lambda *_args, **_kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
@@ -65,7 +64,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
         main._process_snowluma_message_guarded = originals['guarded']
-        main._moderation_group_recall_policy = originals['moderation']
         main._non_at_business_ingress_decision = originals['non_at_ingress']
         main.audit = originals['audit']
 

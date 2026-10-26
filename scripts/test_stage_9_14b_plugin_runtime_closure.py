@@ -1576,13 +1576,17 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
                 '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
                 '_qqa_internal_payload': {'scene': 'group', 'group_id': '111840729', 'user_id': '1736651719', 'message_id': 'm1', 'dry_run': False},
             })).to_legacy()
-            assert isinstance(result, dict) and result['decision']['group_result']['reason'] == 'target_group_message_recall'
+            assert isinstance(result, dict)
+            decision = result['decision']
+            assert decision['outcome'] == 'terminal' and decision['status'] == 200
+            assert decision['body']['reason'] == 'target_group_message_recall'
+            assert decision['body']['target_group_recall']['handled'] is True
             assert calls == [('m1', {})]
             unlock = plugin.on_message(PluginContext(content='', extras={
                 '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
                 '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
             })).to_legacy()
-            assert isinstance(unlock, dict) and unlock['decision']['unlock_result']['unlocked'] is True
+            assert isinstance(unlock, dict) and unlock['decision'] == {'outcome': 'pass'}
     finally:
         group_recall_policy.message_transport = original_transport
         group_recall_policy.get_snowluma_client = original_client
@@ -1590,6 +1594,8 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert '_recall_target_group_message' not in source
     assert '_delete_msg_for_recall' not in source
+    assert 'def _moderation_group_recall_policy(' not in source
+    assert 'moderation.group_recall_policy.v1' not in source
 
 
 def test_moderation_user_poke_reply_is_plugin_owned() -> None:
