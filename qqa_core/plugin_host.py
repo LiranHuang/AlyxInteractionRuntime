@@ -952,7 +952,7 @@ class PluginHost:
             return None
         status = decision.get('status')
         body = decision.get('body')
-        if isinstance(status, int) and not isinstance(status, bool) and isinstance(body, dict):
+        if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 and isinstance(body, dict):
             return status, dict(body)
         return None
 

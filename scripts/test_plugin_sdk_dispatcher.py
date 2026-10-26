@@ -10,6 +10,7 @@ from qqa_core.plugin_host import (
     ConfiguredPluginHttpCapabilityError,
     ConfiguredPluginOneBotInboundHookError,
     PluginHost,
+    build_default_plugin_host,
 )
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
@@ -743,10 +744,11 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     payload = {'scene': 'group', 'group_id': 'g1'}
     assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) == (200, {'accepted': True, 'handled': True})
     assert plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
-    for decision in ({}, {'outcome': 'pass'}, {'outcome': 'terminal', 'status': True, 'body': {}}, {'outcome': 'terminal', 'status': 200, 'body': 'bad'}):
+    for decision in ({}, {'outcome': 'pass'}, {'outcome': 'terminal', 'status': True, 'body': {}}, {'outcome': 'terminal', 'status': 99, 'body': {}}, {'outcome': 'terminal', 'status': 600, 'body': {}}, {'outcome': 'terminal', 'status': 200, 'body': 'bad'}):
         plugin.decision = decision
         assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
     assert PluginHost([PluginManifest(name='moderation', module='plugins.moderation', enabled=False, config={'post_normalization_message_gate': spec})]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
+    assert PluginHost([PluginManifest(name='moderation', module='plugins.missing', config={'post_normalization_message_gate': spec})]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
     for invalid_spec in ({'gate': 'moderation-recall', 'operation': 'other.policy.v1', 'unavailable': 'pass'}, {'gate': 'bad gate', 'operation': 'moderation.group_recall_policy.v1', 'unavailable': 'pass'}, {'gate': 'moderation-recall', 'operation': 'moderation.group_recall_policy.v1', 'unavailable': 'closed'}):
         try:
             PluginHost([PluginManifest(name='moderation', module='plugins.moderation', config={'post_normalization_message_gate': invalid_spec})]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload)
@@ -754,6 +756,30 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
             assert exc.__class__.__name__ == 'ConfiguredPluginPostNormalizationMessageGateError'
         else:
             raise AssertionError('invalid post-normalization gate must fail closed')
+    duplicate = PluginManifest(name='second', module='plugins.second', config={'post_normalization_message_gate': {
+        'gate': 'moderation-recall', 'operation': 'second.group_recall_policy.v1', 'unavailable': 'pass',
+    }})
+    try:
+        PluginHost([manifest, duplicate]).dispatch_configured_post_normalization_message_gate('moderation-recall', payload)
+    except Exception as exc:
+        assert exc.__class__.__name__ == 'ConfiguredPluginPostNormalizationMessageGateError'
+        assert str(exc) == 'post_normalization_message_gate_ambiguous:moderation-recall'
+    else:
+        raise AssertionError('duplicate post-normalization message gate must fail closed')
+
+    configured_host = build_default_plugin_host()
+    configured = [item for item in configured_host.manifests if isinstance(item.config, dict) and 'post_normalization_message_gate' in item.config]
+    assert [(item.name, item.config['post_normalization_message_gate']) for item in configured] == [('moderation', spec)]
+    configured_manifest = configured[0]
+    configured_plugin = GatePlugin()
+    configured_host.plugins = [type('Loaded', (), {
+        'manifest': configured_manifest,
+        'instance': configured_plugin,
+        'name': configured_manifest.name,
+        'priority': configured_manifest.priority,
+    })()]
+    assert configured_host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) == (200, {'accepted': True, 'handled': True})
+    assert configured_plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
 
 
 if __name__ == '__main__':
