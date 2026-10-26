@@ -27,7 +27,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
+from qq_agent_service.app.manager_core import is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
@@ -1130,12 +1130,6 @@ def load_config() -> dict:
 
 
 
-def _quota_exempt(task_type: str, weekly_report_control: bool) -> bool:
-    if weekly_report_control:
-        return True
-    return task_type in {'unsafe', 'knowledge_rebuild_command'}
-
-
 def _is_active_newcomer_direct_qqma_chat(scene: str | None, group_id: str | None, user_id: str | None, has_bot_mention: bool) -> bool:
     if str(scene or '') != 'group' or not has_bot_mention:
         return False
@@ -1227,9 +1221,19 @@ def _qqma_result_used_image_generation(result: dict[str, Any], reply: str) -> bo
     return _reply_has_generated_image_media(reply)
 
 
-def _handle_group_quota_for_qqma(group_id: str | None, user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
+def _handle_group_quota_for_qqma(
+    group_id: str | None,
+    user_id: str | None,
+    content: str,
+    message_id: str | None,
+    audit_events: list[dict],
+    *,
+    task_type: str,
+    weekly_report_control: bool,
+) -> tuple[bool, str | None, dict[str, Any] | None]:
     decision = _request_plugin_decision('economy', 'economy.qqma_group_access.v1', {
         'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
+        'task_type': str(task_type or ''), 'weekly_report_control': weekly_report_control is True,
     })
     if decision is None:
         quota_info = {'economy_enabled': False, 'service_unavailable': True}
@@ -2684,8 +2688,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if not try_acquire(conversation_id):
             audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
             return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
-        if scene == 'group' and not newcomer_direct_qqma_chat and not _quota_exempt(classify_task_type(content), weekly_report_control):
-            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
+        if scene == 'group' and not newcomer_direct_qqma_chat:
+            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
+                group_id, user_id, content, message_id, audit_events,
+                task_type=task_type, weekly_report_control=weekly_report_control,
+            )
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
             payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
@@ -2714,8 +2721,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_acquired', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     qqma_direct_reply = False
     try:
-        if scene == 'group' and not newcomer_direct_qqma_chat and not _quota_exempt(classify_task_type(content), weekly_report_control):
-            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(group_id, user_id, content, message_id, audit_events)
+        if scene == 'group' and not newcomer_direct_qqma_chat:
+            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
+                group_id, user_id, content, message_id, audit_events,
+                task_type=task_type, weekly_report_control=weekly_report_control,
+            )
             qqma_quota_info = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
             payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''

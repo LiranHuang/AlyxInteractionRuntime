@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -86,6 +88,27 @@ def test_explicitly_enabled_group_retains_quota_increment() -> None:
     assert decision['audit_events'][0]['event_type'] == 'group_quota_checked'
 
 
+def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None:
+    economy = _plugin(['g-paid'])
+    for task_type, weekly_report_control, expected_reason in (
+        ('chat', True, 'weekly_report_control'),
+        ('unsafe', False, 'unsafe'),
+        ('knowledge_rebuild_command', False, 'knowledge_rebuild_command'),
+    ):
+        with Patch(economy_module, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not check quota'))), \
+             Patch(economy_module, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not increment quota'))), \
+             Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not charge access'))):
+            decision = economy.qqma_group_access(
+                group_id='g-paid', user_id='10001', content='test', message_id='m-exempt',
+                task_type=task_type, weekly_report_control=weekly_report_control,
+            )
+        assert decision['allowed'] is True
+        assert decision['bypassed'] is True
+        assert decision['bypass_reason'] == expected_reason
+        assert decision['quota_info'] == {}
+        assert decision['audit_events'][0]['event_type'] == 'economy_qqma_group_quota_bypassed'
+
+
 def test_private_daily_access_is_owned_by_the_economy_plugin() -> None:
     economy = _plugin([])
     calls: list[dict] = []
@@ -114,7 +137,9 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
         return {'handled': True, 'decision': decision}
 
     with Patch(router, '_route_named_plugin', route_named):
-        allowed, reply, quota_info = router._handle_group_quota_for_qqma('g1', 'u1', 'chat', 'm1', [])
+        allowed, reply, quota_info = router._handle_group_quota_for_qqma(
+            'g1', 'u1', 'chat', 'm1', [], task_type='chat', weekly_report_control=False,
+        )
         extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
             group_id='g1', message_id='m2', quota_info={}, audit_events=[],
@@ -122,8 +147,53 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
     assert allowed is True and reply is None and quota_info == {'economy_enabled': False}
     assert extra_allowed is True and extra_reply is None
     assert calls == [
-        {'operation': 'economy.qqma_group_access.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'content': 'chat', 'message_id': 'm1'}},
+        {'operation': 'economy.qqma_group_access.v1', 'payload': {
+            'group_id': 'g1', 'user_id': 'u1', 'content': 'chat', 'message_id': 'm1',
+            'task_type': 'chat', 'weekly_report_control': False,
+        }},
         {'operation': 'economy.qqma_extra_usage.v1', 'payload': {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm2', 'meta': {}}},
+    ]
+
+
+def test_router_passes_identical_group_quota_facts_for_sync_and_async_paths() -> None:
+    captured: list[dict] = []
+
+    def run(*, async_enabled: bool) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(router, 'has_access', lambda _user_id: False))
+            stack.enter_context(patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False))
+            stack.enter_context(patch.object(router, '_route_named_plugin', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, '_route_affinity_command', lambda **_kwargs: None))
+            stack.enter_context(patch.object(router, 'check_rate_limit', lambda *_args, **_kwargs: True))
+            stack.enter_context(patch.object(router, 'maybe_handle_reset_command', lambda *_args, **_kwargs: (False, '')))
+            stack.enter_context(patch.object(router, 'is_persona_question', lambda _content: False))
+            stack.enter_context(patch.object(router, 'get_recent', lambda *_args, **_kwargs: []))
+            stack.enter_context(patch.object(router, '_record_user_seen', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, '_read_group_member_identity_for_prompt', lambda **_kwargs: None))
+            stack.enter_context(patch.object(router, '_route_plugins', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'analysis', 'content': kwargs['content']}))
+            stack.enter_context(patch.object(router, 'should_async', lambda *_args, **_kwargs: (async_enabled, 'analysis', 'group:g-paid', False)))
+            stack.enter_context(patch.object(router, 'try_acquire', lambda *_args, **_kwargs: True))
+            stack.enter_context(patch.object(router, 'release', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None))
+            stack.enter_context(patch.object(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, _events, *, task_type, weekly_report_control: captured.append({
+                'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
+                'task_type': task_type, 'weekly_report_control': weekly_report_control,
+            }) or (True, None, {})))
+            stack.enter_context(patch.object(router, 'generate_model_reply', lambda *_args, **_kwargs: {'reply': 'sync reply'}))
+            stack.enter_context(patch.object(router, 'wait_briefly_or_defer', lambda *_args, **_kwargs: (True, {'reply': 'async reply'})))
+            reply, _events = router.handle_message(
+                'group', 'u-paid', 'g-paid', '普通问题', message_id=f'quota-{async_enabled}',
+                raw_text='普通问题', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
+            )
+        assert reply == ('async reply' if async_enabled else 'sync reply')
+
+    run(async_enabled=False)
+    run(async_enabled=True)
+    assert captured == [
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-False', 'task_type': 'analysis', 'weekly_report_control': False},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-True', 'task_type': 'analysis', 'weekly_report_control': False},
     ]
 
 
@@ -135,7 +205,10 @@ def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -
     economy.qqma_extra_usage = lambda **kwargs: calls.append(('extra', kwargs)) or {'allowed': True, 'audit_events': []}
     economy.qqma_private_access_context = lambda **kwargs: calls.append(('context', kwargs)) or {'wallet_available': 8}
     for operation, payload in (
-        ('economy.qqma_group_access.v1', {'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1'}),
+        ('economy.qqma_group_access.v1', {
+            'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1',
+            'task_type': 'unsafe', 'weekly_report_control': True,
+        }),
         ('economy.qqma_private_access.v1', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
         ('economy.qqma_extra_usage.v1', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
         ('economy.qqma_private_access_context.v1', {'user_id': 'u1'}),
@@ -144,7 +217,10 @@ def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -
         legacy = result.to_legacy()
         assert isinstance(legacy, dict) and legacy['economy_operation'] == operation and isinstance(legacy['decision'], dict)
     assert calls == [
-        ('group', {'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1'}),
+        ('group', {
+            'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1',
+            'task_type': 'unsafe', 'weekly_report_control': True,
+        }),
         ('private', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
         ('extra', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
         ('context', {'user_id': 'u1'}),
@@ -154,7 +230,9 @@ def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -
 def test_router_preserves_economy_unavailable_bypasses() -> None:
     events: list[dict] = []
     with Patch(router, '_route_named_plugin', lambda *_args, **_kwargs: None):
-        allowed, reply, quota_info = router._handle_group_quota_for_qqma('g1', 'u1', 'chat', 'm1', events)
+        allowed, reply, quota_info = router._handle_group_quota_for_qqma(
+            'g1', 'u1', 'chat', 'm1', events, task_type='chat', weekly_report_control=False,
+        )
         extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
             group_id='g1', message_id='m2', quota_info={}, audit_events=events,
@@ -184,6 +262,7 @@ def test_router_has_no_direct_group_quota_or_extra_wallet_imports() -> None:
     assert 'qqma_private_access(' not in source
     assert 'qqma_extra_usage(' not in source
     assert 'qqma_private_access_context(' not in source
+    assert 'def _quota_exempt' not in source
 
 
 if __name__ == '__main__':
@@ -191,8 +270,10 @@ if __name__ == '__main__':
     test_production_economy_config_is_explicit_group_opt_in()
     test_economy_commands_are_inert_in_a_group_outside_the_allowlist()
     test_explicitly_enabled_group_retains_quota_increment()
+    test_economy_owns_all_group_quota_exemptions_before_quota_mutation()
     test_private_daily_access_is_owned_by_the_economy_plugin()
     test_router_only_delegates_group_access_and_extra_charging_to_economy_service()
+    test_router_passes_identical_group_quota_facts_for_sync_and_async_paths()
     test_economy_plugin_exposes_all_qqma_operations_through_internal_context()
     test_router_preserves_economy_unavailable_bypasses()
     test_router_has_no_direct_group_quota_or_extra_wallet_imports()

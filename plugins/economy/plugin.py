@@ -28,6 +28,7 @@ QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
 QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_CAT_FEEDING_CONTEXT_OPERATION = 'economy.qqma_cat_feeding_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
+QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES = frozenset({'unsafe', 'knowledge_rebuild_command'})
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
@@ -108,10 +109,33 @@ class EconomyPlugin:
         user_id: str | None,
         content: str,
         message_id: str | None,
+        task_type: str | None = None,
+        weekly_report_control: bool = False,
     ) -> dict[str, Any]:
         """Own QQMA group quota admission and merit charging for opted-in groups only."""
         gid = str(group_id or '').strip()
         uid = str(user_id or '').strip()
+        bypass_reason = (
+            'weekly_report_control'
+            if weekly_report_control is True
+            else str(task_type or '').strip()
+            if str(task_type or '').strip() in QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES
+            else ''
+        )
+        if bypass_reason:
+            return {
+                'allowed': True,
+                'bypassed': True,
+                'bypass_reason': bypass_reason,
+                'quota_info': {},
+                'audit_events': [{
+                    'event_type': 'economy_qqma_group_quota_bypassed',
+                    'payload': {
+                        'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''),
+                        'reason': bypass_reason, 'task_type': str(task_type or ''),
+                    },
+                }],
+            }
         if not self.group_enabled(gid):
             return {
                 'allowed': True,
@@ -377,6 +401,7 @@ class EconomyPlugin:
             decision = self.qqma_group_access(
                 group_id=payload.get('group_id'), user_id=payload.get('user_id'),
                 content=str(payload.get('content') or ''), message_id=payload.get('message_id'),
+                task_type=payload.get('task_type'), weekly_report_control=payload.get('weekly_report_control') is True,
             )
         elif operation == QQMA_PRIVATE_ACCESS_OPERATION:
             decision = self.qqma_private_access(
