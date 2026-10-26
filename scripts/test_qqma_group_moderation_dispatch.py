@@ -7,12 +7,27 @@ from plugins.proactive import runtime
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
+from qqa_core import load_plugin_manifests
 from qqa_plugin_sdk import PluginServices
 
 
 def _topic_payload() -> dict:
     ProactivePlugin().setup(PluginServices())
     return runtime._topic_payload("123456789", {"entries": []})
+
+
+def _moderation_prompt_manifest_position() -> int:
+    manifests = load_plugin_manifests()
+    position, moderation = next(
+        (position, manifest)
+        for position, manifest in enumerate(manifests)
+        if manifest.name == "moderation"
+    )
+    assert moderation.enabled is True
+    assert moderation.qqma_prompt_injection == {
+        "operation": "moderation.qqma_prompt_fragments.v1",
+    }
+    return position
 
 
 def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
@@ -43,7 +58,7 @@ def test_tick_carries_plugin_moderation_fragment_and_executes_model_actions() ->
     assert moderation_fragments == [{
         "slot": "group_moderation", "priority": 20,
         "lines": QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
-        "owner": "moderation", "manifest_position": 31,
+        "owner": "moderation", "manifest_position": _moderation_prompt_manifest_position(),
     }]
     rendered = _message_text_for_payload(payload)
     assert rendered.count("【QQMA群管上下文】") == 1
