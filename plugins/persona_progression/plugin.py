@@ -10,6 +10,7 @@ from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     apply_affinity_delta,
     get_affinity_context,
+    get_chapter_unlock_notice_text,
     get_affinity_status_text,
     get_memory_album_text,
     get_weekly_settlement_text,
@@ -29,6 +30,7 @@ AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
 QQMA_PROFILE_CONTEXT_OPERATION = 'persona_progression.qqma_profile_context.v1'
 RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
+CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
@@ -58,6 +60,7 @@ class PersonaProgressionPlugin:
             QQMA_PROMPT_FRAGMENTS_OPERATION,
             QQMA_PROFILE_CONTEXT_OPERATION,
             RECORD_USER_SEEN_OPERATION,
+            CHAPTER_UNLOCK_NOTICE_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
@@ -80,7 +83,24 @@ class PersonaProgressionPlugin:
             return self._qqma_profile_context(payload)
         if operation == RECORD_USER_SEEN_OPERATION:
             return self._record_user_seen(payload)
+        if operation == CHAPTER_UNLOCK_NOTICE_OPERATION:
+            return self._chapter_unlock_notice(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _chapter_unlock_notice(self, payload: dict[str, Any]) -> PluginResult:
+        """Own chapter-unlock notice interpretation and profile-state access."""
+        try:
+            notice = get_chapter_unlock_notice_text(
+                str(payload.get('user_id') or ''),
+                payload.get('affinity_ret') if isinstance(payload.get('affinity_ret'), dict) else {},
+            )
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'available', 'result': {'text': str(notice or '')},
+            }})
+        except Exception as exc:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
+            }})
 
     def _record_user_seen(self, payload: dict[str, Any]) -> PluginResult:
         """Own the nonterminal profile-seen mutation for one inbound message."""

@@ -25,7 +25,6 @@ from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_ac
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.user_profile_service import get_chapter_unlock_notice_text
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
 STOP = threading.Event()
@@ -582,7 +581,7 @@ def _send_chapter_unlock_notice(
     uid = str(user_id or route.get('user_id') or '').strip()
     if not uid:
         return {'sent': False, 'reason': 'missing_user_id'}
-    text = get_chapter_unlock_notice_text(uid, ret)
+    text = _chapter_unlock_notice_text(uid, ret)
     if not text:
         return {'sent': False, 'reason': 'empty_notice'}
     context = {
@@ -625,6 +624,28 @@ def _send_chapter_unlock_notice(
         notice_preview=preview_text(text, 160),
     )
     return sent if isinstance(sent, dict) else {'sent': False, 'reason': 'invalid_send_result'}
+
+
+def _chapter_unlock_notice_text(user_id: str, affinity_ret: dict[str, Any]) -> str:
+    """Request persona-owned chapter notice text without blocking mirror delivery."""
+    try:
+        decision = request_plugin_decision(
+            'persona_progression',
+            'persona_progression.chapter_unlock_notice.v1',
+            {'user_id': str(user_id or ''), 'affinity_ret': dict(affinity_ret or {})},
+        )
+    except Exception:
+        return ''
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'result'}
+        and decision.get('outcome') == 'available'
+        and isinstance(decision.get('result'), dict)
+        and set(decision['result']) == {'text'}
+        and isinstance(decision['result'].get('text'), str)
+    ):
+        return decision['result']['text']
+    return ''
 
 
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:

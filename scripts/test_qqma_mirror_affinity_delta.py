@@ -136,9 +136,9 @@ def test_mirror_profile_typed_failure_receipts_keep_stage_audits():
 def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
     calls = []
     old_send = mirror.send_private_reply
-    old_notice = mirror.get_chapter_unlock_notice_text
+    old_notice = mirror._chapter_unlock_notice_text
     try:
-        mirror.get_chapter_unlock_notice_text = lambda uid, ret: f'【章节解锁】{uid}:{ret["chapter"]}'
+        mirror._chapter_unlock_notice_text = lambda uid, ret: f'【章节解锁】{uid}:{ret["chapter"]}'
         mirror.send_private_reply = lambda user_id, text, **kwargs: calls.append((user_id, text, kwargs)) or {'success': True}
         sent = mirror._send_chapter_unlock_notice(
             route={'route_key': 'private:534612161', 'session_id': 'sess1', 'user_id': '534612161'},
@@ -149,7 +149,7 @@ def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
         )
     finally:
         mirror.send_private_reply = old_send
-        mirror.get_chapter_unlock_notice_text = old_notice
+        mirror._chapter_unlock_notice_text = old_notice
 
     assert sent['success'] is True
     assert calls == [(
@@ -167,6 +167,46 @@ def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
             'dedupe_ttl_seconds': 3600,
         },
     )]
+
+
+def test_chapter_unlock_notice_is_persona_owned_and_mirror_fail_closed():
+    from qqa_plugin_sdk import PluginContext, PluginResultType
+
+    plugin = persona_progression.PersonaProgressionPlugin()
+    old_notice = persona_progression.get_chapter_unlock_notice_text
+    old_request = mirror.request_plugin_decision
+    try:
+        calls = []
+        persona_progression.get_chapter_unlock_notice_text = lambda user_id, affinity_ret: calls.append((user_id, affinity_ret)) or '【章节解锁】C4'
+        result = plugin.on_message(PluginContext.from_legacy('', {
+            '_qqa_internal_operation': persona_progression.CHAPTER_UNLOCK_NOTICE_OPERATION,
+            '_qqa_internal_payload': {'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4}},
+        }))
+        assert result.type == PluginResultType.REPLY
+        assert result.payload['decision'] == {'outcome': 'available', 'result': {'text': '【章节解锁】C4'}}
+        assert calls == [('u-1', {'chapter_unlocked': True, 'chapter': 4})]
+
+        requests = []
+        def available(plugin_name, operation, payload):
+            requests.append((plugin_name, operation, payload))
+            return {'outcome': 'available', 'result': {'text': '【章节解锁】C4'}}
+        mirror.request_plugin_decision = available
+        assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True, 'chapter': 4}) == '【章节解锁】C4'
+        assert requests == [('persona_progression', persona_progression.CHAPTER_UNLOCK_NOTICE_OPERATION, {
+            'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4},
+        })]
+
+        for decision in (None, {'outcome': 'failed', 'error': 'store unavailable'}, {'outcome': 'available', 'result': {'text': 1}}, {'outcome': 'available', 'result': {'text': '', 'extra': True}}):
+            mirror.request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
+            assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True}) == ''
+        mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True}) == ''
+    finally:
+        persona_progression.get_chapter_unlock_notice_text = old_notice
+        mirror.request_plugin_decision = old_request
+
+    source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
+    assert 'get_chapter_unlock_notice_text' not in source
 
 
 def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
