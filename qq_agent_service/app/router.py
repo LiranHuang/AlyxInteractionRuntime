@@ -497,7 +497,6 @@ def _record_forward_incident_via_memory(
     }
 
 
-GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
     '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
@@ -1608,10 +1607,6 @@ def _is_leader_or_above(user_id: str | None) -> bool:
     return is_leader_or_above(user_id)
 
 
-def _is_group_card_audit_command(content: str, message_segments: list[dict] | None) -> bool:
-    return _strip_mentions(content, message_segments) in GROUP_CARD_AUDIT_COMMANDS
-
-
 def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
     decision = _request_plugin_decision('help', 'help.command_classification.v1', {
         'text': _strip_mentions(content, message_segments).strip(),
@@ -2413,9 +2408,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if affinity_reply is not None:
         _append_conversation_turn(user_id, group_id, 'assistant', affinity_reply)
         return affinity_reply, audit_events
-
-    allow_group_card_audit_bypass = _is_group_card_audit_command(content, message_segments) and _is_leader_or_above(user_id)
-    allow_help_bypass = _is_help_command(content, message_segments)
 
     weekly_report_control = _classify_weekly_report_control(content, raw_text, group_id, audit_events)
     if debug_skip_rate_limit:
