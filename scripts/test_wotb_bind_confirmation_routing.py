@@ -90,10 +90,10 @@ def main() -> None:
 
     original_has_pass = wotb_stats._has_wotb_stats_daily_pass  # noqa: SLF001
     original_fund_receive = wotb_stats.fund_receive_user
-    original_day = wotb_stats.current_quota_day
+    original_day = wotb_stats.beijing_date_str
     charges: list[tuple[str, int, str, str, str]] = []
     try:
-        wotb_stats.current_quota_day = lambda: '2026-05-18'
+        wotb_stats.beijing_date_str = lambda: '2026-05-18'
         wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
         wotb_stats.fund_receive_user = lambda uid, amount, reason, operator, tx_type='fund_receive': (charges.append((uid, amount, reason, operator, tx_type)) or ({'available': 9}, {'tx_id': 'tx_test'}))
         reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: '有效战绩结果')  # noqa: SLF001
@@ -119,7 +119,7 @@ def main() -> None:
     finally:
         wotb_stats._has_wotb_stats_daily_pass = original_has_pass  # noqa: SLF001
         wotb_stats.fund_receive_user = original_fund_receive
-        wotb_stats.current_quota_day = original_day
+        wotb_stats.beijing_date_str = original_day
 
     print('ok')
 
