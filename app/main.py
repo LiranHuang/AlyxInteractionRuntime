@@ -122,19 +122,6 @@ def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] |
     return dict(decision)
 
 
-def _join_workflows_newcomer_followup_active(group_id: str, user_id: str) -> bool:
-    try:
-        routed = _dispatch_named_plugin('join_workflows', '', {
-            '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
-            '_qqa_internal_payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')},
-        })
-    except Exception as exc:
-        audit('join_workflows_newcomer_followup_active_unavailable', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'error_type': exc.__class__.__name__})
-        return False
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    return isinstance(decision, dict) and decision.get('active') is True
-
-
 def _join_workflows_friend_request_approval_decision(event: dict[str, str], approval_channel: str) -> tuple[str, dict[str, Any] | None]:
     try:
         routed = _dispatch_named_plugin('join_workflows', '', {'_qqa_internal_operation': 'join_workflows.friend_request_approval.v1', '_qqa_internal_payload': {'event': dict(event), 'approval_channel': str(approval_channel)}})
