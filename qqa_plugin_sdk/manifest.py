@@ -28,6 +28,10 @@ class PluginManifest:
     # Opt-in pre-render context contributor. The host validates this closed
     # declaration before target-loading the plugin for one QQMA turn.
     qqma_prompt_context_enrichment: Any = None
+    # One plugin may provide a user-bound identity augmentation for a QQMA
+    # turn.  This is deliberately separate from ordinary prompt context so a
+    # plugin cannot claim core identity or Worker compatibility fields.
+    qqma_identity_augmentation: Any = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
@@ -52,6 +56,7 @@ class PluginManifest:
             state_dir=str(data.get('state_dir') or '').strip(),
             qqma_prompt_injection=data.get('qqma_prompt_injection'),
             qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
+            qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
         )
 
     @classmethod

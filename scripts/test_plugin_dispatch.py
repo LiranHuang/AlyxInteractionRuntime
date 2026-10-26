@@ -121,10 +121,55 @@ def test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots() -> None:
     assert plugin_dispatch.collect_qqma_prompt_fragments({}, runtime=Runtime(), dispatch=dispatch) == []
 
 
+def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -> None:
+    audits: list[tuple[str, dict]] = []
+    runtime = PluginRuntime(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
+    runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+        PluginManifest(name='identity', module='nope', enabled=True, priority=30, qqma_identity_augmentation={
+            'operation': 'identity.qqma_identity.v1',
+        }),
+        PluginManifest(name='invalid', module='nope', enabled=True, priority=1, qqma_identity_augmentation={
+            'operation': 'not_versioned',
+        }),
+        PluginManifest(name='disabled', module='nope', enabled=False, priority=2, qqma_identity_augmentation={
+            'operation': 'disabled.qqma_identity.v1',
+        }),
+    ], services=runtime.services)
+    calls: list[tuple[str, str, dict]] = []
+
+    def dispatch(name: str, _content: str, context: dict | None = None):
+        calls.append((name, str((context or {}).get('_qqa_internal_operation') or ''), dict((context or {}).get('_qqa_internal_payload') or {})))
+        return {'decision': {'outcome': 'available', 'identity': {
+            'user_id': '42', 'augmentation': {'profile_summary': 'bound'},
+        }}}
+
+    assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=runtime, dispatch=dispatch) == {
+        'user_id': '42', 'augmentation': {'profile_summary': 'bound'},
+    }
+    assert [(name, operation) for name, operation, _payload in calls] == [('identity', 'identity.qqma_identity.v1')]
+    assert any(event == 'qqma_identity_augmentation_declaration_invalid' and payload['plugin'] == 'invalid' for event, payload in audits)
+
+    def wrong_user(_name: str, _content: str, _context: dict | None = None):
+        return {'decision': {'outcome': 'available', 'identity': {
+            'user_id': '43', 'augmentation': {'profile_summary': 'must not leak'},
+        }}}
+
+    assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=runtime, dispatch=wrong_user) == {}
+    assert plugin_dispatch.collect_qqma_identity_augmentation({}, runtime=runtime, dispatch=dispatch) == {}
+
+    ambiguous_runtime = PluginRuntime(services=PluginServices(logger=lambda _event, _payload: None))
+    ambiguous_runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+        PluginManifest(name='first', module='nope', qqma_identity_augmentation={'operation': 'first.qqma_identity.v1'}),
+        PluginManifest(name='second', module='nope', qqma_identity_augmentation={'operation': 'second.qqma_identity.v1'}),
+    ], services=ambiguous_runtime.services)
+    assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=ambiguous_runtime, dispatch=lambda *_args: (_ for _ in ()).throw(AssertionError('must not dispatch'))) == {}
+
+
 if __name__ == '__main__':
     test_target_dispatch_uses_one_named_plugin_and_copies_payload_and_decision()
     test_target_dispatch_rejects_missing_pass_and_malformed_decisions()
     test_router_compatibility_and_runtime_entrypoint_use_the_neutral_facade()
     test_manifest_declared_prompt_contributors_are_target_only_and_closed()
     test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots()
+    test_identity_augmentation_provider_is_unique_target_only_and_user_bound()
     print('OK: plugin dispatch facade regression passed')

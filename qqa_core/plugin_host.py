@@ -706,6 +706,42 @@ class PluginHost:
             })
         return enrichers
 
+    def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
+        """Return the sole manifest-declared user identity augmentation provider.
+
+        Identity augmentation is intentionally not a normal prompt-context or
+        Worker-context capability: a QQMA turn has one current user identity,
+        and an ambiguous declaration must fail closed rather than select one
+        plugin by priority.
+        """
+        providers: list[dict[str, str | int]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_identity_augmentation
+            if raw is None:
+                continue
+            if not isinstance(raw, dict) or set(raw) != {'operation'}:
+                self.services.audit('qqma_identity_augmentation_declaration_invalid', plugin=manifest.name)
+                continue
+            operation = raw.get('operation')
+            if (
+                not isinstance(operation, str)
+                or not operation.startswith(f'{manifest.name}.')
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+            ):
+                self.services.audit('qqma_identity_augmentation_declaration_invalid', plugin=manifest.name)
+                continue
+            providers.append({
+                'plugin': manifest.name,
+                'operation': operation,
+                'priority': int(manifest.priority),
+                'manifest_position': self._manifest_position(manifest.name),
+            })
+        if len(providers) == 1:
+            return providers[0]
+        if providers:
+            self.services.audit('qqma_identity_augmentation_provider_ambiguous', plugins=[item['plugin'] for item in providers])
+        return None
+
     @staticmethod
     def _health_projection_unavailable(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
         result_keys = spec['result_keys']
@@ -1250,6 +1286,9 @@ class PluginRuntime:
 
     def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
         return self.host().qqma_prompt_context_enrichers()
+
+    def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
+        return self.host().qqma_identity_augmentation_provider()
 
     async def dispatch_configured_lifecycle(self, phase: str, checkpoint: str) -> list[ConfiguredPluginLifecycleReceipt]:
         return await self.host().dispatch_configured_lifecycle(phase, checkpoint)

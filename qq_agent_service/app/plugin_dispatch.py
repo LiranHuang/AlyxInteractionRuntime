@@ -125,6 +125,50 @@ def collect_qqma_prompt_context(
     return contexts, worker_context
 
 
+def collect_qqma_identity_augmentation(
+    payload: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    """Collect one user-bound identity augmentation through a closed contract.
+
+    The returned augmentation stays distinct from core transport identity and
+    generic plugin worker context.  A missing, conflicting, malformed, or
+    wrong-user provider produces no augmentation.
+    """
+    request = payload if isinstance(payload, dict) else {}
+    user_id = str(request.get('user_id') or '').strip()
+    if not user_id:
+        return {}
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    provider = selected_runtime.qqma_identity_augmentation_provider()
+    if not isinstance(provider, dict):
+        return {}
+    plugin = str(provider.get('plugin') or '')
+    operation = str(provider.get('operation') or '')
+    if not plugin or not operation:
+        return {}
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    try:
+        decision = request_plugin_decision(plugin, operation, deepcopy(request), dispatch=target_dispatch)
+    except Exception as exc:
+        plugin_audit('qqma_identity_augmentation_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
+        return {}
+    if not isinstance(decision, dict) or set(decision) != {'outcome', 'identity'} or decision.get('outcome') != 'available':
+        plugin_audit('qqma_identity_augmentation_receipt_invalid', plugin=plugin)
+        return {}
+    identity = decision.get('identity')
+    if not isinstance(identity, dict) or set(identity) != {'user_id', 'augmentation'}:
+        plugin_audit('qqma_identity_augmentation_receipt_invalid', plugin=plugin)
+        return {}
+    augmentation = _valid_qqma_context(identity.get('augmentation'))
+    if str(identity.get('user_id') or '').strip() != user_id or augmentation is None:
+        plugin_audit('qqma_identity_augmentation_receipt_invalid', plugin=plugin)
+        return {}
+    return {'user_id': user_id, 'augmentation': augmentation}
+
+
 def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:
     """Validate the narrow public receipt shape for one opted-in plugin."""
     if not isinstance(value, list) or len(value) > _QQMA_PROMPT_MAX_FRAGMENTS_PER_PLUGIN:
