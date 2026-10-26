@@ -1603,10 +1603,6 @@ def _merge_reference_user_context(
     return referenced
 
 
-def _is_leader_or_above(user_id: str | None) -> bool:
-    return is_leader_or_above(user_id)
-
-
 def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
     decision = _request_plugin_decision('help', 'help.command_classification.v1', {
         'text': _strip_mentions(content, message_segments).strip(),

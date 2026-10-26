@@ -72,6 +72,7 @@ def test_group_card_audit_command_grammar_is_not_duplicated_in_router() -> None:
     runtime_source = (ROOT / 'plugins' / 'group_card_audit' / 'runtime.py').read_text(encoding='utf-8')
     assert 'GROUP_CARD_AUDIT_COMMANDS' not in router_source
     assert 'def _is_group_card_audit_command(' not in router_source
+    assert 'def _is_leader_or_above(' not in router_source
     assert 'allow_group_card_audit_bypass' not in router_source
     assert 'allow_help_bypass' not in router_source
     for command in ('检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'):
