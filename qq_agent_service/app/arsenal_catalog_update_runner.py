@@ -374,17 +374,29 @@ def start_catalog_update_from_forced_request(
 
 
 def _active_run_payload(run_id: str, paths: dict[str, Path]) -> dict[str, Any]:
-    return {
+    record = arsenal_session_lifecycle.load_record(run_id)
+    payload = {
         'run_id': run_id,
         'task_type': TASK_TYPE,
         'artifact_root': str(paths['task_root']),
         'dispatch_path': str(paths['dispatch']),
         'updated_at': datetime.now(timezone.utc).isoformat(),
     }
+    if record:
+        payload['lifecycle_epoch'] = int(record.get('lifecycle_epoch') or 0)
+    return payload
 
 
 def set_active_run(run_id: str, paths: dict[str, Path]) -> None:
-    _write_json(ACTIVE_RUN_PATH, _active_run_payload(run_id, paths))
+    payload = _active_run_payload(run_id, paths)
+    try:
+        current = json.loads(ACTIVE_RUN_PATH.read_text(encoding='utf-8'))
+    except Exception:
+        current = {}
+    if isinstance(current, dict) and str(current.get('run_id') or '').strip() == run_id:
+        if isinstance(current.get('runner_process'), dict):
+            payload['runner_process'] = current['runner_process']
+    _write_json(ACTIVE_RUN_PATH, payload)
 
 
 def clear_active_run(run_id: str) -> None:
@@ -874,7 +886,7 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
     paths = artifact_paths(run_id)
     paths['task_root'].mkdir(parents=True, exist_ok=True)
     try:
-        arsenal_session_lifecycle.acquire_run(
+        lifecycle_record = arsenal_session_lifecycle.acquire_run(
             run_id,
             artifact_root=paths['task_root'],
             operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID),
@@ -886,6 +898,12 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
             operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID), server=server)
         _write_json(paths['dispatch'], safe_dispatch)
         set_active_run(run_id, paths)
+        if (
+            lifecycle_record.get('state') == 'LEASED'
+            and not lifecycle_record.get('expected_session_id')
+            and not lifecycle_record.get('openclaw_run_id')
+        ):
+            arsenal_session_lifecycle.register_bootstrap_process(run_id, pid=os.getpid())
     except Exception as exc:
         return _bootstrap_failure(paths, run_id, stage='bootstrap', exc=exc, login_succeeded=False)
     if not username or not password:
@@ -1052,6 +1070,15 @@ def _start_catalog_update_unclaimed(
         return {'started': False, 'run_id': update_run_id, 'task_id': update_run_id,
                 'submitted': False, 'reason': 'catalog_runner_spawn_failed'}
     audit('arsenal_catalog_update_runner_started', run_id=update_run_id, pid=proc.pid)
+    try:
+        arsenal_session_lifecycle.register_bootstrap_process(update_run_id, pid=proc.pid)
+    except Exception as exc:
+        audit(
+            'arsenal_catalog_update_runner_identity_registration_deferred',
+            run_id=update_run_id,
+            pid=proc.pid,
+            error_type=exc.__class__.__name__,
+        )
     return {
         'started': True,
         'run_id': update_run_id,

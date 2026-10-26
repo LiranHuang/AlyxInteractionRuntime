@@ -4090,6 +4090,33 @@ def test_catalog_update_start_claim_prevents_parallel_runners() -> None:
     assert blocked['active_run_id'] == 'run-1'
 
 
+def test_catalog_update_active_marker_persists_epoch_and_runner_identity() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        active = root / 'active_run.json'
+        lifecycle_root = root / 'lifecycle'
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', active),
+            patch.object(runner.arsenal_session_lifecycle, 'ACTIVE_RUN_PATH', active),
+            patch.object(runner.arsenal_session_lifecycle, 'LIFECYCLE_ROOT', lifecycle_root),
+            patch.object(runner.arsenal_session_lifecycle, 'LEASE_PATH', lifecycle_root / 'lease.json'),
+            patch.object(runner.arsenal_session_lifecycle, 'LOCK_PATH', lifecycle_root / 'lock'),
+        ):
+            record = runner.arsenal_session_lifecycle.acquire_run('run-identity')
+            paths = runner.artifact_paths('run-identity')
+            runner.set_active_run('run-identity', paths)
+            identity = runner.arsenal_session_lifecycle.bootstrap_process_identity()
+            runner.arsenal_session_lifecycle.register_bootstrap_process('run-identity', identity=identity)
+            marker = json.loads(active.read_text(encoding='utf-8'))
+
+    assert marker['run_id'] == 'run-identity'
+    assert marker['lifecycle_epoch'] == record['lifecycle_epoch']
+    assert marker['runner_process']['pid'] == identity['pid']
+    assert marker['runner_process']['start_ticks'] == identity['start_ticks']
+    assert marker['runner_process']['boot_id'] == identity['boot_id']
+
+
 def test_catalog_update_credentials_are_encrypted_at_rest() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         credential_path = Path(tmp) / 'credentials.json'

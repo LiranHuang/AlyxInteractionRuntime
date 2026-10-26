@@ -911,10 +911,11 @@ def test_unsubmitted_failure_releases_but_submitted_failure_does_not() -> None:
             patch.object(lifecycle, 'LIFECYCLE_ROOT', state),
             patch.object(lifecycle, 'LEASE_PATH', state / 'lease.json'),
             patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
+            patch.object(lifecycle, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
         ):
-            lifecycle.acquire_run('run-1')
+            lifecycle.acquire_run('run-1', artifact_root=root / 'artifacts' / 'run-1')
             lifecycle.release_unsubmitted('run-1', reason='login_failed')
-            second = lifecycle.acquire_run('run-2')
+            second = lifecycle.acquire_run('run-2', artifact_root=root / 'artifacts' / 'run-2')
             assert second['lifecycle_epoch'] == 2
             lifecycle.bind_session_identity('run-2', _snapshot(session_id='session-2', revision='revision-2'))
             lifecycle.mark_turn_submitted('run-2', 'turn-2')
@@ -924,6 +925,108 @@ def test_unsubmitted_failure_releases_but_submitted_failure_does_not() -> None:
                 assert str(exc) == 'cannot_release_submitted_lifecycle'
             else:
                 raise AssertionError('submitted turns keep the lease until cleanup')
+
+
+def _bootstrap_reconciliation_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    record = lifecycle.acquire_run('run-1', artifact_root=artifacts)
+    identity = {'pid': 43210, 'start_ticks': '98765', 'boot_id': 'boot-test'}
+    _write(active, {'run_id': 'run-1', 'lifecycle_epoch': record['lifecycle_epoch']})
+    monkeypatch.setattr(
+        lifecycle,
+        '_bootstrap_process_alive',
+        lambda value: lifecycle._same_bootstrap_process(value, identity),
+    )
+    lifecycle.register_bootstrap_process('run-1', identity=identity)
+    return {'state': state, 'artifacts': artifacts, 'active': active}
+
+
+def test_live_unbound_bootstrap_is_not_released(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
+    with patch.object(openclaw_cli, 'describe_session_identity') as describe:
+        unchanged = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+    assert unchanged['state'] == 'LEASED'
+    assert lifecycle.load_lease()['released_at'] is None
+    assert paths['active'].exists()
+    describe.assert_not_called()
+
+
+def test_dead_unbound_bootstrap_without_session_releases_exact_epoch(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
+    with patch.object(openclaw_cli, 'describe_session_identity', return_value={
+        'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID,
+    }) as describe:
+        released = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+        repeated = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['failure_reason'] == 'service_restart_before_session_bind'
+    assert lifecycle.load_lease()['released_at']
+    assert not paths['active'].exists()
+    status = json.loads((paths['artifacts'] / 'runner_status.json').read_text(encoding='utf-8'))
+    assert status['terminal'] is True
+    assert status['status'] == 'bootstrap_failed_before_session_bind'
+    assert repeated == released
+    assert describe.call_count == 1
+    assert lifecycle.acquire_run('run-2')['lifecycle_epoch'] == released['lifecycle_epoch'] + 1
+
+
+@pytest.mark.parametrize('describe_result,error,state', [
+    ({'exists': True}, None, 'IDENTITY_MISMATCH_HELD'),
+    (None, RuntimeError('gateway unavailable'), 'CLEANUP_FAILED_HELD'),
+])
+def test_dead_unbound_bootstrap_holds_when_session_absence_is_unproven(
+    tmp_path, monkeypatch, describe_result, error, state,
+) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
+    effect = error if error is not None else None
+    with patch.object(openclaw_cli, 'describe_session_identity', return_value=describe_result, side_effect=effect):
+        held = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+    assert held['state'] == state
+    assert lifecycle.load_lease()['released_at'] is None
+    assert paths['active'].exists()
+
+
+def test_unbound_bootstrap_reconciliation_rejects_wrong_epoch_and_bound_identity(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+
+    paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
+    marker = json.loads(paths['active'].read_text(encoding='utf-8'))
+    marker['lifecycle_epoch'] += 1
+    _write(paths['active'], marker)
+    with patch.object(openclaw_cli, 'describe_session_identity') as describe:
+        wrong_epoch = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+    assert wrong_epoch['state'] == 'LEASED'
+    describe.assert_not_called()
+
+    marker['lifecycle_epoch'] -= 1
+    _write(paths['active'], marker)
+    record = lifecycle.load_record('run-1')
+    record['expected_session_id'] = 'session-already-bound'
+    record['expected_lifecycle_revision'] = 'revision-already-bound'
+    lifecycle._write_json(lifecycle._record_path('run-1'), record)
+    with patch.object(openclaw_cli, 'describe_session_identity') as describe:
+        bound = lifecycle.reconcile_unbound_bootstrap_once('run-1')
+    assert bound['state'] == 'LEASED'
+    describe.assert_not_called()
 
 
 def test_delete_timeout_remains_unknown_and_restart_never_blind_retries() -> None:

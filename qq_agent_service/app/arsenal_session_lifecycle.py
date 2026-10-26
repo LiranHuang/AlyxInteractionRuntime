@@ -89,6 +89,59 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
             pass
 
 
+def _linux_boot_id() -> str:
+    try:
+        return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='utf-8').strip()
+    except OSError:
+        return ''
+
+
+def _linux_process_start_ticks(pid: int) -> str:
+    """Return Linux /proc start ticks so a recycled PID cannot pass the fence."""
+    try:
+        raw = Path(f'/proc/{int(pid)}/stat').read_text(encoding='utf-8')
+    except (OSError, ValueError):
+        return ''
+    try:
+        # comm is parenthesized and may contain spaces. Fields after the final
+        # ')' begin at field 3; starttime is field 22, hence offset 19.
+        suffix = raw.rsplit(')', 1)[1].strip().split()
+        return str(suffix[19]).strip()
+    except (IndexError, ValueError):
+        return ''
+
+
+def bootstrap_process_identity(pid: int | None = None) -> dict[str, Any]:
+    process_id = int(pid if pid is not None else os.getpid())
+    start_ticks = _linux_process_start_ticks(process_id)
+    boot_id = _linux_boot_id()
+    if process_id <= 0 or not start_ticks or not boot_id:
+        raise LifecycleInvariantError('bootstrap_process_identity_unavailable')
+    return {'pid': process_id, 'start_ticks': start_ticks, 'boot_id': boot_id}
+
+
+def _bootstrap_process_alive(identity: dict[str, Any]) -> bool:
+    if not isinstance(identity, dict):
+        return False
+    try:
+        pid = int(identity.get('pid') or 0)
+    except (TypeError, ValueError):
+        return False
+    expected_ticks = str(identity.get('start_ticks') or '').strip()
+    expected_boot = str(identity.get('boot_id') or '').strip()
+    return bool(
+        pid > 0
+        and expected_ticks
+        and expected_boot
+        and _linux_boot_id() == expected_boot
+        and _linux_process_start_ticks(pid) == expected_ticks
+    )
+
+
+def _same_bootstrap_process(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    return all(str(left.get(key) or '') == str(right.get(key) or '') for key in ('pid', 'start_ticks', 'boot_id'))
+
+
 @contextmanager
 def _locked() -> Iterator[None]:
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +277,7 @@ def acquire_run(
                 'active_run_ids': [],
                 'no_inflight_tools_observed_at': None,
             },
+            'bootstrap_process': None,
             'delete': {
                 'operation_id': '',
                 'idempotency_key': '',
@@ -260,6 +314,44 @@ def acquire_run(
         }
         _write_json(_record_path(requested), record)
         _write_json(LEASE_PATH, next_lease)
+        return record
+
+
+def register_bootstrap_process(
+    run_id: str,
+    *,
+    pid: int | None = None,
+    identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist the exact bootstrap child identity before it can do session work."""
+    requested = str(run_id or '').strip()
+    process_identity = dict(identity) if isinstance(identity, dict) else bootstrap_process_identity(pid)
+    if not _bootstrap_process_alive(process_identity):
+        raise LifecycleInvariantError('bootstrap_process_not_alive')
+    with _locked():
+        record = _owned_record(requested)
+        existing = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if existing and not _same_bootstrap_process(existing, process_identity):
+            raise LifecycleConflict('bootstrap_process_identity_changed')
+        if record.get('state') != 'LEASED':
+            if existing and _same_bootstrap_process(existing, process_identity):
+                return record
+            raise LifecycleInvariantError(f'bootstrap_process_register_requires_leased:{record.get("state")}')
+        if record.get('expected_session_id') or record.get('expected_lifecycle_revision') or record.get('openclaw_run_id'):
+            raise LifecycleInvariantError('bootstrap_process_register_after_session_bind')
+        process_identity['registered_at'] = str(existing.get('registered_at') or now_iso())
+        record['bootstrap_process'] = process_identity
+        record['updated_at'] = now_iso()
+        marker = _read_json(ACTIVE_RUN_PATH)
+        if str(marker.get('run_id') or '').strip() == requested:
+            marker_epoch = marker.get('lifecycle_epoch')
+            if marker_epoch not in (None, '') and int(marker_epoch) != int(record.get('lifecycle_epoch') or 0):
+                raise LifecycleConflict('active_run_epoch_mismatch')
+            marker['lifecycle_epoch'] = int(record.get('lifecycle_epoch') or 0)
+            marker['runner_process'] = process_identity
+            marker['updated_at'] = now_iso()
+            _write_json(ACTIVE_RUN_PATH, marker)
+        _write_json(_record_path(requested), record)
         return record
 
 
@@ -622,19 +714,106 @@ def release_unsubmitted(run_id: str, *, reason: str) -> dict[str, Any]:
     requested = str(run_id or '').strip()
     with _locked():
         record = _owned_record(requested)
-        if record.get('openclaw_run_id'):
+        if record.get('state') == 'BUSINESS_FAILED' and record.get('lease', {}).get('released_at'):
+            return record
+        turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
+        if (
+            record.get('state') != 'LEASED'
+            or record.get('openclaw_run_id')
+            or record.get('expected_session_id')
+            or record.get('expected_lifecycle_revision')
+            or str(turn.get('submission_state') or 'not_started') != 'not_started'
+        ):
             raise LifecycleInvariantError('cannot_release_submitted_lifecycle')
+        lease = _read_json(LEASE_PATH)
+        if (
+            str(lease.get('owner_run_id') or '') != requested
+            or int(lease.get('epoch') or 0) != int(record.get('lifecycle_epoch') or 0)
+            or lease.get('released_at')
+        ):
+            raise LifecycleConflict('unsubmitted_release_lease_mismatch')
         released_at = now_iso()
         record['state'] = 'BUSINESS_FAILED'
         record['failure_reason'] = str(reason or '').strip()[:240]
         record['lease']['released_at'] = released_at
         record['updated_at'] = released_at
-        lease = _read_json(LEASE_PATH)
-        if str(lease.get('owner_run_id') or '') == requested and int(lease.get('epoch') or 0) == int(record.get('lifecycle_epoch') or 0):
-            lease['released_at'] = released_at
-            _write_json(LEASE_PATH, lease)
+        lease['released_at'] = released_at
+        status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+        runner_status = _read_json(status_path)
+        runner_status.update({
+            'run_id': requested,
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'ok': False,
+            'started': False,
+            'submitted': False,
+            'terminal': True,
+            'status': 'bootstrap_failed_before_session_bind',
+            'reason': record['failure_reason'],
+            'lifecycle_epoch': int(record.get('lifecycle_epoch') or 0),
+            'updated_at': released_at,
+        })
+        _write_json(status_path, runner_status)
+        _write_json(LEASE_PATH, lease)
         _write_json(_record_path(requested), record)
+        marker = _read_json(ACTIVE_RUN_PATH)
+        marker_epoch = marker.get('lifecycle_epoch')
+        if (
+            str(marker.get('run_id') or '').strip() == requested
+            and (marker_epoch in (None, '') or int(marker_epoch) == int(record.get('lifecycle_epoch') or 0))
+        ):
+            try:
+                ACTIVE_RUN_PATH.unlink()
+            except FileNotFoundError:
+                pass
         return record
+
+
+def reconcile_unbound_bootstrap_once(run_id: str) -> dict[str, Any]:
+    """Fail closed on a dead pre-bind runner; never resume or resubmit it."""
+    requested = str(run_id or '').strip()
+    if not requested:
+        return {}
+    with _run_execution_lock(requested) as acquired:
+        if not acquired:
+            return load_record(requested)
+        record = load_record(requested)
+        if record.get('state') != 'LEASED':
+            return record
+        turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
+        if (
+            record.get('expected_session_id')
+            or record.get('expected_lifecycle_revision')
+            or record.get('openclaw_run_id')
+            or str(turn.get('submission_state') or 'not_started') != 'not_started'
+        ):
+            return record
+        marker = _read_json(ACTIVE_RUN_PATH)
+        if (
+            str(marker.get('run_id') or '').strip() != requested
+            or int(marker.get('lifecycle_epoch') or 0) != int(record.get('lifecycle_epoch') or 0)
+        ):
+            return record
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if not identity or _bootstrap_process_alive(identity):
+            return record
+
+        from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity
+
+        try:
+            snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        except Exception as exc:
+            return hold_run(
+                requested,
+                reason=f'bootstrap_reconciliation_describe_failed:{exc.__class__.__name__}:{str(exc)[:160]}',
+                state='CLEANUP_FAILED_HELD',
+            )
+        if bool(snapshot.get('exists')):
+            return hold_run(
+                requested,
+                reason='orphaned_unbound_bootstrap_session_exists',
+                state='IDENTITY_MISMATCH_HELD',
+            )
+        return release_unsubmitted(requested, reason='service_restart_before_session_bind')
 
 
 def hold_run(
@@ -2355,6 +2534,18 @@ def process_all_once() -> list[dict[str, Any]]:
     for path in sorted((LIFECYCLE_ROOT / 'runs').glob('*.json')):
         record = _read_json(path)
         state = str(record.get('state') or '')
+        if state == 'LEASED':
+            before_updated_at = str(record.get('updated_at') or '')
+            try:
+                reconciled = reconcile_unbound_bootstrap_once(str(record.get('arsenal_run_id') or ''))
+            except Exception:
+                continue
+            if (
+                str(reconciled.get('state') or '') != 'LEASED'
+                or str(reconciled.get('updated_at') or '') != before_updated_at
+            ):
+                results.append(reconciled)
+            continue
         if state == 'DELETE_IN_FLIGHT':
             # A process restart lost the only response channel. Without an
             # official receipt lookup this remains unknown and never blind-retries.
