@@ -1059,6 +1059,7 @@ def _build_qqma_prompt_payload(
         'group_id': group_id,
         'current_text': current_text,
         'task_type': effective_task_type,
+        'user_profile_context': user_profile_ctx,
         'cat_feeding_inventory': dict(cat_feeding_ctx),
     })
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)

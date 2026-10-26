@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
@@ -13,6 +19,28 @@ from qq_agent_service.app.openclaw_persistent_backend import (
 from qq_agent_service.app import router
 from qq_agent_service.app.router import _build_qqma_prompt_payload
 from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
+
+
+def _refresh_persona_relationship_fragment(payload: dict) -> None:
+    """Refresh only persona-owned blocks through the configured contributor manifest."""
+    persona_payload = {
+        'user_id': str((payload.get('user_profile_context') or {}).get('user_id') or ''),
+        'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
+        'current_text': str(payload.get('current_user_message') or payload.get('content') or ''),
+        'task_type': str(payload.get('task_type') or ''),
+        'user_profile_context': payload.get('user_profile_context'),
+        'cat_feeding_inventory': payload.get('cat_feeding_inventory'),
+    }
+    persona_fragments = [
+        fragment for fragment in collect_qqma_prompt_fragments(persona_payload)
+        if str(fragment.get('owner') or '') == 'persona_progression'
+    ]
+    fragments = payload.get('plugin_prompt_fragments') if isinstance(payload.get('plugin_prompt_fragments'), list) else []
+    payload['plugin_prompt_fragments'] = [
+        item for item in fragments
+        if isinstance(item, dict)
+        and str(item.get('owner') or '') != 'persona_progression'
+    ] + persona_fragments
 
 
 def build_payload(*, group_id: str) -> dict:
@@ -96,6 +124,12 @@ def build_payload(*, group_id: str) -> dict:
             'policy': 'Only purchased cat-feeding items count.',
         },
         'plugin_prompt_fragments': [{
+            'slot': 'relationship',
+            'priority': 65,
+            'lines': ['【用户好感度】', '关系=neutral；好感=50；信任=50；语气=自然友好'],
+            'owner': 'persona_progression',
+            'manifest_position': 0,
+        }, {
             'slot': 'economy_inventory',
             'priority': 66,
             'lines': ['猫猫士多店库存: 小鱼干×2', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
@@ -110,7 +144,35 @@ def build_payload(*, group_id: str) -> dict:
     }
 
 
+def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
+    payload = build_payload(group_id='987654321')
+    _refresh_persona_relationship_fragment(payload)
+    fragments = [
+        fragment for fragment in payload['plugin_prompt_fragments']
+        if str(fragment.get('owner') or '') == 'persona_progression'
+    ]
+    relationship = [fragment for fragment in fragments if fragment.get('slot') == 'relationship']
+    assert len(relationship) == 1, 'configured persona contributor must own exactly one relationship fragment'
+    assert relationship[0].get('priority') == 65
+    rendered = _message_text_for_payload(payload)
+    assert rendered.count('【用户好感度】') == 1, 'generic backend must render the plugin relationship block exactly once'
+
+    proactive_payload = {
+        'user_id': str(payload['user_profile_context']['user_id']),
+        'group_id': '987654321',
+        'current_text': '旁听话题',
+        'task_type': 'group_proactive_topic',
+        'user_profile_context': payload['user_profile_context'],
+    }
+    proactive_fragments = [
+        fragment for fragment in collect_qqma_prompt_fragments(proactive_payload)
+        if str(fragment.get('owner') or '') == 'persona_progression'
+    ]
+    assert proactive_fragments == [], 'proactive tick must not receive persona prompt fragments'
+
+
 def main() -> None:
+    test_persona_relationship_fragment_uses_real_manifest_pipeline()
     group_payload = build_payload(group_id='987654321')
     private_payload = build_payload(group_id='')
     private_sentinel_payload = build_payload(group_id='private')
@@ -440,12 +502,14 @@ def main() -> None:
     ordinary_story_payload = dict(long_payload)
     ordinary_story_payload['current_user_message'] = '今晚一起把答应过的事情完成吧'
     ordinary_story_payload['content'] = ordinary_story_payload['current_user_message']
+    _refresh_persona_relationship_fragment(ordinary_story_payload)
     ordinary_story_message = _message_text_for_payload(ordinary_story_payload)
     assert '剧情=C3《信任建立》@40%' in ordinary_story_message, 'ordinary turns must inject the exact story progress percentage so Alyx can recognize trigger events'
     assert '下一章=C4；解锁状态=关系数值未达/章节边界未达' in ordinary_story_message, 'ordinary turns must expose readiness without an arithmetic target gap'
     assert '进度59%' not in ordinary_story_message, 'dynamic state must not invite the model to fill the remaining progress gap'
     assert '解锁事件=target_chapter=4,field=chapter_3_to_4_unlock,event_id=chapter_3_trust_bridge' in ordinary_story_message, 'ordinary turns must expose event-specific chapter identifiers'
     assert '关键记忆=' not in ordinary_story_message, 'ordinary turns should keep optional relationship memories demand-gated'
+    _refresh_persona_relationship_fragment(long_payload)
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
     assert '【当前用户消息】\n请说明关系；这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
@@ -529,7 +593,7 @@ def main() -> None:
     assert group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'quoted context should precede current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
-    observed_payload['plugin_prompt_fragments'] = []
+    _refresh_persona_relationship_fragment(observed_payload)
     observed_payload['observed_group_chat'] = {
         'source': 'qqa_observed_non_at_text',
         'decision_mode': 'autonomous_reply_or_silent',
@@ -748,7 +812,6 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]),
-            patch('qq_agent_service.app.openclaw_persistent_backend._user_profile_and_affinity_prompt_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._memory_build_evidence_contract_lines', return_value=[]),
         ):
             return _message_text_for_payload(payload)

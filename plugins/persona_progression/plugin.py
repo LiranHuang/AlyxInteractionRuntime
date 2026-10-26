@@ -8,6 +8,7 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update, get_wardrobe_state
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
+    CHAPTER_STORYLINE,
     apply_affinity_delta,
     get_affinity_context,
     get_chapter_unlock_notice_text,
@@ -34,6 +35,10 @@ CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
+)
+_AFFINITY_DETAIL_MARKERS = (
+    '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
+    '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
 )
 
 
@@ -154,8 +159,106 @@ class PersonaProgressionPlugin:
                 'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
             }})
 
+    @staticmethod
+    def _relationship_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
+        """Render the affinity/story snapshot supplied by the canonical profile projection."""
+        profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
+        affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
+        if not affinity:
+            return []
+        status = affinity.get('status') if isinstance(affinity.get('status'), dict) else {}
+        relation_level = str(status.get('level') or affinity.get('level') or '').strip()
+        affinity_score_raw = status.get('score') if status.get('score') not in (None, '') else affinity.get('score')
+        affinity_score = str(affinity_score_raw if affinity_score_raw not in (None, '') else status.get('score_display') or '').strip()
+        trust_score_raw = status.get('trust_score') if status.get('trust_score') not in (None, '') else affinity.get('trust_score')
+        trust_score = str(trust_score_raw if trust_score_raw not in (None, '') else '').strip()
+        relationship_stage = str(status.get('stage') or affinity.get('stage') or '').strip()
+        tone_rule = str(status.get('tone_rule') or affinity.get('tone_rule') or '').strip()
+        lines = ['【用户好感度】']
+        relationship_parts: list[str] = []
+        if relation_level:
+            relationship_parts.append(relation_level)
+        if relationship_stage:
+            relationship_parts.append(relationship_stage)
+        relationship_line = ''
+        if relationship_parts:
+            relationship_line = '关系=' + '/'.join(relationship_parts)
+        if affinity_score:
+            relationship_line += f'；好感={affinity_score}'
+        if trust_score:
+            relationship_line += f'；信任={trust_score}'
+        if relationship_line:
+            if tone_rule:
+                relationship_line += f'；语气={tone_rule[:120]}'
+            lines.append(relationship_line)
+        elif tone_rule:
+            lines.append(f'语气={tone_rule[:120]}')
+        include_details = any(marker in str(current_text or '') for marker in _AFFINITY_DETAIL_MARKERS)
+        storyline = status.get('storyline') if isinstance(status.get('storyline'), dict) else (affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {})
+        chapter = storyline.get('chapter') if storyline.get('chapter') not in (None, '') else status.get('chapter')
+        chapter_progress = status.get('chapter_progress') if status.get('chapter_progress') not in (None, '') else affinity.get('chapter_progress')
+        if chapter_progress in (None, ''):
+            chapter_progress = storyline.get('chapter_progress')
+        chapter_title = str(storyline.get('title') or '').strip()
+        if str(chapter or '').strip() or str(chapter_progress or '').strip() or chapter_title:
+            title_part = f'《{chapter_title[:40]}》' if chapter_title else ''
+            lines.append(f'剧情=C{chapter or 1}{title_part}@{chapter_progress}%' if str(chapter_progress or '').strip() else f'剧情=C{chapter or 1}{title_part}')
+        unlock = storyline.get('chapter_unlock_interaction') if isinstance(storyline.get('chapter_unlock_interaction'), dict) else {}
+        target_chapter = unlock.get('target_chapter') if unlock.get('target_chapter') not in (None, '') else storyline.get('target_chapter')
+        target_chapter_no = int(target_chapter or 0) if str(target_chapter or '').isdigit() else 0
+        if unlock and target_chapter_no:
+            try:
+                target_chapter_data = next(
+                    (dict(chapter_data) for chapter_data in CHAPTER_STORYLINE if int(chapter_data.get('chapter', 0) or 0) == target_chapter_no),
+                    {},
+                )
+            except Exception:
+                target_chapter_data = {}
+            target_affinity = target_chapter_data.get('required_affinity', storyline.get('next_required_affinity', storyline.get('target_required_affinity', storyline.get('required_affinity', 'xx'))))
+            target_trust = target_chapter_data.get('required_trust', storyline.get('next_required_trust', storyline.get('target_required_trust', storyline.get('required_trust', 'xx'))))
+            try:
+                required_affinity = max(0, int(target_affinity) - 1)
+            except Exception:
+                required_affinity = target_affinity
+            try:
+                required_trust = max(0, int(target_trust) - 1)
+            except Exception:
+                required_trust = target_trust
+            chapter_boundary = storyline.get('chapter_boundary_progress', storyline.get('chapter_progress_required', 'xx'))
+            if chapter_boundary in (None, '', 'xx'):
+                chapter_boundary = '当前章末'
+            requirement = str(unlock.get('requirement') or '完成一次符合当前关系阶段的门槛互动').strip()
+            event_id = str(unlock.get('event_id') or '').strip()
+            event_title = str(unlock.get('title') or '').strip()
+            unlock_field = str(unlock.get('field') or '').strip()
+            try:
+                relationship_ready = int(affinity_score) >= int(required_affinity) and int(trust_score) >= int(required_trust)
+                relationship_state = '关系数值已达' if relationship_ready else '关系数值未达'
+            except (TypeError, ValueError):
+                relationship_state = '关系数值未知'
+            try:
+                boundary_ready = int(chapter_progress) >= int(chapter_boundary)
+                boundary_state = '章节边界已达' if boundary_ready else '章节边界未达'
+            except (TypeError, ValueError):
+                boundary_state = '章节边界未知'
+            lines.append(f'下一章=C{target_chapter_no}；解锁状态={relationship_state}/{boundary_state}')
+            lines.append(f'门槛={requirement[:180]}')
+            if event_id or event_title or unlock_field:
+                label = event_id or event_title
+                if event_id and event_title:
+                    label += f'《{event_title[:32]}》'
+                lines.append(f'印象画={label}')
+            lines.append(f'解锁事件=target_chapter={target_chapter_no},field={unlock_field},event_id={event_id}')
+        key_memories = affinity.get('key_memories') if isinstance(affinity.get('key_memories'), list) else []
+        clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
+        if include_details and clean_key_memories:
+            lines.append('关键记忆=' + '；'.join(clean_key_memories[:3])[:220])
+        if len(lines) == 1:
+            lines.append('- 无')
+        return lines
+
     def _qqma_prompt_fragments(self, payload: dict[str, Any]) -> PluginResult:
-        """Own Alyx's wardrobe/scene QQMA block without framework rendering."""
+        """Own Alyx persona QQMA blocks without framework rendering or profile rereads."""
         if str(payload.get('task_type') or '').strip() == 'group_proactive_topic':
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'available', 'fragments': [],
@@ -163,6 +266,8 @@ class PersonaProgressionPlugin:
         user_id = str(payload.get('user_id') or '').strip()
         group_id = str(payload.get('group_id') or '').strip()
         current_text = str(payload.get('current_text') or '')
+        relationship_lines = self._relationship_prompt_lines(payload, current_text=current_text)
+        fragments: list[dict[str, Any]] = []
         try:
             wardrobe = get_wardrobe_state()
         except Exception:
@@ -174,58 +279,60 @@ class PersonaProgressionPlugin:
             scenes = get_possible_scenes(user_id=user_id, group_id=group_id) if user_id or group_id else []
         except Exception:
             scenes = []
-        if not user_id and not current_outfit and not outfits and not scenes:
+        if not user_id and not current_outfit and not outfits and not scenes and not relationship_lines:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'available', 'fragments': [],
             }})
-        lines = ['【Alyx服饰与场景】']
-        if current_outfit:
-            lines.append(
-                f"当前服饰: {str(current_outfit.get('id') or '')}「{str(current_outfit.get('name') or '')}」: "
-                f"{str(current_outfit.get('prompt') or '')}"
-            )
-        else:
-            lines.append('当前服饰: 未设置')
-        current_id = str(wardrobe.get('current_outfit_id') or '')
-        alternatives = [outfit for outfit in outfits if str(outfit.get('id') or '') != current_id]
-        show_wardrobe = any(marker in current_text.lower() for marker in _WARDROBE_DETAIL_MARKERS)
-        if alternatives and show_wardrobe:
-            lines.append('衣柜可选:')
-            for outfit in alternatives[:11]:
+        if user_id or current_outfit or outfits or scenes:
+            lines = ['【Alyx服饰与场景】']
+            if current_outfit:
                 lines.append(
-                    f"- {str(outfit.get('id') or '')}「{str(outfit.get('name') or '')}」: "
-                    f"{str(outfit.get('prompt') or '')}"
+                    f"当前服饰: {str(current_outfit.get('id') or '')}「{str(current_outfit.get('name') or '')}」: "
+                    f"{str(current_outfit.get('prompt') or '')}"
                 )
-        elif alternatives:
-            lines.append(f'衣柜可选: {len(alternatives)}套（用户明确换装时提供详情）')
-        else:
-            lines.append('衣柜可选: 无')
-        current_scene = scenes[0] if scenes else None
-        potential_scenes = scenes[1:3] if len(scenes) > 1 else []
-        if current_scene:
-            lines.append(
-                f"当前场景: {str(current_scene.get('text') or '')} "
-                f"(confidence={float(current_scene.get('confidence') or 0.0):.2f})"
-            )
-        else:
-            lines.append('当前场景: 未记录')
-        if potential_scenes:
-            lines.append('潜在场景:')
-            for scene in potential_scenes:
+            else:
+                lines.append('当前服饰: 未设置')
+            current_id = str(wardrobe.get('current_outfit_id') or '')
+            alternatives = [outfit for outfit in outfits if str(outfit.get('id') or '') != current_id]
+            show_wardrobe = any(marker in current_text.lower() for marker in _WARDROBE_DETAIL_MARKERS)
+            if alternatives and show_wardrobe:
+                lines.append('衣柜可选:')
+                for outfit in alternatives[:11]:
+                    lines.append(
+                        f"- {str(outfit.get('id') or '')}「{str(outfit.get('name') or '')}」: "
+                        f"{str(outfit.get('prompt') or '')}"
+                    )
+            elif alternatives:
+                lines.append(f'衣柜可选: {len(alternatives)}套（用户明确换装时提供详情）')
+            else:
+                lines.append('衣柜可选: 无')
+            current_scene = scenes[0] if scenes else None
+            potential_scenes = scenes[1:3] if len(scenes) > 1 else []
+            if current_scene:
                 lines.append(
-                    f"- #{int(scene.get('number') or 0)} {str(scene.get('text') or '')} "
-                    f"(confidence={float(scene.get('confidence') or 0.0):.2f})"
+                    f"当前场景: {str(current_scene.get('text') or '')} "
+                    f"(confidence={float(current_scene.get('confidence') or 0.0):.2f})"
                 )
-        else:
-            lines.append('潜在场景: 无')
-        lines.append(
-            '规则:服饰仅明确换装且非用户记忆；scene群共享/私聊隔离；#1事实/#2-3时序待验；'
-            '细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
-        )
+            else:
+                lines.append('当前场景: 未记录')
+            if potential_scenes:
+                lines.append('潜在场景:')
+                for scene in potential_scenes:
+                    lines.append(
+                        f"- #{int(scene.get('number') or 0)} {str(scene.get('text') or '')} "
+                        f"(confidence={float(scene.get('confidence') or 0.0):.2f})"
+                    )
+            else:
+                lines.append('潜在场景: 无')
+            lines.append(
+                '规则:服饰仅明确换装且非用户记忆；scene群共享/私聊隔离；#1事实/#2-3时序待验；'
+                '细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
+            )
+            fragments.append({'slot': 'alyx_presence', 'priority': 25, 'lines': lines})
+        if relationship_lines:
+            fragments.append({'slot': 'relationship', 'priority': 65, 'lines': relationship_lines})
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {
-            'outcome': 'available', 'fragments': [{
-                'slot': 'alyx_presence', 'priority': 25, 'lines': lines,
-            }],
+            'outcome': 'available', 'fragments': fragments,
         }})
 
     def _handle_affinity_command(self, payload: dict[str, Any]) -> PluginResult:
