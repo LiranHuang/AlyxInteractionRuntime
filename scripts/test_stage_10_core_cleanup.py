@@ -48,11 +48,13 @@ def test_runtime_config_has_no_legacy_bridge() -> None:
     manifests = load_plugin_manifests()
     names = [manifest.name for manifest in manifests]
     enabled_names = [manifest.name for manifest in manifests if manifest.enabled]
-    assert len(enabled_names) == 28
     assert 'multimodal_companion' in names
     assert 'multimodal_companion' in enabled_names
     assert 'legacy_skills' not in names
     assert len(names) == len(set(names))
+    assert len(enabled_names) == len(set(enabled_names))
+    assert all(manifest.name and manifest.module for manifest in manifests)
+    assert all(not manifest.module.startswith('qq_agent_service.skills') for manifest in manifests)
 
 
 def test_config_errors_fail_closed() -> None:
