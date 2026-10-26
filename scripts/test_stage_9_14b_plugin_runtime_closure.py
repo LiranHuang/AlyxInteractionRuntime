@@ -125,6 +125,20 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     assert 'hashlib.sha256(' in source
 
 
+def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
+    source = (ROOT / 'plugins/startup_wake_notice/runtime.py').read_text(encoding='utf-8')
+    for forbidden in (
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+        'from qq_agent_service.app.outbound_service import',
+    ):
+        assert forbidden not in source
+    assert '_framework().runtime_config()' in source
+    assert "_framework().feature_groups('startup_wake_notice')" in source
+    assert "_framework().feature_enabled(group_id, 'startup_wake_notice')" in source
+    assert '_framework().send_group_text(' in source
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -3229,6 +3243,7 @@ if __name__ == '__main__':
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
     test_main_has_no_retired_unowned_helpers()
     test_router_has_no_unreferenced_legacy_helpers()
+    test_startup_wake_notice_uses_only_the_framework_bridge()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

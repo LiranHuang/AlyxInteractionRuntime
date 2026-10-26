@@ -10,26 +10,32 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from qq_agent_service.app.config_service import get_feature_config, load_runtime_config
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.outbound_service import send_group_text
+from qqa_plugin_sdk import FrameworkBridge
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STATE_DIR = PROJECT_ROOT / 'qq_agent_service' / 'state'
 _STATE_DIR = DEFAULT_STATE_DIR
 _AUDIT: Callable[..., None] = lambda *_args, **_kwargs: None
+_FRAMEWORK: FrameworkBridge | None = None
 
 
-def configure(*, state_dir: str | Path | None = None, audit: Callable[..., None] | None = None) -> None:
-    global _STATE_DIR, _AUDIT
+def configure(*, state_dir: str | Path | None = None, audit: Callable[..., None] | None = None, framework: FrameworkBridge | None = None) -> None:
+    global _STATE_DIR, _AUDIT, _FRAMEWORK
     candidate = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
     _STATE_DIR = candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
     _AUDIT = audit or (lambda *_args, **_kwargs: None)
+    _FRAMEWORK = framework
 
 
 def _audit(event_type: str, **details: Any) -> None:
     _AUDIT(event_type, **details)
+
+
+def _framework() -> FrameworkBridge:
+    if _FRAMEWORK is None:
+        raise RuntimeError('startup wake notice framework bridge is not configured')
+    return _FRAMEWORK
 
 
 def _state_path() -> Path:
@@ -78,21 +84,20 @@ def _is_primary_runtime(config: dict[str, Any]) -> bool:
     return not outbound_url or ':18910' in outbound_url
 
 
-def _targets(config: dict[str, Any]) -> list[str]:
-    feature = get_feature_config('startup_wake_notice')
+def _targets(feature: dict[str, Any]) -> list[str]:
     raw = list(feature.get('groups', []) or []) if isinstance(feature, dict) else []
     if raw:
         return [str(item).strip() for item in raw if str(item).strip()]
-    return get_groups_for_feature('startup_wake_notice')
+    return _framework().feature_groups('startup_wake_notice')
 
 
 def _feature_config() -> dict[str, Any]:
-    value = get_feature_config('startup_wake_notice')
+    value = _framework().feature_config('startup_wake_notice')
     return dict(value) if isinstance(value, dict) else {}
 
 
 def run_once() -> None:
-    config = load_runtime_config()
+    config = _framework().runtime_config()
     feature = _feature_config()
     if not bool(feature.get('enabled', False)):
         return
@@ -116,7 +121,7 @@ def run_once() -> None:
         tz_name = str(feature.get('timezone', 'Asia/Shanghai') or 'Asia/Shanghai')
         date_key = _today_in_tz(tz_name)
         message = str(feature.get('message', '') or '').strip()
-        targets = _targets(config)
+        targets = _targets(feature)
         _audit('startup_wake_notice_started', date=date_key, timezone=tz_name, targets=targets)
         if not message:
             _audit('startup_wake_notice_no_message', date=date_key, timezone=tz_name)
@@ -133,14 +138,14 @@ def run_once() -> None:
 
         updated = False
         for group_id in targets:
-            if not is_feature_enabled(group_id, 'startup_wake_notice'):
+            if not _framework().feature_enabled(group_id, 'startup_wake_notice'):
                 _audit('startup_wake_notice_skipped_group_disabled', date=date_key, timezone=tz_name, group_id=group_id, success=False)
                 continue
             if isinstance(sent_groups.get(group_id), dict):
                 _audit('startup_wake_notice_skipped_already_sent', date=date_key, timezone=tz_name, group_id=group_id, success=True)
                 continue
             _audit('startup_wake_notice_send_attempt', date=date_key, timezone=tz_name, group_id=group_id, success=False)
-            result = send_group_text(group_id, message, source='startup_wake_notice', context={'date': date_key, 'timezone': tz_name})
+            result = _framework().send_group_text(group_id, message, source='startup_wake_notice', context={'date': date_key, 'timezone': tz_name})
             success = bool(result.get('success', False)) if isinstance(result, dict) else False
             retcode = result.get('retcode') if isinstance(result, dict) else None
             if success:

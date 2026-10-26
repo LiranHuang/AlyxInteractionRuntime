@@ -18,11 +18,11 @@ class StartupWakeNoticePlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        runtime.configure(state_dir=self.services.state_dir, audit=self.services.audit)
+        runtime.configure(state_dir=self.services.state_dir, audit=self.services.audit, framework=self.services.framework)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        runtime.configure(state_dir=services.state_dir, audit=services.audit)
+        runtime.configure(state_dir=services.state_dir, audit=services.audit, framework=services.framework)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()

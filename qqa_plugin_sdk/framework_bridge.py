@@ -9,6 +9,14 @@ class InboundImageSourcePreparer(Protocol):
     def __call__(self, media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]: ...
 
 
+class FeatureGroupLookup(Protocol):
+    def __call__(self, feature: str) -> list[str]: ...
+
+
+class FeatureEnabledLookup(Protocol):
+    def __call__(self, group_id: str, feature: str) -> bool: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -24,6 +32,9 @@ class FrameworkBridge:
     send_group_text: Callable[..., dict[str, Any]]
     mark_group_essence: Callable[[str], dict[str, Any]]
     inbound_image_source_preparer: InboundImageSourcePreparer | None = None
+    runtime_config_loader: Callable[[], dict[str, Any]] | None = None
+    feature_group_lookup: FeatureGroupLookup | None = None
+    feature_enabled_lookup: FeatureEnabledLookup | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -32,3 +43,19 @@ class FrameworkBridge:
         if self.inbound_image_source_preparer is None:
             raise RuntimeError('inbound image source preparer is not configured')
         return self.inbound_image_source_preparer(media, message_segments, message_id, image_context=image_context)
+
+    def runtime_config(self) -> dict[str, Any]:
+        if self.runtime_config_loader is None:
+            raise RuntimeError('runtime config loader is not configured')
+        value = self.runtime_config_loader()
+        return dict(value) if isinstance(value, dict) else {}
+
+    def feature_groups(self, feature: str) -> list[str]:
+        if self.feature_group_lookup is None:
+            raise RuntimeError('feature group lookup is not configured')
+        return [str(group_id).strip() for group_id in self.feature_group_lookup(str(feature)) if str(group_id).strip()]
+
+    def feature_enabled(self, group_id: str, feature: str) -> bool:
+        if self.feature_enabled_lookup is None:
+            raise RuntimeError('feature enabled lookup is not configured')
+        return bool(self.feature_enabled_lookup(str(group_id), str(feature)))

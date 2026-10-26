@@ -6,7 +6,10 @@ from pathlib import Path
 
 from plugins.startup_wake_notice import runtime
 from plugins.startup_wake_notice.plugin import LIFECYCLE_START_OPERATION, StartupWakeNoticePlugin
-from qqa_plugin_sdk import PluginContext, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class Patch:
@@ -40,6 +43,31 @@ def _feature(*, enabled: bool = True, message: str = '早上好', groups: list[s
     }
 
 
+def _bridge(
+    feature: dict,
+    config: dict,
+    *,
+    enabled_groups: list[str] | None = None,
+    registry_groups: list[str] | None = None,
+    send=None,
+) -> FrameworkBridge:
+    return FrameworkBridge(
+        feature_config=lambda _name: dict(feature),
+        project_root=ROOT,
+        service_root=ROOT / 'qq_agent_service',
+        session_key=lambda _agent: 'test-session',
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda text, limit: str(text)[:limit],
+        safe_group_id=lambda value: str(value),
+        worker_post_json=lambda _url, _payload, _timeout, _agent: {},
+        send_group_text=send or (lambda _group_id, _text, **_kwargs: {'success': True, 'retcode': 0}),
+        mark_group_essence=lambda _message_id: {'ok': False},
+        runtime_config_loader=lambda: dict(config),
+        feature_group_lookup=lambda _name: list(registry_groups if registry_groups is not None else ['registry-group']),
+        feature_enabled_lookup=lambda group_id, _name: group_id in set(enabled_groups or []),
+    )
+
+
 def _run_in_temp(feature: dict, config: dict, *, state: dict | None = None, enabled_groups=None, registry_groups=None, send=None):
     audits: list[tuple[str, dict]] = []
     calls: list[tuple[str, str]] = []
@@ -47,14 +75,13 @@ def _run_in_temp(feature: dict, config: dict, *, state: dict | None = None, enab
         state_dir = Path(td)
         if state is not None:
             runtime._write_json(state_dir / 'startup_wake_notice.json', state)
-        runtime.configure(state_dir=state_dir, audit=lambda event, **payload: audits.append((event, payload)))
-        with Patch(runtime, 'load_runtime_config', lambda: dict(config)), \
-             Patch(runtime, 'get_feature_config', lambda _name: dict(feature)), \
-             Patch(runtime, 'get_groups_for_feature', lambda _name: list(registry_groups if registry_groups is not None else ['registry-group'])), \
-             Patch(runtime, 'is_feature_enabled', lambda group_id, _name: group_id in set(enabled_groups or [])), \
-             Patch(runtime, '_today_in_tz', lambda _tz: '2026-10-25'), \
-             Patch(runtime, '_now_iso', lambda: '2026-10-25T01:02:03+00:00'), \
-             Patch(runtime, 'send_group_text', send or (lambda group_id, text, **_kwargs: calls.append((group_id, text)) or {'success': True, 'retcode': 0})):
+        runtime.configure(
+            state_dir=state_dir,
+            audit=lambda event, **payload: audits.append((event, payload)),
+            framework=_bridge(feature, config, enabled_groups=enabled_groups, registry_groups=registry_groups, send=send or (lambda group_id, text, **_kwargs: calls.append((group_id, text)) or {'success': True, 'retcode': 0})),
+        )
+        with Patch(runtime, '_today_in_tz', lambda _tz: '2026-10-25'), \
+             Patch(runtime, '_now_iso', lambda: '2026-10-25T01:02:03+00:00'):
             runtime.run_once()
         persisted = runtime._read_json(state_dir / 'startup_wake_notice.json')
         assert not (state_dir / 'startup_wake_notice.lock').exists()
@@ -116,8 +143,12 @@ def test_failed_delivery_stays_retryable_and_existing_lock_skips() -> None:
     with tempfile.TemporaryDirectory() as td:
         state_dir = Path(td)
         (state_dir / 'startup_wake_notice.lock').write_text('held', encoding='utf-8')
-        runtime.configure(state_dir=state_dir, audit=lambda event, **payload: audits.append((event, payload)))
-        with Patch(runtime, 'load_runtime_config', lambda: _runtime_config()), Patch(runtime, 'get_feature_config', lambda _name: _feature(groups=['g1'])), Patch(runtime, 'get_groups_for_feature', lambda _name: []), Patch(runtime, 'send_group_text', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('must not send'))):
+        runtime.configure(
+            state_dir=state_dir,
+            audit=lambda event, **payload: audits.append((event, payload)),
+            framework=_bridge(_feature(groups=['g1']), _runtime_config(), registry_groups=[], send=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('must not send'))),
+        )
+        with Patch(runtime, '_today_in_tz', lambda _tz: '2026-10-25'):
             runtime.run_once()
         assert audits == [('startup_wake_notice_lock_skip', {})]
         assert (state_dir / 'startup_wake_notice.lock').exists()
@@ -133,15 +164,22 @@ def test_lifecycle_operation_schedules_without_blocking_and_returns_strict_recei
         def start(self) -> None:
             starts[-1]['started'] = True
 
-    plugin = StartupWakeNoticePlugin(services=PluginServices())
-    with Patch(runtime, 'get_feature_config', lambda _name: _feature(delay=17)), Patch(runtime.threading, 'Thread', FakeThread):
+    plugin = StartupWakeNoticePlugin(services=PluginServices(framework=_bridge(_feature(delay=17), _runtime_config())))
+    with Patch(runtime.threading, 'Thread', FakeThread):
         result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
     assert result['decision'] == {'outcome': 'scheduled'}
     assert starts == [{'target': runtime._thread_entry, 'args': (17,), 'name': 'startup-wake-notice', 'daemon': True, 'started': True}]
 
-    with Patch(runtime, 'get_feature_config', lambda _name: _feature(enabled=False)):
-        disabled = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    disabled_plugin = StartupWakeNoticePlugin(services=PluginServices(framework=_bridge(_feature(enabled=False), _runtime_config())))
+    disabled = disabled_plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
     assert disabled['decision'] == {'outcome': 'disabled'}
+
+
+def test_missing_framework_bridge_returns_a_typed_nonterminal_failure() -> None:
+    plugin = StartupWakeNoticePlugin(services=PluginServices())
+    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    assert result['decision']['outcome'] == 'failed'
+    assert result['decision']['error'].startswith('RuntimeError:startup wake notice framework bridge is not configured')
 
 
 if __name__ == '__main__':
@@ -150,3 +188,4 @@ if __name__ == '__main__':
     test_group_gate_same_day_idempotence_and_success_state_shape()
     test_failed_delivery_stays_retryable_and_existing_lock_skips()
     test_lifecycle_operation_schedules_without_blocking_and_returns_strict_receipts()
+    test_missing_framework_bridge_returns_a_typed_nonterminal_failure()

@@ -7,7 +7,8 @@ from typing import Any
 from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
-from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
+from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
+from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
 from qq_agent_service.app.outbound_service import send_group_text
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -45,4 +46,7 @@ def build_framework_bridge() -> FrameworkBridge:
         send_group_text=send_group_text,
         mark_group_essence=_mark_group_essence,
         inbound_image_source_preparer=prepare_inbound_image_sources,
+        runtime_config_loader=load_runtime_config,
+        feature_group_lookup=get_groups_for_feature,
+        feature_enabled_lookup=is_feature_enabled,
     )
