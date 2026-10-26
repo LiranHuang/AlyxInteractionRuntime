@@ -396,9 +396,13 @@ def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict
     )
 
 
-def _onebot_inbound_hook_response(hook: str, event: dict[str, Any], transport: str) -> JSONResponse:
+def _onebot_inbound_hook_response(hook: str, event: dict[str, Any], transport: str, *, dry_run: bool = False) -> JSONResponse:
     """Project one manifest-declared trusted adapter hook without plugin coupling."""
-    routed = plugin_runtime().dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport)
+    runtime = plugin_runtime()
+    if dry_run:
+        routed = runtime.dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport, dry_run=True)
+    else:
+        routed = runtime.dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport)
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if (
         isinstance(decision, dict)
@@ -1015,54 +1019,18 @@ def _poke_actor_user_id(body: dict[str, Any]) -> str:
     return ''
 
 
-def _moderation_user_poke_reply_decision(body: dict[str, Any], *, group_id: str, user_id: str) -> dict[str, Any] | None:
-    try:
-        routed = _dispatch_named_plugin('moderation', '', {
-            '_qqa_internal_operation': 'moderation.user_poke_reply.v1',
-            '_qqa_internal_payload': {
-                'group_id': group_id,
-                'user_id': user_id,
-                'dry_run': staging_outbound_dry_run(),
-                'target_id': str(body.get('target_id') or ''),
-                'raw_user_id': str(body.get('user_id') or ''),
-                'raw_operator_id': str(body.get('operator_id') or ''),
-                'raw_sender_id': str(body.get('sender_id') or ''),
-            },
-        })
-    except Exception:
-        return None
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not (isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
-        return None
-    result = decision['result']
-    if result.get('handled') is not True or result.get('action') != 'reply_poke':
-        return None
-    if result.get('dry_run') is True and set(result) == {'handled', 'action', 'dry_run', 'group_id', 'user_id'} and result.get('group_id') == group_id and result.get('user_id') == user_id:
-        return dict(result)
-    if result.get('success') is True and set(result) == {'handled', 'action', 'success'}:
-        return dict(result)
-    if result.get('success') is False and set(result) == {'handled', 'action', 'success'}:
-        return dict(result)
-    if result.get('success') is False and set(result) == {'handled', 'action', 'success', 'error'} and isinstance(result.get('error'), str) and result['error']:
-        return dict(result)
-    return None
-
-
-def _handle_user_poke_to_self(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+def _handle_user_poke_to_self(body: dict[str, Any], transport: str) -> JSONResponse:
     group_id = str(body.get('group_id') or '').strip()
     user_id = _poke_actor_user_id(body)
     if not user_id:
         audit('inbound_transport_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
-        return {'accepted': True, 'ignored': True, 'reason': 'missing_user_id'}, 200
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'missing_user_id'})
     if group_id:
         allowed, deny_reason = group_message_access_decision(group_id)
         if not allowed:
             audit('inbound_transport_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
-            return {'accepted': True, 'ignored': True, 'reason': deny_reason}, 200
-    result = _moderation_user_poke_reply_decision(body, group_id=group_id, user_id=user_id)
-    if result is None:
-        return {'accepted': True, 'handled': False, 'reason': 'moderation_plugin_unavailable'}, 503
-    return {'accepted': True, **result}, 200
+            return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
+    return _onebot_inbound_hook_response('notice.poke_self', body, transport, dry_run=staging_outbound_dry_run())
 
 
 def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
@@ -1292,8 +1260,7 @@ async def snowluma_webhook(request: Request):
         return _onebot_inbound_hook_response('notice.group_increase', body, ingress_transport)
 
     if _is_user_poke_to_self(body):
-        poke_response, poke_status = _handle_user_poke_to_self(body)
-        return JSONResponse(poke_response, status_code=poke_status)
+        return _handle_user_poke_to_self(body, ingress_transport)
 
     ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
     if ignored_system_event:

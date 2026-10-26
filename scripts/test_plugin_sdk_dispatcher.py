@@ -421,6 +421,8 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
                 body = {'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True}}
             elif operation == 'hook_plugin.group_add.v1':
                 body = {'accepted': True, 'handled': True, 'status': 'manual_review'}
+            elif operation == 'hook_plugin.poke_self.v1':
+                body = {'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True}
             else:
                 body = {'accepted': True, 'handled': True, 'rename_result': {'handled': True}}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
@@ -431,6 +433,7 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
         'request.friend': {'operation': 'hook_plugin.friend.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True}}},
         'request.group_add': {'operation': 'hook_plugin.group_add.v1', 'unavailable_response': {'status': 200, 'body': {'accepted': True}}},
         'notice.group_increase': {'operation': 'hook_plugin.group_increase.v1', 'unavailable_response': {'status': 200, 'body': {'accepted': True}}},
+        'notice.poke_self': {'operation': 'hook_plugin.poke_self.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True, 'handled': False}}},
     }})
     plugin = HookPlugin()
     host = PluginHost(manifests=[manifest], services=PluginServices())
@@ -447,6 +450,11 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
     increase = host.dispatch_configured_onebot_inbound_hook('notice.group_increase', {'user_id': 'u1'}, 'snowluma').to_legacy()
     assert increase['decision']['body'] == {
         'accepted': True, 'handled': True, 'rename_result': {'handled': True},
+    }
+    poke = host.dispatch_configured_onebot_inbound_hook('notice.poke_self', {'target_id': 'bot'}, 'qqbot', dry_run=True).to_legacy()
+    assert poke['decision']['body'] == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True}
+    assert plugin.contexts[3].extras['_qqa_internal_payload'] == {
+        'event': {'target_id': 'bot'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True,
     }
     assert host.dispatch_configured_onebot_inbound_hook('notice.unknown', {}, 'snowluma').type.value == 'PASS'
 

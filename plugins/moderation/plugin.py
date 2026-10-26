@@ -57,18 +57,20 @@ class ModerationPlugin:
         if operation == USER_POKE_REPLY_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
-            user_id = str(payload.get('user_id') or '').strip()
-            group_id = str(payload.get('group_id') or '').strip()
+            event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
+            self_id = str(event.get('self_id') or '').strip()
+            user_id = next((str(event.get(key) or '').strip() for key in ('operator_id', 'sender_id', 'user_id') if str(event.get(key) or '').strip() and str(event.get(key) or '').strip() != self_id), '')
+            group_id = str(event.get('group_id') or '').strip()
             if not user_id:
                 return PluginResult.pass_(plugin=self.name, reason='user_poke_reply_missing_user_id')
             self.services.audit(
                 'inbound_user_poke_received',
                 group_id=group_id,
                 user_id=user_id,
-                target_id=str(payload.get('target_id') or ''),
-                raw_user_id=str(payload.get('raw_user_id') or ''),
-                raw_operator_id=str(payload.get('raw_operator_id') or ''),
-                raw_sender_id=str(payload.get('raw_sender_id') or ''),
+                target_id=str(event.get('target_id') or ''),
+                raw_user_id=str(event.get('user_id') or ''),
+                raw_operator_id=str(event.get('operator_id') or ''),
+                raw_sender_id=str(event.get('sender_id') or ''),
             )
             from plugins.moderation.actions import reply_user_poke
             execution = reply_user_poke(user_id, group_id=group_id, dry_run=payload.get('dry_run') is True)
@@ -92,7 +94,7 @@ class ModerationPlugin:
                     result['error'] = error_type
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': operation,
-                'decision': {'outcome': 'processed', 'result': result},
+                'decision': {'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': {'accepted': True, **result}},
             })
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 

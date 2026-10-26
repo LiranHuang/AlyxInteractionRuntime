@@ -29,7 +29,7 @@ _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-
 _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 _HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
-_ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase'})
+_ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase', 'notice.poke_self'})
 _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _FRAMEWORK_HEALTH_KEYS = frozenset({'status', 'service', 'qqma_mirror_listener'})
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
@@ -452,7 +452,7 @@ class PluginHost:
         status, body = unavailable_response
         return self._onebot_inbound_hook_response(status, body)
 
-    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str) -> PluginResult:
+    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> PluginResult:
         """Target-dispatch one trusted adapter event under a closed manifest contract."""
         resolved = self._configured_onebot_inbound_hook(hook)
         if resolved is None:
@@ -461,13 +461,16 @@ class PluginHost:
         if not enabled:
             return self._onebot_inbound_hook_response(*unavailable_response)
         try:
+            payload = {
+                'event': dict(event) if isinstance(event, dict) else {},
+                'hook': str(hook or '').strip(),
+                'transport': str(transport or '').strip(),
+            }
+            if dry_run:
+                payload['dry_run'] = True
             result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
                 '_qqa_internal_operation': operation,
-                '_qqa_internal_payload': {
-                    'event': dict(event) if isinstance(event, dict) else {},
-                    'hook': str(hook or '').strip(),
-                    'transport': str(transport or '').strip(),
-                },
+                '_qqa_internal_payload': payload,
             }))
         except Exception as exc:
             self.services.audit('configured_onebot_inbound_hook_dispatch_error', hook=str(hook or '').strip(), error_type=exc.__class__.__name__)
@@ -1019,8 +1022,8 @@ class PluginRuntime:
     def dispatch_configured_external_webhook(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> PluginResult:
         return self.host().dispatch_configured_external_webhook(webhook, body, query)
 
-    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str) -> PluginResult:
-        return self.host().dispatch_configured_onebot_inbound_hook(hook, event, transport)
+    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> PluginResult:
+        return self.host().dispatch_configured_onebot_inbound_hook(hook, event, transport, dry_run=dry_run)
 
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
@@ -1054,8 +1057,8 @@ class PluginRuntime:
     def dispatch_configured_external_webhook_legacy(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         return self.dispatch_configured_external_webhook(webhook, body, query).to_legacy()
 
-    def dispatch_configured_onebot_inbound_hook_legacy(self, hook: str, event: Any, transport: str) -> str | dict[str, Any] | None:
-        return self.dispatch_configured_onebot_inbound_hook(hook, event, transport).to_legacy()
+    def dispatch_configured_onebot_inbound_hook_legacy(self, hook: str, event: Any, transport: str, *, dry_run: bool = False) -> str | dict[str, Any] | None:
+        return self.dispatch_configured_onebot_inbound_hook(hook, event, transport, dry_run=dry_run).to_legacy()
 
     async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))

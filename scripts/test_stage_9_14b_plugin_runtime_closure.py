@@ -1606,40 +1606,34 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
 
     plugin = ModerationPlugin()
     original_client = actions.get_snowluma_client
-    original_dispatch = main._dispatch_named_plugin
     try:
         actions.get_snowluma_client = lambda: Client()
         result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'dry_run': False},
+            '_qqa_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u1', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot'},
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {
-            'outcome': 'processed', 'result': {'handled': True, 'action': 'reply_poke', 'success': True},
+            'outcome': 'onebot_inbound_hook_response', 'status': 200,
+            'body': {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True},
         }
         assert calls == [('u1', 'g1')]
         dry_run = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u2', 'dry_run': True},
+            '_qqa_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u2', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True},
         })).to_legacy()
-        assert isinstance(dry_run, dict) and dry_run['decision']['result'] == {
-            'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
+        assert isinstance(dry_run, dict) and dry_run['decision']['body'] == {
+            'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
         }
         assert calls == [('u1', 'g1')]
-        main._dispatch_named_plugin = lambda name, content, extras: (
-            plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'moderation' else None
-        )
-        assert main._moderation_user_poke_reply_decision(
-            {'target_id': 'self'}, group_id='g1', user_id='u3',
-        ) == {'handled': True, 'action': 'reply_poke', 'success': True}
-        assert calls[-1] == ('u3', 'g1')
     finally:
         actions.get_snowluma_client = original_client
-        main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     handler = source[source.index('def _handle_user_poke_to_self'):source.index('\n\ndef _message_user_reception_gate')]
     assert '.send_poke(' not in handler
     assert 'inbound_user_poke_reply_' not in handler
+    assert '_moderation_user_poke_reply_decision' not in source
+    assert 'moderation.user_poke_reply.v1' not in source
 
 
 def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
