@@ -10,7 +10,6 @@ sys.path.insert(0, str(ROOT))
 from plugins.pocket_palou.plugin import POCKET_PALOU_HANDLER_KEY, PocketPalouPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.pocket_palou import runtime as pocket_palou
 from qq_agent_service.app import router as router  # noqa: E402
 
@@ -24,13 +23,6 @@ def _ctx(content: str = '口袋帕佬') -> dict:
         'message_id': 'pocket-palou-plugin-test-1',
         'content': content,
     }
-
-
-def test_configured_plugin_order_and_legacy_exclusion() -> None:
-    host = build_default_plugin_host(services=PluginServices())
-    host.load()
-    assert [loaded.name for loaded in host.plugins] == ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'group_level', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
-    assert 'legacy_skills' not in {loaded.name for loaded in host.plugins}
 
 
 def test_pocket_palou_plugin_claims_only_palou_commands() -> None:
@@ -72,25 +64,6 @@ def test_plugin_host_routes_pocket_palou_through_canonical_chain() -> None:
         pocket_palou.try_handle = original_try_handle
 
 
-def test_non_at_pocket_palou_uses_top_level_plugin_boundary() -> None:
-    calls: list[str] = []
-    original_try_handle = pocket_palou.try_handle
-    try:
-        def fake_try_handle(content, context=None):
-            calls.append(str(content))
-            return {'handled': True, 'reply': 'non-at palou handled'}
-
-        pocket_palou.try_handle = fake_try_handle
-        result = non_at_group_commands.route('口袋帕佬', _ctx('口袋帕佬'))
-        assert result is not None
-        assert result['reply'] == 'non-at palou handled'
-        assert result['non_at_handler'] == 'pocket_palou'
-        assert result['source'] == 'pocket_palou_non_at'
-        assert calls == ['口袋帕佬']
-    finally:
-        pocket_palou.try_handle = original_try_handle
-
-
 def test_pocket_palou_admin_schema() -> None:
     plugin = PocketPalouPlugin(
         config={'economy': {'price_mode': 'custom'}, 'balance': {'capture_mode': 'stable', 'duel_mode': 'experimental'}},
@@ -105,9 +78,7 @@ def test_pocket_palou_admin_schema() -> None:
 
 
 if __name__ == '__main__':
-    test_configured_plugin_order_and_legacy_exclusion()
     test_pocket_palou_plugin_claims_only_palou_commands()
     test_plugin_host_routes_pocket_palou_through_canonical_chain()
-    test_non_at_pocket_palou_uses_top_level_plugin_boundary()
     test_pocket_palou_admin_schema()
     print('OK: pocket palou plugin verified')

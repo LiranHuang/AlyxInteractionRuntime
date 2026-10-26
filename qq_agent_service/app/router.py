@@ -36,8 +36,6 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
-from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_fragments,
@@ -452,9 +450,6 @@ MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
 FORWARD_RECORD_IMAGE_SOURCE_LIMIT = QQMA_IMAGE_TOOL_SOURCE_LIMIT
 OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
 OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
-HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS = 60
-HIGH_FREQUENCY_OBSERVED_THRESHOLD = 10
-_HIGH_FREQUENCY_OBSERVED_WINDOWS: dict[str, list[float]] = {}
 TEXT_FILE_EXTENSIONS = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log'}
 TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/yaml', 'text/yaml'}
 def _canonical_group_id(group_id: str | int | None) -> str:
@@ -988,71 +983,6 @@ def _attach_text_file_sources_to_payload(payload: dict, *, current_text: str, te
     payload['raw_content'] = str(payload.get('current_user_message') or current_text)
     payload['text_file_context_available'] = True
     return payload
-
-
-def _observed_high_frequency_key(group_id: str | None, user_id: str | None) -> str:
-    return f"{str(group_id or '').strip()}:{str(user_id or '').strip()}"
-
-
-def _record_observed_user_message_for_high_frequency(
-    *,
-    scene: str,
-    group_id: str | None,
-    user_id: str | None,
-    now: float | None = None,
-) -> dict[str, Any]:
-    if scene != 'group' or not str(group_id or '').strip() or not str(user_id or '').strip():
-        return {'triggered': False, 'count': 0, 'window_seconds': HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS, 'threshold': HIGH_FREQUENCY_OBSERVED_THRESHOLD}
-    ts = float(now if now is not None else time.monotonic())
-    key = _observed_high_frequency_key(group_id, user_id)
-    cutoff = ts - HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS
-    window = [item for item in _HIGH_FREQUENCY_OBSERVED_WINDOWS.get(key, []) if float(item) >= cutoff]
-    window.append(ts)
-    _HIGH_FREQUENCY_OBSERVED_WINDOWS[key] = window
-    count = len(window)
-    return {
-        'triggered': count == HIGH_FREQUENCY_OBSERVED_THRESHOLD + 1,
-        'count': count,
-        'window_seconds': HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS,
-        'threshold': HIGH_FREQUENCY_OBSERVED_THRESHOLD,
-    }
-
-
-def _reset_observed_high_frequency_state_for_tests() -> None:
-    _HIGH_FREQUENCY_OBSERVED_WINDOWS.clear()
-
-
-def _observed_message_summary_for_high_frequency(content: str, raw_text: str, media: dict | None, message_segments: list[dict] | None) -> str:
-    text = _text_with_at_mentions(str(raw_text or content or ''), message_segments) or _segments_to_text(message_segments)
-    text = re.sub(r'\s+', ' ', str(text or '')).strip()
-    markers: list[str] = []
-    for seg in message_segments or []:
-        if not isinstance(seg, dict):
-            continue
-        seg_type = str(seg.get('type') or '').strip().lower()
-        if seg_type == 'image':
-            markers.append('[图片]')
-        elif seg_type in {'face', 'mface', 'marketface', 'market_face'}:
-            markers.append('[表情]')
-        elif seg_type == 'record':
-            markers.append('[语音]')
-        elif seg_type == 'file':
-            markers.append('[文件]')
-        elif seg_type == 'forward':
-            markers.append('[合并转发]')
-    if media and isinstance(media, dict):
-        if (media.get('images') or []) and '[图片]' not in markers:
-            markers.append('[图片]')
-        if (media.get('audio') or []) and '[语音]' not in markers:
-            markers.append('[语音]')
-        if (media.get('files') or []) and '[文件]' not in markers:
-            markers.append('[文件]')
-    if text and markers:
-        return f"{text} {' '.join(markers)}".strip()
-    if text:
-        return text
-    return ' '.join(markers) or '[非文本消息]'
-
 
 
 def _observed_subsession_lane(

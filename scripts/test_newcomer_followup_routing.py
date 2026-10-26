@@ -210,18 +210,13 @@ def run() -> dict:
         finally:
             nf.generate_reply = orig_generate
 
-    def t_router_newcomer_non_at_bypasses_observed_lane():
-        submitted: list[dict] = []
+    def t_router_non_at_message_remains_tick_owned():
         orig_has_access = router.has_access
         orig_check_rate_limit = router.check_rate_limit
         orig_is_feature_enabled = router.is_feature_enabled
         orig_get_recent = router.get_recent
         orig__record_user_seen = router._record_user_seen
-        orig_append_group_memory = router.append_group_memory
         orig_skill_route = router._route_plugins
-        orig_active = router._newcomer_followup_active
-        orig_submit = router._submit_newcomer_followup_non_at_message
-        orig_observed = router._submit_observed_non_at_to_qqma
         orig_quota = router._handle_group_quota_for_qqma
         orig_append_turn = router._append_conversation_turn
         try:
@@ -230,28 +225,19 @@ def run() -> dict:
             router.is_feature_enabled = lambda group_id, feature: False
             router.get_recent = lambda *a, **k: []
             router._record_user_seen = lambda *a, **k: None
-            router.append_group_memory = lambda *a, **k: True
             router._route_plugins = lambda *a, **k: None
-            router._newcomer_followup_active = lambda group_id, user_id: True
-            router._submit_newcomer_followup_non_at_message = lambda **kw: submitted.append(dict(kw)) or {'submitted': True, 'session_key': 'agent:qqmanageragent:conv:group'}
-            router._submit_observed_non_at_to_qqma = lambda **kw: (_ for _ in ()).throw(AssertionError('observed lane should not be used for active newcomer'))
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router._append_conversation_turn = lambda *a, **k: None
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
             assert reply == '__NO_REPLY__'
-            assert submitted and submitted[0]['group_id'] == '111840729' and submitted[0]['user_id'] == '2598066179'
-            assert any(e.get('event_type') == 'newcomer_non_at_qqma_submitted' for e in events), events
+            assert any(e.get('event_type') == 'non_at_group_router_tick_owned' for e in events), events
         finally:
             router.has_access = orig_has_access
             router.check_rate_limit = orig_check_rate_limit
             router.is_feature_enabled = orig_is_feature_enabled
             router.get_recent = orig_get_recent
             router._record_user_seen = orig__record_user_seen
-            router.append_group_memory = orig_append_group_memory
             router._route_plugins = orig_skill_route
-            router._newcomer_followup_active = orig_active
-            router._submit_newcomer_followup_non_at_message = orig_submit
-            router._submit_observed_non_at_to_qqma = orig_observed
             router._handle_group_quota_for_qqma = orig_quota
             router._append_conversation_turn = orig_append_turn
 
@@ -263,7 +249,6 @@ def run() -> dict:
         orig_is_feature_enabled = router.is_feature_enabled
         orig_get_recent = router.get_recent
         orig__record_user_seen = router._record_user_seen
-        orig_append_group_memory = router.append_group_memory
         orig_skill_route = router._route_plugins
         orig_active = router._newcomer_followup_active
         orig_quota = router._handle_group_quota_for_qqma
@@ -275,7 +260,6 @@ def run() -> dict:
             router.is_feature_enabled = lambda group_id, feature: False
             router.get_recent = lambda *a, **k: []
             router._record_user_seen = lambda *a, **k: None
-            router.append_group_memory = lambda *a, **k: True
             router._route_plugins = lambda *a, **k: None
             router._newcomer_followup_active = lambda group_id, user_id: True
             router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: quota_calls.append({'group_id': group_id, 'user_id': user_id}) or (False, 'should-not-run', {'allowed': False})
@@ -303,7 +287,6 @@ def run() -> dict:
             router.is_feature_enabled = orig_is_feature_enabled
             router.get_recent = orig_get_recent
             router._record_user_seen = orig__record_user_seen
-            router.append_group_memory = orig_append_group_memory
             router._route_plugins = orig_skill_route
             router._newcomer_followup_active = orig_active
             router._handle_group_quota_for_qqma = orig_quota
@@ -318,7 +301,7 @@ def run() -> dict:
     test_case('submit_join_notice_includes_join_request_comment_in_payload', t_submit_join_notice_includes_join_request_comment_in_payload)
     test_case('external_join_notice_prompt_is_cute_and_mentions_recharge_dm', t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm)
     test_case('main_group_join_notice_mentions_recharge_dm_once', t_main_group_join_notice_mentions_recharge_dm_once)
-    test_case('router_newcomer_non_at_bypasses_observed_lane', t_router_newcomer_non_at_bypasses_observed_lane)
+    test_case('router_non_at_message_remains_tick_owned', t_router_non_at_message_remains_tick_owned)
     test_case('router_newcomer_direct_mention_bypasses_quota_gate', t_router_newcomer_direct_mention_bypasses_quota_gate)
     return out
 

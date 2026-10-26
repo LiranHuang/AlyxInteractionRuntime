@@ -3004,6 +3004,25 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     assert 'def record_forward_incident(payload:' in memory_source
 
 
+def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    for symbol in (
+        'HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS',
+        'HIGH_FREQUENCY_OBSERVED_THRESHOLD',
+        '_HIGH_FREQUENCY_OBSERVED_WINDOWS',
+        '_observed_high_frequency_key',
+        '_record_observed_user_message_for_high_frequency',
+        '_reset_observed_high_frequency_state_for_tests',
+        '_observed_message_summary_for_high_frequency',
+        '_submit_observed_non_at_to_qqma',
+        'get_group_recent_context',
+        'append_group_memory',
+        'group_memory_path',
+    ):
+        assert symbol not in source
+    assert "'event_type': 'non_at_group_router_tick_owned'" in source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
@@ -3064,4 +3083,5 @@ if __name__ == '__main__':
     test_session_mirror_uses_typed_moderation_event_results()
     test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
     test_router_delegates_forward_incident_persistence_to_memory_plugin()
+    test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     print('OK: Stage 9.14b PluginRuntime closure passed')

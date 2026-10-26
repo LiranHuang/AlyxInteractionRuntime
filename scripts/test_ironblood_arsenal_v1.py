@@ -3305,37 +3305,6 @@ def test_group_arsenal_keyword_in_instruction_does_not_consume_qqma_prompt():
         assert not (arsenal_orders.SESSIONS_PATH.exists() and json.loads(arsenal_orders.SESSIONS_PATH.read_text(encoding='utf-8')).get('sessions'))
 
 
-def test_group_arsenal_keyword_instruction_routes_to_qqma():
-    calls: list[dict[str, Any]] = []
-    patches = [
-        Patch(router, 'has_access', lambda user_id: True),
-        Patch(router, 'is_feature_enabled', lambda group_id, feature: False),
-        Patch(router, 'check_rate_limit', lambda *args, **kwargs: True),
-        Patch(router, 'get_recent', lambda *args, **kwargs: []),
-        Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
-        Patch(router, 'append_group_memory', lambda *args, **kwargs: True),
-        Patch(router, 'load_user_profile', lambda uid: {'user_id': str(uid), 'groups_seen': {}, 'consolidation': {}}),
-        Patch(router, 'summarize_user_profile', lambda *args, **kwargs: ''),
-        Patch(router, 'get_group_recent_context', lambda *args, **kwargs: {'path': '', 'entries': []}),
-        Patch(router, 'get_affinity_context', lambda *args, **kwargs: {'level': 'neutral'}),
-        Patch(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})),
-        Patch(router, 'generate_model_reply', lambda payload, timeout_seconds=20: calls.append(payload) or {'reply': 'NO_REPLY'}),
-    ]
-    with contextlib.ExitStack() as stack:
-        for patch in patches:
-            stack.enter_context(patch)
-        reply, events = router.handle_message(
-            'group', '534612161', '1072756612', '私聊告诉图中的用户，氪金代充可以找你低价购买',
-            message_id='route-recharge-instruction', display_name='Leon',
-            raw_text='@Alyx 私聊告诉图中的用户，氪金代充可以找你低价购买',
-        )
-    assert reply == 'NO_REPLY'
-    assert len(calls) == 1
-    assert calls[0]['task_type'] == 'chat'
-    assert '氪金代充' in calls[0]['current_user_message']
-    assert not any(e.get('event_type') == 'skill_route_handled' for e in events)
-
-
 def test_group_explicit_arsenal_safety_commands_still_prompt_private_chat():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
