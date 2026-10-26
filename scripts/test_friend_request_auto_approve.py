@@ -187,7 +187,7 @@ def run() -> dict:
             plugin = join_plugin.JoinWorkflowsPlugin()
             result = plugin.on_message(PluginContext(content='', extras={
                 '_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
-                '_qqa_internal_payload': {'event': {'flag': 'f1'}, 'approval_channel': 'unexpected'},
+                '_qqa_internal_payload': {'event': {'flag': 'f1'}, 'hook': 'unexpected'},
             })).to_legacy()
             assert result is None, result
             assert calls == [], calls
@@ -195,37 +195,34 @@ def run() -> dict:
             join_plugin.get_snowluma_client = old_get
 
     def test_main_rejects_malformed_receipts_and_distinguishes_plugin_failure() -> None:
-        event = {'flag': 'f1', 'source': 'webhook'}
-        old_dispatch = m._dispatch_named_plugin
+        old_runtime = m.plugin_runtime
         try:
-            for malformed in (
-                None,
-                {},
-                {'decision': {'outcome': 'processed', 'result': {}}},
-                {'decision': {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'approved'}}},
-                {'decision': {'outcome': 'processed', 'result': {'accepted': False, 'handled': True, 'status': 'approved', 'result': {}}}},
-                {'decision': {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'unknown', 'result': {}}}},
-                {'decision': {'outcome': 'failed', 'error': ''}},
-                {'decision': {'outcome': 'failed', 'error': '  '}},
-                {'decision': {'outcome': 'failed', 'error': []}},
-                {'decision': {'outcome': 'failed', 'error': {}}},
-                {'decision': {'outcome': 'failed', 'error': 0}},
-            ):
-                m._dispatch_named_plugin = lambda *_args, malformed=malformed, **_kwargs: malformed
-                assert m._join_workflows_friend_request_approval_decision(event, 'friend_request') == ('unavailable', None)
-            m._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:network'}}
-            assert m._join_workflows_friend_request_approval_decision(event, 'friend_request') == ('failed', None)
+            class MalformedRuntime:
+                def dispatch_configured_onebot_inbound_hook_legacy(self, *_args):
+                    return {'decision': {'outcome': 'processed'}}
+
+            m.plugin_runtime = lambda: MalformedRuntime()
+            response = m._onebot_inbound_hook_response('request.friend', {'flag': 'f1'}, 'qqbot')
+            assert response.status_code == 503
+            assert response.body == b'{"accepted":true,"handled":false,"reason":"onebot_inbound_hook_unavailable"}'
         finally:
-            m._dispatch_named_plugin = old_dispatch
+            m.plugin_runtime = old_runtime
 
     def test_webhook_and_poll_distinguish_plugin_approval_failure() -> None:
         logs: list[tuple[str, dict]] = []
-        old_dispatch = m._dispatch_named_plugin
+        old_runtime = m.plugin_runtime
         old_audit = m.audit
         old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
         old_poll_get = poll_module.get_snowluma_client
         try:
-            m._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed', 'error': 'RuntimeError:network'}}
+            class FailedRuntime:
+                def dispatch_configured_onebot_inbound_hook_legacy(self, *_args):
+                    return {'decision': {
+                        'outcome': 'onebot_inbound_hook_response', 'status': 502,
+                        'body': {'accepted': True, 'handled': False, 'reason': 'join_workflows_friend_request_approval_failed'},
+                    }}
+
+            m.plugin_runtime = lambda: FailedRuntime()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
             m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
             response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
@@ -244,7 +241,7 @@ def run() -> dict:
             assert plugin._system_request_poller.poll_doubt_friend_once() == {'ok': False, 'polled': 1, 'handled': 0, 'skipped': 0}
             assert any(kind == 'friend_request_system_poll_plugin_failed' for kind, _payload in logs), logs
         finally:
-            m._dispatch_named_plugin = old_dispatch
+            m.plugin_runtime = old_runtime
             m.audit = old_audit
             m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
             poll_module.get_snowluma_client = old_poll_get

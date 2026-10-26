@@ -5,7 +5,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_core.plugin_host import ConfiguredPluginExternalWebhookError, ConfiguredPluginHttpCapabilityError, PluginHost
+from qqa_core.plugin_host import (
+    ConfiguredPluginExternalWebhookError,
+    ConfiguredPluginHttpCapabilityError,
+    ConfiguredPluginOneBotInboundHookError,
+    PluginHost,
+)
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
 
@@ -401,6 +406,95 @@ def test_configured_external_webhook_fails_closed_for_bad_or_ambiguous_declarati
     }
 
 
+def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_responses():
+    class HookPlugin:
+        name = 'hook_plugin'
+        priority = 10
+
+        def __init__(self):
+            self.contexts = []
+
+        def on_message(self, context):
+            self.contexts.append(context)
+            operation = context.extras['_qqa_internal_operation']
+            if operation == 'hook_plugin.friend.v1':
+                body = {'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True}}
+            elif operation == 'hook_plugin.group_add.v1':
+                body = {'accepted': True, 'handled': True, 'status': 'manual_review'}
+            else:
+                body = {'accepted': True, 'handled': True, 'rename_result': {'handled': True}}
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': body,
+            }})
+
+    manifest = PluginManifest(name='hook_plugin', module='plugins.hook_plugin', config={'onebot_inbound_hooks': {
+        'request.friend': {'operation': 'hook_plugin.friend.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True}}},
+        'request.group_add': {'operation': 'hook_plugin.group_add.v1', 'unavailable_response': {'status': 200, 'body': {'accepted': True}}},
+        'notice.group_increase': {'operation': 'hook_plugin.group_increase.v1', 'unavailable_response': {'status': 200, 'body': {'accepted': True}}},
+    }})
+    plugin = HookPlugin()
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+    friend = host.dispatch_configured_onebot_inbound_hook('request.friend', {'flag': 'f1'}, 'snowluma').to_legacy()
+    assert friend['decision'] == {'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': {
+        'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True},
+    }}
+    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {
+        'event': {'flag': 'f1'}, 'hook': 'request.friend', 'transport': 'snowluma',
+    }
+    group = host.dispatch_configured_onebot_inbound_hook('request.group_add', {'flag': 'g1'}, 'snowluma').to_legacy()
+    assert group['decision']['body']['status'] == 'manual_review'
+    increase = host.dispatch_configured_onebot_inbound_hook('notice.group_increase', {'user_id': 'u1'}, 'snowluma').to_legacy()
+    assert increase['decision']['body'] == {
+        'accepted': True, 'handled': True, 'rename_result': {'handled': True},
+    }
+    assert host.dispatch_configured_onebot_inbound_hook('notice.unknown', {}, 'snowluma').type.value == 'PASS'
+
+
+def test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_declarations():
+    valid = {'operation': 'one.friend.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True}}}
+    duplicate = [
+        PluginManifest(name='one', module='plugins.one', config={'onebot_inbound_hooks': {'request.friend': valid}}),
+        PluginManifest(name='two', module='plugins.two', config={'onebot_inbound_hooks': {
+            'request.friend': {'operation': 'two.friend.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True}}},
+        }}),
+    ]
+    try:
+        PluginHost(manifests=duplicate).dispatch_configured_onebot_inbound_hook('request.friend', {}, 'snowluma')
+    except ConfiguredPluginOneBotInboundHookError as exc:
+        assert str(exc) == 'onebot_inbound_hook_ambiguous:request.friend'
+    else:
+        raise AssertionError('ambiguous OneBot hook must fail closed')
+    invalid = PluginManifest(name='one', module='plugins.one', config={'onebot_inbound_hooks': {
+        'request.friend': {'operation': 'two.friend.v1', 'unavailable_response': {'status': 503, 'body': {'accepted': True}}},
+    }})
+    try:
+        PluginHost(manifests=[invalid]).dispatch_configured_onebot_inbound_hook('request.friend', {}, 'snowluma')
+    except ConfiguredPluginOneBotInboundHookError as exc:
+        assert str(exc) == 'onebot_inbound_hook_operation_invalid:one:request.friend'
+    else:
+        raise AssertionError('cross-plugin OneBot hook must fail closed')
+    disabled = PluginManifest(name='one', module='plugins.one', enabled=False, config={'onebot_inbound_hooks': {
+        'request.friend': valid,
+    }})
+    assert PluginHost(manifests=[disabled]).dispatch_configured_onebot_inbound_hook('request.friend', {}, 'snowluma').to_legacy()['decision'] == {
+        'outcome': 'onebot_inbound_hook_response', 'status': 503,
+        'body': {'accepted': True},
+    }
+
+    class PassPlugin:
+        name = 'one'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.pass_(plugin=self.name)
+
+    manifest = PluginManifest(name='one', module='plugins.one', config={'onebot_inbound_hooks': {'request.friend': valid}})
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': PassPlugin(), 'name': 'one', 'priority': 10})()]
+    assert host.dispatch_configured_onebot_inbound_hook('request.friend', {}, 'snowluma').to_legacy()['decision']['status'] == 503
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -413,4 +507,6 @@ if __name__ == '__main__':
     test_configured_http_capability_unavailable_response_is_closed_and_host_owned()
     test_configured_external_webhook_is_target_only_and_normalizes_legacy_contracts()
     test_configured_external_webhook_fails_closed_for_bad_or_ambiguous_declarations()
+    test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_responses()
+    test_configured_onebot_inbound_hooks_fail_closed_for_bad_or_unavailable_declarations()
     print('OK: plugin SDK dispatcher verified')

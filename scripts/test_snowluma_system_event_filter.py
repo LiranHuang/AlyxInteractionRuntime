@@ -36,7 +36,7 @@ def assert_main_group_invite_guard() -> None:
         plugin.handle_group_increase = lambda event, *, audit: downstream.append(dict(event)) or {'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
         result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-            '_qqa_internal_payload': {'event': {
+            '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
@@ -45,15 +45,16 @@ def assert_main_group_invite_guard() -> None:
             'operator_id': '123456789',
             }},
         })).to_legacy()
-        assert isinstance(result, dict) and result['decision']['kind'] == 'invite_guard', result
-        assert result['decision']['invite_guard_result'].get('status') == 'kicked_unauthorized_inviter', result
+        assert isinstance(result, dict) and result['decision']['outcome'] == 'onebot_inbound_hook_response', result
+        assert result['decision']['status'] == 200, result
+        assert result['decision']['body']['invite_guard_result'].get('status') == 'kicked_unauthorized_inviter', result
         assert calls == [('set_group_kick', {'group_id': 111840729, 'user_id': 2598066179, 'reject_add_request': False}, 12)], calls
         assert not downstream, downstream
 
         calls.clear()
         allowed = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-            '_qqa_internal_payload': {'event': {
+            '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
@@ -62,13 +63,13 @@ def assert_main_group_invite_guard() -> None:
             'operator_id': '534612161',
             }},
         })).to_legacy()
-        assert isinstance(allowed, dict) and allowed['decision']['kind'] == 'group_increase', allowed
+        assert isinstance(allowed, dict) and allowed['decision']['body']['rename_result'] == {'handled': True}, allowed
         assert not calls, calls
         assert len(downstream) == 1, downstream
 
         approved = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-            '_qqa_internal_payload': {'event': {
+            '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'approve',
@@ -77,12 +78,12 @@ def assert_main_group_invite_guard() -> None:
             'operator_id': '123456789',
             }},
         })).to_legacy()
-        assert isinstance(approved, dict) and approved['decision']['kind'] == 'group_increase', approved
+        assert isinstance(approved, dict) and approved['decision']['body']['welcome_result'] == {'handled': True}, approved
         assert not calls, calls
 
         external = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-            '_qqa_internal_payload': {'event': {
+            '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {
             'post_type': 'notice',
             'notice_type': 'group_increase',
             'sub_type': 'invite',
@@ -91,14 +92,14 @@ def assert_main_group_invite_guard() -> None:
             'operator_id': '123456789',
             }},
         })).to_legacy()
-        assert isinstance(external, dict) and external['decision']['kind'] == 'group_increase', external
+        assert isinstance(external, dict) and external['decision']['body']['rename_result'] == {'handled': True}, external
         assert not calls, calls
         join_workflows_plugin._outbound_dry_run = lambda: True
         dry_run = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-            '_qqa_internal_payload': {'event': {'group_id': '111840729', 'user_id': '2598066179', 'sub_type': 'invite', 'operator_id': '123456789'}},
+            '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {'group_id': '111840729', 'user_id': '2598066179', 'sub_type': 'invite', 'operator_id': '123456789'}},
         })).to_legacy()
-        assert isinstance(dry_run, dict) and dry_run['decision']['invite_guard_result'].get('status') == 'dry_run_kicked_unauthorized_inviter', dry_run
+        assert isinstance(dry_run, dict) and dry_run['decision']['body']['invite_guard_result'].get('status') == 'dry_run_kicked_unauthorized_inviter', dry_run
         assert not calls, calls
     finally:
         join_workflows_plugin.get_snowluma_client = orig_client

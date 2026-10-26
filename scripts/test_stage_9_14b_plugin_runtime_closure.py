@@ -1936,9 +1936,11 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         '_qqa_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1', 'flag': 'f1', 'comment': 'c1'}},
     })).to_legacy()
     assert isinstance(operation_result, dict)
-    assert operation_result['decision'] == {'result': expected}
+    assert operation_result['decision'] == {
+        'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': expected,
+    }
     assert received == [{'group_id': 'g1', 'user_id': 'u1', 'flag': 'f1', 'comment': 'c1'}]
-    assert events == [('join_request_review_received', {'flag': 'f1'})]
+    assert ('join_request_review_received', {'flag': 'f1'}) in events
     plugin.handle_group_add_request = lambda _event, *, audit: 'malformed'
     assert plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
@@ -1957,13 +1959,41 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         async def json(self):
             return self.body
 
+    from qqa_core.plugin_host import PluginHost
+    manifest = PluginManifest(name='join_workflows', module='plugins.join_workflows.plugin', config={
+        'onebot_inbound_hooks': {
+            'request.group_add': {
+                'operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
+                'unavailable_response': {
+                    'status': 200,
+                    'body': {'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'},
+                },
+            },
+        },
+    })
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+
+    class Runtime:
+        def dispatch_configured_onebot_inbound_hook_legacy(self, hook, event, transport):
+            return host.dispatch_configured_onebot_inbound_hook(hook, event, transport).to_legacy()
+
+    class UnavailableRuntime:
+        def dispatch_configured_onebot_inbound_hook_legacy(self, _hook, _event, _transport):
+            return {'decision': {
+                'outcome': 'onebot_inbound_hook_response', 'status': 200,
+                'body': {'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'},
+            }}
+
     original_dispatch = main._dispatch_named_plugin
+    original_runtime = main.plugin_runtime
     original_gate = main._message_user_reception_gate
     original_dedupe = main.should_suppress_duplicate_inbound
     try:
         main._message_user_reception_gate = lambda _user_id: (True, '')
         main.should_suppress_duplicate_inbound = lambda **_kwargs: False
         plugin.handle_group_add_request = handle_group_add_request
+        main.plugin_runtime = lambda: Runtime()
         main._dispatch_named_plugin = lambda name, content, extras: (
             plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
         )
@@ -1974,7 +2004,7 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         assert response.status_code == 200
         assert response.body == b'{"accepted":true,"handled":true,"status":"manual_review"}'
         assert received[-1] == {'post_type': 'request', 'request_type': 'group', 'sub_type': 'add', 'group_id': 'g2', 'requester_uin': 'u2', 'request_id': 'f2', 'answer': 'c2', 'user_id': 'u2', 'flag': 'f2', 'comment': 'c2'}
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
+        main.plugin_runtime = lambda: UnavailableRuntime()
         unavailable = asyncio.run(main.snowluma_webhook(JsonRequest({
             'post_type': 'request', 'request_type': 'group', 'group_id': 'g3', 'user_id': 'u3', 'flag': 'f3',
         })))
@@ -1982,6 +2012,7 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         assert unavailable.body == b'{"accepted":true,"handled":false,"reason":"join_workflows_plugin_unavailable"}'
     finally:
         main._dispatch_named_plugin = original_dispatch
+        main.plugin_runtime = original_runtime
         main._message_user_reception_gate = original_gate
         main.should_suppress_duplicate_inbound = original_dedupe
 
@@ -2043,14 +2074,20 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
         '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
         '_qqa_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1'}},
     })).to_legacy()
-    assert isinstance(operation, dict) and operation['decision'] == {'kind': 'invite_guard', 'invite_guard_result': terminal}
+    assert isinstance(operation, dict) and operation['decision'] == {
+        'outcome': 'onebot_inbound_hook_response', 'status': 200,
+        'body': {'accepted': True, 'handled': True, 'invite_guard_result': terminal},
+    }
     assert not downstream
     plugin.handle_unauthorized_inviter = lambda _event, *, audit: {'handled': False, 'status': 'allowed_inviter'}
     ordinary = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
         '_qqa_internal_payload': {'event': {'group_id': 'g2', 'user_id': 'u2'}},
     })).to_legacy()
-    assert isinstance(ordinary, dict) and ordinary['decision']['kind'] == 'group_increase'
+    assert isinstance(ordinary, dict) and ordinary['decision'] == {
+        'outcome': 'onebot_inbound_hook_response', 'status': 200,
+        'body': {'accepted': True, 'handled': True, 'rename_result': {'handled': True}, 'welcome_result': {'handled': True}},
+    }
     assert downstream == [{'group_id': 'g2', 'user_id': 'u2'}]
 
     class JsonRequest:
@@ -2065,12 +2102,25 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
         async def json(self):
             return self.body
 
+    class Runtime:
+        def dispatch_configured_onebot_inbound_hook_legacy(self, _hook, event, _transport):
+            user_id = str(event.get('user_id') or '')
+            if user_id == 'u3':
+                body = {'accepted': True, 'handled': True, 'invite_guard_result': terminal}
+            elif user_id == 'u4':
+                body = {'accepted': True, 'handled': True, 'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
+            else:
+                body = {'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'}
+            return {'decision': {'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': body}}
+
     original_dispatch = main._dispatch_named_plugin
+    original_runtime = main.plugin_runtime
     original_gate = main._message_user_reception_gate
     original_dedupe = main.should_suppress_duplicate_inbound
     try:
         main._message_user_reception_gate = lambda _user_id: (True, '')
         main.should_suppress_duplicate_inbound = lambda **_kwargs: False
+        main.plugin_runtime = lambda: Runtime()
         main._dispatch_named_plugin = lambda name, content, extras: (
             plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
         )
@@ -2086,13 +2136,13 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
         })))
         assert ordinary_response.status_code == 200
         assert ordinary_response.body == b'{"accepted":true,"handled":true,"rename_result":{"handled":true},"welcome_result":{"handled":true}}'
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: None
         unavailable = asyncio.run(main.snowluma_webhook(JsonRequest({
             'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 'g5', 'user_id': 'u5',
         })))
         assert unavailable.body == b'{"accepted":true,"handled":false,"reason":"join_workflows_plugin_unavailable"}'
     finally:
         main._dispatch_named_plugin = original_dispatch
+        main.plugin_runtime = original_runtime
         main._message_user_reception_gate = original_gate
         main.should_suppress_duplicate_inbound = original_dedupe
 
@@ -2808,6 +2858,7 @@ def test_main_has_no_retired_newcomer_followup_wrapper() -> None:
 
 def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
     from app import main
+    from qqa_core.plugin_host import PluginHost
     from plugins.join_workflows.plugin import JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION, JoinWorkflowsPlugin
 
     plugin = JoinWorkflowsPlugin()
@@ -2824,28 +2875,52 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
 
     import plugins.join_workflows.plugin as plugin_module
     original_client = plugin_module.get_snowluma_client
-    original_dispatch = main._dispatch_named_plugin
+    original_runtime = main.plugin_runtime
     try:
         plugin_module.get_snowluma_client = lambda: Client()
         result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
-            '_qqa_internal_payload': {'event': {'flag': 'friend-1'}, 'approval_channel': 'friend_request'},
+            '_qqa_internal_payload': {'event': {'flag': 'friend-1'}, 'hook': 'request.friend', 'transport': 'qqbot'},
         })).to_legacy()
-        assert result['decision']['outcome'] == 'processed'
+        assert result['decision'] == {
+            'outcome': 'onebot_inbound_hook_response', 'status': 200,
+            'body': {'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True}},
+        }
         assert calls == [('friend', 'friend-1', {'approve': True, 'remark': ''})]
-        main._dispatch_named_plugin = lambda name, content, extras: (
-            plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
-        )
-        assert main._join_workflows_friend_request_approval_decision({'flag': 'doubt-1'}, 'doubt_friend_request')[0] == 'processed'
-        assert calls[-1] == ('doubt', 'doubt-1', {'approve': True})
+        manifest = PluginManifest(name='join_workflows', module='plugins.join_workflows.plugin', config={
+            'onebot_inbound_hooks': {
+                'request.friend': {
+                    'operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
+                    'unavailable_response': {
+                        'status': 503,
+                        'body': {'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'},
+                    },
+                },
+            },
+        })
+        host = PluginHost(manifests=[manifest], services=PluginServices())
+        host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+
+        class Runtime:
+            def dispatch_configured_onebot_inbound_hook_legacy(self, hook, event, transport):
+                return host.dispatch_configured_onebot_inbound_hook(hook, event, transport).to_legacy()
+
+        main.plugin_runtime = lambda: Runtime()
+        response = main._onebot_inbound_hook_response('request.friend', {'flag': 'friend-2'}, 'qqbot')
+        assert response.status_code == 200
+        assert json.loads(response.body) == {
+            'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True},
+        }
+        assert calls[-1] == ('friend', 'friend-2', {'approve': True, 'remark': ''})
     finally:
         plugin_module.get_snowluma_client = original_client
-        main._dispatch_named_plugin = original_dispatch
+        main.plugin_runtime = original_runtime
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    adapter = source[source.index('def _join_workflows_friend_request_approval_decision'):source.index('\n\ndef _arsenal_lifecycle_status_for_health')]
-    assert 'set_friend_add_request' not in adapter
-    assert 'set_doubt_friends_add_request' not in adapter
+    assert 'def _join_workflows_friend_request_approval_decision' not in source
+    assert 'def _friend_request_event_from_payload' not in source
+    assert 'set_friend_add_request' not in source
+    assert 'set_doubt_friends_add_request' not in source
 
 
 def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract() -> None:

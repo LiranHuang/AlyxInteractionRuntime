@@ -29,6 +29,7 @@ _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-
 _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 _HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
 _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
+_ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase'})
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -41,6 +42,10 @@ class ConfiguredPluginHttpCapabilityError(ValueError):
 
 class ConfiguredPluginExternalWebhookError(ValueError):
     """A manifest-declared public webhook is malformed or ambiguous."""
+
+
+class ConfiguredPluginOneBotInboundHookError(ValueError):
+    """A manifest-declared trusted OneBot inbound hook is malformed or ambiguous."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +374,96 @@ class PluginHost:
         if result.type == PluginResultType.PASS:
             return self._configured_external_webhook_unavailable(unavailable_detail)
         return result
+
+    @staticmethod
+    def _onebot_inbound_hook_response(status: int, body: dict[str, Any]) -> PluginResult:
+        return PluginResult.reply_('', payload={'decision': {
+            'outcome': 'onebot_inbound_hook_response', 'status': status, 'body': body,
+        }})
+
+    @staticmethod
+    def _onebot_inbound_hook_response_spec(raw: Any, error: str) -> tuple[int, dict[str, Any]]:
+        if not isinstance(raw, dict) or set(raw) != {'status', 'body'}:
+            raise ConfiguredPluginOneBotInboundHookError(error)
+        status = raw.get('status')
+        body = raw.get('body')
+        if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599 or not isinstance(body, dict):
+            raise ConfiguredPluginOneBotInboundHookError(error)
+        return status, dict(body)
+
+    def _configured_onebot_inbound_hook(self, hook: str) -> tuple[PluginManifest, str, tuple[int, dict[str, Any]], bool] | None:
+        target = str(hook or '').strip()
+        if target not in _ONEBOT_INBOUND_HOOKS:
+            return None
+        matches: list[tuple[PluginManifest, str, tuple[int, dict[str, Any]], bool]] = []
+        for manifest in self.manifests:
+            raw_hooks = manifest.config.get('onebot_inbound_hooks') if isinstance(manifest.config, dict) else None
+            if raw_hooks is None:
+                continue
+            if not isinstance(raw_hooks, dict):
+                raise ConfiguredPluginOneBotInboundHookError(f'onebot_inbound_hooks_not_mapping:{manifest.name}')
+            for raw_name, raw_spec in raw_hooks.items():
+                name = str(raw_name or '').strip()
+                if name not in _ONEBOT_INBOUND_HOOKS:
+                    raise ConfiguredPluginOneBotInboundHookError(f'onebot_inbound_hook_name_invalid:{manifest.name}')
+                if not isinstance(raw_spec, dict) or set(raw_spec) != {'operation', 'unavailable_response'}:
+                    raise ConfiguredPluginOneBotInboundHookError(f'onebot_inbound_hook_spec_invalid:{manifest.name}:{name}')
+                operation = str(raw_spec.get('operation') or '').strip()
+                if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+                    raise ConfiguredPluginOneBotInboundHookError(f'onebot_inbound_hook_operation_invalid:{manifest.name}:{name}')
+                unavailable_response = self._onebot_inbound_hook_response_spec(
+                    raw_spec.get('unavailable_response'),
+                    f'onebot_inbound_hook_unavailable_response_invalid:{manifest.name}:{name}',
+                )
+                if name == target:
+                    matches.append((manifest, operation, unavailable_response, manifest.enabled))
+        enabled_matches = [match for match in matches if match[-1]]
+        disabled_matches = [match for match in matches if not match[-1]]
+        if len(enabled_matches) > 1 or (not enabled_matches and len(disabled_matches) > 1):
+            raise ConfiguredPluginOneBotInboundHookError(f'onebot_inbound_hook_ambiguous:{target}')
+        if enabled_matches:
+            return enabled_matches[0]
+        return disabled_matches[0] if disabled_matches else None
+
+    def _project_onebot_inbound_hook(self, unavailable_response: tuple[int, dict[str, Any]], result: PluginResult) -> PluginResult:
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome', 'status', 'body'} and decision.get('outcome') == 'onebot_inbound_hook_response':
+            try:
+                status, body = self._onebot_inbound_hook_response_spec(
+                    {'status': decision.get('status'), 'body': decision.get('body')},
+                    'onebot_inbound_hook_plugin_response_invalid',
+                )
+            except ConfiguredPluginOneBotInboundHookError:
+                pass
+            else:
+                return self._onebot_inbound_hook_response(status, body)
+        status, body = unavailable_response
+        return self._onebot_inbound_hook_response(status, body)
+
+    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str) -> PluginResult:
+        """Target-dispatch one trusted adapter event under a closed manifest contract."""
+        resolved = self._configured_onebot_inbound_hook(hook)
+        if resolved is None:
+            return PluginResult.pass_(reason='onebot_inbound_hook_unavailable')
+        manifest, operation, unavailable_response, enabled = resolved
+        if not enabled:
+            return self._onebot_inbound_hook_response(*unavailable_response)
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': operation,
+                '_qqa_internal_payload': {
+                    'event': dict(event) if isinstance(event, dict) else {},
+                    'hook': str(hook or '').strip(),
+                    'transport': str(transport or '').strip(),
+                },
+            }))
+        except Exception as exc:
+            self.services.audit('configured_onebot_inbound_hook_dispatch_error', hook=str(hook or '').strip(), error_type=exc.__class__.__name__)
+            return self._onebot_inbound_hook_response(*unavailable_response)
+        if result.type == PluginResultType.PASS:
+            return self._onebot_inbound_hook_response(*unavailable_response)
+        return self._project_onebot_inbound_hook(unavailable_response, result)
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         """Dispatch only to the named enabled configured plugin; missing targets PASS."""
@@ -730,6 +825,9 @@ class PluginRuntime:
     def dispatch_configured_external_webhook(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> PluginResult:
         return self.host().dispatch_configured_external_webhook(webhook, body, query)
 
+    def dispatch_configured_onebot_inbound_hook(self, hook: str, event: Any, transport: str) -> PluginResult:
+        return self.host().dispatch_configured_onebot_inbound_hook(hook, event, transport)
+
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
 
@@ -761,6 +859,9 @@ class PluginRuntime:
 
     def dispatch_configured_external_webhook_legacy(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         return self.dispatch_configured_external_webhook(webhook, body, query).to_legacy()
+
+    def dispatch_configured_onebot_inbound_hook_legacy(self, hook: str, event: Any, transport: str) -> str | dict[str, Any] | None:
+        return self.dispatch_configured_onebot_inbound_hook(hook, event, transport).to_legacy()
 
     async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))

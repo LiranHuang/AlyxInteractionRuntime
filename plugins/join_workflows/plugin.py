@@ -41,6 +41,44 @@ class JoinWorkflowsPlugin:
     def _workflow_audit(self, event_type: str, details: dict[str, Any]) -> None:
         self.services.audit(str(event_type), **(dict(details) if isinstance(details, dict) else {}))
 
+    @staticmethod
+    def _friend_request_event(event: dict[str, Any]) -> dict[str, str]:
+        return {
+            'flag': str(event.get('flag') or event.get('request_id') or '').strip(),
+            'user_id': str(event.get('user_id') or event.get('requester_uin') or '').strip(),
+            'verification': str(event.get('comment') or event.get('reason') or event.get('answer') or event.get('message') or '').strip(),
+            'nickname': str(event.get('nickname') or event.get('requester_nick') or '').strip(),
+            'source': 'webhook',
+        }
+
+    @staticmethod
+    def _group_add_request_event(event: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(event)
+        normalized.setdefault('user_id', normalized.get('requester_uin') or normalized.get('invitor_uin') or '')
+        normalized.setdefault('flag', normalized.get('request_id') or '')
+        normalized.setdefault('comment', normalized.get('answer') or normalized.get('message') or '')
+        return normalized
+
+    @staticmethod
+    def _onebot_inbound_response(status: int, body: dict[str, Any]) -> PluginResult:
+        return PluginResult.reply_('', plugin='join_workflows', payload={'decision': {
+            'outcome': 'onebot_inbound_hook_response', 'status': status, 'body': body,
+        }})
+
+    def _friend_request_inbound_response(self, event: dict[str, Any]) -> PluginResult:
+        decision = self.approve_friend_request(event, 'friend_request')
+        if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
+            return self._onebot_inbound_response(502, {
+                'accepted': True, 'handled': False, 'reason': 'join_workflows_friend_request_approval_failed',
+            })
+        response = decision.get('result') if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' else None
+        if isinstance(response, dict) and response.get('accepted') is True and response.get('handled') is True:
+            if response.get('status') == 'failed' and response.get('reason') == 'missing_flag' and set(response) == {'accepted', 'handled', 'status', 'reason'}:
+                return self._onebot_inbound_response(200, dict(response))
+            if response.get('status') in {'approved', 'failed'} and set(response) == {'accepted', 'handled', 'status', 'result'} and isinstance(response.get('result'), dict):
+                return self._onebot_inbound_response(200, dict(response))
+        return PluginResult.pass_(plugin=self.name, reason='invalid_friend_request_approval_result')
+
     def handle_unauthorized_inviter(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
         group_id = str(event.get('group_id') or '').strip()
         user_id = str(event.get('user_id') or '').strip()
@@ -100,11 +138,11 @@ class JoinWorkflowsPlugin:
                 'decision': {'active': item is not None},
             })
         if operation == JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION:
-            event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
-            channel = str(payload.get('approval_channel') or '')
-            if channel not in {'friend_request', 'doubt_friend_request'}:
+            event = self._friend_request_event(payload.get('event') if isinstance(payload.get('event'), dict) else {})
+            if payload.get('hook') and str(payload.get('hook')) != 'request.friend':
                 return PluginResult.pass_(plugin=self.name, reason='friend_request_approval_channel_invalid')
-            return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': self.approve_friend_request(event, channel)})
+            self.services.audit('join_workflows_inbound_hook_received', hook='request.friend', user_id=event['user_id'], flag=event['flag'])
+            return self._friend_request_inbound_response(event)
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION:
             try:
                 from qq_agent_service.app import newcomer_followup
@@ -129,11 +167,13 @@ class JoinWorkflowsPlugin:
                 'decision': {'result': dict(result)},
             })
         if operation == JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION:
-            event = payload.get('event')
-            if not isinstance(event, dict):
+            raw_event = payload.get('event')
+            if not isinstance(raw_event, dict) or (payload.get('hook') and str(payload.get('hook')) != 'request.group_add'):
                 return PluginResult.pass_(plugin=self.name, reason='invalid_group_add_request_event')
+            event = self._group_add_request_event(raw_event)
 
             try:
+                self.services.audit('join_workflows_inbound_hook_received', hook='request.group_add', group_id=str(event.get('group_id') or ''), user_id=str(event.get('user_id') or ''), flag=str(event.get('flag') or ''))
                 result = self.handle_group_add_request(dict(event), audit=self._workflow_audit)
             except Exception as exc:
                 self.services.audit(
@@ -143,20 +183,17 @@ class JoinWorkflowsPlugin:
                 return PluginResult.pass_(plugin=self.name, reason='group_add_request_failed')
             if not isinstance(result, dict):
                 return PluginResult.pass_(plugin=self.name, reason='invalid_group_add_request_result')
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'join_workflows_operation': operation,
-                'decision': {'result': dict(result)},
-            })
+            return self._onebot_inbound_response(200, dict(result))
         if operation == JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION:
             event = payload.get('event')
-            if not isinstance(event, dict):
+            if not isinstance(event, dict) or (payload.get('hook') and str(payload.get('hook')) != 'notice.group_increase'):
                 return PluginResult.pass_(plugin=self.name, reason='invalid_group_increase_event')
             try:
+                self.services.audit('join_workflows_inbound_hook_received', hook='notice.group_increase', group_id=str(event.get('group_id') or ''), user_id=str(event.get('user_id') or ''))
                 invite_guard_result = self.handle_unauthorized_inviter(dict(event), audit=self._workflow_audit)
                 if isinstance(invite_guard_result, dict) and invite_guard_result.get('handled') is True:
-                    return PluginResult.reply_('', plugin=self.name, payload={
-                        'join_workflows_operation': operation,
-                        'decision': {'kind': 'invite_guard', 'invite_guard_result': dict(invite_guard_result)},
+                    return self._onebot_inbound_response(200, {
+                        'accepted': True, 'handled': True, 'invite_guard_result': dict(invite_guard_result),
                     })
                 result = self.handle_group_increase(dict(event), audit=self._workflow_audit)
             except Exception as exc:
@@ -164,10 +201,9 @@ class JoinWorkflowsPlugin:
                 return PluginResult.pass_(plugin=self.name, reason='group_increase_failed')
             if not isinstance(result, dict):
                 return PluginResult.pass_(plugin=self.name, reason='invalid_group_increase_result')
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'join_workflows_operation': operation,
-                'decision': {'kind': 'group_increase', 'result': dict(result)},
-            })
+            body = {'accepted': True, 'handled': True}
+            body.update(result)
+            return self._onebot_inbound_response(200, body)
         return PluginResult.pass_(plugin=self.name, reason='event_workflow_only')
 
     def handle_group_add_request(self, event: dict[str, Any], *, audit) -> dict[str, Any]:

@@ -742,6 +742,22 @@ plugins:
   - group.join_welcome
   state_dir: qq_agent_service/state/join_request
   config:
+    onebot_inbound_hooks:
+      request.friend:
+        operation: join_workflows.friend_request_approval.v1
+        unavailable_response:
+          status: 503
+          body: {accepted: true, handled: false, reason: join_workflows_plugin_unavailable}
+      request.group_add:
+        operation: join_workflows.group_add_request.v1
+        unavailable_response:
+          status: 200
+          body: {accepted: true, handled: false, reason: join_workflows_plugin_unavailable}
+      notice.group_increase:
+        operation: join_workflows.group_increase.v1
+        unavailable_response:
+          status: 200
+          body: {accepted: true, handled: false, reason: join_workflows_plugin_unavailable}
     scope:
       default: enabled
       enabled_groups: []

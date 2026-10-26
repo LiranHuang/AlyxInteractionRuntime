@@ -124,29 +124,6 @@ def _moderation_group_recall_policy(payload: dict[str, Any]) -> dict[str, Any] |
     return dict(decision)
 
 
-def _join_workflows_friend_request_approval_decision(event: dict[str, str], approval_channel: str) -> tuple[str, dict[str, Any] | None]:
-    try:
-        routed = _dispatch_named_plugin('join_workflows', '', {'_qqa_internal_operation': 'join_workflows.friend_request_approval.v1', '_qqa_internal_payload': {'event': dict(event), 'approval_channel': str(approval_channel)}})
-    except Exception as exc:
-        audit('friend_request_auto_approve_plugin_unavailable', {'source': str(event.get('source') or ''), 'error_type': exc.__class__.__name__})
-        return 'unavailable', None
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    if not isinstance(decision, dict):
-        return 'unavailable', None
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and bool(decision['error'].strip()):
-        return 'failed', None
-    if not (set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'processed' and isinstance(decision.get('result'), dict)):
-        return 'unavailable', None
-    result = decision['result']
-    if result.get('accepted') is not True or result.get('handled') is not True:
-        return 'unavailable', None
-    if result.get('status') == 'failed' and result.get('reason') == 'missing_flag' and set(result) == {'accepted', 'handled', 'status', 'reason'}:
-        return 'processed', dict(result)
-    if result.get('status') in {'approved', 'failed'} and set(result) == {'accepted', 'handled', 'status', 'result'} and isinstance(result.get('result'), dict):
-        return 'processed', dict(result)
-    return 'unavailable', None
-
-
 def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     unavailable = {
         'arsenal_session_lifecycle': {'alive': False, 'reason': 'arsenal_plugin_unavailable'},
@@ -174,12 +151,6 @@ def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any
     return dict(gate_result) if isinstance(gate_result, dict) else None
 
 
-def _join_workflows_group_add_request_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    decision = _named_plugin_mapping_decision('join_workflows', 'join_workflows.group_add_request.v1', {'event': dict(event)})
-    result = decision.get('result') if isinstance(decision, dict) else None
-    return dict(result) if isinstance(result, dict) else None
-
-
 def _join_workflows_maintain_state() -> bool:
     try:
         routed = _dispatch_named_plugin('join_workflows', '', {
@@ -194,23 +165,6 @@ def _join_workflows_maintain_state() -> bool:
         and set(decision) == {'removed_processed', 'removed_pending'}
         and all(isinstance(value, int) and value >= 0 for value in decision.values())
     )
-
-
-def _join_workflows_group_increase_decision(event: dict[str, Any]) -> dict[str, Any] | None:
-    decision = _named_plugin_mapping_decision('join_workflows', 'join_workflows.group_increase.v1', {'event': dict(event)})
-    if not isinstance(decision, dict):
-        return None
-    kind = str(decision.get('kind') or '')
-    if kind == 'invite_guard':
-        invite_guard_result = decision.get('invite_guard_result')
-        if isinstance(invite_guard_result, dict) and invite_guard_result.get('handled') is True:
-            return {'kind': kind, 'result': dict(invite_guard_result)}
-        return None
-    if kind == 'group_increase':
-        result = decision.get('result')
-        if isinstance(result, dict):
-            return {'kind': kind, 'result': dict(result)}
-    return None
 
 
 def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, chat_gate_enabled: bool) -> dict[str, Any] | None:
@@ -485,20 +439,20 @@ def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict
     )
 
 
-def _friend_request_event_from_payload(payload: dict[str, Any], source: str) -> dict[str, str] | None:
-    flag = str(payload.get('flag') or payload.get('request_id') or '').strip()
-    user_id = str(payload.get('user_id') or payload.get('requester_uin') or '').strip()
-    verification = str(payload.get('comment') or payload.get('reason') or payload.get('answer') or payload.get('message') or '').strip()
-    nickname = str(payload.get('nickname') or payload.get('requester_nick') or '').strip()
-    if not flag:
-        return None
-    return {
-        'flag': flag,
-        'user_id': user_id,
-        'verification': verification,
-        'nickname': nickname,
-        'source': source,
-    }
+def _onebot_inbound_hook_response(hook: str, event: dict[str, Any], transport: str) -> JSONResponse:
+    """Project one manifest-declared trusted adapter hook without plugin coupling."""
+    routed = plugin_runtime().dispatch_configured_onebot_inbound_hook_legacy(hook, event, transport)
+    decision = routed.get('decision') if isinstance(routed, dict) else None
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'status', 'body'}
+        and decision.get('outcome') == 'onebot_inbound_hook_response'
+        and isinstance(decision.get('status'), int)
+        and not isinstance(decision.get('status'), bool)
+        and isinstance(decision.get('body'), dict)
+    ):
+        return JSONResponse(dict(decision['body']), status_code=decision['status'])
+    return JSONResponse({'accepted': True, 'handled': False, 'reason': 'onebot_inbound_hook_unavailable'}, status_code=503)
 
 
 def audit(event_type: str, payload: dict[str, Any]) -> None:
@@ -1375,50 +1329,13 @@ async def snowluma_webhook(request: Request):
     if post_type == 'request':
         request_type = str(body.get('request_type', '') or '')
         sub_type = str(body.get('sub_type', '') or '')
-        audit('join_request_webhook_received', {
-            'request_type': request_type,
-            'sub_type': sub_type,
-            'group_id': str(body.get('group_id') or ''),
-            'user_id': str(body.get('user_id') or body.get('requester_uin') or body.get('invitor_uin') or ''),
-            'flag': str(body.get('flag') or body.get('request_id') or ''),
-            'comment_preview': str(body.get('comment') or body.get('answer') or body.get('message') or '')[:120],
-        })
         if request_type == 'friend':
-            event = _friend_request_event_from_payload(body, 'webhook')
-            if event is None:
-                user_id = str(body.get('user_id') or body.get('requester_uin') or '').strip()
-                event = {'flag': '', 'user_id': user_id, 'verification': '', 'nickname': '', 'source': 'webhook'}
-            outcome, result = _join_workflows_friend_request_approval_decision(event, 'friend_request')
-            if outcome == 'failed':
-                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_friend_request_approval_failed'}, status_code=502)
-            if outcome != 'processed' or result is None:
-                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'}, status_code=503)
-            return JSONResponse(result)
+            return _onebot_inbound_hook_response('request.friend', body, ingress_transport)
         if request_type == 'group' and sub_type in {'add', 'invite', ''}:
-            event = dict(body or {})
-            if not event.get('user_id'):
-                event['user_id'] = event.get('requester_uin') or event.get('invitor_uin') or ''
-            if not event.get('flag'):
-                event['flag'] = event.get('request_id') or ''
-            if not event.get('comment'):
-                event['comment'] = event.get('answer') or event.get('message') or ''
-            audit('join_request_dispatch_started', {'group_id': str(event.get('group_id') or ''), 'user_id': str(event.get('user_id') or ''), 'flag': str(event.get('flag') or '')})
-            result = _join_workflows_group_add_request_decision(event)
-            if result is None:
-                return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
-            return JSONResponse(result)
+            return _onebot_inbound_hook_response('request.group_add', body, ingress_transport)
 
     if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
-        group_id = str(body.get('group_id') or '')
-        user_id = str(body.get('user_id') or '')
-        audit('join_notice_dispatch_started', {'group_id': group_id, 'user_id': user_id})
-        decision = _join_workflows_group_increase_decision(body)
-        if decision is None:
-            return JSONResponse({'accepted': True, 'handled': False, 'reason': 'join_workflows_plugin_unavailable'})
-        result = decision['result']
-        if decision['kind'] == 'invite_guard':
-            return JSONResponse({'accepted': True, 'handled': True, 'invite_guard_result': result})
-        return JSONResponse({'accepted': True, 'handled': True, **result})
+        return _onebot_inbound_hook_response('notice.group_increase', body, ingress_transport)
 
     if _is_user_poke_to_self(body):
         poke_response, poke_status = _handle_user_poke_to_self(body)
