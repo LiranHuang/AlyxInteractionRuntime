@@ -3177,6 +3177,22 @@ def test_qqma_session_control_is_framework_native_and_single_owned() -> None:
     assert '_reset_current_conversation' in native_source
 
 
+def test_persona_wardrobe_state_is_plugin_owned() -> None:
+    legacy_path = ROOT / 'qq_agent_service/app/qqma_memory_v2/alyx_wardrobe.py'
+    plugin_path = ROOT / 'plugins/persona_progression/wardrobe.py'
+    persona_source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    mirror_source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
+
+    assert not legacy_path.exists()
+    assert plugin_path.exists()
+    assert 'from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state' in persona_source
+    for source in (router_source, mirror_source):
+        assert 'alyx_wardrobe' not in source
+        assert 'apply_wardrobe_update(' not in source
+        assert 'get_wardrobe_state(' not in source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
@@ -3239,4 +3255,5 @@ if __name__ == '__main__':
     test_router_delegates_direct_memory_fact_resolution_to_memory_plugin()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     test_qqma_session_control_is_framework_native_and_single_owned()
+    test_persona_wardrobe_state_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')

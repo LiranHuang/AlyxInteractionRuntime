@@ -13,7 +13,7 @@ from qqa_plugin_sdk import PluginContext
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import (
+from plugins.persona_progression.wardrobe import (
     OWNER_USER_ID,
     add_outfit,
     apply_wardrobe_update,

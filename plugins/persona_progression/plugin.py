@@ -8,7 +8,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update, get_wardrobe_state
+from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
