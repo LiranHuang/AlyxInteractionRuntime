@@ -45,6 +45,8 @@ plugins:
   factory: create_plugin
   priority: 34
   enabled: true
+  qqma_prompt_injection:
+    operation: economy.qqma_prompt_fragments.v1
   permissions:
   - economy.wallet
   - economy.assets
@@ -840,6 +842,8 @@ plugins:
   factory: create_plugin
   priority: 60
   enabled: true
+  qqma_prompt_injection:
+    operation: persona_progression.qqma_prompt_fragments.v1
   permissions:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression

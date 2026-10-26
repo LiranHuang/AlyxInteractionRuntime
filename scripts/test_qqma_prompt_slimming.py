@@ -3,14 +3,29 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+from qqa_plugin_sdk import PluginContext
+from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app.openclaw_persistent_backend import (
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
-    _alyx_presence_prompt_lines,
     _memory_build_evidence_contract_lines,
     _message_text_for_payload,
     _user_affinity_prompt_lines,
 )
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
+
+
+def _presence_lines(payload: dict, *, current_text: str) -> list[str]:
+    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {
+            'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),
+            'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
+            'current_text': current_text,
+            'task_type': str(payload.get('task_type') or ''),
+        },
+    })).payload['decision']
+    fragments = decision['fragments']
+    return list(fragments[0]['lines']) if fragments else []
 
 
 def test_memory_prompt_drops_ranking_internals_but_keeps_evidence() -> None:
@@ -64,11 +79,11 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
         {'number': 1, 'text': '群里正在聊天', 'confidence': 0.95},
         {'number': 2, 'text': '稍后可能看电影', 'confidence': 0.82},
     ]
-    with patch('qq_agent_service.app.openclaw_persistent_backend.get_wardrobe_state', return_value=wardrobe), patch(
-        'qq_agent_service.app.openclaw_persistent_backend.get_possible_scenes', return_value=scenes,
+    with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
+        'qq_agent_service.app.qqma_memory_v2.build_l1_packet.get_possible_scenes', return_value=scenes,
     ):
-        ordinary = '\n'.join(_alyx_presence_prompt_lines(payload, current_text='继续聊吧'))
-        changing = '\n'.join(_alyx_presence_prompt_lines(payload, current_text='换成衣柜里的备用装'))
+        ordinary = '\n'.join(_presence_lines(payload, current_text='继续聊吧'))
+        changing = '\n'.join(_presence_lines(payload, current_text='换成衣柜里的备用装'))
     assert ordinary.count('outfit_1「当前装」') == 1
     assert '备用服装描述' not in ordinary
     assert '衣柜可选: 1套（用户明确换装时提供详情）' in ordinary
@@ -145,14 +160,24 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
             'reply_delivery': {'direct_bot_mention': bool(group_id)},
         }
 
-    with patch('qq_agent_service.app.openclaw_persistent_backend.get_wardrobe_state', return_value=wardrobe), patch(
-        'qq_agent_service.app.openclaw_persistent_backend.get_possible_scenes', return_value=scenes,
+    with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
+        'qq_agent_service.app.qqma_memory_v2.build_l1_packet.get_possible_scenes', return_value=scenes,
     ), patch(
         'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
         return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
     ):
         group = payload('g1')
         private = payload('')
+        group['plugin_prompt_fragments'] = [{
+            'slot': 'alyx_presence', 'priority': 25,
+            'lines': _presence_lines(group, current_text=group['current_user_message']),
+            'owner': 'persona_progression', 'manifest_position': 0,
+        }]
+        private['plugin_prompt_fragments'] = [{
+            'slot': 'alyx_presence', 'priority': 25,
+            'lines': _presence_lines(private, current_text=private['current_user_message']),
+            'owner': 'persona_progression', 'manifest_position': 0,
+        }]
         _message_text_for_payload(group)
         private_message = _message_text_for_payload(private)
 
@@ -161,7 +186,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     assert group['_prompt_plan']['total_chars'] <= 1000
     assert private['_prompt_plan']['total_chars'] <= 1050
     assert group_blocks['relationship'] <= 540
-    assert group_blocks['alyx_presence'] <= 250
+    assert group_blocks['plugin:alyx_presence'] <= 250
     assert group_blocks['group_moderation'] <= 130
     assert group_blocks['reply_strategy'] <= 75
     assert group_blocks['speaker_identity'] <= 110

@@ -44,6 +44,7 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.plugin_dispatch import (
+    collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
@@ -66,8 +67,8 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
 
 
-def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, audit_events: list[dict[str, Any]] | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Obtain economy-owned inventory plus a validated generic prompt fragment."""
+def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, audit_events: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Obtain the single economy-owned inventory snapshot for this QQMA turn."""
     audit_payload = {'user_id': str(user_id or '')}
     try:
         decision = _request_plugin_decision(
@@ -80,10 +81,10 @@ def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, au
             audit_events.append({'event_type': 'qqma_cat_feeding_context_unavailable', 'payload': {
                 **audit_payload, 'error_type': exc.__class__.__name__,
             }})
-        return {'enabled': False, 'reason': 'economy_context_unavailable'}, []
+        return {'enabled': False, 'reason': 'economy_context_unavailable'}
     if (
         isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result', 'prompt_fragment'}
+        and set(decision) == {'outcome', 'result'}
         and decision.get('outcome') == 'available'
         and isinstance(decision.get('result'), dict)
     ):
@@ -111,28 +112,7 @@ def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, au
             and result['total_count'] == sum(item['count'] for item in items)
             and all(isinstance(result.get(field), str) and result[field] for field in ('store', 'category', 'policy'))
         ):
-            fragment = decision.get('prompt_fragment')
-            is_observed_group_chat = str(task_type or '').strip() == 'observed_group_chat'
-            fragment_is_well_formed = (
-                isinstance(fragment, dict)
-                and set(fragment) == {'slot', 'lines'}
-                and fragment.get('slot') == 'relationship'
-                and isinstance(fragment.get('lines'), list)
-                and (
-                    fragment['lines'] == []
-                    if is_observed_group_chat
-                    else len(fragment['lines']) == 2
-                    and isinstance(fragment['lines'][0], str)
-                    and fragment['lines'][0].startswith('猫猫士多店库存:')
-                    and isinstance(fragment['lines'][1], str)
-                    and fragment['lines'][1] == '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'
-                )
-            )
-            if fragment_is_well_formed:
-                return dict(result), [dict(fragment)]
-            if audit_events is not None:
-                audit_events.append({'event_type': 'qqma_plugin_prompt_fragment_malformed', 'payload': audit_payload})
-            return {'enabled': False, 'reason': 'economy_context_unavailable'}, []
+            return dict(result)
     if audit_events is not None:
         event_type = 'qqma_cat_feeding_context_failed' if (
             isinstance(decision, dict)
@@ -142,7 +122,7 @@ def _cat_feeding_context_from_economy(*, user_id: str | None, task_type: str, au
             and decision['error'].strip()
         ) else 'qqma_cat_feeding_context_malformed'
         audit_events.append({'event_type': event_type, 'payload': audit_payload})
-    return {'enabled': False, 'reason': 'economy_context_unavailable'}, []
+    return {'enabled': False, 'reason': 'economy_context_unavailable'}
 
 
 def _project_qqma_wardrobe_metadata(
@@ -971,11 +951,18 @@ def _build_qqma_prompt_payload(
     recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
-    cat_feeding_ctx, plugin_prompt_fragments = _cat_feeding_context_from_economy(
+    cat_feeding_ctx = _cat_feeding_context_from_economy(
         user_id=user_id,
         task_type=effective_task_type,
         audit_events=audit_events,
     )
+    plugin_prompt_fragments = [] if effective_task_type == 'group_proactive_topic' else collect_qqma_prompt_fragments({
+        'user_id': uid,
+        'group_id': group_id,
+        'current_text': current_text,
+        'task_type': effective_task_type,
+        'cat_feeding_inventory': dict(cat_feeding_ctx),
+    })
     direct_reply, direct_fact = _extract_direct_memory_fact(current_text, [], profile_summary)
     scene = 'group' if group_id else 'private'
     arsenal_tool_context = _arsenal_qqa_tool_context(

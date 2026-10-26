@@ -9,8 +9,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from qqa_plugin_sdk import PluginContext
+from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app import qqma_session_mirror
-from qq_agent_service.app.openclaw_persistent_backend import _alyx_presence_prompt_lines, _message_text_for_payload
+from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import (
     OWNER_USER_ID,
     add_outfit,
@@ -18,6 +20,21 @@ from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import (
     get_wardrobe_state,
     set_current_outfit,
 )
+
+
+def _presence_fragment(payload: dict, *, current_text: str) -> dict:
+    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {
+            'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),
+            'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
+            'current_text': current_text,
+            'task_type': str(payload.get('task_type') or ''),
+        },
+    })).payload['decision']
+    fragments = decision['fragments']
+    assert len(fragments) == 1
+    return {**fragments[0], 'owner': 'persona_progression', 'manifest_position': 0}
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import (
     _ensure_possible_scene_schema,
     get_possible_scenes,
@@ -65,13 +82,14 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
                 'current_speaker': {'user_id': 'u2', 'group_id': 'g1'},
                 'user_profile_context': {'user_id': 'u2'},
             }
-            text = '\n'.join(_alyx_presence_prompt_lines(payload, current_text=payload['current_user_message']))
+            fragment = _presence_fragment(payload, current_text=payload['current_user_message'])
+            text = '\n'.join(fragment['lines'])
             assert text.count('【Alyx服饰与场景】') == 1
             assert '当前服饰: outfit_002「居家装」' in text
             assert '衣柜可选: 1套（用户明确换装时提供详情）' in text
             assert text.count('outfit_002「居家装」') == 1
             assert 'outfit_001「通勤装」' not in text
-            wardrobe_text = '\n'.join(_alyx_presence_prompt_lines(payload, current_text='换成衣柜里的通勤装'))
+            wardrobe_text = '\n'.join(_presence_fragment(payload, current_text='换成衣柜里的通勤装')['lines'])
             assert '- outfit_001「通勤装」' in wardrobe_text
             assert wardrobe_text.count('outfit_002「居家装」') == 1
             assert '当前场景: Alyx 正在客厅和用户聊天 (confidence=0.96)' in text
@@ -83,6 +101,7 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
             ):
                 assert required in text
 
+            payload['plugin_prompt_fragments'] = [fragment]
             with patch(
                 'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
                 return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
@@ -93,7 +112,7 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
             assert compiled.count('当前场景: Alyx 正在客厅和用户聊天') == 1
             assert 'possible_scene #' not in compiled
             blocks = (payload.get('_prompt_plan') or {}).get('blocks') or []
-            assert sum(1 for block in blocks if block.get('block_id') == 'alyx_presence') == 1
+            assert sum(1 for block in blocks if block.get('block_id') == 'plugin:alyx_presence') == 1
 
             assert update_possible_scene(
                 user_id='u2', group_id='g1',

@@ -96,8 +96,11 @@ def build_payload(*, group_id: str) -> dict:
             'policy': 'Only purchased cat-feeding items count.',
         },
         'plugin_prompt_fragments': [{
-            'slot': 'relationship',
+            'slot': 'economy_inventory',
+            'priority': 66,
             'lines': ['猫猫士多店库存: 小鱼干×2', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
+            'owner': 'economy',
+            'manifest_position': 0,
         }],
         'quoted_context': {'present': True, 'text': '这是一段被引用内容', 'author': '引用者A', 'user_id': '111222333'},
         'quoted_context_text': '这是一段被引用内容',
@@ -744,7 +747,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         with (
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', return_value=[]),
-            patch('qq_agent_service.app.openclaw_persistent_backend._alyx_presence_prompt_lines', return_value=[]),
+            patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._user_profile_and_affinity_prompt_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._memory_build_evidence_contract_lines', return_value=[]),
         ):

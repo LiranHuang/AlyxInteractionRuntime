@@ -5,7 +5,7 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
+from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update, get_wardrobe_state
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     apply_affinity_delta,
@@ -24,6 +24,11 @@ QQMA_WARDROBE_METADATA_OPERATION = 'persona_progression.apply_qqma_wardrobe_meta
 QQMA_POSSIBLE_SCENE_METADATA_OPERATION = 'persona_progression.apply_qqma_possible_scene_metadata.v1'
 QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_metadata.v1'
 AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
+_WARDROBE_DETAIL_MARKERS = (
+    '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
+    '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
+)
 
 
 class PersonaProgressionPlugin:
@@ -46,6 +51,7 @@ class PersonaProgressionPlugin:
             QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
             QQMA_AFFINITY_METADATA_OPERATION,
             AFFINITY_COMMAND_OPERATION,
+            QQMA_PROMPT_FRAGMENTS_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
@@ -62,7 +68,83 @@ class PersonaProgressionPlugin:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                     'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
                 }})
+        if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+            return self._qqma_prompt_fragments(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _qqma_prompt_fragments(self, payload: dict[str, Any]) -> PluginResult:
+        """Own Alyx's wardrobe/scene QQMA block without framework rendering."""
+        if str(payload.get('task_type') or '').strip() == 'group_proactive_topic':
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'available', 'fragments': [],
+            }})
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        current_text = str(payload.get('current_text') or '')
+        try:
+            wardrobe = get_wardrobe_state()
+        except Exception:
+            wardrobe = {'current_outfit': None, 'outfits': []}
+        current_outfit = wardrobe.get('current_outfit') if isinstance(wardrobe.get('current_outfit'), dict) else None
+        outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
+        try:
+            from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
+            scenes = get_possible_scenes(user_id=user_id, group_id=group_id) if user_id or group_id else []
+        except Exception:
+            scenes = []
+        if not user_id and not current_outfit and not outfits and not scenes:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'available', 'fragments': [],
+            }})
+        lines = ['【Alyx服饰与场景】']
+        if current_outfit:
+            lines.append(
+                f"当前服饰: {str(current_outfit.get('id') or '')}「{str(current_outfit.get('name') or '')}」: "
+                f"{str(current_outfit.get('prompt') or '')}"
+            )
+        else:
+            lines.append('当前服饰: 未设置')
+        current_id = str(wardrobe.get('current_outfit_id') or '')
+        alternatives = [outfit for outfit in outfits if str(outfit.get('id') or '') != current_id]
+        show_wardrobe = any(marker in current_text.lower() for marker in _WARDROBE_DETAIL_MARKERS)
+        if alternatives and show_wardrobe:
+            lines.append('衣柜可选:')
+            for outfit in alternatives[:11]:
+                lines.append(
+                    f"- {str(outfit.get('id') or '')}「{str(outfit.get('name') or '')}」: "
+                    f"{str(outfit.get('prompt') or '')}"
+                )
+        elif alternatives:
+            lines.append(f'衣柜可选: {len(alternatives)}套（用户明确换装时提供详情）')
+        else:
+            lines.append('衣柜可选: 无')
+        current_scene = scenes[0] if scenes else None
+        potential_scenes = scenes[1:3] if len(scenes) > 1 else []
+        if current_scene:
+            lines.append(
+                f"当前场景: {str(current_scene.get('text') or '')} "
+                f"(confidence={float(current_scene.get('confidence') or 0.0):.2f})"
+            )
+        else:
+            lines.append('当前场景: 未记录')
+        if potential_scenes:
+            lines.append('潜在场景:')
+            for scene in potential_scenes:
+                lines.append(
+                    f"- #{int(scene.get('number') or 0)} {str(scene.get('text') or '')} "
+                    f"(confidence={float(scene.get('confidence') or 0.0):.2f})"
+                )
+        else:
+            lines.append('潜在场景: 无')
+        lines.append(
+            '规则:服饰仅明确换装且非用户记忆；scene群共享/私聊隔离；#1事实/#2-3时序待验；'
+            '细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
+        )
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+            'outcome': 'available', 'fragments': [{
+                'slot': 'alyx_presence', 'priority': 25, 'lines': lines,
+            }],
+        }})
 
     def _handle_affinity_command(self, payload: dict[str, Any]) -> PluginResult:
         """Own affinity command grammar, policy, state changes, and exact replies."""

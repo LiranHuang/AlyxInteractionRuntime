@@ -58,15 +58,27 @@ def test_economy_cat_feeding_context_is_a_read_only_target_operation() -> None:
         })
         decision = plugin.on_message(context).payload['decision']
         assert decision['outcome'] == 'available' and decision['result'] == expected
-        assert decision['prompt_fragment'] == {
-            'slot': 'relationship',
+        assert set(decision) == {'outcome', 'result'}
+        prompt_context = PluginContext.from_legacy('', {
+            '_qqa_internal_operation': economy.QQMA_PROMPT_FRAGMENTS_OPERATION,
+            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'chat', 'cat_feeding_inventory': expected},
+        })
+        assert plugin.on_message(prompt_context).payload['decision'] == {'outcome': 'available', 'fragments': [{
+            'slot': 'economy_inventory', 'priority': 66,
             'lines': ['猫猫士多店库存: 无', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
-        }
+        }]}
         observed_context = PluginContext.from_legacy('', {
             '_qqa_internal_operation': economy.QQMA_CAT_FEEDING_CONTEXT_OPERATION,
             '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'observed_group_chat'},
         })
-        assert plugin.on_message(observed_context).payload['decision']['prompt_fragment'] == {'slot': 'relationship', 'lines': []}
+        assert plugin.on_message(prompt_context).payload['decision']['fragments'][0]['lines']
+        observed_prompt = PluginContext.from_legacy('', {
+            '_qqa_internal_operation': economy.QQMA_PROMPT_FRAGMENTS_OPERATION,
+            '_qqa_internal_payload': {'user_id': 'u1', 'task_type': 'observed_group_chat', 'cat_feeding_inventory': expected},
+        })
+        assert plugin.on_message(observed_prompt).payload['decision']['fragments'] == [{
+            'slot': 'economy_inventory', 'priority': 66, 'lines': [],
+        }]
         cat_feeding.injection_context = lambda _user_id: (_ for _ in ()).throw(RuntimeError('inventory unavailable'))
         failed = plugin.on_message(context).payload['decision']
         assert failed['outcome'] == 'failed' and 'RuntimeError:inventory unavailable' in failed['error']
@@ -87,15 +99,11 @@ def test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventor
     original = router._request_plugin_decision
     calls = []
     try:
-        fragment = {
-            'slot': 'relationship',
-            'lines': ['猫猫士多店库存: 无', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'],
-        }
-        router._request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or {'outcome': 'available', 'result': expected, 'prompt_fragment': fragment}
-        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == (expected, [fragment])
+        router._request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or {'outcome': 'available', 'result': expected}
+        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == expected
         assert calls == [('economy', 'economy.qqma_cat_feeding_context.v1', {'user_id': 'u1', 'task_type': 'chat'})]
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=1), 'prompt_fragment': fragment}
-        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == (dict(expected, items=[valid_item], total_count=1), [fragment])
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=1)}
+        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == dict(expected, items=[valid_item], total_count=1)
         for decision in (
             None,
             {'outcome': 'failed', 'error': 'storage'},
@@ -109,18 +117,8 @@ def test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventor
             {'outcome': 'available', 'result': dict(expected, items=[valid_item], total_count=2)},
         ):
             router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            result, fragments = router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[])
+            result = router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[])
             assert result.get('enabled') is False
-            assert fragments == []
-        for malformed_fragment in (
-            {'slot': 'relationship', 'lines': []},
-            {'slot': 'relationship', 'lines': ['']},
-            {'slot': 'relationship', 'lines': ['猫猫士多店库存: 无']},
-        ):
-            router._request_plugin_decision = lambda *_args, malformed_fragment=malformed_fragment, **_kwargs: {'outcome': 'available', 'result': expected, 'prompt_fragment': malformed_fragment}
-            assert router._cat_feeding_context_from_economy(user_id='u1', task_type='chat', audit_events=[]) == ({'enabled': False, 'reason': 'economy_context_unavailable'}, [])
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'available', 'result': expected, 'prompt_fragment': {'slot': 'relationship', 'lines': []}}
-        assert router._cat_feeding_context_from_economy(user_id='u1', task_type='observed_group_chat', audit_events=[]) == (expected, [{'slot': 'relationship', 'lines': []}])
     finally:
         router._request_plugin_decision = original
 
@@ -140,24 +138,39 @@ def test_router_cat_feeding_context_reaches_the_real_economy_target() -> None:
             plugin.on_message(PluginContext.from_legacy(content, context or {})).payload
             if name == 'economy' else None
         )
-        expected_fragment = {'slot': 'relationship', 'lines': ['猫猫士多店库存: 无', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。']}
-        assert router._cat_feeding_context_from_economy(user_id='u2', task_type='chat', audit_events=[]) == (expected, [expected_fragment])
+        assert router._cat_feeding_context_from_economy(user_id='u2', task_type='chat', audit_events=[]) == expected
     finally:
         cat_feeding.injection_context = original_context
         router._route_named_plugin = original_route
 
 
-def test_backend_consumes_only_generic_economy_prompt_fragments() -> None:
-    from qq_agent_service.app.openclaw_persistent_backend import _plugin_prompt_fragment_lines
+def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
+    from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_prompt_fragments
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app import cat_feeding' not in backend_source
     assert 'cat_feeding.injection_lines(' not in backend_source
     assert 'def _cat_feeding_inventory_lines(' not in backend_source
+    assert "slot='relationship'" not in backend_source
     payload = {'plugin_prompt_fragments': [
-        {'slot': 'relationship', 'lines': ['猫猫士多店库存: 小鱼干×1', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。']},
-        {'slot': 'other', 'lines': ['ignored']},
+        {'slot': 'economy_inventory', 'priority': 66, 'lines': ['猫猫士多店库存: 小鱼干×1', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。'], 'owner': 'economy', 'manifest_position': 1},
+        {'slot': 'other', 'priority': 20, 'lines': ['kept'], 'owner': 'other', 'manifest_position': 2},
     ]}
-    assert _plugin_prompt_fragment_lines(payload, slot='relationship') == ['猫猫士多店库存: 小鱼干×1', '道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。']
+    assert [fragment['slot'] for fragment in _plugin_prompt_fragments(payload)] == ['other', 'economy_inventory']
+    collision_payload = {
+        'task_type': 'chat', 'current_user_message': '测试动态片段命名隔离',
+        'current_speaker': {'user_id': 'u1', 'group_id': 'g1'},
+        'plugin_prompt_fragments': [
+            {'slot': 'relationship', 'priority': 66, 'lines': ['插件关系块'], 'owner': 'future_plugin', 'manifest_position': 1},
+            {'slot': 'current_message', 'priority': 67, 'lines': ['插件当前消息块'], 'owner': 'future_plugin_2', 'manifest_position': 2},
+        ],
+    }
+    from unittest.mock import patch
+    with patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]):
+        rendered = _message_text_for_payload(collision_payload)
+    assert '插件关系块' in rendered and '插件当前消息块' in rendered
+    blocks = collision_payload['_prompt_plan']['blocks']
+    assert any(block['block_id'] == 'plugin:relationship' for block in blocks)
+    assert any(block['block_id'] == 'plugin:current_message' for block in blocks)
 
 
 def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
@@ -189,4 +202,4 @@ def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     finally: router._request_plugin_decision = original
 
 if __name__ == '__main__':
-    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_cat_feeding_context_is_a_read_only_target_operation(); test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory(); test_router_cat_feeding_context_reaches_the_real_economy_target(); test_backend_consumes_only_generic_economy_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')
+    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_cat_feeding_context_is_a_read_only_target_operation(); test_router_cat_feeding_context_is_target_only_and_never_fabricates_inventory(); test_router_cat_feeding_context_reaches_the_real_economy_target(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')

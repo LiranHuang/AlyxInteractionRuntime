@@ -24,8 +24,6 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_system_prompt,
 )
 from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import get_wardrobe_state
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session
 
 BASE = Path(__file__).resolve().parents[1]
@@ -386,33 +384,52 @@ def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
     ]
 
 
-def _plugin_prompt_fragment_lines(payload: dict[str, Any], *, slot: str) -> list[str]:
+def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
     fragments = payload.get('plugin_prompt_fragments')
     if not isinstance(fragments, list):
         return []
-    lines: list[str] = []
-    for fragment in fragments[:8]:
-        if not isinstance(fragment, dict) or fragment.get('slot') != slot:
+    accepted: list[dict[str, Any]] = []
+    seen_slots: set[str] = set()
+    for fragment in fragments[:16]:
+        if not isinstance(fragment, dict) or set(fragment) != {'slot', 'priority', 'lines', 'owner', 'manifest_position'}:
             continue
-        raw_lines = fragment.get('lines')
-        if not isinstance(raw_lines, list):
+        slot = fragment.get('slot')
+        priority = fragment.get('priority')
+        lines = fragment.get('lines')
+        owner = fragment.get('owner')
+        position = fragment.get('manifest_position')
+        if (
+            not isinstance(slot, str)
+            or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', slot)
+            or slot in seen_slots
+            or isinstance(priority, bool)
+            or not isinstance(priority, int)
+            or not 1 <= priority <= 89
+            or not isinstance(lines, list)
+            or len(lines) > 19
+            or any(not isinstance(line, str) or not line.strip() or len(line) > 600 for line in lines)
+            or not isinstance(owner, str)
+            or not owner.strip()
+            or isinstance(position, bool)
+            or not isinstance(position, int)
+            or position < 0
+        ):
             continue
-        for line in raw_lines[:4]:
-            if isinstance(line, str) and line.strip() and len(line) <= 600:
-                lines.append(line)
-    return lines
+        seen_slots.add(slot)
+        accepted.append({
+            'slot': slot, 'priority': priority, 'lines': list(lines),
+            'owner': owner, 'manifest_position': position,
+        })
+    return sorted(accepted, key=lambda fragment: (
+        int(fragment['priority']), int(fragment['manifest_position']),
+        str(fragment['owner']), str(fragment['slot']),
+    ))
 
 
 _AFFINITY_DETAIL_MARKERS = (
     '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
     '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
 )
-_WARDROBE_DETAIL_MARKERS = (
-    '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
-    '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
-)
-
-
 def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
     profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
     affinity = profile_ctx.get('affinity') if isinstance(profile_ctx.get('affinity'), dict) else {}
@@ -516,7 +533,6 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
     clean_key_memories = [str(item or '').strip() for item in key_memories if str(item or '').strip()]
     if include_details and clean_key_memories:
         lines.append('关键记忆=' + '；'.join(clean_key_memories[:3])[:220])
-    lines.extend(_plugin_prompt_fragment_lines(payload, slot='relationship'))
     if len(lines) == 1:
         lines.append('- 无')
     return lines
@@ -524,75 +540,6 @@ def _user_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = 
 
 def _user_profile_and_affinity_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
     return _user_affinity_prompt_lines(payload, current_text=current_text)
-
-
-def _alyx_presence_prompt_lines(payload: dict[str, Any], *, current_text: str = '') -> list[str]:
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    profile_ctx = payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    uid = str(speaker.get('user_id') or profile_ctx.get('user_id') or '').strip()
-    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-
-    try:
-        wardrobe = get_wardrobe_state()
-    except Exception:
-        wardrobe = {'current_outfit': None, 'outfits': []}
-    current_outfit = wardrobe.get('current_outfit') if isinstance(wardrobe.get('current_outfit'), dict) else None
-    outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
-
-    try:
-        scenes = get_possible_scenes(user_id=uid, group_id=gid) if uid or gid else []
-    except Exception:
-        scenes = []
-
-    if not uid and not current_outfit and not outfits and not scenes:
-        return []
-    lines = ['【Alyx服饰与场景】']
-    if current_outfit:
-        lines.append(
-            f"当前服饰: {str(current_outfit.get('id') or '')}「{str(current_outfit.get('name') or '')}」: "
-            f"{str(current_outfit.get('prompt') or '')}"
-        )
-    else:
-        lines.append('当前服饰: 未设置')
-    current_id = str(wardrobe.get('current_outfit_id') or '')
-    alternative_outfits = [outfit for outfit in outfits if str(outfit.get('id') or '') != current_id]
-    show_wardrobe = any(marker in str(current_text or '').lower() for marker in _WARDROBE_DETAIL_MARKERS)
-    if alternative_outfits and show_wardrobe:
-        lines.append('衣柜可选:')
-        for outfit in alternative_outfits[:11]:
-            lines.append(
-                f"- {str(outfit.get('id') or '')}「{str(outfit.get('name') or '')}」: "
-                f"{str(outfit.get('prompt') or '')}"
-            )
-    elif alternative_outfits:
-        lines.append(f'衣柜可选: {len(alternative_outfits)}套（用户明确换装时提供详情）')
-    else:
-        lines.append('衣柜可选: 无')
-
-    current_scene = scenes[0] if scenes else None
-    potential_scenes = scenes[1:3] if len(scenes) > 1 else []
-    if current_scene:
-        lines.append(
-            f"当前场景: {str(current_scene.get('text') or '')} "
-            f"(confidence={float(current_scene.get('confidence') or 0.0):.2f})"
-        )
-    else:
-        lines.append('当前场景: 未记录')
-    if potential_scenes:
-        lines.append('潜在场景:')
-        for scene in potential_scenes:
-            lines.append(
-                f"- #{int(scene.get('number') or 0)} {str(scene.get('text') or '')} "
-                f"(confidence={float(scene.get('confidence') or 0.0):.2f})"
-            )
-    else:
-        lines.append('潜在场景: 无')
-    lines.append(
-        '规则:服饰仅明确换装且非用户记忆；scene群共享/私聊隔离；#1事实/#2-3时序待验；'
-        '细化/纠正原槽，新增写下一连续空槽，空text清除；满3无替换或confidence<0.75不写。'
-    )
-    return lines
 
 
 def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
@@ -1602,7 +1549,14 @@ def _message_text_for_payload(payload: dict) -> str:
             plan.add('group_moderation', _group_moderation_context_lines(payload), source='shared_group_moderation_contract', priority=10, selected_reason='group_scene_requires_moderation')
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='direct_bot_mention_reply_mode')
         plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
-        plan.add('alyx_presence', _alyx_presence_prompt_lines(payload, current_text=base), source='alyx_wardrobe+possible_scene', priority=25, selected_reason='outfit_and_scene_continuity_required')
+        for fragment in _plugin_prompt_fragments(payload):
+            plan.add(
+                f"plugin:{str(fragment['slot'])}",
+                list(fragment['lines']),
+                source=f"plugin_prompt_fragment:{str(fragment['owner'])}",
+                priority=int(fragment['priority']),
+                selected_reason='plugin_declared_qqma_prompt_fragment',
+            )
         plan.add('observed_context', _observed_group_chat_context_lines(payload), source='payload.observed_group_chat', priority=30)
         plan.add('mentioned_users', _mentioned_user_context_lines(payload), source='payload.mentioned_users', priority=40)
         if quoted_present:

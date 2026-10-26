@@ -27,6 +27,7 @@ QQMA_EXTRA_USAGE_OPERATION = 'economy.qqma_extra_usage.v1'
 QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
 QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_CAT_FEEDING_CONTEXT_OPERATION = 'economy.qqma_cat_feeding_context.v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
@@ -313,6 +314,27 @@ class EconomyPlugin:
             lines.append('道具规则: item_changes仅可消耗真实库存；禁止虚空投喂。')
         return {'slot': 'relationship', 'lines': lines}
 
+    def qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Render Economy's QQMA block from the router-validated inventory snapshot."""
+        context = payload.get('cat_feeding_inventory')
+        user_id = str(payload.get('user_id') or '').strip()
+        if (
+            not isinstance(context, dict)
+            or not isinstance(context.get('enabled'), bool)
+            or str(context.get('user_id') or '') != user_id
+        ):
+            return {'outcome': 'available', 'fragments': []}
+        fragment = self.qqma_cat_feeding_prompt_fragment(
+            context=context,
+            task_type=payload.get('task_type'),
+        )
+        lines = fragment.get('lines') if isinstance(fragment, dict) else None
+        if not isinstance(lines, list):
+            return {'outcome': 'available', 'fragments': []}
+        return {'outcome': 'available', 'fragments': [{
+            'slot': 'economy_inventory', 'priority': 66, 'lines': list(lines),
+        }]}
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation_result = self._handle_qqma_operation(context)
         if operation_result is not None:
@@ -383,18 +405,16 @@ class EconomyPlugin:
         elif operation == QQMA_CAT_FEEDING_CONTEXT_OPERATION:
             try:
                 result = self.qqma_cat_feeding_context(user_id=payload.get('user_id'))
-                prompt_fragment = self.qqma_cat_feeding_prompt_fragment(
-                    context=result if isinstance(result, dict) else {},
-                    task_type=payload.get('task_type'),
-                )
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
             else:
                 decision = (
-                    {'outcome': 'available', 'result': dict(result), 'prompt_fragment': dict(prompt_fragment)}
-                    if isinstance(result, dict) and isinstance(prompt_fragment, dict)
+                    {'outcome': 'available', 'result': dict(result)}
+                    if isinstance(result, dict)
                     else {'outcome': 'failed', 'error': 'invalid_cat_feeding_context_result'}
                 )
+        elif operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+            decision = self.qqma_prompt_fragments(payload)
         else:
             return PluginResult.pass_(plugin=self.name, reason='unknown_internal_operation')
         # Named legacy dispatch serializes REPLY payloads, while HANDOFF is
