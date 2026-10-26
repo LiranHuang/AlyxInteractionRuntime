@@ -33,10 +33,17 @@ def test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results():
 
 def test_mirror_writes_structured_scene_through_l1_owner():
     calls = []
-    old_scene = mirror.update_possible_scene
+    old_request = mirror.request_plugin_decision
     old_affinity = mirror._apply_output_affinity
     try:
-        mirror.update_possible_scene = lambda **kwargs: calls.append(kwargs) or {'updated': True, 'number': 1}
+        def fake_request(plugin, operation, payload):
+            assert (plugin, operation) == (
+                'persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1',
+            )
+            calls.append(payload)
+            return {'outcome': 'applied', 'result': {'updated': True, 'number': 1}}
+
+        mirror.request_plugin_decision = fake_request
         mirror._apply_output_affinity = lambda *args, **kwargs: {'updated': False}
         result = mirror._apply_output_profile_metadata(
             {'reason': '主人明确说正在上班。', 'scene': {'number': 1, 'text': '主人正在上班', 'confidence': 0.93}},
@@ -45,7 +52,7 @@ def test_mirror_writes_structured_scene_through_l1_owner():
             '534612161',
         )
     finally:
-        mirror.update_possible_scene = old_scene
+        mirror.request_plugin_decision = old_request
         mirror._apply_output_affinity = old_affinity
     assert result['scene']['updated'] is True
     assert calls == [{
@@ -54,6 +61,42 @@ def test_mirror_writes_structured_scene_through_l1_owner():
         'scene': {'number': 1, 'text': '主人正在上班', 'confidence': 0.93},
         'source_message_id': 'out-scene',
     }]
+
+
+def test_mirror_profile_projections_are_target_only_and_nonterminal():
+    source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
+    assert 'build_l1_packet import update_possible_scene' not in source
+    assert 'alyx_wardrobe import apply_wardrobe_update' not in source
+    calls = []
+    old_request = mirror.request_plugin_decision
+    old_affinity = mirror._apply_output_affinity
+    try:
+        def fake_request(plugin, operation, payload):
+            calls.append((plugin, operation, payload))
+            if operation.endswith('possible_scene_metadata.v1'):
+                return {'outcome': 'applied', 'result': {'updated': True, 'number': 1}}
+            if operation.endswith('wardrobe_metadata.v1'):
+                return {'outcome': 'applied', 'result': {'updated': True, 'action': 'set_current', 'outfit_id': 'o1'}}
+            raise AssertionError(operation)
+
+        mirror.request_plugin_decision = fake_request
+        mirror._apply_output_affinity = lambda *_args, **_kwargs: {'updated': False}
+        result = mirror._apply_output_profile_metadata(
+            {'scene': {'number': 1, 'text': '场景', 'confidence': 0.95, 'outfit': {'action': 'set_current', 'id': 'o1'}}},
+            {'route_key': 'group:g', 'session_id': 's', 'user_id': 'u', 'group_id': 'g', 'message_id': 'm'},
+            {'id': 'out1'}, 'u', 'approval1',
+        )
+        assert result['scene']['updated'] and result['wardrobe']['updated']
+        assert calls == [
+            ('persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1', {'user_id': 'u', 'group_id': 'g', 'scene': {'number': 1, 'text': '场景', 'confidence': 0.95, 'outfit': {'action': 'set_current', 'id': 'o1'}}, 'source_message_id': 'out1'}),
+            ('persona_progression', 'persona_progression.apply_qqma_wardrobe_metadata.v1', {'update': {'action': 'set_current', 'id': 'o1'}, 'approved_by_user_id': 'u', 'approval_source_message_id': 'approval1', 'group_id': 'g', 'user_id': 'u', 'message_id': 'out1'}),
+        ]
+        mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('plugin runtime unavailable'))
+        result = mirror._apply_output_profile_metadata({}, {'route_key': 'private:u', 'session_id': 's', 'user_id': 'u'}, {'id': 'out2'}, 'u')
+        assert result['scene'] == {'updated': False, 'reason': 'scene_metadata_failed'}
+    finally:
+        mirror.request_plugin_decision = old_request
+        mirror._apply_output_affinity = old_affinity
 
 
 def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():

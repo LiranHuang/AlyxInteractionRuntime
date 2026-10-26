@@ -276,9 +276,23 @@ class EconomyPlugin:
             }
         return get_daily_qqma_access_context(uid, '', quota_info={})
 
-    def qqma_cat_item_changes(self, *, user_id: str | None, item_changes: Any) -> dict[str, Any]:
+    def qqma_cat_item_changes(
+        self,
+        *,
+        user_id: str | None,
+        item_changes: Any,
+        source_kind: str = 'direct_reply',
+    ) -> dict[str, Any]:
+        """Apply QQMA item changes with a closed provenance vocabulary."""
+        source_by_kind = {
+            'direct_reply': 'qqma_direct_reply',
+            'mirror_reply': 'qqma_mirror_reply',
+        }
+        source = source_by_kind.get(str(source_kind or '').strip())
+        if source is None:
+            raise ValueError('invalid_cat_item_source_kind')
         from qq_agent_service.app import cat_feeding
-        return cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), item_changes, source='qqma_direct_reply')
+        return cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), item_changes, source=source)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation_result = self._handle_qqma_operation(context)
@@ -338,7 +352,11 @@ class EconomyPlugin:
             decision = self.qqma_private_access_context(user_id=payload.get('user_id'))
         elif operation == QQMA_CAT_ITEM_CHANGES_OPERATION:
             try:
-                result = self.qqma_cat_item_changes(user_id=payload.get('user_id'), item_changes=payload.get('item_changes'))
+                result = self.qqma_cat_item_changes(
+                    user_id=payload.get('user_id'),
+                    item_changes=payload.get('item_changes'),
+                    source_kind=str(payload.get('source_kind') or 'direct_reply'),
+                )
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
             else:

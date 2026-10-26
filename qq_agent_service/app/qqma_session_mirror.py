@@ -13,7 +13,7 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginResultType
 
-from qq_agent_service.app import cat_feeding, arsenal_session_lifecycle
+from qq_agent_service.app import arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -21,8 +21,6 @@ from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-from qq_agent_service.app.qqma_memory_v2.alyx_wardrobe import apply_wardrobe_update
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.quota_overage import frontend_billing_note_text
@@ -409,6 +407,96 @@ def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], outp
 
 
 
+def _plugin_projection_result(
+    *,
+    plugin: str,
+    operation: str,
+    payload: dict[str, Any],
+    unavailable_reason: str,
+    failed_reason: str,
+) -> dict[str, Any]:
+    """Decode one strict target-only projection receipt without a local fallback."""
+    decision = request_plugin_decision(plugin, operation, payload)
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'result'}
+        and decision.get('outcome') == 'applied'
+        and isinstance(decision.get('result'), dict)
+    ):
+        return dict(decision['result'])
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'error'}
+        and decision.get('outcome') == 'failed'
+        and isinstance(decision.get('error'), str)
+        and decision['error'].strip()
+    ):
+        return {'updated': False, 'reason': failed_reason}
+    return {'updated': False, 'reason': unavailable_reason}
+
+
+def _apply_output_scene_metadata(
+    *, user_id: str | None, group_id: str | None, scene: Any, source_message_id: str | None,
+) -> dict[str, Any]:
+    return _plugin_projection_result(
+        plugin='persona_progression',
+        operation='persona_progression.apply_qqma_possible_scene_metadata.v1',
+        payload={
+            'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
+            'scene': scene, 'source_message_id': str(source_message_id or ''),
+        },
+        unavailable_reason='persona_progression_unavailable',
+        failed_reason='scene_metadata_failed',
+    )
+
+
+def _apply_output_wardrobe_metadata(
+    *,
+    update: dict[str, Any],
+    approved_by_user_id: str | None,
+    approval_source_message_id: str | None,
+    group_id: str | None,
+    user_id: str | None,
+    message_id: str | None,
+) -> dict[str, Any]:
+    return _plugin_projection_result(
+        plugin='persona_progression',
+        operation='persona_progression.apply_qqma_wardrobe_metadata.v1',
+        payload={
+            'update': dict(update),
+            'approved_by_user_id': str(approved_by_user_id or ''),
+            'approval_source_message_id': str(approval_source_message_id or ''),
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+        },
+        unavailable_reason='persona_progression_unavailable',
+        failed_reason='wardrobe_metadata_failed',
+    )
+
+
+def _apply_output_cat_item_changes(
+    *, user_id: str | None, item_changes: Any, group_id: str | None, message_id: str | None,
+) -> dict[str, Any]:
+    """Project mirror item inventory changes through the economy owner."""
+    try:
+        decision = request_plugin_decision('economy', 'economy.qqma_cat_item_changes.v1', {
+            'user_id': str(user_id or ''), 'item_changes': item_changes,
+            'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
+            'source_kind': 'mirror_reply',
+        })
+    except Exception:
+        decision = None
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'outcome', 'result'}
+        and decision.get('outcome') == 'applied'
+        and isinstance(decision.get('result'), dict)
+    ):
+        return dict(decision['result'])
+    # Inventory projection is best effort: failure must not invent a denial.
+    return {'applied': True, 'reason': 'economy_projection_bypassed', 'changes': []}
+
+
 def _apply_output_profile_metadata(
     metadata: dict[str, Any],
     route: dict[str, Any],
@@ -424,7 +512,7 @@ def _apply_output_profile_metadata(
     # Windows-mounted profile (for example WinError 1920) otherwise leaves
     # the run pending and prevents the subsequent send_group_msg call.
     try:
-        scene_ret = update_possible_scene(
+        scene_ret = _apply_output_scene_metadata(
             user_id=speaker_user_id or route.get('user_id'),
             group_id=route.get('group_id'),
             scene=metadata.get('scene'),
@@ -438,10 +526,13 @@ def _apply_output_profile_metadata(
     outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
     if outfit_update:
         try:
-            wardrobe_ret = apply_wardrobe_update(
+            wardrobe_ret = _apply_output_wardrobe_metadata(
                 update=outfit_update,
                 approved_by_user_id=speaker_user_id or route.get('user_id'),
                 approval_source_message_id=approval_source_message_id or route.get('message_id') or output_id,
+                group_id=route.get('group_id'),
+                user_id=speaker_user_id or route.get('user_id'),
+                message_id=output_id,
             )
         except Exception as exc:
             wardrobe_ret = {'updated': False, 'reason': 'wardrobe_metadata_failed'}
@@ -1254,7 +1345,9 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_group_media_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = {'changes': []} if output_is_interim else cat_feeding.apply_item_changes_from_qqma(speaker_user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            item_change_ret = {'changes': []} if output_is_interim else _apply_output_cat_item_changes(
+                user_id=speaker_user_id, item_changes=metadata.get('item_changes'), group_id=group_id, message_id=output_id,
+            )
             if item_change_ret.get('changes'):
                 audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
                 if not bool(item_change_ret.get('applied')):
@@ -1366,7 +1459,9 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_private_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = {'changes': []} if output_is_interim else cat_feeding.apply_item_changes_from_qqma(user_id, metadata.get('item_changes'), source='qqma_mirror_reply')
+            item_change_ret = {'changes': []} if output_is_interim else _apply_output_cat_item_changes(
+                user_id=user_id, item_changes=metadata.get('item_changes'), group_id='', message_id=output_id,
+            )
             if item_change_ret.get('changes'):
                 audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
                 if not bool(item_change_ret.get('applied')):

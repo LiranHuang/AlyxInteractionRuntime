@@ -176,7 +176,18 @@ def test_mirror_applies_scene_and_wardrobe_from_one_normalized_output() -> None:
                 },
                 'affinity': {},
             }
-            with patch.object(qqma_session_mirror, 'update_possible_scene', return_value={'updated': True, 'number': 1}), patch.object(
+            def target_projection(plugin, operation, payload):
+                if operation == 'persona_progression.apply_qqma_possible_scene_metadata.v1':
+                    return {'outcome': 'applied', 'result': update_possible_scene(**payload)}
+                if operation == 'persona_progression.apply_qqma_wardrobe_metadata.v1':
+                    return {'outcome': 'applied', 'result': apply_wardrobe_update(
+                        update=payload['update'],
+                        approved_by_user_id=payload['approved_by_user_id'],
+                        approval_source_message_id=payload['approval_source_message_id'],
+                    )}
+                raise AssertionError((plugin, operation, payload))
+
+            with patch.object(qqma_session_mirror, 'request_plugin_decision', side_effect=target_projection), patch.object(
                 qqma_session_mirror, '_apply_output_affinity', return_value={'updated': False, 'reason': 'test'},
             ):
                 result = qqma_session_mirror._apply_output_profile_metadata(
