@@ -28,19 +28,60 @@ def test_telegram_recharge_webhook_dry_run_route() -> None:
     assert payload["method"] == "sendMessage"
 
 
-def test_telegram_recharge_webhook_dispatches_through_arsenal_plugin() -> None:
+def test_telegram_recharge_webhook_dispatches_through_declared_external_plugin() -> None:
+    from fastapi.testclient import TestClient
     from app import main
-    update = {'message': {'message_id': 1, 'text': '/start', 'chat': {'id': 123, 'type': 'private'}, 'from': {'id': 123}}}
-    original = main._dispatch_named_plugin
+    calls: list[tuple[str, object, object]] = []
+
+    class Runtime:
+        def dispatch_configured_external_webhook_legacy(self, webhook, body, query):
+            calls.append((webhook, body, query))
+            return {'decision': {'outcome': 'success', 'result': {'ok': True, 'handled': True, 'method': 'sendMessage', 'payload': {'chat_id': 123}}}}
+
+    original = main.plugin_runtime
     try:
-        main._dispatch_named_plugin = lambda name, content, extras: {
-            'decision': {'outcome': 'success', 'result': {'ok': True, 'handled': True, 'method': 'sendMessage', 'payload': {'chat_id': 123}}}
-        } if name == 'arsenal' else None
-        assert main._arsenal_telegram_recharge_update_decision(update, True) == {'outcome': 'success', 'result': {'ok': True, 'handled': True, 'method': 'sendMessage', 'payload': {'chat_id': 123}}}
+        main.plugin_runtime = lambda: Runtime()
+        response = TestClient(main.app).post('/api/v1/webhooks/telegram/recharge?dry_run=1', json=['valid', 'nonmapping'])
+        assert response.status_code == 200
+        assert response.json()['payload'] == {'chat_id': 123}
+        assert calls == [('telegram/recharge', ['valid', 'nonmapping'], {'dry_run': '1'})]
     finally:
-        main._dispatch_named_plugin = original
+        main.plugin_runtime = original
     source = (main.__file__ and __import__('pathlib').Path(main.__file__).read_text(encoding='utf-8')) or ''
     assert 'handle_telegram_update' not in source
+    assert '_arsenal_telegram_recharge_update_decision' not in source
+    assert 'arsenal.telegram_recharge_update.v1' not in source
+
+
+def test_external_plugin_webhook_rejects_invalid_json_and_undeclared_route() -> None:
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    invalid = client.post('/api/v1/webhooks/telegram/recharge', content=b'{', headers={'content-type': 'application/json'})
+    assert invalid.status_code == 400
+    assert invalid.json()['detail'] == 'invalid_json'
+    unknown = client.post('/api/v1/webhooks/not-declared/path', json={})
+    assert unknown.status_code == 404
+    assert unknown.json()['detail'] == 'external_webhook_not_found'
+
+
+def test_external_plugin_webhook_rejects_malformed_plugin_receipt() -> None:
+    from fastapi.testclient import TestClient
+    from app import main
+
+    class Runtime:
+        def dispatch_configured_external_webhook_legacy(self, _webhook, _body, _query):
+            return {'decision': {'outcome': 'bad'}}
+
+    original = main.plugin_runtime
+    try:
+        main.plugin_runtime = lambda: Runtime()
+        response = TestClient(main.app).post('/api/v1/webhooks/telegram/recharge', json={})
+        assert response.status_code == 500
+        assert response.json()['detail'] == 'external_plugin_webhook_failed'
+    finally:
+        main.plugin_runtime = original
 
 
 def test_telegram_recharge_start_private_renders_menu() -> None:

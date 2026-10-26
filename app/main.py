@@ -168,13 +168,6 @@ def _arsenal_lifecycle_status_for_health() -> dict[str, dict[str, Any]]:
     return unavailable
 
 
-def _arsenal_telegram_recharge_update_decision(update: dict[str, Any], dry_run: bool) -> dict[str, Any] | None:
-    return _named_plugin_mapping_decision('arsenal', 'arsenal.telegram_recharge_update.v1', {
-        'update': dict(update),
-        'dry_run': dry_run is True,
-    })
-
-
 def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision('arsenal', 'arsenal.launch_notice_gate.v1', {'event': dict(event)})
     gate_result = decision.get('gate_result') if isinstance(decision, dict) else None
@@ -415,33 +408,6 @@ async def internal_plugin_capability(capability: str, request: Request):
         if exc.status_code >= 500:
             unified_audit('internal_plugin_capability_failed', capability=str(capability or '')[:80], detail=str(exc.detail)[:120])
         raise
-
-
-@app.post('/api/v1/webhooks/telegram/recharge')
-async def telegram_recharge_webhook(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    try:
-        dry_run = str(request.query_params.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'}
-        decision = _arsenal_telegram_recharge_update_decision(body if isinstance(body, dict) else {}, dry_run)
-        if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' and isinstance(decision.get('result'), dict):
-            result = dict(decision['result'])
-        else:
-            detail = decision.get('detail') if isinstance(decision, dict) else None
-            error_type = decision.get('error_type') if isinstance(decision, dict) else None
-            if not (isinstance(decision, dict) and set(decision) == {'outcome', 'detail', 'error_type'} and decision.get('outcome') == 'failed' and isinstance(detail, str) and detail.strip() and isinstance(error_type, str) and error_type.strip()):
-                raise RuntimeError('telegram_recharge_webhook_failed')
-            raise RuntimeError(detail[:300])
-    except Exception as exc:
-        unified_audit(
-            'telegram_recharge_webhook_failed',
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
-        )
-        raise HTTPException(status_code=500, detail=str(exc)[:300])
-    return result
 
 
 @app.on_event('startup')
@@ -1824,6 +1790,49 @@ async def snowluma_webhook(request: Request):
         'message_id': str(envelope.get('message_id', '') or ''),
     })
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+
+
+@app.post('/api/v1/webhooks/{webhook:path}')
+async def external_plugin_webhook(webhook: str, request: Request):
+    """Route an explicitly manifest-declared public webhook to its plugin owner."""
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail='invalid_json')
+    try:
+        routed = plugin_runtime().dispatch_configured_external_webhook_legacy(
+            webhook,
+            body,
+            dict(request.query_params),
+        )
+        if routed is None:
+            raise HTTPException(status_code=404, detail='external_webhook_not_found')
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'success' and isinstance(decision.get('result'), dict):
+            return dict(decision['result'])
+        detail = decision.get('detail') if isinstance(decision, dict) else None
+        error_type = decision.get('error_type') if isinstance(decision, dict) else None
+        if not (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'detail', 'error_type'}
+            and decision.get('outcome') == 'failed'
+            and isinstance(detail, str)
+            and detail.strip()
+            and isinstance(error_type, str)
+            and error_type.strip()
+        ):
+            raise RuntimeError('external_plugin_webhook_failed')
+        raise RuntimeError(detail[:300])
+    except HTTPException:
+        raise
+    except Exception as exc:
+        unified_audit(
+            'external_plugin_webhook_failed',
+            webhook=str(webhook or '')[:160],
+            exception_type=exc.__class__.__name__,
+            error_preview=str(exc)[:300],
+        )
+        raise HTTPException(status_code=500, detail=str(exc)[:300])
 
 
 

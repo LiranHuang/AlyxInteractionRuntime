@@ -28,6 +28,7 @@ _LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})
 _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$')
 _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 _HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
+_EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -36,6 +37,10 @@ class ConfiguredPluginLifecycleError(RuntimeError):
 
 class ConfiguredPluginHttpCapabilityError(ValueError):
     """A manifest-declared internal HTTP capability is malformed or ambiguous."""
+
+
+class ConfiguredPluginExternalWebhookError(ValueError):
+    """A manifest-declared public webhook is malformed or ambiguous."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +273,101 @@ class PluginHost:
             return self._configured_http_capability_unavailable(unavailable_detail)
         result.payload['_qqa_internal_http_failure_detail_policy'] = failure_detail_policy
         result.payload.pop('_qqa_internal_http_unavailable_response', None)
+        return result
+
+    def _configured_external_webhook(self, webhook: str) -> tuple[PluginManifest, str, str, str, str, bool] | None:
+        target = str(webhook or '').strip()
+        if not _EXTERNAL_WEBHOOK.fullmatch(target):
+            return None
+        matches: list[tuple[PluginManifest, str, str, str, str, bool]] = []
+        for manifest in self.manifests:
+            raw_webhooks = manifest.config.get('external_webhooks') if isinstance(manifest.config, dict) else None
+            if raw_webhooks is None:
+                continue
+            if not isinstance(raw_webhooks, dict):
+                raise ConfiguredPluginExternalWebhookError(f'external_webhooks_not_mapping:{manifest.name}')
+            for raw_name, raw_spec in raw_webhooks.items():
+                name = str(raw_name or '').strip()
+                if not _EXTERNAL_WEBHOOK.fullmatch(name):
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_name_invalid:{manifest.name}')
+                allowed_keys = {'operation', 'body_policy', 'query_policy', 'unavailable_response'}
+                if not isinstance(raw_spec, dict) or set(raw_spec) != allowed_keys:
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_spec_invalid:{manifest.name}:{name}')
+                operation = str(raw_spec.get('operation') or '').strip()
+                if not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_operation_invalid:{manifest.name}:{name}')
+                body_policy = str(raw_spec.get('body_policy') or '').strip()
+                if body_policy != 'nonmapping_to_empty_mapping':
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_body_policy_invalid:{manifest.name}:{name}')
+                query_policy = str(raw_spec.get('query_policy') or '').strip()
+                if query_policy != 'dry_run_legacy_truthy':
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_query_policy_invalid:{manifest.name}:{name}')
+                unavailable_response = raw_spec.get('unavailable_response')
+                if not isinstance(unavailable_response, dict) or set(unavailable_response) != {'status', 'detail'}:
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_unavailable_response_invalid:{manifest.name}:{name}')
+                status = unavailable_response.get('status')
+                detail = unavailable_response.get('detail')
+                if (
+                    not isinstance(status, int)
+                    or isinstance(status, bool)
+                    or status != 500
+                    or not isinstance(detail, str)
+                    or not _HTTP_ERROR_TOKEN.fullmatch(detail)
+                ):
+                    raise ConfiguredPluginExternalWebhookError(f'external_webhook_unavailable_response_invalid:{manifest.name}:{name}')
+                if name == target:
+                    matches.append((manifest, operation, body_policy, query_policy, detail, manifest.enabled))
+        enabled_matches = [match for match in matches if match[-1]]
+        disabled_matches = [match for match in matches if not match[-1]]
+        if len(enabled_matches) > 1 or (not enabled_matches and len(disabled_matches) > 1):
+            raise ConfiguredPluginExternalWebhookError(f'external_webhook_ambiguous:{target}')
+        if enabled_matches:
+            return enabled_matches[0]
+        return disabled_matches[0] if disabled_matches else None
+
+    @staticmethod
+    def _configured_external_webhook_unavailable(detail: str) -> PluginResult:
+        return PluginResult.reply_('', payload={'decision': {
+            'outcome': 'failed',
+            'detail': detail,
+            'error_type': 'configured_plugin_external_webhook_unavailable',
+        }})
+
+    def dispatch_configured_external_webhook(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> PluginResult:
+        """Dispatch exactly one manifest-declared public webhook to its owner.
+
+        This registry is intentionally distinct from internal HTTP capabilities:
+        public ingress has its own closed URL, body, query, and receipt contract.
+        """
+        resolved = self._configured_external_webhook(webhook)
+        if resolved is None:
+            return PluginResult.pass_(reason='external_webhook_unavailable')
+        manifest, operation, body_policy, query_policy, unavailable_detail, enabled = resolved
+        if not enabled:
+            return self._configured_external_webhook_unavailable(unavailable_detail)
+        request = dict(body) if isinstance(body, dict) else {}
+        if body_policy != 'nonmapping_to_empty_mapping':
+            raise AssertionError('validated external webhook body policy changed unexpectedly')
+        raw_query = dict(query) if isinstance(query, dict) else {}
+        if query_policy != 'dry_run_legacy_truthy':
+            raise AssertionError('validated external webhook query policy changed unexpectedly')
+        normalized_query = {
+            'dry_run': str(raw_query.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'},
+        }
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': operation,
+                '_qqa_internal_payload': {
+                    'request': request,
+                    'webhook': str(webhook or '').strip(),
+                    'query': normalized_query,
+                },
+            }))
+        except Exception as exc:
+            self.services.audit('configured_external_webhook_dispatch_error', webhook=str(webhook or '').strip(), error_type=exc.__class__.__name__)
+            return self._configured_external_webhook_unavailable(unavailable_detail)
+        if result.type == PluginResultType.PASS:
+            return self._configured_external_webhook_unavailable(unavailable_detail)
         return result
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
@@ -627,6 +727,9 @@ class PluginRuntime:
     def dispatch_configured_http_capability(self, capability: str, body: dict[str, Any]) -> PluginResult:
         return self.host().dispatch_configured_http_capability(capability, body)
 
+    def dispatch_configured_external_webhook(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> PluginResult:
+        return self.host().dispatch_configured_external_webhook(webhook, body, query)
+
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         return await self.host().dispatch_named_async_message(name, context)
 
@@ -655,6 +758,9 @@ class PluginRuntime:
 
     def dispatch_configured_http_capability_legacy(self, capability: str, body: dict[str, Any]) -> str | dict[str, Any] | None:
         return self.dispatch_configured_http_capability(capability, body).to_legacy()
+
+    def dispatch_configured_external_webhook_legacy(self, webhook: str, body: Any, query: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
+        return self.dispatch_configured_external_webhook(webhook, body, query).to_legacy()
 
     async def dispatch_named_async_legacy(self, name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
         result = await self.dispatch_named_async_message(name, PluginContext.from_legacy(content, context))

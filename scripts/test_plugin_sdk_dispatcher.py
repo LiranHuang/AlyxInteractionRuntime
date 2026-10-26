@@ -5,7 +5,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_core.plugin_host import ConfiguredPluginHttpCapabilityError, PluginHost
+from qqa_core.plugin_host import ConfiguredPluginExternalWebhookError, ConfiguredPluginHttpCapabilityError, PluginHost
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
 
@@ -305,6 +305,102 @@ def test_configured_http_capability_unavailable_response_is_closed_and_host_owne
             raise AssertionError('unavailable response policy must fail closed')
 
 
+def test_configured_external_webhook_is_target_only_and_normalizes_legacy_contracts():
+    class WebhookPlugin:
+        name = 'webhook_plugin'
+        priority = 10
+
+        def __init__(self):
+            self.contexts = []
+
+        def on_message(self, context):
+            self.contexts.append(context)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'success', 'result': {'ok': True},
+            }})
+
+    manifest = PluginManifest(name='webhook_plugin', module='plugins.webhook_plugin', config={'external_webhooks': {
+        'telegram/recharge': {
+            'operation': 'webhook_plugin.handle.v1',
+            'body_policy': 'nonmapping_to_empty_mapping',
+            'query_policy': 'dry_run_legacy_truthy',
+            'unavailable_response': {'status': 500, 'detail': 'webhook_unavailable'},
+        },
+    }})
+    plugin = WebhookPlugin()
+    host = PluginHost(manifests=[manifest], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
+    result = host.dispatch_configured_external_webhook('telegram/recharge', ['not', 'a', 'mapping'], {'dry_run': 'YES'}).to_legacy()
+    assert result['decision'] == {'outcome': 'success', 'result': {'ok': True}}
+    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'webhook_plugin.handle.v1'
+    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {
+        'request': {}, 'webhook': 'telegram/recharge', 'query': {'dry_run': True},
+    }
+    assert host.dispatch_configured_external_webhook('not-declared/path', {}, {}).type.value == 'PASS'
+    assert host.dispatch_configured_external_webhook('invalid-webhook-shape', {}, {}).type.value == 'PASS'
+
+
+def test_configured_external_webhook_fails_closed_for_bad_or_ambiguous_declarations():
+    valid = {
+        'operation': 'one.handle.v1',
+        'body_policy': 'nonmapping_to_empty_mapping',
+        'query_policy': 'dry_run_legacy_truthy',
+        'unavailable_response': {'status': 500, 'detail': 'webhook_unavailable'},
+    }
+    duplicate = [
+        PluginManifest(name='one', module='plugins.one', config={'external_webhooks': {'telegram/recharge': valid}}),
+        PluginManifest(name='two', module='plugins.two', config={'external_webhooks': {'telegram/recharge': {**valid, 'operation': 'two.handle.v1'}}}),
+    ]
+    try:
+        PluginHost(manifests=duplicate).dispatch_configured_external_webhook('telegram/recharge', {})
+    except ConfiguredPluginExternalWebhookError as exc:
+        assert str(exc) == 'external_webhook_ambiguous:telegram/recharge'
+    else:
+        raise AssertionError('ambiguous public webhook must fail closed')
+    invalid = PluginManifest(name='one', module='plugins.one', config={'external_webhooks': {
+        'telegram/recharge': {**valid, 'operation': 'two.handle.v1'},
+    }})
+    try:
+        PluginHost(manifests=[invalid]).dispatch_configured_external_webhook('telegram/recharge', {})
+    except ConfiguredPluginExternalWebhookError as exc:
+        assert str(exc) == 'external_webhook_operation_invalid:one:telegram/recharge'
+    else:
+        raise AssertionError('cross-plugin public webhook must fail closed')
+    disabled = PluginManifest(name='one', module='plugins.one', enabled=False, config={'external_webhooks': {
+        'telegram/recharge': valid,
+    }})
+    assert PluginHost(manifests=[disabled]).dispatch_configured_external_webhook('telegram/recharge', {}).to_legacy()['decision'] == {
+        'outcome': 'failed',
+        'detail': 'webhook_unavailable',
+        'error_type': 'configured_plugin_external_webhook_unavailable',
+    }
+    unloadable = PluginManifest(name='one', module='plugins.this_module_does_not_exist', config={'external_webhooks': {
+        'telegram/recharge': valid,
+    }})
+    assert PluginHost(manifests=[unloadable]).dispatch_configured_external_webhook('telegram/recharge', {}).to_legacy()['decision'] == {
+        'outcome': 'failed',
+        'detail': 'webhook_unavailable',
+        'error_type': 'configured_plugin_external_webhook_unavailable',
+    }
+
+    class PassPlugin:
+        name = 'one'
+        priority = 10
+
+        def on_message(self, context):
+            return PluginResult.pass_(plugin=self.name)
+
+    host = PluginHost(manifests=[PluginManifest(name='one', module='plugins.one', config={'external_webhooks': {
+        'telegram/recharge': valid,
+    }})], services=PluginServices())
+    host.plugins = [type('Loaded', (), {'manifest': host.manifests[0], 'instance': PassPlugin(), 'name': 'one', 'priority': 10})()]
+    assert host.dispatch_configured_external_webhook('telegram/recharge', {}).to_legacy()['decision'] == {
+        'outcome': 'failed',
+        'detail': 'webhook_unavailable',
+        'error_type': 'configured_plugin_external_webhook_unavailable',
+    }
+
+
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
     test_legacy_context_roundtrip_preserves_existing_fields()
@@ -315,4 +411,6 @@ if __name__ == '__main__':
     test_configured_http_capability_can_normalize_nonmapping_body_only_when_declared()
     test_configured_http_capability_failure_detail_policy_is_closed_and_host_owned()
     test_configured_http_capability_unavailable_response_is_closed_and_host_owned()
+    test_configured_external_webhook_is_target_only_and_normalizes_legacy_contracts()
+    test_configured_external_webhook_fails_closed_for_bad_or_ambiguous_declarations()
     print('OK: plugin SDK dispatcher verified')

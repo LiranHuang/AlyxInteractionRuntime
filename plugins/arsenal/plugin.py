@@ -614,9 +614,13 @@ class ArsenalPlugin:
                 'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': True, 'result': result}},
             })
         if operation == ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION:
-            update = payload.get('update')
+            update = payload.get('request')
+            query = payload.get('query') if isinstance(payload.get('query'), dict) else {}
             try:
-                result = self.service.handle_telegram_recharge_update(dict(update) if isinstance(update, dict) else {}, dry_run=payload.get('dry_run') is True)
+                result = self.service.handle_telegram_recharge_update(
+                    dict(update) if isinstance(update, dict) else {},
+                    dry_run=query.get('dry_run') is True,
+                )
                 if not isinstance(result, dict):
                     raise TypeError('telegram_recharge_update_result_invalid')
             except Exception as exc:

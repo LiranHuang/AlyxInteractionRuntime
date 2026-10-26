@@ -1531,14 +1531,22 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
     plugin.service.handle_telegram_recharge_update = lambda update, *, dry_run: seen.append((dict(update), dry_run)) or {'ok': True, 'handled': True}
     result = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
-        '_qqa_internal_payload': {'update': {'message': {'text': '/start'}}, 'dry_run': True},
+        '_qqa_internal_payload': {
+            'request': {'message': {'text': '/start'}},
+            'webhook': 'telegram/recharge',
+            'query': {'dry_run': True},
+        },
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'ok': True, 'handled': True}}
     assert seen == [({'message': {'text': '/start'}}, True)]
     plugin.service.handle_telegram_recharge_update = lambda *_args, **_kwargs: 'bad'
     malformed = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
-        '_qqa_internal_payload': {'update': {}, 'dry_run': False},
+        '_qqa_internal_payload': {
+            'request': {},
+            'webhook': 'telegram/recharge',
+            'query': {'dry_run': False},
+        },
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision']['outcome'] == 'failed'
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
