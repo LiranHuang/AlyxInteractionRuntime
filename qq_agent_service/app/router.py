@@ -28,7 +28,7 @@ from qq_agent_service.app.manager_client import build_manager_payload, call_mana
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
 from qq_agent_service.app.qqma_slash_commands import maybe_handle_slash_command
@@ -424,14 +424,6 @@ def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | N
         'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
     })
     return isinstance(decision, dict) and decision.get('active') is True
-
-
-def _submit_newcomer_followup_non_at_message(**kwargs: Any) -> dict[str, Any] | None:
-    decision = _request_plugin_decision('join_workflows', 'join_workflows.newcomer_followup_submit.v1', kwargs)
-    if isinstance(decision, dict) and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
-        raise RuntimeError(decision['error'])
-    result = decision.get('result') if isinstance(decision, dict) else None
-    return dict(result) if isinstance(result, dict) else None
 
 
 _MENTION_PARSE_PATH = QQAGENT_ROOT / 'app' / 'mention_parse.py'
@@ -987,30 +979,6 @@ def _attach_text_file_sources_to_payload(payload: dict, *, current_text: str, te
     return payload
 
 
-def _observed_subsession_lane(
-    *,
-    message_id: str,
-    raw_message_id: str = '',
-    force_team_match_tool: bool,
-    has_current_image: bool,
-    has_quoted_image: bool,
-    has_forward_record: bool,
-) -> str:
-    seed = str(raw_message_id or message_id or int(time.time() * 1000))
-    digest = hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
-    if force_team_match_tool:
-        kind = 'team_match'
-    elif has_current_image or has_quoted_image:
-        kind = 'media'
-    elif has_forward_record:
-        kind = 'forward'
-    else:
-        kind = 'chat'
-    return f'observed_{kind}_{digest}'
-
-
-
-
 def _audit_main_qqma_payload_context(
     audit_events: list[dict],
     *,
@@ -1171,11 +1139,6 @@ def _append_quota_billing_note(quota_info: dict[str, Any] | None, note: str) -> 
         return
     current = str(quota_info.get('billing_note') or '').strip()
     quota_info['billing_note'] = f'{current}；{clean}' if current else clean
-
-
-def _extra_usage_charge_text(label: str, amount: int, wallet_available: int | None = None) -> str:
-    balance_text = f'当前可用功勋 {wallet_available}。' if wallet_available is not None else ''
-    return f'{label}额外扣除 {int(amount)} 功勋。{balance_text}'.strip()
 
 
 def _charge_qqma_extra_usage_for_turn(
@@ -1541,10 +1504,6 @@ def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
             if token:
                 result = result.replace(f'@{token}', ' ')
     return re.sub(r'\s+', ' ', result).strip()
-
-
-def _text_with_at_mentions(text: str, message_segments: list[dict] | None) -> str:
-    return render_text_with_at_mentions(text, message_segments)
 
 
 def _text_with_non_bot_at_mentions(text: str, message_segments: list[dict] | None, self_id: str) -> str:
@@ -1924,10 +1883,6 @@ def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dic
         prompt_lines.append(f'images={image_count}')
     payload = {'present': bool(text or image_count), 'author': author[:80], 'sender': author[:80], 'text': text[:1200], 'image_count': image_count, 'quoted_message_id': quoted_message_id, 'user_id': sender_user_id}
     return '\n'.join(prompt_lines), payload
-
-
-def _observed_cache_message_id(message_id: str) -> str:
-    return f'observed-{str(message_id or "").strip()}'
 
 
 def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:

@@ -105,6 +105,23 @@ def test_main_has_no_retired_unowned_helpers() -> None:
         assert f'def {helper}(' not in source
 
 
+def test_router_has_no_unreferenced_legacy_helpers() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    for helper in (
+        '_submit_newcomer_followup_non_at_message',
+        '_observed_subsession_lane',
+        '_extra_usage_charge_text',
+        '_text_with_at_mentions',
+        '_observed_cache_message_id',
+    ):
+        assert f'def {helper}(' not in source
+    assert 'render_text_with_at_mentions' not in source
+    assert 'def _has_qq_image(' in source
+    assert 'dispatch_named_plugin_legacy' in source
+    assert 'render_text_preserving_context_mentions' in source
+    assert 'hashlib.sha256(' in source
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -3077,6 +3094,7 @@ if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
     test_main_has_no_retired_unowned_helpers()
+    test_router_has_no_unreferenced_legacy_helpers()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()
