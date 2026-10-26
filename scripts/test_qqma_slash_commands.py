@@ -272,7 +272,7 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
         'dispatch': main_runtime._named_plugin_mapping_decision,
-        'capture': main_runtime._capture_group_memory,
+        'runtime': main_runtime.plugin_runtime,
         'moderation': main_runtime._moderation_group_recall_policy,
         'send_group': main_runtime.send_group_text,
         'audit': main_runtime.audit,
@@ -286,7 +286,10 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
         main_runtime._named_plugin_mapping_decision = lambda *_args, **_kwargs: None
-        main_runtime._capture_group_memory = lambda *_args, **_kwargs: True
+        main_runtime.plugin_runtime = lambda: type('Runtime', (), {
+            'dispatch_configured_admitted_message_action': lambda _self, _action, _payload: True,
+            'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
+        })()
         main_runtime._moderation_group_recall_policy = lambda _payload: None
         main_runtime.send_group_text = lambda *args, **kwargs: sent.append((args, kwargs))
         main_runtime.audit = lambda *_args, **_kwargs: None
@@ -306,7 +309,7 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
         main_runtime._named_plugin_mapping_decision = originals['dispatch']
-        main_runtime._capture_group_memory = originals['capture']
+        main_runtime.plugin_runtime = originals['runtime']
         main_runtime._moderation_group_recall_policy = originals['moderation']
         main_runtime.send_group_text = originals['send_group']
         main_runtime.audit = originals['audit']
@@ -321,7 +324,7 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
         'control': main_runtime._qqma_session_control_decision,
-        'capture': main_runtime._capture_group_memory,
+        'runtime': main_runtime.plugin_runtime,
         'moderation': main_runtime._moderation_group_recall_policy,
         'send_group': main_runtime.send_group_text,
         'audit': main_runtime.audit,
@@ -335,7 +338,10 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         main_runtime._qqma_session_control_decision = lambda **_kwargs: {
             'outcome': 'handled', 'reply': 'PLUGIN_STATUS', 'reason': 'status',
         }
-        main_runtime._capture_group_memory = lambda *_args, **_kwargs: True
+        main_runtime.plugin_runtime = lambda: type('Runtime', (), {
+            'dispatch_configured_admitted_message_action': lambda _self, _action, _payload: True,
+            'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
+        })()
         main_runtime._moderation_group_recall_policy = lambda _payload: None
         main_runtime.send_group_text = lambda *args, **kwargs: sent.append((args, kwargs))
         main_runtime.audit = lambda *_args, **_kwargs: None
@@ -356,7 +362,7 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
         main_runtime._qqma_session_control_decision = originals['control']
-        main_runtime._capture_group_memory = originals['capture']
+        main_runtime.plugin_runtime = originals['runtime']
         main_runtime._moderation_group_recall_policy = originals['moderation']
         main_runtime.send_group_text = originals['send_group']
         main_runtime.audit = originals['audit']

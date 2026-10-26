@@ -2858,14 +2858,9 @@ def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_
         main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    capture_start = source.index('def _capture_group_memory(')
-    capture_end = source.index('\ndef _', capture_start + 1)
-    capture_source = source[capture_start:capture_end]
-    assert "_plugin_route_service('proactive')" not in capture_source
-    assert '.record_group_batch_message(' not in capture_source
-    assert '_proactive_group_batch_record(group_id, user_id, message_id, recent_text, image_sources)' in capture_source
-    assert capture_source.index('_proactive_group_batch_record(') < capture_source.index("audit('group_recent_context_capture_written'")
-    assert capture_source.index('except Exception as exc:') < capture_source.index('append_group_memory(')
+    assert 'def _capture_group_memory(' not in source
+    assert 'memory.group_capture.v1' not in source
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
 
 
 def test_main_has_no_retired_newcomer_followup_wrapper() -> None:

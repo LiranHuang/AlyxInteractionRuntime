@@ -38,7 +38,7 @@ def _retired_main_group_recent_context_records_sticker_placeholder() -> None:
     segments = [{'type': 'mface', 'data': {'url': 'https://example.invalid/sticker.png'}}]
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(main, 'record_group_recent_context', fake_recent))
-        ret = main._capture_group_memory('1072756612', '1002', '9002', '', segments, '2267236706')
+        ret = memory_plugin.MemoryPlugin().capture_group_message({'group_id': '1072756612', 'user_id': '1002', 'message_id': '9002', 'raw_text': '', 'message_segments': segments, 'self_id': '2267236706'})
 
     assert ret is False
     assert calls == [{
@@ -75,7 +75,7 @@ def _retired_main_group_context_records_image_file_path_in_recent_and_memory() -
         stack.enter_context(Patch(main, 'record_group_recent_context', fake_recent))
         stack.enter_context(Patch(main, 'append_group_memory', fake_memory))
         stack.enter_context(Patch(main, '_prepare_image_tool_sources', fake_prepare))
-        ret = main._capture_group_memory('1072756612', '1002', '9003', '[图片]', segments, '2267236706', media={'images': [{'url': 'https://example.invalid/img.jpg'}]})
+        ret = memory_plugin.MemoryPlugin().capture_group_message({'group_id': '1072756612', 'user_id': '1002', 'message_id': '9003', 'raw_text': '[图片]', 'message_segments': segments, 'self_id': '2267236706', 'media': {'images': [{'url': 'https://example.invalid/img.jpg'}]}})
 
     assert ret is True
     assert recent_calls[0]['text'] == '图片:[media_ref=qq_image:9003:0]'
@@ -103,14 +103,7 @@ def _retired_main_group_context_preserves_non_bot_mentions() -> None:
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(main, 'record_group_recent_context', fake_recent))
         stack.enter_context(Patch(main, 'append_group_memory', fake_memory))
-        ret = main._capture_group_memory(
-            '1072756612',
-            '1002',
-            '9004',
-            '@Alyx 帮我问问 @目标用户 今天来不来',
-            segments,
-            '2267236706',
-        )
+        ret = memory_plugin.MemoryPlugin().capture_group_message({'group_id': '1072756612', 'user_id': '1002', 'message_id': '9004', 'raw_text': '@Alyx 帮我问问 @目标用户 今天来不来', 'message_segments': segments, 'self_id': '2267236706'})
 
     assert ret is True
     assert recent_calls[0]['text'] == '帮我问问 @目标用户 今天来不来'

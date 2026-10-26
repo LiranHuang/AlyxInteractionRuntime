@@ -29,7 +29,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
         'validate': main.validate_snowluma_inbound_account,
         'group_gate': main.group_message_access_decision,
-        'capture': main._capture_group_memory,
+        'runtime': main.plugin_runtime,
         'guarded': main._process_snowluma_message_guarded,
         'moderation': main._moderation_group_recall_policy,
         'non_at_ingress': main._non_at_business_ingress_decision,
@@ -39,7 +39,10 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
         main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
         main.group_message_access_decision = lambda _group_id: (True, '')
-        main._capture_group_memory = lambda *args, **kwargs: captured.append({'args': args, 'kwargs': kwargs}) or True
+        main.plugin_runtime = lambda: type('Runtime', (), {
+            'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
+            'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
+        })()
         main._process_snowluma_message_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
         main._moderation_group_recall_policy = lambda _payload: None
         main._non_at_business_ingress_decision = lambda *_args, **_kwargs: None
@@ -60,7 +63,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth']
         main.validate_snowluma_inbound_account = originals['validate']
         main.group_message_access_decision = originals['group_gate']
-        main._capture_group_memory = originals['capture']
+        main.plugin_runtime = originals['runtime']
         main._process_snowluma_message_guarded = originals['guarded']
         main._moderation_group_recall_policy = originals['moderation']
         main._non_at_business_ingress_decision = originals['non_at_ingress']
