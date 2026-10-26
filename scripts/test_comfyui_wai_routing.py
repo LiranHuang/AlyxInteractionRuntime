@@ -8,9 +8,11 @@ import sys
 import tempfile
 import threading
 import ast
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from plugins.comfyui_wai import plugin as comfyui_wai
 from plugins.weekly_legion_report import runtime as weekly
 from qqa_core import PluginRuntime
 
@@ -143,9 +145,261 @@ def test_manifest_capability_dispatches_only_the_configured_comfyui_plugin() -> 
         runtime.reset()
 
 
+def test_comfyui_generation_retries_view_until_output_is_readable() -> None:
+    original_json_request = comfyui_wai._json_request
+    original_build_opener = comfyui_wai.urllib.request.build_opener
+    request_counts = {'prompt': 0, 'history': 0}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        def read(self) -> bytes:
+            return b'png-bytes'
+
+    class DelayedViewOpener:
+        attempts = 0
+
+        def open(self, request, timeout):
+            DelayedViewOpener.attempts += 1
+            assert request.full_url.endswith('/view?filename=delayed.png&subfolder=&type=output')
+            assert timeout > 0
+            if DelayedViewOpener.attempts == 1:
+                raise urllib.error.HTTPError(request.full_url, 404, 'not ready', None, None)
+            return Response()
+
+    def fake_json_request(url, payload, timeout_seconds):
+        if url.endswith('/prompt'):
+            request_counts['prompt'] += 1
+            assert isinstance(payload, dict) and isinstance(payload.get('prompt'), dict)
+            return {'prompt_id': 'prompt-1'}
+        if url.endswith('/history/prompt-1'):
+            request_counts['history'] += 1
+            return {'prompt-1': {'outputs': {'7': {'images': [{'filename': 'delayed.png', 'subfolder': '', 'type': 'output'}]}}}}
+        raise AssertionError(f'unexpected_url:{url}')
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workflow = root / 'workflow.json'
+            workflow.write_text('{}', encoding='utf-8')
+            output = root / 'output'
+            service = comfyui_wai.ComfyUIWAIService({
+                'base_url': 'http://comfy.invalid',
+                'workflow_path': str(workflow),
+                'checkpoint': 'wai.safetensors',
+                'allowed_output_roots': [str(output)],
+                'download_timeout_seconds': 1,
+                'poll_interval_seconds': 0.001,
+                'profiles': {'general': {'output_dir': str(output), 'filename_prefix': 'retry'}},
+            })
+            comfyui_wai._json_request = fake_json_request
+            comfyui_wai.urllib.request.build_opener = lambda *_args, **_kwargs: DelayedViewOpener()
+            result = service.generate({'contract': 'test', 'prompt': 'scene'})
+            target = Path(result['media_path'])
+            assert DelayedViewOpener.attempts == 2
+            assert request_counts == {'prompt': 1, 'history': 1}
+            assert target.is_file() and target.read_bytes() == b'png-bytes'
+    finally:
+        comfyui_wai._json_request = original_json_request
+        comfyui_wai.urllib.request.build_opener = original_build_opener
+
+
+def test_comfyui_generation_retries_only_delayed_view_not_other_http_errors() -> None:
+    original_json_request = comfyui_wai._json_request
+    original_build_opener = comfyui_wai.urllib.request.build_opener
+
+    def fake_json_request(url, _payload, _timeout_seconds):
+        if url.endswith('/prompt'):
+            return {'prompt_id': 'prompt-1'}
+        if url.endswith('/history/prompt-1'):
+            return {'prompt-1': {'outputs': {'7': {'images': [{'filename': 'delayed.png', 'subfolder': '', 'type': 'output'}]}}}}
+        raise AssertionError(f'unexpected_url:{url}')
+
+    def run_failure(status: int, download_timeout_seconds: float) -> int:
+        class AlwaysFailingViewOpener:
+            attempts = 0
+
+            def open(self, request, timeout):
+                AlwaysFailingViewOpener.attempts += 1
+                raise urllib.error.HTTPError(request.full_url, status, 'failed', None, None)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workflow = root / 'workflow.json'
+            workflow.write_text('{}', encoding='utf-8')
+            output = root / 'output'
+            service = comfyui_wai.ComfyUIWAIService({
+                'base_url': 'http://comfy.invalid',
+                'workflow_path': str(workflow),
+                'checkpoint': 'wai.safetensors',
+                'allowed_output_roots': [str(output)],
+                'download_timeout_seconds': download_timeout_seconds,
+                'poll_interval_seconds': 0.001,
+                'profiles': {'general': {'output_dir': str(output), 'filename_prefix': 'retry'}},
+            })
+            comfyui_wai.urllib.request.build_opener = lambda *_args, **_kwargs: AlwaysFailingViewOpener()
+            try:
+                service.generate({'contract': 'test', 'prompt': 'scene'})
+                raise AssertionError('view failure must propagate')
+            except comfyui_wai.ComfyUIWAIError as exc:
+                assert str(exc) == 'comfyui_download_failed:HTTPError'
+            assert not list(output.glob('*'))
+            return AlwaysFailingViewOpener.attempts
+
+    try:
+        comfyui_wai._json_request = fake_json_request
+        assert run_failure(403, 1) == 1
+        assert run_failure(404, 0.11) > 1
+    finally:
+        comfyui_wai._json_request = original_json_request
+        comfyui_wai.urllib.request.build_opener = original_build_opener
+
+
+def test_comfyui_generation_does_not_sleep_past_download_deadline() -> None:
+    original_json_request = comfyui_wai._json_request
+    original_build_opener = comfyui_wai.urllib.request.build_opener
+    original_monotonic = comfyui_wai.time.monotonic
+    original_sleep = comfyui_wai.time.sleep
+    clock = {'now': 0.0}
+    sleeps: list[float] = []
+
+    class SlowNotReadyViewOpener:
+        attempts = 0
+
+        def open(self, request, timeout):
+            SlowNotReadyViewOpener.attempts += 1
+            clock['now'] += 0.095
+            raise urllib.error.HTTPError(request.full_url, 404, 'not ready', None, None)
+
+    def fake_json_request(url, _payload, _timeout_seconds):
+        if url.endswith('/prompt'):
+            return {'prompt_id': 'prompt-1'}
+        if url.endswith('/history/prompt-1'):
+            return {'prompt-1': {'outputs': {'7': {'images': [{'filename': 'delayed.png', 'subfolder': '', 'type': 'output'}]}}}}
+        raise AssertionError(f'unexpected_url:{url}')
+
+    def fake_monotonic():
+        return clock['now']
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock['now'] += seconds
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workflow = root / 'workflow.json'
+            workflow.write_text('{}', encoding='utf-8')
+            output = root / 'output'
+            service = comfyui_wai.ComfyUIWAIService({
+                'base_url': 'http://comfy.invalid',
+                'workflow_path': str(workflow),
+                'checkpoint': 'wai.safetensors',
+                'allowed_output_roots': [str(output)],
+                'download_timeout_seconds': 0.1,
+                'poll_interval_seconds': 1,
+                'profiles': {'general': {'output_dir': str(output), 'filename_prefix': 'retry'}},
+            })
+            comfyui_wai._json_request = fake_json_request
+            comfyui_wai.urllib.request.build_opener = lambda *_args, **_kwargs: SlowNotReadyViewOpener()
+            comfyui_wai.time.monotonic = fake_monotonic
+            comfyui_wai.time.sleep = fake_sleep
+            try:
+                service.generate({'contract': 'test', 'prompt': 'scene'})
+                raise AssertionError('delayed output must not outlive the download deadline')
+            except comfyui_wai.ComfyUIWAIError as exc:
+                assert str(exc) == 'comfyui_download_failed:HTTPError'
+            assert SlowNotReadyViewOpener.attempts == 1
+            assert len(sleeps) == 1 and 0 < sleeps[0] <= 0.005001
+            assert 0.1 <= clock['now'] <= 0.100001
+            assert not list(output.glob('*'))
+    finally:
+        comfyui_wai._json_request = original_json_request
+        comfyui_wai.urllib.request.build_opener = original_build_opener
+        comfyui_wai.time.monotonic = original_monotonic
+        comfyui_wai.time.sleep = original_sleep
+
+
+def test_comfyui_generation_caps_final_view_request_to_remaining_deadline() -> None:
+    original_json_request = comfyui_wai._json_request
+    original_build_opener = comfyui_wai.urllib.request.build_opener
+    original_monotonic = comfyui_wai.time.monotonic
+    original_sleep = comfyui_wai.time.sleep
+    clock = {'now': 0.0}
+    sleeps: list[float] = []
+
+    class DelayedRetryViewOpener:
+        attempts = 0
+        timeouts: list[float] = []
+
+        def open(self, request, timeout):
+            DelayedRetryViewOpener.attempts += 1
+            DelayedRetryViewOpener.timeouts.append(timeout)
+            if DelayedRetryViewOpener.attempts == 2:
+                clock['now'] += 0.02
+            raise urllib.error.HTTPError(request.full_url, 404, 'not ready', None, None)
+
+    def fake_json_request(url, _payload, _timeout_seconds):
+        if url.endswith('/prompt'):
+            return {'prompt_id': 'prompt-1'}
+        if url.endswith('/history/prompt-1'):
+            return {'prompt-1': {'outputs': {'7': {'images': [{'filename': 'delayed.png', 'subfolder': '', 'type': 'output'}]}}}}
+        raise AssertionError(f'unexpected_url:{url}')
+
+    def fake_monotonic():
+        return clock['now']
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock['now'] += seconds
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workflow = root / 'workflow.json'
+            workflow.write_text('{}', encoding='utf-8')
+            output = root / 'output'
+            service = comfyui_wai.ComfyUIWAIService({
+                'base_url': 'http://comfy.invalid',
+                'workflow_path': str(workflow),
+                'checkpoint': 'wai.safetensors',
+                'allowed_output_roots': [str(output)],
+                'download_timeout_seconds': 0.1,
+                'poll_interval_seconds': 0.09,
+                'profiles': {'general': {'output_dir': str(output), 'filename_prefix': 'retry'}},
+            })
+            comfyui_wai._json_request = fake_json_request
+            comfyui_wai.urllib.request.build_opener = lambda *_args, **_kwargs: DelayedRetryViewOpener()
+            comfyui_wai.time.monotonic = fake_monotonic
+            comfyui_wai.time.sleep = fake_sleep
+            try:
+                service.generate({'contract': 'test', 'prompt': 'scene'})
+                raise AssertionError('delayed output must not outlive the download deadline')
+            except comfyui_wai.ComfyUIWAIError as exc:
+                assert str(exc) == 'comfyui_download_failed:HTTPError'
+            assert DelayedRetryViewOpener.attempts == 2
+            assert sleeps == [0.09]
+            assert DelayedRetryViewOpener.timeouts[1] <= 0.010001
+            assert 0.11 <= clock['now'] <= 0.110001
+            assert not list(output.glob('*'))
+    finally:
+        comfyui_wai._json_request = original_json_request
+        comfyui_wai.urllib.request.build_opener = original_build_opener
+        comfyui_wai.time.monotonic = original_monotonic
+        comfyui_wai.time.sleep = original_sleep
+
+
 if __name__ == '__main__':
     test_qqma_nsfw_skill_is_only_a_qqa_plugin_client()
     test_weekly_generation_uses_plugin_service()
     test_internal_endpoint_uses_manifest_declared_plugin_capability()
     test_manifest_capability_dispatches_only_the_configured_comfyui_plugin()
+    test_comfyui_generation_retries_view_until_output_is_readable()
+    test_comfyui_generation_retries_only_delayed_view_not_other_http_errors()
+    test_comfyui_generation_does_not_sleep_past_download_deadline()
+    test_comfyui_generation_caps_final_view_request_to_remaining_deadline()
     print('OK: QQMA and QQA WAI routing is plugin-owned')

@@ -4,6 +4,7 @@ import copy
 import json
 import mimetypes
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -204,11 +205,33 @@ class ComfyUIWAIService:
         selected = images[0]
         query = urllib.parse.urlencode({'filename': str(selected.get('filename') or ''), 'subfolder': str(selected.get('subfolder') or ''), 'type': str(selected.get('type') or 'output')})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(urllib.request.Request(self._url(f'/view?{query}'), headers={'Accept': 'image/*'}), timeout=float(self.config.get('download_timeout_seconds') or 60)) as response:
-                data = response.read()
-        except Exception as exc:
-            raise ComfyUIWAIError(f'comfyui_download_failed:{exc.__class__.__name__}') from exc
+        download_timeout = max(0.05, float(self.config.get('download_timeout_seconds') or 60))
+        download_deadline = time.monotonic() + download_timeout
+        data = b''
+        last_download_error = ''
+        while True:
+            remaining = download_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                with opener.open(
+                    urllib.request.Request(self._url(f'/view?{query}'), headers={'Accept': 'image/*'}),
+                    timeout=min(download_timeout, remaining),
+                ) as response:
+                    data = response.read()
+                break
+            except urllib.error.HTTPError as exc:
+                last_download_error = exc.__class__.__name__
+                if exc.code != 404:
+                    raise ComfyUIWAIError(f'comfyui_download_failed:{last_download_error}') from exc
+                remaining_after_failure = download_deadline - time.monotonic()
+                if remaining_after_failure <= 0:
+                    break
+                time.sleep(min(max(0.05, float(self.config.get('poll_interval_seconds') or 1)), remaining_after_failure))
+            except Exception as exc:
+                raise ComfyUIWAIError(f'comfyui_download_failed:{exc.__class__.__name__}') from exc
+        if not data and last_download_error:
+            raise ComfyUIWAIError(f'comfyui_download_failed:{last_download_error}')
         if not data:
             raise ComfyUIWAIError('comfyui_image_empty')
         suffix = Path(str(selected.get('filename') or '')).suffix or '.png'
