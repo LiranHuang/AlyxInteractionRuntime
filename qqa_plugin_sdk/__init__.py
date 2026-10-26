@@ -1,4 +1,5 @@
 from .context import PluginContext
+from .framework_bridge import FrameworkBridge
 from .economy import EconomyService
 from .manifest import PluginManifest
 from .memory import MemoryService
@@ -9,6 +10,7 @@ from .services import PluginServices
 
 __all__ = [
     'EconomyService',
+    'FrameworkBridge',
     'MemoryService',
     'MultimodalService',
     'PluginContext',

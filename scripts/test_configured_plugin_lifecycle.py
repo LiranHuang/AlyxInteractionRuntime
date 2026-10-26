@@ -217,17 +217,16 @@ def test_real_configured_wotb_watcher_receipt() -> None:
     from plugins.wotb import plugin as wotb_plugin
 
     manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
-    plugin = wotb_plugin.WotbPlugin(config=manifests['wotb'].config)
-    original_config = wotb_plugin.get_feature_config
+    bridge = type('Bridge', (), {'feature_config': staticmethod(lambda feature: {'enabled': False, 'feature': feature})})()
+    plugin = wotb_plugin.WotbPlugin(config=manifests['wotb'].config, services=PluginServices(framework=bridge))
     calls: list[dict] = []
     try:
-        wotb_plugin.get_feature_config = lambda feature: {'enabled': False, 'feature': feature}
         plugin.service.start_news_watcher = lambda config: calls.append(dict(config)) or {'started': False, 'reason': 'disabled'}
         host = PluginHost([manifests['wotb']])
         host.plugins = [LoadedPlugin(manifests['wotb'], plugin)]
         receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.post_history'))
     finally:
-        wotb_plugin.get_feature_config = original_config
+        pass
     assert len(receipts) == 1 and receipts[0].classification == 'success'
     assert receipts[0].decision == {'outcome': 'started', 'result': {'started': False, 'reason': 'disabled'}}
     assert calls == [{'enabled': False, 'feature': 'wotb_news'}]

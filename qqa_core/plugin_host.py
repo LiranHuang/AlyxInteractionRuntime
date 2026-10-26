@@ -165,7 +165,7 @@ class PluginHost:
         plugin_services = PluginServices(
             config=manifest.config,
             state_dir=Path(manifest.state_dir) if manifest.state_dir else self.services.state_dir,
-            logger=self.services.logger, transport=self.services.transport, backend=self.services.backend,
+            logger=self.services.logger, framework=self.services.framework, transport=self.services.transport, backend=self.services.backend,
             storage=self.services.storage, scheduler=self.services.scheduler, media=self.services.media,
             economy=self.services.economy, memory=self.services.memory, multimodal=self.services.multimodal,
             service_lookup=self.get_service,

@@ -4,7 +4,6 @@ import copy
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
 
@@ -72,8 +71,11 @@ class WotbRouteService:
     def extract_game_id_candidates_from_card(self, text: str) -> list[str]:
         return wotb_runtime.extract_game_id_candidates_from_card(text)
 
+    def __init__(self, services: PluginServices) -> None:
+        self._services = services
+
     def start_news_watcher(self, config: dict[str, Any]) -> dict[str, Any]:
-        return wotb_runtime.start_news_watcher(config)
+        return wotb_runtime.start_news_watcher(config, bridge=self._services.framework_bridge())
 
     def stop_news_watcher(self) -> None:
         wotb_runtime.stop_news_watcher()
@@ -86,11 +88,12 @@ class WotbPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = WotbRouteService()
+        self.service = WotbRouteService(self.services)
         self._apply_runtime_config()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        self.service = WotbRouteService(self.services)
         self._apply_runtime_config()
 
     def _apply_runtime_config(self) -> None:
@@ -124,7 +127,7 @@ class WotbPlugin:
         payload = payload if isinstance(payload, dict) else {}
         if operation == WOTB_NEWS_WATCHER_START_OPERATION:
             try:
-                result = self.service.start_news_watcher(get_feature_config('wotb_news'))
+                result = self.service.start_news_watcher(self.services.framework_bridge().feature_config('wotb_news'))
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
             if not isinstance(result, dict):

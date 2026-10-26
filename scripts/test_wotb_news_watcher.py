@@ -12,6 +12,21 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from plugins.wotb import news_watcher as watcher
+from qqa_plugin_sdk import FrameworkBridge
+
+
+watcher.configure_framework_bridge(FrameworkBridge(
+    feature_config=lambda _name: {},
+    project_root=ROOT,
+    service_root=ROOT / 'qq_agent_service',
+    session_key=lambda _agent: 'test-session',
+    audit_event=lambda _event, _payload: None,
+    preview_text=lambda text, limit: str(text)[:limit],
+    safe_group_id=lambda value: str(value),
+    worker_post_json=lambda _url, _payload, _timeout, _agent: {},
+    send_group_text=lambda *_args, **_kwargs: {'success': False},
+    mark_group_essence=lambda _message_id: {'ok': False},
+))
 
 
 FEED_HTML = '''<script>

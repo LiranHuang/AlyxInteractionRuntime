@@ -12,13 +12,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
-from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.outbound_service import send_group_text
+from qqa_plugin_sdk import FrameworkBridge
 
-STATE_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.json'
-STATE_LOCK_PATH = SERVICE_ROOT / 'state' / 'wotb_news_watch.lock'
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+STATE_PATH = PROJECT_ROOT / 'qq_agent_service' / 'state' / 'wotb_news_watch.json'
+STATE_LOCK_PATH = PROJECT_ROOT / 'qq_agent_service' / 'state' / 'wotb_news_watch.lock'
 DEFAULT_FEED_URL = 'https://wotblitz.com/en/news/'
 DEFAULT_BASE_URL = 'https://wotblitz.com'
 DEFAULT_COMMUNITY_SOURCES = [
@@ -29,6 +27,33 @@ DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
 DEFAULT_WORKER_ENDPOINT = 'http://127.0.0.1:18916/generate'
 USER_AGENT = 'QQAgent-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
 _LOCK = threading.RLock()
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('wotb_framework_bridge_not_configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Test seam whose production implementation is exclusively the bridge."""
+    return _bridge().send_group_text(*args, **kwargs)
+
+
+class _BridgeSnowLumaClient:
+    def set_essence_msg(self, message_id: str) -> dict[str, Any]:
+        return _bridge().mark_group_essence(message_id)
+
+
+def get_snowluma_client() -> _BridgeSnowLumaClient:
+    """Test seam whose production implementation is exclusively the bridge."""
+    return _BridgeSnowLumaClient()
 
 
 class _TextExtractor(HTMLParser):
@@ -80,7 +105,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _cfg() -> dict[str, Any]:
-    raw = get_feature_config('wotb_news')
+    raw = _bridge().feature_config('wotb_news')
     cfg = raw if isinstance(raw, dict) else {}
     return {
         'enabled': bool(cfg.get('enabled', True)),
@@ -107,7 +132,7 @@ def _resolve_path(raw: str, default_path: Path) -> Path:
         return default_path
     path = Path(value)
     if not path.is_absolute():
-        path = PROJECT_ROOT / value
+        path = _bridge().project_root / value
     return path
 
 
@@ -286,7 +311,7 @@ def _community_message_title(body: str) -> str:
     for line in str(body or '').splitlines():
         text = re.sub(r'\s+', ' ', line).strip(' -')
         if text:
-            return preview_text(text, 120)
+            return _bridge().preview_text(text, 120)
     return 'WoT Blitz 社区爆料'
 
 
@@ -717,15 +742,6 @@ def _qqma_prompt(article: dict[str, Any], *, min_confidence: float) -> str:
     )
 
 
-def _post_json(url: str, payload: dict[str, Any], *, timeout: int = 90) -> dict[str, Any]:
-    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(str(url), data=data, headers={'Content-Type': 'application/json; charset=utf-8', 'User-Agent': USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode('utf-8', 'ignore')
-        parsed = json.loads(raw) if raw else {}
-        return parsed if isinstance(parsed, dict) else {}
-
-
 def _parse_qqma_json_reply(reply: str) -> dict[str, Any]:
     text = str(reply or '').strip()
     if text.startswith('```'):
@@ -750,12 +766,12 @@ def _evaluate_with_qqma(article: dict[str, Any], cfg: dict[str, Any]) -> dict[st
         'current_user_message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
         'message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
         'task_type': 'wotb_news_review',
-        'session_key': active_agent_session_key('main'),
+        'session_key': _bridge().session_key('main'),
         'conversation_context': {'recent': []},
         'current_speaker': {'user_id': 'system:wotb_news_watcher', 'display_name': 'WoT Blitz News Watcher'},
         'submit_only': False,
     }
-    response = _post_json(str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT), payload)
+    response = _bridge().worker_post_json(str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT), payload, 90, USER_AGENT)
     reply = str(response.get('reply') or '')
     data = _parse_qqma_json_reply(reply)
     data['_worker_ok'] = bool(response.get('ok'))
@@ -799,7 +815,7 @@ def _mark_essence_if_sent(group_id: str, send_result: dict[str, Any], *, article
     if not bool(send_result.get('success')) or bool(send_result.get('skipped')) or not message_id:
         return {'success': False, 'skipped': True, 'reason': 'missing_sent_message_id'}
     res = get_snowluma_client().set_essence_msg(message_id)
-    audit('wotb_news_essence_mark_result', group_id=safe_group_id(group_id), article_id=article_id, message_id=message_id, success=bool(res.get('ok')), status_code=int(res.get('status_code') or 0))
+    _bridge().audit('wotb_news_essence_mark_result', group_id=_bridge().safe_group_id(group_id), article_id=article_id, message_id=message_id, success=bool(res.get('ok')), status_code=int(res.get('status_code') or 0))
     return {'success': bool(res.get('ok')), 'message_id': message_id, 'result': res}
 
 
@@ -868,7 +884,7 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 else:
                     skipped_by_date.append(item)
                     _mark_seen_item(state, seen, seen_keys, item, reason=f'publish_date_not_today:{_item_publish_date(item) or "missing"}')
-                    audit('wotb_news_item_skipped_by_publish_date', article_id=str(item.get('id') or ''), source=str(item.get('source') or ''), published_at=str(item.get('published_at') or ''), today=today, title=preview_text(str(item.get('title') or ''), 120))
+                    _bridge().audit('wotb_news_item_skipped_by_publish_date', article_id=str(item.get('id') or ''), source=str(item.get('source') or ''), published_at=str(item.get('published_at') or ''), today=today, title=_bridge().preview_text(str(item.get('title') or ''), 120))
         else:
             to_process_candidates = new_items
         to_process = to_process_candidates[: int(cfg.get('max_new_items_per_run') or 1)]
@@ -888,10 +904,10 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                     state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
                     if retry_count < int(cfg['review_retry_max_attempts']):
                         processed.append({'id': iid, 'forwarded': False, 'retry_pending': True, 'review_attempt': retry_count, 'title': item.get('title')})
-                        audit('wotb_news_review_retry_scheduled', article_id=iid, source=str(item.get('source') or ''), attempt=retry_count, max_attempts=int(cfg['review_retry_max_attempts']), error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=preview_text(str(review.get('error_message') or ''), 200))
+                        _bridge().audit('wotb_news_review_retry_scheduled', article_id=iid, source=str(item.get('source') or ''), attempt=retry_count, max_attempts=int(cfg['review_retry_max_attempts']), error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=_bridge().preview_text(str(review.get('error_message') or ''), 200))
                         continue
                     _mark_seen_item(state, seen, seen_keys, item, reason=f'review_worker_retry_exhausted:{retry_count}')
-                    audit('wotb_news_review_retry_exhausted', article_id=iid, source=str(item.get('source') or ''), attempts=retry_count, error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=preview_text(str(review.get('error_message') or ''), 200))
+                    _bridge().audit('wotb_news_review_retry_exhausted', article_id=iid, source=str(item.get('source') or ''), attempts=retry_count, error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=_bridge().preview_text(str(review.get('error_message') or ''), 200))
                     continue
                 review_retry_counts.pop(iid, None)
                 if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
@@ -902,9 +918,9 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
                 _mark_seen_item(state, seen, seen_keys, item)
                 processed.append({'id': iid, 'forwarded': bool(delivered), 'confidence': review.get('confidence'), 'title': item.get('title')})
-                audit('wotb_news_item_processed', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=preview_text(str(item.get('title') or ''), 120), confidence=str(review.get('confidence') or ''), forwarded=bool(delivered), target_groups=[safe_group_id(x) for x in list(cfg.get('target_group_ids') or [])])
+                _bridge().audit('wotb_news_item_processed', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=_bridge().preview_text(str(item.get('title') or ''), 120), confidence=str(review.get('confidence') or ''), forwarded=bool(delivered), target_groups=[_bridge().safe_group_id(x) for x in list(cfg.get('target_group_ids') or [])])
             except Exception as exc:
-                audit('wotb_news_item_failed', article_id=iid, title=preview_text(str(item.get('title') or ''), 120), error_type=exc.__class__.__name__, error=preview_text(str(exc), 200))
+                _bridge().audit('wotb_news_item_failed', article_id=iid, title=_bridge().preview_text(str(item.get('title') or ''), 120), error_type=exc.__class__.__name__, error=_bridge().preview_text(str(exc), 200))
         state['seen_ids'] = sorted(seen)
         state['seen_keys'] = sorted(seen_keys)
         state['last_checked_at'] = int(time.time())

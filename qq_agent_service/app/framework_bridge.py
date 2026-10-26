@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import json
+import urllib.request
+from typing import Any
+
+from qqa_plugin_sdk import FrameworkBridge
+
+from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
+from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
+from qq_agent_service.app.outbound_service import send_group_text
+from qq_agent_service.app.snowluma_client import get_snowluma_client
+
+
+def _feature_config(name: str) -> dict[str, Any]:
+    value = get_feature_config(name)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _worker_post_json(url: str, payload: dict[str, Any], timeout: int, user_agent: str) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    request = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json; charset=utf-8', 'User-Agent': user_agent})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read().decode('utf-8', 'ignore')
+    value = json.loads(raw) if raw else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _mark_group_essence(message_id: str) -> dict[str, Any]:
+    value = get_snowluma_client().set_essence_msg(message_id)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def build_framework_bridge() -> FrameworkBridge:
+    return FrameworkBridge(
+        feature_config=_feature_config,
+        project_root=PROJECT_ROOT,
+        service_root=SERVICE_ROOT,
+        session_key=active_agent_session_key,
+        audit_event=lambda event, payload: audit(event, **payload),
+        preview_text=preview_text,
+        safe_group_id=safe_group_id,
+        worker_post_json=_worker_post_json,
+        send_group_text=send_group_text,
+        mark_group_essence=_mark_group_essence,
+    )

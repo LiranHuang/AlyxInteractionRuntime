@@ -269,8 +269,10 @@ _NEWS_THREAD: threading.Thread | None = None
 _NEWS_STOP = threading.Event()
 
 
-def _news_loop(config: dict[str, Any]) -> None:
-    from plugins.wotb.news_watcher import check_once
+def _news_loop(config: dict[str, Any], bridge: Any) -> None:
+    from plugins.wotb.news_watcher import check_once, configure_framework_bridge
+
+    configure_framework_bridge(bridge)
 
     initial_delay = max(0, int(config.get('initial_delay_seconds') or 30))
     interval = max(60, int(config.get('poll_interval_seconds') or 300))
@@ -294,7 +296,7 @@ def _news_loop(config: dict[str, Any]) -> None:
     _log('wotb_news_watch_stopped', {'reason': 'shutdown'})
 
 
-def start_news_watcher(config: dict[str, Any] | None = None) -> dict[str, Any]:
+def start_news_watcher(config: dict[str, Any] | None = None, *, bridge: Any) -> dict[str, Any]:
     global _NEWS_THREAD
     cfg = dict(config or {})
     if not bool(cfg.get('enabled', False)):
@@ -302,7 +304,7 @@ def start_news_watcher(config: dict[str, Any] | None = None) -> dict[str, Any]:
     if _NEWS_THREAD and _NEWS_THREAD.is_alive():
         return {'started': False, 'reason': 'already_running'}
     _NEWS_STOP.clear()
-    _NEWS_THREAD = threading.Thread(target=_news_loop, args=(cfg,), name='wotb-news-watch', daemon=True)
+    _NEWS_THREAD = threading.Thread(target=_news_loop, args=(cfg, bridge), name='wotb-news-watch', daemon=True)
     _NEWS_THREAD.start()
     return {'started': True}
 

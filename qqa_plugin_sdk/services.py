@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .economy import EconomyService
+from .framework_bridge import FrameworkBridge
 from .memory import MemoryService
 from .multimodal import MultimodalService
 
@@ -16,6 +17,7 @@ class PluginServices:
     config: dict[str, Any] = field(default_factory=dict)
     state_dir: Path | None = None
     logger: Callable[[str, dict[str, Any]], None] | None = None
+    framework: FrameworkBridge | None = None
     transport: Any = None
     backend: Any = None
     storage: Any = None
@@ -34,6 +36,11 @@ class PluginServices:
         if self.economy is None:
             raise RuntimeError('economy service is not configured')
         return self.economy
+
+    def framework_bridge(self) -> FrameworkBridge:
+        if self.framework is None:
+            raise RuntimeError('framework bridge is not configured')
+        return self.framework
 
     def memory_service(self) -> MemoryService:
         if self.memory is None:
