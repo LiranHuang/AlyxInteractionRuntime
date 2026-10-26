@@ -120,6 +120,11 @@ def main() -> int:
 
     try:
         _require_cuda(torch, onnxruntime_module=onnxruntime)
+        if hasattr(onnxruntime, 'preload_dlls'):
+            try:
+                onnxruntime.preload_dlls()
+            except Exception as exc:
+                raise RuntimeError('cosyvoice_cuda_onnxruntime_libraries_required') from exc
     except RuntimeError as exc:
         exit_code = _gpu_precondition_exit_code(exc)
         if exit_code is None:

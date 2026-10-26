@@ -125,6 +125,7 @@ def main() -> int:
     startup_source = inspect.getsource(server_main)
     assert startup_source.count('_require_cuda(') == 2
     assert startup_source.index('_require_cuda(torch, onnxruntime_module=onnxruntime)') < startup_source.index('AutoModel')
+    assert "onnxruntime.preload_dlls()" in startup_source
     assert startup_source.index('_require_cuda(torch, model, onnxruntime_module=onnxruntime)') > startup_source.index('AutoModel')
     assert startup_source.index('return exit_code') < startup_source.index('AutoModel')
 
