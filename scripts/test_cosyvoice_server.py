@@ -149,6 +149,7 @@ def main() -> int:
     assert 'CPUExecutionProvider' not in onnx_helper_source
     assert frontend_source.count('cuda_inference_session(') == 2
     assert onnx_helper_source.count('cuda_inference_session(') == 3
+    assert "sess_options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')" in onnx_helper_source
     assert "providers=[(CUDA_PROVIDER, {'device_id': int(device_id)})]" in onnx_helper_source
     assert 'selected[0] != CUDA_PROVIDER' in onnx_helper_source
     assert 'Restart=on-failure' in unit_source
