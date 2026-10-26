@@ -36,7 +36,6 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -346,6 +345,27 @@ def _project_qqma_affinity_metadata(*, user_id: str | None, group_id: str | None
     return {'outcome': 'unavailable', 'result': {'updated': False, 'reason': 'persona_progression_unavailable'}, 'effective_affinity': {}, 'received_chapter_progress_delta': None, 'suppression': {}}
 
 
+def _persona_generated_media_path(*, user_id: str | None, group_id: str | None, message_id: str | None, effective_affinity: dict[str, Any], affinity_result: dict[str, Any]) -> str:
+    """Map one strict persona-plugin media receipt into framework delivery text."""
+    try:
+        decision = _request_plugin_decision('persona_progression', 'persona_progression.generate_qqma_cutscene.v1', {
+            'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
+            'effective_affinity': dict(effective_affinity), 'affinity_result': dict(affinity_result),
+        })
+    except Exception:
+        return ''
+    result = decision.get('result') if isinstance(decision, dict) else None
+    if (
+        isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'generated'
+        and isinstance(result, dict) and set(result) == {'media_path', 'scene_id', 'chapter_progress', 'chapter_unlocked'}
+        and isinstance(result.get('media_path'), str) and result['media_path'].strip()
+        and isinstance(result.get('scene_id'), str) and isinstance(result.get('chapter_progress'), int)
+        and not isinstance(result.get('chapter_progress'), bool) and isinstance(result.get('chapter_unlocked'), bool)
+    ):
+        return result['media_path'].strip()
+    return ''
+
+
 def _route_affinity_command(
     *, content: str, user_id: str | None, group_id: str | None, message_segments: list[dict] | None, audit_events: list[dict[str, Any]],
 ) -> str | None:
@@ -481,8 +501,6 @@ def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '
 
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
-CUTSCENE_TIMEOUT_MS = 240000
-CUTSCENE_OUTPUT_DIR = SERVICE_ROOT / 'assets/nfsw_image'
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
     '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
@@ -536,90 +554,6 @@ def _classify_group_session_refusal(scene: str | None, text: str | None) -> str:
     if str(scene or '') != 'group':
         return ''
     return _classify_group_session_refusal_text(text)
-
-
-def _chapter_by_progress(progress: int) -> dict[str, Any]:
-    value = max(0, min(100, int(progress or 0)))
-    for chapter in CHAPTER_STORYLINE:
-        pr = chapter.get('progress_range') if isinstance(chapter.get('progress_range'), (tuple, list)) else (0, 100)
-        start = int(pr[0] if len(pr) > 0 else 0)
-        end = int(pr[1] if len(pr) > 1 else 100)
-        if start <= value <= end:
-            return chapter
-    return CHAPTER_STORYLINE[-1] if CHAPTER_STORYLINE else {}
-
-
-def _try_force_cutscene_media(*, target_user_id: str, affinity_meta: dict[str, Any], apply_ret: dict[str, Any], group_id: str, message_id: str, audit_events: list[dict]) -> str:
-    scene_id = str(affinity_meta.get('scene_id', '') or apply_ret.get('scene_id', '') or '').strip()
-    evt = str(affinity_meta.get('event_type', 'casual') or 'casual')
-    if evt not in {'relationship_positive', 'relationship_negative'} or not scene_id:
-        return ''
-    if not bool(apply_ret.get('updated', False)):
-        return ''
-    try:
-        profile = load_user_profile(target_user_id)
-        affinity_ctx = get_affinity_context(profile)
-        storyline = affinity_ctx.get('storyline') if isinstance(affinity_ctx.get('storyline'), dict) else {}
-        chapter_progress = int((apply_ret.get('chapter_progress') if isinstance(apply_ret, dict) else None) or affinity_ctx.get('chapter_progress', 0) or 0)
-        chapter = _chapter_by_progress(chapter_progress)
-        animation_node = str(chapter.get('animation_node') or storyline.get('animation_node') or '').strip()
-        animation_title = str(chapter.get('animation_title') or storyline.get('animation_title') or '').strip()
-        animation_prompt = str(chapter.get('animation_prompt') or storyline.get('animation_prompt') or '').strip()
-        is_chapter_unlock = bool(apply_ret.get('chapter_unlocked', False))
-        if not is_chapter_unlock and (not animation_node or scene_id != animation_node):
-            return ''
-        avatar_url = f"https://q1.qlogo.cn/g?b=qq&nk={str(target_user_id or '').strip()}&s=640"
-        unlock_event = apply_ret.get('chapter_unlock_event') if isinstance(apply_ret.get('chapter_unlock_event'), dict) else {}
-        unlock_evidence = str((unlock_event or {}).get('evidence') or '').strip()
-        unlock_field = str((unlock_event or {}).get('field') or '').strip()
-        unlock_image_prompt = str((unlock_event or {}).get('image_prompt') or '').strip()
-        scene_prompt = unlock_image_prompt or animation_prompt or f"Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get('chapter', 1) or 1)} {animation_title}, scene_id {scene_id}, relationship mood {evt}, soft lighting, anime illustration"
-        prompt = (
-            f"{scene_prompt}\n"
-            f"Chapter unlock: {'yes' if is_chapter_unlock else 'no'}; unlock field: {unlock_field or 'none'}; interaction evidence: {unlock_evidence or 'current accepted relationship-node interaction'}.\n"
-            f"Current chat context should feel like a personal relationship-node animation: Alyx is the main character, the user's QQ avatar appears as a small circular framed avatar badge or chat-window portrait inside the scene, avatar reference URL: {avatar_url}. "
-            "No readable text, no UI labels, SFW, warm cinematic anime composition."
-        )
-        audit_events.append({'event_type': 'cutscene_generation_started', 'payload': {
-            'group_id': str(group_id or ''),
-            'user_id': str(target_user_id or ''),
-            'message_id': str(message_id or ''),
-            'scene_id': scene_id,
-            'chapter_progress': chapter_progress,
-            'animation_node': animation_node,
-            'animation_title': animation_title,
-            'route': 'comfyui_wai_plugin',
-            'chapter_unlocked': is_chapter_unlock,
-        }})
-        generation_decision = _request_plugin_decision('comfyui_wai', 'comfyui_wai.generate.v1', {'request': {
-            'contract': 'qqma_cutscene',
-            'profile': 'alyx_sfw',
-            'prompt': prompt,
-            'output_dir': str(CUTSCENE_OUTPUT_DIR),
-            'filename_prefix': 'alyx_chapter_cutscene',
-            'timeout_seconds': max(30, int(CUTSCENE_TIMEOUT_MS / 1000)),
-        }})
-        generated = generation_decision.get('generated') if isinstance(generation_decision, dict) else None
-        if not isinstance(generated, dict):
-            raise RuntimeError('comfyui_wai_plugin_unavailable')
-        media_path = str(generated.get('media_path') or '').strip()
-        if not media_path:
-            audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
-                'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-                'scene_id': scene_id, 'error': 'no_media_path_from_comfyui_wai_plugin',
-            }})
-            return ''
-        audit_events.append({'event_type': 'cutscene_generation_succeeded', 'payload': {
-            'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-            'scene_id': scene_id, 'media_path': media_path, 'route': 'comfyui_wai_plugin',
-        }})
-        return media_path
-    except Exception as exc:
-        audit_events.append({'event_type': 'cutscene_generation_failed', 'payload': {
-            'group_id': str(group_id or ''), 'user_id': str(target_user_id or ''), 'message_id': str(message_id or ''),
-            'scene_id': scene_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:300],
-        }})
-        return ''
 
 
 def _bot_self_id() -> str:
@@ -3183,13 +3117,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if not bool(apply_ret.get('updated', False)) and str(apply_ret.get('reason', '')) == 'low_confidence':
                 audit_events.append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5)}})
             if effective_affinity and 'MEDIA:' not in str(reply or ''):
-                forced_media = _try_force_cutscene_media(
-                    target_user_id=qqma_target_user_id,
-                    affinity_meta=effective_affinity,
-                    apply_ret=apply_ret,
-                    group_id=str(group_id or ''),
-                    message_id=str(message_id or ''),
-                    audit_events=audit_events,
+                forced_media = _persona_generated_media_path(
+                    user_id=qqma_target_user_id, group_id=group_id, message_id=message_id,
+                    effective_affinity=effective_affinity, affinity_result=apply_ret,
                 )
                 if forced_media:
                     reply = (str(reply or '').strip() + '\n' + f'MEDIA:{forced_media}').strip()

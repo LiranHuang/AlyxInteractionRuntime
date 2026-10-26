@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -30,8 +31,11 @@ QQMA_AFFINITY_METADATA_OPERATION = 'persona_progression.apply_qqma_affinity_meta
 AFFINITY_COMMAND_OPERATION = 'persona_progression.affinity_command.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
 QQMA_PROFILE_CONTEXT_OPERATION = 'persona_progression.qqma_profile_context.v1'
+QQMA_CUTSCENE_OPERATION = 'persona_progression.generate_qqma_cutscene.v1'
 RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
 CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
+CUTSCENE_TIMEOUT_SECONDS = 240
+CUTSCENE_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'assets' / 'nfsw_image'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
@@ -64,6 +68,7 @@ class PersonaProgressionPlugin:
             AFFINITY_COMMAND_OPERATION,
             QQMA_PROMPT_FRAGMENTS_OPERATION,
             QQMA_PROFILE_CONTEXT_OPERATION,
+            QQMA_CUTSCENE_OPERATION,
             RECORD_USER_SEEN_OPERATION,
             CHAPTER_UNLOCK_NOTICE_OPERATION,
         }:
@@ -86,6 +91,8 @@ class PersonaProgressionPlugin:
             return self._qqma_prompt_fragments(payload)
         if operation == QQMA_PROFILE_CONTEXT_OPERATION:
             return self._qqma_profile_context(payload)
+        if operation == QQMA_CUTSCENE_OPERATION:
+            return self._generate_qqma_cutscene(payload)
         if operation == RECORD_USER_SEEN_OPERATION:
             return self._record_user_seen(payload)
         if operation == CHAPTER_UNLOCK_NOTICE_OPERATION:
@@ -122,6 +129,89 @@ class PersonaProgressionPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',
             }})
+
+    @staticmethod
+    def _chapter_by_progress(progress: int) -> dict[str, Any]:
+        value = max(0, min(100, int(progress or 0)))
+        for chapter in CHAPTER_STORYLINE:
+            progress_range = chapter.get('progress_range') if isinstance(chapter.get('progress_range'), (tuple, list)) else (0, 100)
+            start = int(progress_range[0] if len(progress_range) > 0 else 0)
+            end = int(progress_range[1] if len(progress_range) > 1 else 100)
+            if start <= value <= end:
+                return dict(chapter)
+        return dict(CHAPTER_STORYLINE[-1]) if CHAPTER_STORYLINE else {}
+
+    def _cutscene_decision(self, outcome: str, *, result: dict[str, Any] | None = None, error: str = '') -> PluginResult:
+        decision: dict[str, Any] = {'outcome': outcome}
+        if result is not None:
+            decision['result'] = result
+        if error:
+            decision['error'] = error[:200]
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
+
+    def _generate_qqma_cutscene(self, payload: dict[str, Any]) -> PluginResult:
+        """Own relationship cutscene eligibility, request construction, and generation audit."""
+        affinity = payload.get('effective_affinity') if isinstance(payload.get('effective_affinity'), dict) else {}
+        apply_ret = payload.get('affinity_result') if isinstance(payload.get('affinity_result'), dict) else {}
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        message_id = str(payload.get('message_id') or '').strip()
+        scene_id = str(affinity.get('scene_id') or apply_ret.get('scene_id') or '').strip()
+        event_type = str(affinity.get('event_type') or 'casual').strip()
+        if event_type not in {'relationship_positive', 'relationship_negative'} or not scene_id:
+            return self._cutscene_decision('pass')
+        if not bool(apply_ret.get('updated', False)):
+            return self._cutscene_decision('pass')
+        try:
+            profile = load_user_profile(user_id)
+            affinity_ctx = get_affinity_context(profile)
+            storyline = affinity_ctx.get('storyline') if isinstance(affinity_ctx.get('storyline'), dict) else {}
+            chapter_progress = int(apply_ret.get('chapter_progress') or affinity_ctx.get('chapter_progress') or 0)
+            chapter = self._chapter_by_progress(chapter_progress)
+            animation_node = str(chapter.get('animation_node') or storyline.get('animation_node') or '').strip()
+            animation_title = str(chapter.get('animation_title') or storyline.get('animation_title') or '').strip()
+            animation_prompt = str(chapter.get('animation_prompt') or storyline.get('animation_prompt') or '').strip()
+            chapter_unlocked = bool(apply_ret.get('chapter_unlocked', False))
+            if not chapter_unlocked and (not animation_node or scene_id != animation_node):
+                return self._cutscene_decision('pass')
+            unlock_event = apply_ret.get('chapter_unlock_event') if isinstance(apply_ret.get('chapter_unlock_event'), dict) else {}
+            unlock_evidence = str(unlock_event.get('evidence') or '').strip()
+            unlock_field = str(unlock_event.get('field') or '').strip()
+            unlock_image_prompt = str(unlock_event.get('image_prompt') or '').strip()
+            scene_prompt = unlock_image_prompt or animation_prompt or (
+                f'Alyx galgame chapter cutscene, SFW cinematic, chapter {int(chapter.get("chapter", 1) or 1)} '
+                f'{animation_title}, scene_id {scene_id}, relationship mood {event_type}, soft lighting, anime illustration'
+            )
+            avatar_url = f'https://q1.qlogo.cn/g?b=qq&nk={user_id}&s=640'
+            prompt = (
+                f'{scene_prompt}\n'
+                f"Chapter unlock: {'yes' if chapter_unlocked else 'no'}; unlock field: {unlock_field or 'none'}; interaction evidence: {unlock_evidence or 'current accepted relationship-node interaction'}.\n"
+                f"Current chat context should feel like a personal relationship-node animation: Alyx is the main character, the user's QQ avatar appears as a small circular framed avatar badge or chat-window portrait inside the scene, avatar reference URL: {avatar_url}. "
+                'No readable text, no UI labels, SFW, warm cinematic anime composition.'
+            )
+            audit_payload = {
+                'group_id': group_id, 'user_id': user_id, 'message_id': message_id, 'scene_id': scene_id,
+                'chapter_progress': chapter_progress, 'animation_node': animation_node,
+                'animation_title': animation_title, 'route': 'comfyui_wai_plugin', 'chapter_unlocked': chapter_unlocked,
+            }
+            self.services.audit('cutscene_generation_started', **audit_payload)
+            generated = self.services.plugin_service('comfyui_wai').generate({
+                'contract': 'qqma_cutscene', 'profile': 'alyx_sfw', 'prompt': prompt,
+                'output_dir': str(CUTSCENE_OUTPUT_DIR), 'filename_prefix': 'alyx_chapter_cutscene',
+                'timeout_seconds': CUTSCENE_TIMEOUT_SECONDS,
+            })
+            media_path = str(generated.get('media_path') or '').strip() if isinstance(generated, dict) else ''
+            if not media_path:
+                raise RuntimeError('comfyui_wai_missing_media_path')
+            self.services.audit('cutscene_generation_succeeded', **audit_payload, media_path=media_path)
+            return self._cutscene_decision('generated', result={
+                'media_path': media_path, 'scene_id': scene_id, 'chapter_progress': chapter_progress,
+                'chapter_unlocked': chapter_unlocked,
+            })
+        except Exception as exc:
+            self.services.audit('cutscene_generation_failed', group_id=group_id, user_id=user_id,
+                                message_id=message_id, scene_id=scene_id, error_type=exc.__class__.__name__, error=str(exc)[:300])
+            return self._cutscene_decision('failed', error=f'{exc.__class__.__name__}:{str(exc)[:160]}')
 
     def _qqma_profile_context(self, payload: dict[str, Any]) -> PluginResult:
         """Project the user-specific QQMA context without exposing profile reads to Alyx core."""
