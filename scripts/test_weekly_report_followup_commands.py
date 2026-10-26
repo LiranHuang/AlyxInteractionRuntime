@@ -12,6 +12,12 @@ from PIL import Image, ImageDraw
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.weekly_legion_report import runtime as weekly
+from plugins.weekly_legion_report import plugin as weekly_plugin_module
+from plugins.weekly_legion_report.plugin import (
+    WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+    WeeklyLegionReportPlugin,
+)
+from qqa_plugin_sdk import PluginContext
 
 
 def _mentioned_ctx(group_id: str, user_id: str = '534612161') -> dict:
@@ -36,6 +42,30 @@ def test_followup_prompt_appended_once():
     assert '1. 转发到主群' in text
     assert '2. 结算本周功勋奖励' in text
     assert weekly._with_weekly_followup_prompt(text) == text
+
+
+def test_qqma_control_classification_is_owned_by_weekly_plugin() -> None:
+    plugin = WeeklyLegionReportPlugin()
+    original = weekly_plugin_module.is_feature_enabled
+    try:
+        weekly_plugin_module.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'weekly_report'
+        controlled = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+            '_qqa_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
+        })).to_legacy()
+        disabled = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+            '_qqa_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
+        })).to_legacy()
+        unrelated = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+            '_qqa_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
+        })).to_legacy()
+    finally:
+        weekly_plugin_module.is_feature_enabled = original
+    assert controlled['decision'] == {'outcome': 'controlled'}
+    assert disabled['decision'] == {'outcome': 'not_controlled'}
+    assert unrelated['decision'] == {'outcome': 'not_controlled'}
 
 
 def test_main_group_id_uses_single_weekly_report_config_owner():
@@ -1728,6 +1758,7 @@ def test_weekly_qqma_summary_timeout_budget_is_300_seconds():
 
 if __name__ == '__main__':
     test_followup_prompt_appended_once()
+    test_qqma_control_classification_is_owned_by_weekly_plugin()
     test_main_group_id_uses_single_weekly_report_config_owner()
     test_snowluma_album_upload_uses_shared_local_path()
     test_snowluma_webui_album_upload_keeps_base64_transport()

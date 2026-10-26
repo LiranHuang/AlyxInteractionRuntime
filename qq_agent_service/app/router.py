@@ -497,7 +497,6 @@ def _record_forward_incident_via_memory(
     }
 
 
-WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 GROUP_CARD_AUDIT_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片', '执行群名片整改', '标记不规范群名片', '回滚上次群名片整改'}
 PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
     '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
@@ -1084,11 +1083,37 @@ def _resolve_direct_memory_fact(
     return '', ''
 
 
-def _is_weekly_report_control(content: str, raw_text: str = '', group_id: str | None = None) -> bool:
-    if not is_feature_enabled(group_id, 'weekly_report'):
+def _classify_weekly_report_control(
+    content: str,
+    raw_text: str,
+    group_id: str | None,
+    audit_events: list[dict[str, Any]],
+) -> bool:
+    """Accept only the Weekly plugin's exact no-bypass control receipt."""
+    try:
+        decision = _request_plugin_decision(
+            'weekly_legion_report',
+            'weekly_legion_report.qqma_control_classification.v1',
+            {
+                'group_id': str(group_id or ''),
+                'content': str(content or ''),
+                'raw_text': str(raw_text or ''),
+            },
+        )
+    except Exception as exc:
+        audit_events.append({'event_type': 'weekly_report_control_classification_unavailable', 'payload': {
+            'group_id': str(group_id or ''), 'error_type': exc.__class__.__name__,
+        }})
         return False
-    text = str(content or '') + ' ' + str(raw_text or '')
-    return any(keyword in text for keyword in WEEKLY_REPORT_BYPASS_KEYWORDS)
+    if decision == {'outcome': 'controlled'}:
+        return True
+    if decision == {'outcome': 'not_controlled'}:
+        return False
+    audit_events.append({'event_type': (
+        'weekly_report_control_classification_unavailable'
+        if decision is None else 'weekly_report_control_classification_invalid'
+    ), 'payload': {'group_id': str(group_id or '')}})
+    return False
 
 
 def _is_private_qq_auto_reply(scene: str | None, content: str, raw_text: str = '') -> bool:
@@ -2392,7 +2417,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     allow_group_card_audit_bypass = _is_group_card_audit_command(content, message_segments) and _is_leader_or_above(user_id)
     allow_help_bypass = _is_help_command(content, message_segments)
 
-    weekly_report_control = _is_weekly_report_control(content, raw_text, group_id)
+    weekly_report_control = _classify_weekly_report_control(content, raw_text, group_id, audit_events)
     if debug_skip_rate_limit:
         audit_events.append({'event_type': 'debug_skip_rate_limit_used', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
     rate_limit_interval = 0.1 if scene == 'private' else 0.9

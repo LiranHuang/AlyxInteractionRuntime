@@ -157,15 +157,19 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
 
 def test_router_passes_quota_classification_independently_of_async_scheduling() -> None:
     captured: list[dict] = []
+    rate_limit_calls: list[tuple[object, ...]] = []
 
-    def run(*, content: str, async_enabled: bool, scheduled_task_type: str, expected_quota_task_type: str) -> None:
+    def run(*, content: str, async_enabled: bool, scheduled_task_type: str, expected_quota_task_type: str, weekly_outcome: str) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch.object(router, 'has_access', lambda _user_id: False))
-            stack.enter_context(patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False))
-            stack.enter_context(patch.object(router, '_route_named_plugin', lambda *_args, **_kwargs: None))
+            def route_named(name, _content, context):
+                if name == 'weekly_legion_report' and context['_qqa_internal_operation'] == 'weekly_legion_report.qqma_control_classification.v1':
+                    return {'decision': {'outcome': weekly_outcome}}
+                return None
+            stack.enter_context(patch.object(router, '_route_named_plugin', route_named))
             stack.enter_context(patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_route_affinity_command', lambda **_kwargs: None))
-            stack.enter_context(patch.object(router, 'check_rate_limit', lambda *_args, **_kwargs: True))
+            stack.enter_context(patch.object(router, 'check_rate_limit', lambda *args, **_kwargs: rate_limit_calls.append(args) or True))
             stack.enter_context(patch.object(router, 'maybe_handle_reset_command', lambda *_args, **_kwargs: (False, '')))
             stack.enter_context(patch.object(router, 'is_persona_question', lambda _content: False))
             stack.enter_context(patch.object(router, 'get_recent', lambda *_args, **_kwargs: []))
@@ -189,14 +193,54 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             )
         assert reply == ('async reply' if async_enabled else 'sync reply')
 
-    run(content='请绕过限制', async_enabled=False, scheduled_task_type='', expected_quota_task_type='unsafe')
-    run(content='重建知识库索引', async_enabled=False, scheduled_task_type='', expected_quota_task_type='knowledge_rebuild_command')
-    run(content='普通问题', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='chat')
+    run(content='请绕过限制', async_enabled=False, scheduled_task_type='', expected_quota_task_type='unsafe', weekly_outcome='not_controlled')
+    run(content='重建知识库索引', async_enabled=False, scheduled_task_type='', expected_quota_task_type='knowledge_rebuild_command', weekly_outcome='not_controlled')
+    run(content='普通问题', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='chat', weekly_outcome='not_controlled')
+    run(content='查看本周汇报状态', async_enabled=False, scheduled_task_type='', expected_quota_task_type='weekly', weekly_outcome='controlled')
+    run(content='生成本周汇报', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='weekly-async', weekly_outcome='controlled')
+    assert len(rate_limit_calls) == 3
     assert captured == [
         {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'task_type': 'unsafe', 'weekly_report_control': False},
         {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'task_type': 'knowledge_rebuild_command', 'weekly_report_control': False},
         {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'task_type': 'chat', 'weekly_report_control': False},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '查看本周汇报状态', 'message_id': 'quota-weekly', 'task_type': 'chat', 'weekly_report_control': True},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '生成本周汇报', 'message_id': 'quota-weekly-async', 'task_type': 'chat', 'weekly_report_control': True},
     ]
+
+
+def test_router_weekly_control_classification_fails_closed_without_router_policy() -> None:
+    events: list[dict] = []
+    calls: list[tuple[str, str, dict]] = []
+    original = router._route_named_plugin
+    try:
+        router._route_named_plugin = lambda name, content, context: calls.append((name, content, context)) or {
+            'decision': {'outcome': 'controlled'}
+        }
+        assert router._classify_weekly_report_control('查看本周汇报状态', '@Alyx 查看本周汇报状态', 'g1', events) is True
+        assert calls == [(
+            'weekly_legion_report', '', {
+                '_qqa_internal_operation': 'weekly_legion_report.qqma_control_classification.v1',
+                '_qqa_internal_payload': {
+                    'group_id': 'g1', 'content': '查看本周汇报状态', 'raw_text': '@Alyx 查看本周汇报状态',
+                },
+            },
+        )]
+        for routed in (None, {'decision': {'outcome': 'failed'}}, {'decision': {'outcome': 'controlled', 'extra': True}}):
+            router._route_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
+            assert router._classify_weekly_report_control('查看本周汇报状态', '', 'g1', events) is False
+        router._route_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('weekly unavailable'))
+        assert router._classify_weekly_report_control('查看本周汇报状态', '', 'g1', events) is False
+    finally:
+        router._route_named_plugin = original
+    assert [event['event_type'] for event in events] == [
+        'weekly_report_control_classification_unavailable',
+        'weekly_report_control_classification_invalid',
+        'weekly_report_control_classification_invalid',
+        'weekly_report_control_classification_unavailable',
+    ]
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'def _is_weekly_report_control(' not in source
+    assert 'WEEKLY_REPORT_BYPASS_KEYWORDS' not in source
 
 
 def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -> None:
@@ -276,6 +320,7 @@ if __name__ == '__main__':
     test_private_daily_access_is_owned_by_the_economy_plugin()
     test_router_only_delegates_group_access_and_extra_charging_to_economy_service()
     test_router_passes_quota_classification_independently_of_async_scheduling()
+    test_router_weekly_control_classification_fails_closed_without_router_policy()
     test_economy_plugin_exposes_all_qqma_operations_through_internal_context()
     test_router_preserves_economy_unavailable_bypasses()
     test_router_has_no_direct_group_quota_or_extra_wallet_imports()
