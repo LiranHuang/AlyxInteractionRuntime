@@ -165,6 +165,11 @@ class SystemRequestPoller:
     def _run(self) -> None:
         poll_join_next = False
         while not self._stop.is_set():
+            try:
+                cleanup = review.cleanup_state()
+                self._audit('join_workflows_state_maintenance_completed', **dict(cleanup))
+            except Exception as exc:
+                self._audit('join_workflows_state_maintenance_failed', error_type=exc.__class__.__name__)
             result: dict[str, Any] = {'ok': False}
             kind = 'join' if poll_join_next else 'friend'
             try:

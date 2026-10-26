@@ -39,6 +39,7 @@ def run() -> dict:
     original_client = poll_module.get_snowluma_client
     original_enabled = poll_module.is_feature_enabled
     original_status = review.processed_status
+    original_cleanup = review.cleanup_state
     try:
         poll_module.get_snowluma_client = lambda: Client()
         poll_module.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
@@ -89,6 +90,7 @@ def run() -> dict:
             scheduler = poll_module.SystemRequestPoller(plugin)
             scheduler._stop = StopAfterTwoPolls()
             dispatch_order: list[str] = []
+            review.cleanup_state = lambda: dispatch_order.append('cleanup') or {'removed_processed': 2, 'removed_pending': 3}
             scheduler.poll_doubt_friend_once = lambda: dispatch_order.append('friend') or {'ok': True}
             poll_module.load_runtime_config = lambda: {'join_request_review': {'enabled': True}}
             review.processed_status = lambda _flag: ''
@@ -100,11 +102,32 @@ def run() -> dict:
             lifecycle_log_start = len(logs)
             plugin.handle_group_add_request = fail_scheduled_review
             scheduler._run()
-            assert dispatch_order == ['friend', 'join'], dispatch_order
+            assert dispatch_order == ['cleanup', 'friend', 'cleanup', 'join'], dispatch_order
             assert scheduler._stop.waits == [30, 60], scheduler._stop.waits
             lifecycle_logs = logs[lifecycle_log_start:]
             assert any(event == 'system_request_poll_error' and payload.get('kind') == 'join' for event, payload in lifecycle_logs), lifecycle_logs
+            assert sum(event == 'join_workflows_state_maintenance_completed' for event, _payload in lifecycle_logs) == 2, lifecycle_logs
             assert not any(event == 'join_request_system_poll_plugin_unavailable' for event, _payload in lifecycle_logs), lifecycle_logs
+
+            class StopAfterOnePoll:
+                def __init__(self) -> None:
+                    self.waits: list[int] = []
+
+                def is_set(self) -> bool:
+                    return bool(self.waits)
+
+                def wait(self, seconds: int) -> None:
+                    self.waits.append(int(seconds))
+
+            scheduler = poll_module.SystemRequestPoller(plugin)
+            scheduler._stop = StopAfterOnePoll()
+            review.cleanup_state = lambda: (_ for _ in ()).throw(RuntimeError('cleanup_failed'))
+            scheduler.poll_doubt_friend_once = lambda: dispatch_order.append('friend_after_cleanup_failure') or {'ok': True}
+            lifecycle_log_start = len(logs)
+            scheduler._run()
+            lifecycle_logs = logs[lifecycle_log_start:]
+            assert dispatch_order[-1] == 'friend_after_cleanup_failure', dispatch_order
+            assert any(event == 'join_workflows_state_maintenance_failed' and payload.get('error_type') == 'RuntimeError' for event, payload in lifecycle_logs), lifecycle_logs
         finally:
             poll_module.load_runtime_config = original_runtime_config
 
@@ -137,6 +160,7 @@ def run() -> dict:
         poll_module.get_snowluma_client = original_client
         poll_module.is_feature_enabled = original_enabled
         review.processed_status = original_status
+        review.cleanup_state = original_cleanup
     return out
 
 

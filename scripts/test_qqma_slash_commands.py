@@ -268,7 +268,6 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
     originals = {
         'auth_enabled': main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
         'account': main_runtime.validate_snowluma_inbound_account,
-        'maintenance': main_runtime._join_workflows_maintain_state,
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
@@ -283,7 +282,6 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         assert control_reservations.record({'tokens': ['2'], 'expires_at': int(time.time()) + 60}, **identity)
         main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
         main_runtime.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
-        main_runtime._join_workflows_maintain_state = lambda: True
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
@@ -304,7 +302,6 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
     finally:
         main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth_enabled']
         main_runtime.validate_snowluma_inbound_account = originals['account']
-        main_runtime._join_workflows_maintain_state = originals['maintenance']
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
@@ -320,7 +317,6 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
     originals = {
         'auth_enabled': main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
         'account': main_runtime.validate_snowluma_inbound_account,
-        'maintenance': main_runtime._join_workflows_maintain_state,
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
@@ -333,7 +329,6 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
     try:
         main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
         main_runtime.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
-        main_runtime._join_workflows_maintain_state = lambda: True
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
@@ -357,7 +352,6 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_plugin_receipt() -> No
     finally:
         main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth_enabled']
         main_runtime.validate_snowluma_inbound_account = originals['account']
-        main_runtime._join_workflows_maintain_state = originals['maintenance']
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']

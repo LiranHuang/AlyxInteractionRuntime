@@ -2025,33 +2025,17 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
 
 
 def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None:
-    from app import main
     from plugins.join_workflows import review
-    from plugins.join_workflows.plugin import (
-        JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
-        JoinWorkflowsPlugin,
-    )
-
-    plugin = JoinWorkflowsPlugin()
-    original_cleanup = review.cleanup_state
-    original_dispatch = main._dispatch_named_plugin
-    try:
-        review.cleanup_state = lambda: {'removed_processed': 2, 'removed_pending': 3}
-        maintenance_result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION,
-            '_qqa_internal_payload': {},
-        })).to_legacy()
-        assert isinstance(maintenance_result, dict) and maintenance_result['join_workflows_operation'] == JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION
-        assert maintenance_result['decision'] == {'removed_processed': 2, 'removed_pending': 3}
-        main._dispatch_named_plugin = lambda name, content, extras: plugin.on_message(PluginContext(content=content, extras=extras)).to_legacy() if name == 'join_workflows' else None
-        assert main._join_workflows_maintain_state() is True
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'removed_processed': 2}}
-        assert main._join_workflows_maintain_state() is False
-    finally:
-        review.cleanup_state = original_cleanup
-        main._dispatch_named_plugin = original_dispatch
-
     main_source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins' / 'join_workflows' / 'plugin.py').read_text(encoding='utf-8')
+    poll_source = (ROOT / 'plugins' / 'join_workflows' / 'system_request_poll.py').read_text(encoding='utf-8')
+    review_source = (ROOT / 'plugins' / 'join_workflows' / 'review.py').read_text(encoding='utf-8')
+    assert 'def _join_workflows_maintain_state' not in main_source
+    assert 'join_workflows.state_maintenance.v1' not in main_source
+    assert 'JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION' not in plugin_source
+    assert 'review.cleanup_state()' in poll_source
+    assert 'join_workflows_state_maintenance_failed' in poll_source
+    assert 'def cleanup_state(' in review_source
     assert 'JOIN_REQ_PROCESSED_PATH' not in main_source
     assert 'JOIN_REQ_PENDING_CARD_PATH' not in main_source
     assert 'def _cleanup_join_state' not in main_source

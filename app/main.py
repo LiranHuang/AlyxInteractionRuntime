@@ -151,22 +151,6 @@ def _arsenal_launch_notice_gate_decision(event: dict[str, Any]) -> dict[str, Any
     return dict(gate_result) if isinstance(gate_result, dict) else None
 
 
-def _join_workflows_maintain_state() -> bool:
-    try:
-        routed = _dispatch_named_plugin('join_workflows', '', {
-            '_qqa_internal_operation': 'join_workflows.state_maintenance.v1',
-            '_qqa_internal_payload': {},
-        })
-    except Exception:
-        return False
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    return (
-        isinstance(decision, dict)
-        and set(decision) == {'removed_processed', 'removed_pending'}
-        and all(isinstance(value, int) and value >= 0 for value in decision.values())
-    )
-
-
 def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, chat_gate_enabled: bool) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision(
         'non_at_business',
@@ -1305,8 +1289,6 @@ async def snowluma_webhook(request: Request):
             })
         body['_qqagent_snowluma_generation'] = int(account_state.get('generation') or 0)
 
-    if not _join_workflows_maintain_state():
-        audit('join_workflows_state_maintenance_unavailable', {})
     post_type = str(body.get('post_type', '') or '')
     if ingress_transport == 'snowluma' and is_stale_replay_message(
         body,

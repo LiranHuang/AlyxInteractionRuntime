@@ -11,7 +11,6 @@ JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION = 'join_workflows.group_increase.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION = 'join_workflows.newcomer_followup_active.v1'
 JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION = 'join_workflows.newcomer_followup_submit.v1'
 JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION = 'join_workflows.friend_request_approval.v1'
-JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION = 'join_workflows.state_maintenance.v1'
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION = 'join_workflows.system_request_poll_lifecycle_start.v1'
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION = 'join_workflows.system_request_poll_lifecycle_stop.v1'
 MAIN_GROUP_ID = '111840729'
@@ -121,15 +120,6 @@ class JoinWorkflowsPlugin:
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
             return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': outcome}})
-        if operation == JOIN_WORKFLOWS_STATE_MAINTENANCE_OPERATION:
-            from plugins.join_workflows import review
-            result = review.cleanup_state()
-            if not (isinstance(result, dict) and set(result) == {'removed_processed', 'removed_pending'} and all(isinstance(value, int) and value >= 0 for value in result.values())):
-                return PluginResult.pass_(plugin=self.name, reason='invalid_state_maintenance_result')
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'join_workflows_operation': operation,
-                'decision': dict(result),
-            })
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION:
             from qq_agent_service.app import newcomer_followup
             item = newcomer_followup.active_item(str(payload.get('group_id') or ''), str(payload.get('user_id') or ''))
