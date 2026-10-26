@@ -185,7 +185,7 @@ def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
     assert 'memory.group_capture.v1' not in source
-    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 1
 
 
 if __name__ == '__main__':

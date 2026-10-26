@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import random
 import hashlib
 import threading
@@ -27,6 +28,7 @@ from plugins.moderation.actions import apply_qqma_moderation_actions
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
 _LOCK = threading.RLock()
+_MAINTENANCE_LOCK = threading.Lock()
 _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
@@ -211,6 +213,45 @@ def _write_state(data: dict[str, Any]) -> None:
     tmp = STATE_PATH.with_suffix(STATE_PATH.suffix + '.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
     tmp.replace(STATE_PATH)
+
+
+_MISSING = object()
+
+
+def _merge_maintenance_state(base: Any, worked: Any, live: Any) -> Any:
+    """Three-way merge a maintenance snapshot without overwriting newer ingress.
+
+    Long-running memory maintenance works from a snapshot.  A concurrent ingress
+    update wins if it touched the same leaf; otherwise the scheduler's completed
+    update is retained.  This keeps the state-file lock an I/O-only boundary.
+    """
+    if worked == base:
+        return copy.deepcopy(live)
+    if live == base:
+        return copy.deepcopy(worked)
+    if isinstance(base, dict) and isinstance(worked, dict) and isinstance(live, dict):
+        merged: dict[str, Any] = {}
+        for key in set(base) | set(worked) | set(live):
+            before = base.get(key, _MISSING)
+            after = worked.get(key, _MISSING)
+            current = live.get(key, _MISSING)
+            if after is _MISSING:
+                if current is _MISSING or current == before:
+                    continue
+                merged[key] = copy.deepcopy(current)
+                continue
+            if current is _MISSING:
+                if before is _MISSING:
+                    merged[key] = copy.deepcopy(after)
+                elif after == before:
+                    continue
+                continue
+            if before is _MISSING:
+                merged[key] = copy.deepcopy(after if current is _MISSING else current)
+                continue
+            merged[key] = _merge_maintenance_state(before, after, current)
+        return merged
+    return copy.deepcopy(live)
 
 
 def _safe_id(value: str | int | None) -> str:
@@ -1806,27 +1847,34 @@ def run_once() -> dict[str, Any]:
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines
     alyx_welfare_result = alyx_daily_welfare.process_due(now=now)
-    with _LOCK:
-        data = _merge_processed_group_batches(_read_state(), batch_work)
-        data.pop('followups', None)
-        data.pop('activity', None)
-        data.pop('groups', None)
-        data, memory_build_result = _process_memory_build_drain(data, now)
+    # L2/L3 work can involve model calls and storage maintenance.  Serialize
+    # maintenance runs separately, but never make ordinary ingress wait on it.
+    with _MAINTENANCE_LOCK:
+        with _LOCK:
+            maintenance_base = _merge_processed_group_batches(_read_state(), batch_work)
+        maintenance_work = copy.deepcopy(maintenance_base)
+        maintenance_work, memory_build_result = _process_memory_build_drain(maintenance_work, now)
         if bool(memory_build_result.get('processed')):
             l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
         else:
-            data, l3_build_result = _process_l3_build_drain(data, now)
-        data, lifecycle_result = _process_l2_lifecycle_maintenance(data, now)
-        data, reliability_result = _process_memory_reliability_controls(data, now)
+            maintenance_work, l3_build_result = _process_l3_build_drain(maintenance_work, now)
+        maintenance_work, lifecycle_result = _process_l2_lifecycle_maintenance(maintenance_work, now)
+        maintenance_work, reliability_result = _process_memory_reliability_controls(maintenance_work, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()
         recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
-        data = _process_weekly_user_asset_tax(data)
-        data = _process_arsenal_catalog_update(data, now)
-        data = _process_farm_crop_reminders(data)
-        data = _process_pocket_palou_work(data)
-        data = _process_pocket_palou_legendary(data)
-        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
-        _write_state(data)
+        with _LOCK:
+            data = _merge_processed_group_batches(_read_state(), batch_work)
+            data = _merge_maintenance_state(maintenance_base, maintenance_work, data)
+            data.pop('followups', None)
+            data.pop('activity', None)
+            data.pop('groups', None)
+            data = _process_weekly_user_asset_tax(data)
+            data = _process_arsenal_catalog_update(data, now)
+            data = _process_farm_crop_reminders(data)
+            data = _process_pocket_palou_work(data)
+            data = _process_pocket_palou_legendary(data)
+            data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+            _write_state(data)
     return {'group_tick_batches': group_batch_result, 'alyx_daily_welfare': alyx_welfare_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
 
 

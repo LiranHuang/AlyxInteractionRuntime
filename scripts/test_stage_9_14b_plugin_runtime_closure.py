@@ -1702,7 +1702,7 @@ def test_group_memory_capture_is_a_manifest_declared_admitted_action() -> None:
     config = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
     assert 'memory.group_capture.v1' not in source
-    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 1
     assert 'action: group-memory-capture' in config
     assert 'operation: memory.group_capture.v1' in config
 
@@ -2925,7 +2925,7 @@ def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
     assert 'memory.group_capture.v1' not in source
-    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 2
+    assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 1
 
 
 def test_main_has_no_retired_newcomer_followup_wrapper() -> None:

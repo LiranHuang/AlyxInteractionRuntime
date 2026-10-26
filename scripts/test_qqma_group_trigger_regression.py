@@ -137,6 +137,53 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.audit = original['audit']
 
 
+def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None:
+    main = load_main()
+    captured: list[dict] = []
+    dispatched: list[tuple] = []
+    original = {
+        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
+        'validate': main.validate_snowluma_inbound_account,
+        'gate': main.group_message_access_decision,
+        'runtime': main.plugin_runtime,
+        'handle': main.handle_message,
+        'audit': main.audit,
+    }
+    try:
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.group_message_access_decision = lambda _group_id: (True, '')
+        main.plugin_runtime = lambda: type('Runtime', (), {
+            'dispatch_configured_admitted_message_action': lambda _self, _action, payload: captured.append(payload) or True,
+            'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
+            'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
+        })()
+        main.handle_message = lambda *args, **kwargs: dispatched.append((args, kwargs)) or ('__NO_REPLY__', [])
+        main.audit = lambda *_args, **_kwargs: None
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
+            'user_id': 534612161, 'self_id': 2267236706, 'message_id': f'at-no-capture-{time.time_ns()}',
+            'time': int(time.time()), 'raw_message': '[CQ:at,qq=2267236706] hello',
+            'message': [{'type': 'at', 'data': {'qq': '2267236706'}}, {'type': 'text', 'data': {'text': ' hello'}}],
+            'sender': {'user_id': 534612161, 'nickname': 'tester'},
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()['accepted'] is True
+        for _ in range(30):
+            if dispatched:
+                break
+            time.sleep(.02)
+        assert captured == []
+        assert dispatched and dispatched[0][1]['reply_to_bot_mention'] is False
+    finally:
+        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = original['auth']
+        main.validate_snowluma_inbound_account = original['validate']
+        main.group_message_access_decision = original['gate']
+        main.plugin_runtime = original['runtime']
+        main.handle_message = original['handle']
+        main.audit = original['audit']
+
+
 def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
     from qq_agent_service.app import router
 
@@ -174,5 +221,6 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
 if __name__ == '__main__':
     main_test()
     test_non_bot_reply_stays_tick_owned()
+    test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route()
     test_router_assembles_qqma_payload_for_at_and_reply_to_bot()
     print('OK: group @ and reply-to-bot enter QQMA dispatch')

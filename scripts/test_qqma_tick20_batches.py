@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 import inspect
@@ -280,11 +282,57 @@ def test_tick_adapter_contract_accepts_batch_ids() -> None:
     assert captured['batch_message_ids'] == ['9001', '9002']
 
 
-def test_main_capture_hook_precedes_group_early_returns() -> None:
+def test_main_capture_hook_runs_only_after_non_at_local_dispatch() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    assert source.index('group_memory_recorded = False') < source.index('target_group_recall = _recall_target_group_message')
-    assert source.index("record_group_recent_context(str(group_id") < source.index('_proactive_group_batch_record(group_id, user_id, message_id, recent_text, image_sources)')
+    assert source.index('session_control = handle_qqma_session_control(') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
+    assert source.index('_non_at_business_ingress_decision(') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
     assert "if scene == 'group':\n        tm_ctx = {" in source
+
+
+def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    state_path.write_text(json.dumps({'memory_build': {'l2_lifecycle': {'last_run_at': 1}}}), encoding='utf-8')
+    entered = threading.Event()
+    release = threading.Event()
+    completed: list[dict] = []
+
+    def slow_lifecycle(data: dict, _now: float):
+        entered.set()
+        assert release.wait(3), 'test did not release maintenance worker'
+        return data, {'processed': True}
+
+    with patch.object(scheduler, 'STATE_PATH', state_path), \
+         patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, claim_sides=True: {'processed': 0}), \
+         patch.object(scheduler.alyx_daily_welfare, 'process_due', lambda **_kwargs: {'processed': 0}), \
+         patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
+         patch.object(scheduler, '_process_l3_build_drain', lambda data, _now: (data, {'skipped': True})), \
+         patch.object(scheduler, '_process_l2_lifecycle_maintenance', slow_lifecycle), \
+         patch.object(scheduler, '_process_memory_reliability_controls', lambda data, _now: (data, {'skipped': True})), \
+         patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}), \
+         patch.object(scheduler.qqma_recharge_watchdog, 'run_once', lambda **_kwargs: {}), \
+         patch.object(scheduler, '_process_weekly_user_asset_tax', lambda data: data), \
+         patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data), \
+         patch.object(scheduler, '_process_farm_crop_reminders', lambda data: data), \
+         patch.object(scheduler, '_process_pocket_palou_work', lambda data: data), \
+         patch.object(scheduler, '_process_pocket_palou_legendary', lambda data: data):
+        worker = threading.Thread(target=lambda: completed.append(scheduler.run_once()), daemon=True)
+        worker.start()
+        assert entered.wait(1), 'maintenance did not begin'
+        started = time.monotonic()
+        recorded = scheduler.record_group_batch_message(group_id='g1', user_id='1001', message_id='9001', text='ordinary ingress')
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.25, f'ingress waited on maintenance lock for {elapsed:.3f}s'
+        assert recorded['recorded'] is True
+        duplicate = scheduler.record_group_batch_message(group_id='g1', user_id='1001', message_id='9001', text='ordinary ingress')
+        assert duplicate['duplicate'] is True
+        release.set()
+        worker.join(3)
+        assert not worker.is_alive()
+
+    state = _state(state_path)
+    pending = state['group_tick_batches']['groups']['g1']['pending']
+    assert [row['message_id'] for row in pending] == ['9001']
+    assert completed and completed[0]['l2_lifecycle'] == {'processed': True}
 
 
 def test_tick_failure_retries_only_tick_side() -> None:

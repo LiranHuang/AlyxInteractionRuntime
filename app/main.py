@@ -1406,18 +1406,6 @@ async def snowluma_webhook(request: Request):
             plugin_runtime().dispatch_configured_post_normalization_message_gate('moderation-recall', {'scene': 'private', 'user_id': str(user_id or ''), 'text': str(clean_content or raw_text or '')})
         except Exception as exc:
             audit('moderation_group_recall_policy_failed', {'scene': 'private', 'error_type': exc.__class__.__name__})
-    group_memory_recorded = False
-    if scene == 'group' and str(user_id or '') != str(self_id or ''):
-        try:
-            group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
-            group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
-                'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
-                'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
-                'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
-                'media': dict(media or {}),
-            })
-        except Exception as exc:
-            audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
     if scene == 'group':
         try:
             recall_terminal = plugin_runtime().dispatch_configured_post_normalization_message_gate('moderation-recall', {'scene': 'group', 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''), 'media': media if isinstance(media, dict) else {}, 'message_segments': message_segments if isinstance(message_segments, list) else [], 'dry_run': staging_outbound_dry_run()})
@@ -1427,19 +1415,6 @@ async def snowluma_webhook(request: Request):
         if recall_terminal is not None:
             status, response_body = recall_terminal
             return JSONResponse(response_body, status_code=status)
-    if scene == 'group' and not group_memory_recorded:
-        try:
-            if str(user_id or '') != str(self_id or ''):
-                group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
-                group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
-                    'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
-                    'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
-                    'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
-                    'media': dict(media or {}),
-                })
-        except Exception as exc:
-            group_memory_recorded = False
-            audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
     if scene == 'group':
         tm_ctx = {
             'scene': scene,
@@ -1489,7 +1464,54 @@ async def snowluma_webhook(request: Request):
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
             image_placeholder_only = _has_inbound_image(media, message_segments) and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-            if str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only):
+            image_tick_owned = str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only)
+            if not image_tick_owned:
+                try:
+                    ingress_decision = _non_at_business_ingress_decision(
+                        clean_content,
+                        tm_ctx,
+                        chat_gate_enabled=is_feature_enabled(str(group_id or ''), 'chat_gate'),
+                    )
+                    if isinstance(ingress_decision, dict):
+                        kind = str(ingress_decision['kind'])
+                        local = ingress_decision['result']
+                        reply_text = str(local.get('reply') or '').strip()
+                        source = str(local.get('source') or ('wotb_auto_bind_confirm_non_at' if kind == 'priority' else 'wotb_chat_gate_before_non_at_injection' if kind == 'gate' else 'non_at_group_command'))
+                        reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
+                        if reply_text:
+                            if kind in {'priority', 'gate'}:
+                                reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
+                                send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
+                            else:
+                                handler_name = str(local.get('non_at_handler') or '')
+                                reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
+                                reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
+                                reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
+                                if handler_name == 'wotb':
+                                    audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
+                                send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
+                        if kind == 'priority':
+                            audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
+                        if kind == 'gate':
+                            audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': True})
+                        if kind == 'local':
+                            audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
+                        return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
+                except Exception as exc:
+                    audit('non_at_business_ingress_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+            group_memory_recorded = False
+            if str(user_id or '') != str(self_id or ''):
+                try:
+                    group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+                    group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
+                        'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
+                        'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
+                        'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
+                        'media': dict(media or {}),
+                    })
+                except Exception as exc:
+                    audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
+            if image_tick_owned:
                 audit('non_at_image_not_paired_with_later_mention', {
                     'group_id': str(group_id or ''),
                     'user_id': str(user_id or ''),
@@ -1497,39 +1519,6 @@ async def snowluma_webhook(request: Request):
                     'group_memory_recorded': bool(group_memory_recorded),
                 })
                 return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
-            try:
-                ingress_decision = _non_at_business_ingress_decision(
-                    clean_content,
-                    tm_ctx,
-                    chat_gate_enabled=is_feature_enabled(str(group_id or ''), 'chat_gate'),
-                )
-                if isinstance(ingress_decision, dict):
-                    kind = str(ingress_decision['kind'])
-                    local = ingress_decision['result']
-                    reply_text = str(local.get('reply') or '').strip()
-                    source = str(local.get('source') or ('wotb_auto_bind_confirm_non_at' if kind == 'priority' else 'wotb_chat_gate_before_non_at_injection' if kind == 'gate' else 'non_at_group_command'))
-                    reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
-                    if reply_text:
-                        if kind in {'priority', 'gate'}:
-                            reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
-                            send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
-                        else:
-                            handler_name = str(local.get('non_at_handler') or '')
-                            reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
-                            reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
-                            reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
-                            if handler_name == 'wotb':
-                                audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
-                            send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
-                    if kind == 'priority':
-                        audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
-                    if kind == 'gate':
-                        audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': True})
-                    if kind == 'local':
-                        audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
-                    return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
-            except Exception as exc:
-                audit('non_at_business_ingress_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
