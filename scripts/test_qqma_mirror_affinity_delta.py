@@ -99,6 +99,40 @@ def test_mirror_profile_projections_are_target_only_and_nonterminal():
         mirror._apply_output_affinity = old_affinity
 
 
+def test_mirror_profile_typed_failure_receipts_keep_stage_audits():
+    old_request = mirror.request_plugin_decision
+    old_affinity = mirror._apply_output_affinity
+    old_audit = mirror.audit
+    audits = []
+    try:
+        def typed_failure(_plugin, operation, _payload):
+            if operation.endswith('possible_scene_metadata.v1'):
+                return {'outcome': 'failed', 'error': 'RuntimeError:scene store unavailable'}
+            if operation.endswith('wardrobe_metadata.v1'):
+                return {'outcome': 'failed', 'error': 'ValueError:wardrobe store unavailable'}
+            raise AssertionError(operation)
+
+        mirror.request_plugin_decision = typed_failure
+        mirror._apply_output_affinity = lambda *_args, **_kwargs: {'updated': False}
+        mirror.audit = lambda event_type, **payload: audits.append((event_type, payload))
+        result = mirror._apply_output_profile_metadata(
+            {'scene': {'outfit': {'action': 'set_current', 'id': 'o1'}}},
+            {'route_key': 'group:g', 'session_id': 's', 'user_id': 'u', 'group_id': 'g'},
+            {'id': 'out-typed'}, 'u', 'approval-typed',
+        )
+    finally:
+        mirror.request_plugin_decision = old_request
+        mirror._apply_output_affinity = old_affinity
+        mirror.audit = old_audit
+    assert result['scene'] == {'updated': False, 'reason': 'scene_metadata_failed'}
+    assert result['wardrobe'] == {'updated': False, 'reason': 'wardrobe_metadata_failed'}
+    failed = [(payload['stage'], payload['error_type'], payload['error_message']) for event, payload in audits if event == 'qqma_mirror_profile_metadata_failed']
+    assert failed == [
+        ('scene', 'RuntimeError', 'RuntimeError:scene store unavailable'),
+        ('wardrobe', 'ValueError', 'ValueError:wardrobe store unavailable'),
+    ]
+
+
 def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
     calls = []
     old_send = mirror.send_private_reply

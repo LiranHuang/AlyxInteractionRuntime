@@ -431,7 +431,16 @@ def _plugin_projection_result(
         and isinstance(decision.get('error'), str)
         and decision['error'].strip()
     ):
-        return {'updated': False, 'reason': failed_reason}
+        error_message = decision['error'][:200]
+        error_type = error_message.split(':', 1)[0].strip() or f'{plugin}_projection_failed'
+        return {
+            'updated': False,
+            'reason': failed_reason,
+            '_projection_failure': {
+                'error_type': error_type,
+                'error_message': error_message,
+            },
+        }
     return {'updated': False, 'reason': unavailable_reason}
 
 
@@ -521,6 +530,9 @@ def _apply_output_profile_metadata(
     except Exception as exc:
         scene_ret = {'updated': False, 'reason': 'scene_metadata_failed'}
         audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
+    scene_failure = scene_ret.pop('_projection_failure', None)
+    if isinstance(scene_failure, dict):
+        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=str(scene_failure.get('error_type') or 'persona_progression'), error_message=str(scene_failure.get('error_message') or '')[:200])
     audit('qqma_mirror_possible_scene_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(scene_ret.get('updated', False)), result_reason=str(scene_ret.get('reason') or ''), number=scene_ret.get('number'))
     scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
     outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
@@ -539,6 +551,9 @@ def _apply_output_profile_metadata(
             audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='wardrobe', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
     else:
         wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
+    wardrobe_failure = wardrobe_ret.pop('_projection_failure', None)
+    if isinstance(wardrobe_failure, dict):
+        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='wardrobe', error_type=str(wardrobe_failure.get('error_type') or 'persona_progression'), error_message=str(wardrobe_failure.get('error_message') or '')[:200])
     audit('qqma_mirror_wardrobe_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(wardrobe_ret.get('updated', False)), result_reason=str(wardrobe_ret.get('reason') or ''), action=str(wardrobe_ret.get('action') or ''), outfit_id=str(wardrobe_ret.get('outfit_id') or ''))
     try:
         affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
