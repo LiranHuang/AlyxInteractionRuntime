@@ -378,6 +378,15 @@ def test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations() -> Non
     assert 'AUDIT_LOG_PATH = QQAGENT_ROOT /' in group_card_source
 
 
+def test_wotb_news_watcher_is_plugin_owned() -> None:
+    core_watcher = ROOT / 'qq_agent_service/app/wotb_news_watcher.py'
+    plugin_watcher = ROOT / 'plugins/wotb/news_watcher.py'
+    runtime_source = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
+    assert not core_watcher.exists()
+    assert plugin_watcher.is_file()
+    assert 'from plugins.wotb.news_watcher import check_once' in runtime_source
+
+
 def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -> None:
     import yaml
 

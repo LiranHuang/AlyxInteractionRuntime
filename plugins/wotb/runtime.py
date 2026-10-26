@@ -270,7 +270,7 @@ _NEWS_STOP = threading.Event()
 
 
 def _news_loop(config: dict[str, Any]) -> None:
-    from qq_agent_service.app.wotb_news_watcher import check_once
+    from plugins.wotb.news_watcher import check_once
 
     initial_delay = max(0, int(config.get('initial_delay_seconds') or 30))
     interval = max(60, int(config.get('poll_interval_seconds') or 300))
