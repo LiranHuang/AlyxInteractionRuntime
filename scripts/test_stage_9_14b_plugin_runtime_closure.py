@@ -2635,6 +2635,17 @@ def test_arsenal_domain_operations_are_plugin_owned() -> None:
         assert callable(getattr(service, method, None)), method
 
 
+def test_arsenal_giftcard_market_leaf_is_plugin_owned() -> None:
+    legacy_path = ROOT / 'qq_agent_service/app/arsenal_giftcard_market.py'
+    plugin_path = ROOT / 'plugins/arsenal/giftcard_market.py'
+    runtime_source = (ROOT / 'plugins/arsenal/runtime.py').read_text(encoding='utf-8')
+
+    assert not legacy_path.exists()
+    assert plugin_path.exists()
+    assert 'from plugins.arsenal import giftcard_market as arsenal_giftcard_market' in runtime_source
+    assert 'arsenal_giftcard_market' not in runtime_source.split('from qq_agent_service.app import', 1)[1].split('\n', 1)[0]
+
+
 def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
     from plugins.arsenal import plugin as arsenal_plugin
 
@@ -3212,6 +3223,7 @@ if __name__ == '__main__':
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
     test_arsenal_domain_operations_are_plugin_owned()
+    test_arsenal_giftcard_market_leaf_is_plugin_owned()
     test_arsenal_catalog_service_preserves_runner_result_contracts()
     test_proactive_memory_build_trigger_is_plugin_owned()
     test_main_has_no_retired_newcomer_followup_wrapper()
