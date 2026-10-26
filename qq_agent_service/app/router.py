@@ -37,7 +37,7 @@ from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.quota_overage import daily_access_insufficient_text, frontend_billing_note_text
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, get_affinity_status_text, get_memory_album_text, get_weekly_settlement_text, is_affinity_external_query_protected, load_user_profile, reset_affinity, set_affinity_score, summarize_user_profile, update_user_seen
+from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, summarize_user_profile, update_user_seen
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context, record_group_recent_context
@@ -170,6 +170,36 @@ def _project_qqma_affinity_metadata(*, user_id: str | None, group_id: str | None
     else:
         audit_events.append({'event_type': 'affinity_projection_unavailable' if decision is None else 'affinity_projection_malformed', 'payload': audit_payload})
     return {'outcome': 'unavailable', 'result': {'updated': False, 'reason': 'persona_progression_unavailable'}, 'effective_affinity': {}, 'received_chapter_progress_delta': None, 'suppression': {}}
+
+
+def _route_affinity_command(
+    *, content: str, user_id: str | None, group_id: str | None, message_segments: list[dict] | None, audit_events: list[dict[str, Any]],
+) -> str | None:
+    """Normalize QQ mention context, then delegate all affinity command policy to its plugin."""
+    target_user_id = str(extract_acl_target_from_segments(message_segments or []) or '').strip()
+    target_display_name = _affinity_target_display_name(
+        target_user_id, message_segments, group_id=str(group_id or ''),
+    ) if target_user_id else ''
+    decision = _request_plugin_decision('persona_progression', 'persona_progression.affinity_command.v1', {
+        'content': str(content or ''),
+        'actor_user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
+        'target_user_id': target_user_id,
+        'target_display_name': target_display_name,
+    })
+    if isinstance(decision, dict) and set(decision) == {'outcome', 'reply'} and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str) and decision['reply'].strip():
+        return decision['reply']
+    if decision == {'outcome': 'pass'}:
+        return None
+    if decision is None:
+        # A disabled/missing plugin must not turn every ordinary inbound message
+        # into an availability reply.  It also cannot authorize a local fallback.
+        return None
+    audit_events.append({'event_type': 'affinity_command_plugin_malformed', 'payload': {
+        'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
+    }})
+    return '好感度系统暂不可用喵。'
 
 
 def _arsenal_explicit_product_matches(text: str, user_id: str | None) -> list[dict[str, Any]]:
@@ -562,32 +592,6 @@ def _affinity_target_display_name(target_user_id: str, message_segments: list[di
             if name:
                 return name
     return ' '.join(str(fallback or target).strip().split())[:80]
-
-
-def _parse_affinity_command(text: str, message_segments: list[dict] | None) -> dict:
-    raw = str(text or '').strip()
-    compact = re.sub(r'\s+', ' ', raw).strip()
-    if compact in {'查看我的好感度', '我的好感度'}:
-        return {'handled': True, 'action': 'self_view'}
-    if compact in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
-        return {'handled': True, 'action': 'self_memory_album'}
-    if compact in {'本周结算', '章节结算', '周结算'}:
-        return {'handled': True, 'action': 'self_weekly_settlement'}
-    target = extract_acl_target_from_segments(message_segments or [])
-    if target and re.search(r'查看.*好感度', compact):
-        return {'handled': True, 'action': 'view_user', 'target_user_id': str(target)}
-    m_adjust = re.search(r'调整\s*@?\S+\s*好感度\s*([+-]?\d{1,3})(?:\s+原因\s*(.+))?$', compact)
-    if m_adjust and target:
-        return {
-            'handled': True,
-            'action': 'adjust_user',
-            'target_user_id': str(target),
-            'delta': int(m_adjust.group(1)),
-            'reason': str(m_adjust.group(2) or '').strip(),
-        }
-    if target and re.search(r'重置\s*@?\S+\s*好感度$', compact):
-        return {'handled': True, 'action': 'reset_user', 'target_user_id': str(target)}
-    return {'handled': False, 'action': ''}
 
 
 def _extract_current_keywords(text: str) -> list[str]:
@@ -2468,49 +2472,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if not has_access(user_id):
         audit_events.append({'event_type': 'acl_entry_gate_bypassed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'reason': 'acl_reserved_for_feature_permissions'}})
 
-    affinity_cmd = _parse_affinity_command(content, message_segments)
-    if bool(affinity_cmd.get('handled')):
-        action = str(affinity_cmd.get('action') or '')
-        if action == 'self_view':
-            reply_text = get_affinity_status_text(str(user_id or ''), include_score=False)
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-            return reply_text, audit_events
-        if action == 'self_memory_album':
-            reply_text = get_memory_album_text(str(user_id or ''))
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-            return reply_text, audit_events
-        if action == 'self_weekly_settlement':
-            reply_text = get_weekly_settlement_text(str(user_id or ''))
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-            return reply_text, audit_events
-        if action in {'view_user', 'adjust_user', 'reset_user'}:
-            if not is_system_master(user_id):
-                return '该命令仅 system master 可用喵。', audit_events
-            target_uid = str(affinity_cmd.get('target_user_id') or '').strip()
-            if not target_uid:
-                return '请先 @目标用户喵。', audit_events
-            if action == 'view_user':
-                if is_affinity_external_query_protected(target_uid):
-                    return '这个用户的好感度不支持被“他的好感度”查询喵。', audit_events
-                reply_text = get_affinity_status_text(target_uid, include_score=True, display_name=_affinity_target_display_name(target_uid, message_segments, group_id=str(group_id or '')))
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-                return reply_text, audit_events
-            if action == 'adjust_user':
-                delta = int(affinity_cmd.get('delta', 0) or 0)
-                profile = load_user_profile(target_uid)
-                aff = get_affinity_context(profile)
-                new_score = int(aff.get('score', 50) or 50) + delta
-                ret = set_affinity_score(target_uid, new_score, reason=str(affinity_cmd.get('reason') or ''), operator_user_id=str(user_id or ''))
-                if not ret.get('updated'):
-                    return '调整失败喵。', audit_events
-                reply_text = f"已调整好感度：{ret.get('old_score')} -> {ret.get('new_score')} ({ret.get('level')})"
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-                return reply_text, audit_events
-            if action == 'reset_user':
-                ret = reset_affinity(target_uid, operator_user_id=str(user_id or ''))
-                reply_text = f"已重置好感度到 {ret.get('new_score', 50)} ({ret.get('level','neutral')})"
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-                return reply_text, audit_events
+    affinity_reply = _route_affinity_command(
+        content=content,
+        user_id=user_id,
+        group_id=group_id,
+        message_segments=message_segments,
+        audit_events=audit_events,
+    )
+    if affinity_reply is not None:
+        _append_conversation_turn(user_id, group_id, 'assistant', affinity_reply)
+        return affinity_reply, audit_events
 
     allow_group_card_audit_bypass = _is_group_card_audit_command(content, message_segments) and _is_leader_or_above(user_id)
     allow_help_bypass = _is_help_command(content, message_segments)
