@@ -10,6 +10,7 @@ from qq_agent_service.app.quota_overage import (
     charge_qqma_extra_usage,
     daily_access_charge_text,
     daily_access_insufficient_text,
+    frontend_billing_note_text,
     get_daily_qqma_access_context,
     qqma_extra_usage_insufficient_text,
 )
@@ -102,6 +103,37 @@ class EconomyPlugin:
         config = self.config.get('qqma_access')
         return config if isinstance(config, dict) else {}
 
+    @staticmethod
+    def _qqma_access_receipt(
+        *,
+        allowed: bool,
+        access_context: dict[str, Any] | None = None,
+        billing_note: str = '',
+        reply: str = '',
+        audit_events: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Return the sealed economy receipt consumed by the transport layer.
+
+        The Router may copy the context into a QQMA payload and append a supplied
+        suffix, but it must not reconstruct economy wording or quota policy.
+        """
+        context = dict(access_context) if isinstance(access_context, dict) else {}
+        events = list(audit_events or [])
+        if allowed:
+            return {
+                'outcome': 'allowed',
+                'access_context': context,
+                'billing_note': frontend_billing_note_text(str(billing_note or '')),
+                'audit_events': events,
+            }
+        return {
+            'outcome': 'denied',
+            'reply': str(reply or '').strip(),
+            'access_context': context,
+            'billing_note': '',
+            'audit_events': events,
+        }
+
     def qqma_group_access(
         self,
         *,
@@ -123,28 +155,24 @@ class EconomyPlugin:
             else ''
         )
         if bypass_reason:
-            return {
-                'allowed': True,
-                'bypassed': True,
-                'bypass_reason': bypass_reason,
-                'quota_info': {},
-                'audit_events': [{
+            return self._qqma_access_receipt(
+                allowed=True,
+                audit_events=[{
                     'event_type': 'economy_qqma_group_quota_bypassed',
                     'payload': {
                         'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''),
                         'reason': bypass_reason, 'task_type': str(task_type or ''),
                     },
                 }],
-            }
+            )
         if not self.group_enabled(gid):
-            return {
-                'allowed': True,
-                'quota_info': {'economy_enabled': False, 'group_id': gid, 'user_id': uid},
-                'audit_events': [{
+            return self._qqma_access_receipt(
+                allowed=True,
+                audit_events=[{
                     'event_type': 'economy_qqma_group_scope_bypassed',
                     'payload': {'group_id': gid, 'user_id': uid, 'message_id': str(message_id or '')},
                 }],
-            }
+            )
         quota_policy = self._qqma_config().get('group_level_quota')
         quota_info = check_group_level_quota(gid, uid, config=quota_policy)
         events = [{
@@ -157,7 +185,7 @@ class EconomyPlugin:
         }]
         if quota_info.get('allowed', True):
             increment_group_level_usage(gid, uid, config=quota_policy)
-            return {'allowed': True, 'quota_info': quota_info, 'audit_events': events}
+            return self._qqma_access_receipt(allowed=True, audit_events=events)
         charge = charge_daily_qqma_access(uid, gid, 1, quota_info=quota_info)
         quota_info = dict(quota_info or {})
         quota_info['access_context'] = charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(uid, gid, quota_info=quota_info)
@@ -173,17 +201,22 @@ class EconomyPlugin:
                     int(charge.get('amount') or 0), charge.get('wallet_available'),
                     charge.get('access_index'), charged_user_id=uid,
                 )
-            return {'allowed': True, 'quota_info': quota_info, 'audit_events': events}
+            return self._qqma_access_receipt(
+                allowed=True,
+                access_context=quota_info.get('access_context'),
+                billing_note=str(quota_info.get('billing_note') or ''),
+                audit_events=events,
+            )
         events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {
             'group_id': gid, 'user_id': uid, 'error': str(charge.get('error') or '')[:160],
             'access_context': quota_info.get('access_context'),
         }})
-        return {
-            'allowed': False,
-            'reply': daily_access_insufficient_text(quota_info.get('access_context')),
-            'quota_info': quota_info,
-            'audit_events': events,
-        }
+        return self._qqma_access_receipt(
+            allowed=False,
+            access_context=quota_info.get('access_context'),
+            reply=daily_access_insufficient_text(quota_info.get('access_context')),
+            audit_events=events,
+        )
 
     def qqma_extra_usage(
         self,
@@ -201,27 +234,26 @@ class EconomyPlugin:
         gid = str(group_id or '').strip()
         uid = str(user_id or '').strip()
         if normalized_scene == 'group' and not self.group_enabled(gid):
-            return {
-                'allowed': True,
-                'billing_note': '',
-                'audit_events': [{
+            return self._qqma_access_receipt(
+                allowed=True,
+                audit_events=[{
                     'event_type': 'economy_qqma_extra_scope_bypassed',
                     'payload': {'charge_type': charge_type, 'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or '')},
                 }],
-            }
+            )
         extra_usage = self._qqma_config().get('extra_usage')
         extra_usage = extra_usage if isinstance(extra_usage, dict) else {}
         amount = int(extra_usage.get(f'{charge_type}_cost') or 0)
         if amount <= 0:
-            return {'allowed': True, 'billing_note': '', 'audit_events': [{
+            return self._qqma_access_receipt(allowed=True, audit_events=[{
                 'event_type': f'qqma_{charge_type}_extra_charge_disabled',
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'amount': 0},
-            }]}
+            }])
         if is_system_master(uid):
-            return {'allowed': True, 'billing_note': '', 'audit_events': [{
+            return self._qqma_access_receipt(allowed=True, audit_events=[{
                 'event_type': f'qqma_{charge_type}_extra_master_bypassed',
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or '')},
-            }]}
+            }])
         charge = charge_qqma_extra_usage(uid, gid, charge_type, str(message_id or ''), amount=amount, meta=meta or {})
         if charge.get('ok'):
             event_type = f'qqma_{charge_type}_extra_reused' if charge.get('already_unlocked') else f'qqma_{charge_type}_extra_charged'
@@ -229,20 +261,20 @@ class EconomyPlugin:
             if int(charge.get('amount') or 0) > 0:
                 balance = charge.get('wallet_available')
                 note = f'{label}额外扣除 {int(charge.get("amount") or 0)} 功勋。' + (f'当前可用功勋 {balance}。' if balance is not None else '')
-            return {'allowed': True, 'billing_note': note, 'audit_events': [{
+            return self._qqma_access_receipt(allowed=True, billing_note=note, audit_events=[{
                 'event_type': event_type,
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'event_key': charge.get('event_key')},
-            }]}
+            }])
         access_context = charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(uid, gid, quota_info={})
-        return {
-            'allowed': False,
-            'reply': qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(normalized_scene == 'private')),
-            'billing_note': '',
-            'audit_events': [{
+        return self._qqma_access_receipt(
+            allowed=False,
+            access_context=access_context,
+            reply=qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(normalized_scene == 'private')),
+            audit_events=[{
                 'event_type': f'qqma_{charge_type}_extra_charge_failed',
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': access_context},
             }],
-        }
+        )
 
     def qqma_private_access(
         self,
@@ -255,14 +287,14 @@ class EconomyPlugin:
         uid = str(user_id or '').strip()
         if is_system_master(uid):
             access_context = self.qqma_private_access_context(user_id=uid)
-            return {
-                'allowed': True,
-                'quota_info': {'access_context': access_context},
-                'audit_events': [{
+            return self._qqma_access_receipt(
+                allowed=True,
+                access_context=access_context,
+                audit_events=[{
                     'event_type': 'private_qqma_master_quota_bypassed',
                     'payload': {'user_id': uid, 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120], 'access_context_source': 'economy_plugin'},
                 }],
-            }
+            )
         free_accesses = int(self._qqma_config().get('private_daily_free_accesses') or 10)
         charge = charge_daily_qqma_access(uid, '', 1, quota_info={}, free_accesses=free_accesses)
         quota_info: dict[str, Any] = {
@@ -275,23 +307,24 @@ class EconomyPlugin:
                     int(charge.get('amount') or 0), charge.get('wallet_available'),
                     charge.get('access_index'), charged_user_id=uid,
                 )
-            return {
-                'allowed': True,
-                'quota_info': quota_info,
-                'audit_events': [{
+            return self._qqma_access_receipt(
+                allowed=True,
+                access_context=quota_info.get('access_context'),
+                billing_note=str(quota_info.get('billing_note') or ''),
+                audit_events=[{
                     'event_type': event_type,
                     'payload': {'user_id': uid, 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]},
                 }],
-            }
-        return {
-            'allowed': False,
-            'reply': daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True),
-            'quota_info': quota_info,
-            'audit_events': [{
+            )
+        return self._qqma_access_receipt(
+            allowed=False,
+            access_context=quota_info.get('access_context'),
+            reply=daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True),
+            audit_events=[{
                 'event_type': 'private_qqma_daily_access_charge_failed',
                 'payload': {'user_id': uid, 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or '')},
             }],
-        }
+        )
 
     def qqma_private_access_context(self, *, user_id: str | None) -> dict[str, Any]:
         uid = str(user_id or '').strip()
