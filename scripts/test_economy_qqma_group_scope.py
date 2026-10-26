@@ -65,9 +65,10 @@ def test_production_economy_config_is_explicit_group_opt_in() -> None:
     runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
     economy = runtime.get_service('economy')
     assert isinstance(economy, EconomyPlugin)
-    assert economy.group_enabled('1149589927') is False
+    assert economy.group_enabled('1149589927') is True
+    assert economy.group_enabled('unconfigured-group') is False
     assert economy.config['scope']['default'] == 'disabled'
-    assert economy.config['scope']['enabled_groups'] == []
+    assert '1149589927' in economy.config['scope']['enabled_groups']
     assert economy.config['qqma_access']['private_daily_free_accesses'] == 10
     service_config = (ROOT / 'qq_agent_service' / 'config' / 'config.yaml').read_text(encoding='utf-8')
     assert '\ngroup_level_quota:' not in service_config
@@ -178,7 +179,7 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             stack.enter_context(patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_route_affinity_command', lambda **_kwargs: None))
             stack.enter_context(patch.object(router, 'check_rate_limit', lambda *args, **_kwargs: rate_limit_calls.append(args) or True))
-            stack.enter_context(patch.object(router, 'maybe_handle_reset_command', lambda *_args, **_kwargs: (False, '')))
+            stack.enter_context(patch.object(router, 'handle_qqma_session_control', lambda **_kwargs: None))
             stack.enter_context(patch.object(router, 'is_persona_question', lambda _content: False))
             stack.enter_context(patch.object(router, 'get_recent', lambda *_args, **_kwargs: []))
             stack.enter_context(patch.object(router, '_record_user_seen', lambda *_args, **_kwargs: None))

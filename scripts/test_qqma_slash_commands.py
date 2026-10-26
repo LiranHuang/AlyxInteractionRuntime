@@ -73,6 +73,54 @@ def test_reset_resets_the_current_session_without_rotation() -> None:
     rotate.assert_not_called()
 
 
+def test_chinese_reset_aliases_share_native_reset_without_rotation() -> None:
+    with (
+        patch.object(runtime, 'is_system_master', return_value=True),
+        patch.object(runtime, '_reset_current_conversation', return_value={'ok': True, 'remote_session_reset': True}) as reset,
+        patch.object(runtime, '_rotate_session') as rotate,
+    ):
+        group = _decision(scene='group', group_id='group-1', content='重置本群上下文', message_id='m-group-reset')
+        private = _decision(scene='group', group_id='group-1', content='重置我的私聊上下文', message_id='m-private-reset')
+    assert group == {'outcome': 'handled', 'reply': '这个上下文我先帮你清掉了喵。', 'reason': 'reset'}
+    assert private == {'outcome': 'handled', 'reply': '这个上下文我先帮你清掉了喵。', 'reason': 'reset'}
+    assert reset.call_args_list[0].args == ('group:group-1', 'group-1', '534612161')
+    assert reset.call_args_list[1].args == ('private:534612161', '', '534612161')
+    rotate.assert_not_called()
+
+
+def test_chinese_reset_aliases_are_denied_to_non_masters_and_fail_without_rotation() -> None:
+    with (
+        patch.object(runtime, 'is_system_master', return_value=False),
+        patch.object(runtime, '_reset_current_conversation') as reset,
+        patch.object(runtime, '_rotate_session') as rotate,
+    ):
+        denied = _decision(scene='group', user_id='other-user', group_id='group-1', content='重置本群上下文')
+    assert denied == {'outcome': 'handled', 'reply': '这个重置指令暂时只给主人开放喵。', 'reason': 'master_required'}
+    reset.assert_not_called()
+    rotate.assert_not_called()
+
+    with (
+        patch.object(runtime, 'is_system_master', return_value=True),
+        patch.object(runtime, '_reset_current_conversation', return_value={'ok': False}) as reset,
+        patch.object(runtime, '_rotate_session') as rotate,
+    ):
+        failed = _decision(scene='group', group_id='group-1', content='重置我的私聊上下文')
+    assert failed == {'outcome': 'handled', 'reply': '重置失败，当前会话未改动喵。', 'reason': 'reset'}
+    reset.assert_called_once_with('private:534612161', '', '534612161')
+    rotate.assert_not_called()
+
+
+def test_router_has_no_backend_reset_command_fallback() -> None:
+    source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    control_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
+    assert 'maybe_handle_reset_command' not in source
+    assert 'def maybe_handle_reset_command' not in backend_source
+    assert '重置本群上下文' in control_source
+    assert '重置我的私聊上下文' in control_source
+    assert 'handle_qqma_session_control(' in source
+
+
 def test_new_keeps_the_session_rotation_semantics() -> None:
     with (
         patch.object(runtime, 'is_system_master', return_value=True),
@@ -403,6 +451,9 @@ def main() -> None:
     test_registered_commands_and_stop_alias()
     test_non_master_command_is_consumed_without_execution()
     test_reset_resets_the_current_session_without_rotation()
+    test_chinese_reset_aliases_share_native_reset_without_rotation()
+    test_chinese_reset_aliases_are_denied_to_non_masters_and_fail_without_rotation()
+    test_router_has_no_backend_reset_command_fallback()
     test_new_keeps_the_session_rotation_semantics()
     test_rotate_session_delegates_to_canonical_backend_owner()
     test_models_command_lists_configured_candidates()
@@ -418,7 +469,7 @@ def main() -> None:
     test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_unavailable()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 18/18 passed')
+    print('qqma native session-control tests: 21/21 passed')
 
 
 if __name__ == '__main__':

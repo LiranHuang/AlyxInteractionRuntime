@@ -2301,6 +2301,12 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
     assert 'wotb.priority_handle.v1' not in source
     assert 'niuniu.injection_command_classification.v1' not in source
     assert 'wotb.chat_gate_identity_check.v1' not in source
+    router_source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    control_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
+    assert 'maybe_handle_reset_command' not in router_source
+    assert 'def maybe_handle_reset_command' not in backend_source
+    assert '重置本群上下文' in control_source and '重置我的私聊上下文' in control_source
 
 
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:

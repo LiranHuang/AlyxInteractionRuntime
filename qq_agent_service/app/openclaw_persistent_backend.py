@@ -1038,28 +1038,6 @@ def _reset_current_conversation(
     }
 
 
-def maybe_handle_reset_command(content: str, group_id: str | None, user_id: str | None, actor_user_id: str | None) -> tuple[bool, str]:
-    text = str(content or '').strip()
-    if text not in {'重置本群上下文', '重置我的私聊上下文'}:
-        return False, ''
-    if str(actor_user_id or '') != '534612161':
-        return True, '这个重置指令暂时只给主人开放喵。'
-    conversation_id = build_conversation_id(group_id if text == '重置本群上下文' else '', user_id)
-    _log('conversation_reset_requested', {'conversation_id': conversation_id, 'command': text})
-    reset_state = _reset_current_conversation(
-        conversation_id,
-        group_id if text == '重置本群上下文' else '',
-        user_id,
-    )
-    if not bool(reset_state.get('ok')):
-        return True, '重置失败，当前会话未改动喵。'
-    _log('conversation_reset_done', {
-        'conversation_id': conversation_id,
-        **reset_state,
-    })
-    return True, '这个上下文我先帮你清掉了喵。'
-
-
 def _strip_leading_timestamp(text: str) -> str:
     return re.sub(r'^\[[^\]]*GMT[^\]]*\]\s*', '', str(text or '').strip(), flags=re.IGNORECASE)
 

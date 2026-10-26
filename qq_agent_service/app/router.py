@@ -29,7 +29,7 @@ from qq_agent_service.app.snowluma_account_runtime import active_snowluma_accoun
 from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT, maybe_handle_reset_command
+from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -2066,10 +2066,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return '现在消息有点多，稍后再试。', audit_events
     if weekly_report_control:
         audit_events.append({'event_type': 'weekly_report_rate_limit_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
-
-    handled_reset, reset_reply = maybe_handle_reset_command(content, group_id, user_id, user_id)
-    if handled_reset:
-        return reset_reply, audit_events
 
     pdf_decision = _request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {
         'content': content,

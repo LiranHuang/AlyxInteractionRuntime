@@ -41,6 +41,10 @@ OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
 SLASH_COMMANDS = frozenset({'/reset', '/new', '/models', '/status', '/stop', '/restart'})
+RESET_ALIASES = {
+    '重置本群上下文': 'group',
+    '重置我的私聊上下文': 'private',
+}
 
 
 def _available_models() -> list[str]:
@@ -226,9 +230,40 @@ def _pending_model_reservation(expires_at: int) -> dict[str, Any]:
     }
 
 
+def _reset_command_result(
+    *,
+    user_id: str | None,
+    reset_group_id: str,
+    command: str,
+    success_reply: str,
+) -> tuple[bool, str, str, None]:
+    conversation_id = build_conversation_id(reset_group_id, user_id)
+    _log('conversation_reset_requested', {'conversation_id': conversation_id, 'command': command})
+    reset_state = _reset_current_conversation(conversation_id, reset_group_id, user_id)
+    if not bool(reset_state.get('ok')):
+        return True, '重置失败，当前会话未改动喵。', 'reset', None
+    _log('conversation_reset_done', {
+        'conversation_id': conversation_id,
+        **reset_state,
+    })
+    return True, success_reply, 'reset', None
+
+
 def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str, str, dict[str, Any] | None]:
     """Return ``(handled, reply, reason, reservation)`` for the native owner path."""
     text = str(content or '').strip()
+    reset_scope = RESET_ALIASES.get(text)
+    if reset_scope:
+        if not is_system_master(user_id):
+            _log('qqma_session_control_denied', {'command': text, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+            return True, '这个重置指令暂时只给主人开放喵。', 'master_required', None
+        reset_group_id = str(group_id or '') if reset_scope == 'group' else ''
+        return _reset_command_result(
+            user_id=user_id,
+            reset_group_id=reset_group_id,
+            command=text,
+            success_reply='这个上下文我先帮你清掉了喵。',
+        )
     if not text.startswith('/'):
         handled, reply = _maybe_apply_pending_model(scene, user_id, group_id, text)
         return handled, reply, 'pending_model_selection' if handled else 'not_session_control', None
@@ -249,8 +284,12 @@ def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, co
         'message_id': str(message_id or ''),
     })
     if cmd == '/reset':
-        reset_state = _reset_current_conversation(conversation_id, group_id, user_id)
-        return True, '已重置当前会话上下文喵。' if bool(reset_state.get('ok')) else '重置失败，当前会话未改动喵。', 'reset', None
+        return _reset_command_result(
+            user_id=user_id,
+            reset_group_id=str(group_id or ''),
+            command=cmd,
+            success_reply='已重置当前会话上下文喵。',
+        )
     if cmd == '/new':
         previous_key, new_key = _rotate_session(scene, user_id, group_id)
         return True, f'已轮换绑定 session：\n旧: {previous_key or "无"}\n新: {new_key}', 'new', None
