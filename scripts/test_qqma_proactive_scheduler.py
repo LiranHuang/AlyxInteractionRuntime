@@ -1144,6 +1144,9 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
             {'consumer': 'profile_abstractor', 'subject_user_id': '1003', 'group_id': '1072756612', 'count': 1},
             {'consumer': 'profile_abstractor', 'subject_user_id': '1004', 'group_id': '1072756612', 'count': 1},
         ]}))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **_kwargs: [{
+            'group_id': '1072756612', 'fact_ids': ['l2_group_a', 'l2_group_b'],
+        }]))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', fake_user_batch))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'rebuild_l3_kg', fake_kg))
@@ -1152,13 +1155,14 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
 
     assert result['processed'] is True
     assert result['users_built'] == 3
-    assert result['groups_built'] == 1
+    assert result['groups_built'] == 1, result
     assert len(user_calls) == 1
     assert user_calls[0]['user_ids'] == ['1001', '1002', '1003']
     assert user_calls[0]['max_llm_calls'] == 1
     assert user_calls[0]['refresh_kg'] is False
     assert len(group_calls) == 1
     assert group_calls[0]['group_id'] == '1072756612'
+    assert group_calls[0]['required_group_fact_ids'] == ['l2_group_a', 'l2_group_b']
     assert group_calls[0]['max_groups'] == 1
     assert group_calls[0]['refresh_kg'] is False
     assert kg_calls == []
@@ -1177,21 +1181,24 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     user_calls: list[dict] = []
+    group_calls: list[dict] = []
     data = {'memory_build': {'l3_pending': {
         'user_ids': ['1004'],
-        'group_ids': [],
+        'group_ids': ['1072756612'],
         'pending_l2_items': 1,
         'next_due_at': 0,
     }}}
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': []}))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **_kwargs: []))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', lambda **kwargs: user_calls.append(kwargs) or {'ok': True, 'users_built': 1, 'failed_user_ids': []}))
-        stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', lambda **kwargs: {'ok': True, 'groups_built': 0}))
+        stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', lambda **kwargs: group_calls.append(kwargs) or {'ok': True, 'groups_built': 0}))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
         data, result = scheduler._process_l3_build_drain(data, 20_000.0)
 
     assert result['processed'] is True
     assert user_calls[0]['user_ids'] == ['1004']
+    assert group_calls == []
     pending = data['memory_build']['l3_pending']
     assert pending['user_ids'] == []
     assert pending['group_ids'] == []

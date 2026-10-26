@@ -669,6 +669,7 @@ def build_l3_group_profiles(
     max_llm_calls: int = DEFAULT_MAX_LLM_CALLS,
     timeout_seconds: int = DEFAULT_L3_TIMEOUT_SECONDS,
     refresh_kg: bool = True,
+    required_group_fact_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     source_db = db_path or l2_db_path()
     if not source_db.exists():
@@ -676,19 +677,99 @@ def build_l3_group_profiles(
     normalized_mode = _normalize_mode(mode)
     target_root = output_root or group_profile_root()
     target_root.mkdir(parents=True, exist_ok=True)
+    required_ids = set(_string_list(required_group_fact_ids or []))
+    requested_group_id = _safe_id(group_id)
+    if required_ids and not requested_group_id:
+        return {'ok': False, 'error': 'required_group_fact_ids_requires_group_id'}
     stats = L3BuildStats()
     con = connect_l2(source_db)
     try:
-        groups = _target_groups(con, group_id=_safe_id(group_id), max_groups=max_groups, min_l2_items=min_l2_items)
+        groups = _target_groups(con, group_id=requested_group_id, max_groups=max_groups, min_l2_items=min_l2_items)
         stats.users_seen = len(groups)
         written_paths: list[str] = []
         ledger_represented = 0
         ledger_not_promotable = 0
         ledger_unresolved = 0
         for gid in groups:
-            items = _load_group_l2_items(con, group_id=gid, limit=max_l2_items_per_group)
-            items, skipped_not_promotable = _l3_promotable_items(items)
+            required_items: list[L2SourceItem] = []
+            if required_ids:
+                pending_rows = pending_l3_consumer_rows(
+                    con,
+                    consumer=L3_PROFILE_CONSUMER,
+                    group_id=gid,
+                    fact_ids=required_ids,
+                    limit=max(1, len(required_ids)),
+                )
+                required_items = [
+                    _row_to_l2_item(row)
+                    for row in pending_rows
+                    if str(row['id'] or '') in required_ids
+                    and not _safe_id(row['subject_user_id'])
+                    and str(row['scope'] or '') == 'group'
+                ]
+                if not required_items:
+                    # The scheduler raced with another consumer or received a
+                    # stale queue key.  Never turn that into a broad rebuild.
+                    stats.users_skipped += 1
+                    continue
+                if len(required_items) > max(1, int(max_l2_items_per_group)):
+                    return {
+                        'ok': False,
+                        'error': 'required_group_facts_exceed_input_limit',
+                        'group_id': gid,
+                        'required_group_facts': len(required_items),
+                    }
+            broad_capacity = max(0, int(max_l2_items_per_group) - len(required_items))
+            broad_items = (
+                _load_group_l2_items(con, group_id=gid, limit=broad_capacity)
+                if broad_capacity else []
+            )
+            source_items = list({item.id: item for item in [*required_items, *broad_items]}.values())
+            rejected_by_reason = {
+                item.id: reason
+                for item in source_items
+                if (reason := _l3_promotion_reject_reason(item))
+            }
+            selected_required_ids = {item.id for item in required_items}
+            structural_not_promotable = {
+                fact_id: reason
+                for fact_id, reason in rejected_by_reason.items()
+                if fact_id in selected_required_ids
+            }
+            if structural_not_promotable:
+                now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+                for fact_id, reason in structural_not_promotable.items():
+                    mark_l3_consumer_jobs(
+                        con,
+                        consumer=L3_PROFILE_CONSUMER,
+                        fact_ids=[fact_id],
+                        status='processed',
+                        processed_at=now,
+                        output_refs=[f'not_promotable:structural_{reason}'],
+                    )
+            items = [item for item in source_items if item.id not in rejected_by_reason]
+            skipped_not_promotable = len(rejected_by_reason)
             stats.l2_items_skipped_not_promotable += skipped_not_promotable
+            pending_required_ids = selected_required_ids - set(structural_not_promotable)
+            if required_ids and not pending_required_ids:
+                existing = read_json_object(group_profile_path(gid, root=target_root), missing_ok=True)
+                if existing:
+                    profile, _, _, _ = _build_group_profile_document(
+                        group_id=gid,
+                        items=[],
+                        extracted={section: [] for section in GROUP_SECTIONS},
+                        mode=normalized_mode,
+                        source_db=source_db,
+                        max_profile_items_per_section=max_profile_items_per_section,
+                        existing_profile=existing,
+                        refreshed_l2_ids=selected_required_ids,
+                    )
+                    path = group_profile_path(gid, root=target_root)
+                    _write_json_atomic(path, profile)
+                    written_paths.append(str(path))
+                ledger_not_promotable += len(structural_not_promotable)
+                stats.users_skipped += 1
+                continue
             if len(items) < max(1, int(min_l2_items or DEFAULT_MIN_L2_ITEMS)):
                 stats.users_skipped += 1
                 continue
@@ -707,7 +788,9 @@ def build_l3_group_profiles(
                 except Exception as exc:
                     stats.parse_failures += 1
                     stats.users_skipped += 1
-                    owned_ids = [item.id for item in items if not _safe_id(item.subject_user_id)]
+                    owned_ids = pending_required_ids if required_ids else {
+                        item.id for item in items if not _safe_id(item.subject_user_id)
+                    }
                     if owned_ids:
                         mark_l3_consumer_jobs(
                             con,
@@ -719,6 +802,7 @@ def build_l3_group_profiles(
                     continue
             else:
                 extracted = _deterministic_group_profile(items)
+            existing = read_json_object(group_profile_path(gid, root=target_root), missing_ok=True) if required_ids else {}
             profile, accepted, rejected, returned = _build_group_profile_document(
                 group_id=gid,
                 items=items,
@@ -726,11 +810,15 @@ def build_l3_group_profiles(
                 mode=normalized_mode,
                 source_db=source_db,
                 max_profile_items_per_section=max_profile_items_per_section,
+                existing_profile=existing,
+                refreshed_l2_ids=selected_required_ids if required_ids else None,
             )
             stats.profile_items_returned += returned
             stats.profile_items_accepted += accepted
             stats.profile_items_rejected += rejected
-            owned_ids = {item.id for item in items if not _safe_id(item.subject_user_id)}
+            owned_ids = pending_required_ids if required_ids else {
+                item.id for item in items if not _safe_id(item.subject_user_id)
+            }
             represented_ids = _profile_evidence_ids(profile, sections=GROUP_SECTIONS) & owned_ids
             not_promotable = _not_promotable_decisions(extracted, allowed_l2_ids=owned_ids)
             not_promotable = {
@@ -800,6 +888,7 @@ def build_l3_group_profiles(
         'l2_items_represented': ledger_represented,
         'l2_items_not_promotable': ledger_not_promotable,
         'l2_items_unresolved': ledger_unresolved,
+        'required_group_facts': len(required_ids),
         'l3_kg': kg_result,
     }
 
@@ -3231,6 +3320,8 @@ def _build_group_profile_document(
     mode: str,
     source_db: Path,
     max_profile_items_per_section: int,
+    existing_profile: dict[str, Any] | None = None,
+    refreshed_l2_ids: set[str] | None = None,
 ) -> tuple[dict[str, Any], int, int, int]:
     now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
     evidence_by_id = {item.id: item for item in items}
@@ -3267,9 +3358,23 @@ def _build_group_profile_document(
             if len(sections[section]) >= max(1, int(max_profile_items_per_section or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION)):
                 break
     conflicts = _normalize_group_conflicts(extracted.get('conflicts'), group_id=group_id, evidence_by_id=evidence_by_id, updated_at=now)
+    if existing_profile:
+        sections = _merge_existing_group_profile_sections(
+            sections=sections,
+            existing_profile=existing_profile,
+            source_db=source_db,
+            max_items=max_profile_items_per_section,
+            refreshed_l2_ids=refreshed_l2_ids if refreshed_l2_ids is not None else set(evidence_by_id),
+        )
     evidence_l2_ids = sorted({l2_id for values in sections.values() for item in values for l2_id in item['evidence_l2_ids']})
-    source_ids = sorted({source_id for l2_id in evidence_l2_ids for source_id in evidence_by_id[l2_id].source_ids})
-    subject_user_ids = sorted({evidence_by_id[l2_id].subject_user_id for l2_id in evidence_l2_ids if evidence_by_id[l2_id].subject_user_id})
+    source_ids = sorted({
+        *{source_id for l2_id in evidence_l2_ids for source_id in (evidence_by_id[l2_id].source_ids if l2_id in evidence_by_id else [])},
+        *_string_list(((existing_profile or {}).get('evidence') or {}).get('source_ids')),
+    })
+    subject_user_ids = sorted({
+        *{evidence_by_id[l2_id].subject_user_id for l2_id in evidence_l2_ids if l2_id in evidence_by_id and evidence_by_id[l2_id].subject_user_id},
+        *_string_list(((existing_profile or {}).get('evidence') or {}).get('subject_user_ids')),
+    })
     confidences = [float(item['confidence']) for values in sections.values() for item in values]
     profile = {
         'schema_version': GROUP_SCHEMA_VERSION,
@@ -3301,6 +3406,42 @@ def _build_group_profile_document(
     }
     _attach_entity_index(profile, sections=GROUP_SECTIONS, subject_type='group')
     return profile, accepted, rejected, returned
+
+
+def _merge_existing_group_profile_sections(
+    *,
+    sections: dict[str, list[dict[str, Any]]],
+    existing_profile: dict[str, Any],
+    source_db: Path,
+    max_items: int,
+    refreshed_l2_ids: set[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Keep active group claims not re-abstracted by this exact queue slice."""
+    evidence_ids = {
+        l2_id
+        for section in GROUP_SECTIONS
+        for item in (existing_profile.get(section) if isinstance(existing_profile.get(section), list) else [])
+        if isinstance(item, dict) and str(item.get('status') or 'active') == 'active'
+        for l2_id in _string_list(item.get('evidence_l2_ids'))
+    }
+    active_evidence = _active_l2_ids(db_path=source_db) & evidence_ids
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for section in GROUP_SECTIONS:
+        new_items = list(sections.get(section) or [])
+        seen = {_norm(str(item.get('text') or '')) for item in new_items if isinstance(item, dict)}
+        for item in existing_profile.get(section) if isinstance(existing_profile.get(section), list) else []:
+            if not isinstance(item, dict) or str(item.get('status') or 'active') != 'active':
+                continue
+            evidence = set(_string_list(item.get('evidence_l2_ids')))
+            if not evidence or not (evidence & active_evidence) or evidence & refreshed_l2_ids:
+                continue
+            key = _norm(str(item.get('text') or ''))
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            new_items.append(item)
+        merged[section] = new_items[:max(1, int(max_items or DEFAULT_MAX_PROFILE_ITEMS_PER_SECTION))]
+    return merged
 
 
 def _normalize_profile_item(

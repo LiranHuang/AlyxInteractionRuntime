@@ -2654,6 +2654,7 @@ def pending_l3_consumer_rows(
     consumer: str,
     user_id: str = '',
     group_id: str = '',
+    fact_ids: Iterable[str] = (),
     limit: int = 48,
 ) -> list[sqlite3.Row]:
     clauses = [
@@ -2670,6 +2671,10 @@ def pending_l3_consumer_rows(
     if group_id:
         clauses.append('i.group_id = ?')
         params.append(_safe_id(group_id))
+    requested_ids = list(dict.fromkeys(str(value).strip() for value in fact_ids if str(value).strip()))
+    if requested_ids:
+        clauses.append(f"i.id IN ({','.join('?' for _ in requested_ids)})")
+        params.extend(requested_ids)
     params.append(max(1, int(limit or 48)))
     return con.execute(
         f'''
@@ -2685,6 +2690,59 @@ def pending_l3_consumer_rows(
         ''',
         params,
     ).fetchall()
+
+
+def pending_l3_group_profile_work(
+    *,
+    db_path: Path | None = None,
+    max_groups: int = 1,
+    max_facts_per_group: int = 24,
+) -> list[dict[str, Any]]:
+    """Return bounded, exact group-owned profile work without broad rebuilding.
+
+    A group profile only owns group-scope facts with an empty subject.  User
+    facts may carry the same group id, but are consumed by the user-profile
+    worker and must never make the group worker rebuild an arbitrary slice of
+    that group.
+    """
+    source_db = db_path or l2_db_path()
+    if not source_db.exists():
+        return []
+    con = connect_l2(source_db)
+    try:
+        rows = con.execute(
+            '''
+            SELECT i.id, i.group_id
+            FROM l3_consumer_jobs AS j
+            JOIN l2_items AS i ON i.id = j.l2_fact_id
+            WHERE j.consumer = ?
+              AND j.processor_version = ?
+              AND j.status IN ('pending', 'failed')
+              AND i.status = 'active'
+              AND j.l2_revision = i.revision
+              AND i.scope = 'group'
+              AND i.subject_user_id = ''
+              AND i.group_id != ''
+            ORDER BY i.group_id ASC, j.created_at ASC, i.id ASC
+            ''',
+            (L3_PROFILE_CONSUMER, L3_CONSUMER_PROCESSOR_VERSIONS[L3_PROFILE_CONSUMER]),
+        ).fetchall()
+    finally:
+        con.close()
+    work_by_group: dict[str, list[str]] = {}
+    for row in rows:
+        group_id = _safe_id(row['group_id'])
+        fact_id = str(row['id'] or '').strip()
+        if not group_id or not fact_id:
+            continue
+        facts = work_by_group.setdefault(group_id, [])
+        if len(facts) < max(1, int(max_facts_per_group or 24)):
+            facts.append(fact_id)
+    return [
+        {'group_id': group_id, 'fact_ids': fact_ids}
+        for group_id, fact_ids in list(work_by_group.items())[:max(1, int(max_groups or 1))]
+        if fact_ids
+    ]
 
 
 def mark_l3_consumer_jobs(

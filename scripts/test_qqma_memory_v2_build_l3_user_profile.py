@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
+from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as recall_l3
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_user_profile
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
@@ -84,7 +85,162 @@ def test_incremental_profile_replaces_all_claims_from_refreshed_l2_id(tmp_path: 
     assert '偏好直接交流。' in texts
 
 
+def test_exact_group_queue_settles_only_requested_facts_and_preserves_profile_claims(tmp_path: Path) -> None:
+    db_path = tmp_path / 'l2.sqlite3'
+    group_root = tmp_path / 'groups'
+    group_root.mkdir()
+
+    def item(fact_id: str, content: str, *, subject: str = '', group: str = 'g1') -> L2Item:
+        return L2Item(
+            id=fact_id,
+            content=content,
+            subject_user_id=subject,
+            group_id=group,
+            scope='group',
+            confidence=0.9,
+            source_type='test',
+            source_ids=[f'source-{fact_id}'],
+            created_at='2026-10-26T00:00:00+00:00',
+            last_seen_at='2026-10-26T00:00:00+00:00',
+            quality_flags=['test'],
+            embedding=[1.0, 0.0],
+            metadata={'memory_kind': l2.MEMORY_KIND_GROUP_LEXICON},
+        )
+
+    required_ids = ['l2_required_a', 'l2_required_b', 'l2_required_c']
+    source_items = [
+        item('l2_prior', '群内长期规则：发布前需要审核。'),
+        item(required_ids[0], '本群把“键帽”用作贱猫的语境词。'),
+        item(required_ids[1], '本群把“键盘”用作贱猫的语境词。'),
+        item(required_ids[2], '本群把“键鼠”用作贱猫的语境词。'),
+        item('l2_unrelated', '本群常聊 WOTB。'),
+        item('l2_wrong_group', '其他群规则。', group='g2'),
+        item('l2_user_owned', '用户个人偏好。', subject='u1'),
+    ]
+    for source_item in source_items:
+        _insert_l2(
+            db_path,
+            item_id=source_item.id,
+            user_id=source_item.subject_user_id,
+            content=source_item.content,
+            group_id=source_item.group_id,
+            metadata=source_item.metadata,
+        )
+    con = connect_l2(db_path)
+    try:
+        for source_item in source_items:
+            l2._enqueue_l3_consumer_jobs(con, fact_id=source_item.id, revision=1, created_at=source_item.last_seen_at)
+        con.commit()
+    finally:
+        con.close()
+    work = l2.pending_l3_group_profile_work(db_path=db_path, max_groups=1, max_facts_per_group=24)
+    assert work[0]['group_id'] == 'g1'
+    assert set(required_ids).issubset(set(work[0]['fact_ids']))
+    assert 'l2_user_owned' not in work[0]['fact_ids']
+    (group_root / 'g1.json').write_text(json.dumps({
+        'schema_version': l3.GROUP_SCHEMA_VERSION,
+        'group_id': 'g1',
+        'rules': [{
+            'id': 'l3_prior', 'type': 'rules', 'text': '群内长期规则：发布前需要审核。',
+            'status': 'active', 'confidence': 0.9, 'evidence_l2_ids': ['l2_prior'],
+        }],
+        **{section: [] for section in l3.GROUP_SECTIONS if section != 'rules'},
+        'evidence': {'l2_item_ids': ['l2_prior'], 'source_ids': [], 'subject_user_ids': []},
+    }, ensure_ascii=False), encoding='utf-8')
+
+    old_call = l3._call_l3_extractor
+    l3._call_l3_extractor = lambda *_args, **_kwargs: json.dumps({
+        'rules': [{'text': '本群语境词“键帽”用于理解内部称呼。', 'confidence': 0.9, 'evidence_l2_ids': [required_ids[0]]}],
+        'atmosphere': [], 'topics': [], 'boundaries': [], 'relationships': [], 'stable_facts': [], 'conflicts': [],
+        'not_promotable': [
+            {'l2_id': required_ids[1], 'reason': 'duplicate_lexicon'},
+            {'l2_id': required_ids[2], 'reason': 'duplicate_lexicon'},
+        ],
+    }, ensure_ascii=False)
+    try:
+        result = l3.build_l3_group_profiles(
+            group_id='g1', db_path=db_path, output_root=group_root, mode=l3.EXTRACTION_MODE_LLM,
+            min_l2_items=1, max_l2_items_per_group=3, max_llm_calls=1, refresh_kg=False,
+            required_group_fact_ids=required_ids,
+        )
+    finally:
+        l3._call_l3_extractor = old_call
+    assert result['required_group_facts'] == 3
+    assert result['l2_items_represented'] == 1
+    assert result['l2_items_not_promotable'] >= 0
+    profile = json.loads((group_root / 'g1.json').read_text(encoding='utf-8'))
+    assert any(entry['text'] == '群内长期规则：发布前需要审核。' for entry in profile['rules'])
+    con = connect_l2(db_path)
+    try:
+        statuses = {
+            str(row['l2_fact_id']): (str(row['status']), str(row['output_refs_json']))
+            for row in con.execute("SELECT l2_fact_id, status, output_refs_json FROM l3_consumer_jobs WHERE consumer = 'profile_abstractor'")
+        }
+    finally:
+        con.close()
+    assert all(statuses[fact_id][0] == 'processed' for fact_id in required_ids), statuses
+    assert 'represented:l3_group_profile:g1:l2_required_a' in statuses['l2_required_a'][1]
+    assert statuses['l2_unrelated'][0] == 'pending'
+    assert statuses['l2_wrong_group'][0] == 'pending'
+    assert statuses['l2_user_owned'][0] == 'pending'
+
+    before_stale = (group_root / 'g1.json').read_text(encoding='utf-8')
+    stale_calls: list[str] = []
+    l3._call_l3_extractor = lambda *args, **_kwargs: stale_calls.append(str(args[0])) or '{}'
+    try:
+        stale = l3.build_l3_group_profiles(
+            group_id='g1', db_path=db_path, output_root=group_root, mode=l3.EXTRACTION_MODE_LLM,
+            min_l2_items=1, max_l2_items_per_group=1, max_llm_calls=1, refresh_kg=False,
+            required_group_fact_ids=['l2_wrong_group'],
+        )
+    finally:
+        l3._call_l3_extractor = old_call
+    assert stale['groups_built'] == 0
+    assert stale_calls == []
+    assert (group_root / 'g1.json').read_text(encoding='utf-8') == before_stale
+
+    _insert_l2(db_path, item_id='l2_structural', user_id='', content='', group_id='g1')
+    con = connect_l2(db_path)
+    try:
+        l2._enqueue_l3_consumer_jobs(con, fact_id='l2_structural', revision=1, created_at='2026-10-26T00:00:00+00:00')
+        con.commit()
+    finally:
+        con.close()
+    profile = json.loads((group_root / 'g1.json').read_text(encoding='utf-8'))
+    profile['stable_facts'].append({
+        'id': 'l3_structural', 'type': 'stable_facts', 'text': '应被拒绝的旧群结论。',
+        'status': 'active', 'confidence': 0.9, 'evidence_l2_ids': ['l2_structural'],
+    })
+    (group_root / 'g1.json').write_text(json.dumps(profile, ensure_ascii=False), encoding='utf-8')
+    structural_calls: list[str] = []
+    l3._call_l3_extractor = lambda *args, **_kwargs: structural_calls.append(str(args[0])) or '{}'
+    try:
+        structural = l3.build_l3_group_profiles(
+            group_id='g1', db_path=db_path, output_root=group_root, mode=l3.EXTRACTION_MODE_LLM,
+            min_l2_items=1, max_l2_items_per_group=1, max_llm_calls=1, refresh_kg=False,
+            required_group_fact_ids=['l2_structural'],
+        )
+    finally:
+        l3._call_l3_extractor = old_call
+    assert structural_calls == []
+    assert structural['l2_items_not_promotable'] == 1
+    profile = json.loads((group_root / 'g1.json').read_text(encoding='utf-8'))
+    assert not any('应被拒绝的旧群结论。' == entry.get('text') for entry in profile['stable_facts'])
+    con = connect_l2(db_path)
+    try:
+        structural_status = con.execute(
+            "SELECT status FROM l3_consumer_jobs WHERE consumer = 'profile_abstractor' AND l2_fact_id = 'l2_structural'"
+        ).fetchone()
+    finally:
+        con.close()
+    assert structural_status['status'] == 'processed'
+
+
 def main() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        test_incremental_profile_replaces_all_claims_from_refreshed_l2_id(Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        test_exact_group_queue_settles_only_requested_facts_and_preserves_profile_claims(Path(tmp))
     recall_l3.embed_text = lambda _text: [1.0] + [0.0] * (VECTOR_DIMENSIONS - 1)  # type: ignore[assignment]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
