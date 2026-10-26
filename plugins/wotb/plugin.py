@@ -14,8 +14,8 @@ _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
 WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
 WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
-WOTB_IDENTITY_BYPASS_OPERATION = 'wotb.identity_bypass_classification.v1'
 WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
+WOTB_CHAT_GATE_BYPASS_OPERATION = 'wotb.chat_gate_bypass_decision.v1'
 WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates.v1'
 WOTB_NEWS_WATCHER_START_OPERATION = 'wotb.news_watcher_start.v1'
 WOTB_NEWS_WATCHER_STOP_OPERATION = 'wotb.news_watcher_stop.v1'
@@ -44,6 +44,17 @@ class WotbRouteService:
 
     def is_identity_bypass_command_text(self, text: str) -> bool:
         return bool(wotb_runtime.is_identity_bypass_command_text(text))
+
+    def chat_gate_bypass_decision(self, text: str, *, help_command: bool, acl_command: bool) -> str:
+        """Decide whether the WoTB identity gate is inapplicable to this turn.
+
+        Help and ACL parsing stay with their canonical owners.  The framework
+        supplies those already-classified facts; this plugin owns the final
+        bypass policy together with its binding-confirmation grammar.
+        """
+        if not str(text or '').strip() or help_command is True or acl_command is True:
+            return 'bypass'
+        return 'bypass' if self.is_identity_bypass_command_text(text) else 'enforce'
 
     def chat_gate_identity_check(self, context: dict[str, Any], content: str = '') -> dict[str, Any]:
         return wotb_runtime.chat_gate_wotb_identity_check(context, content)
@@ -134,9 +145,16 @@ class WotbPlugin:
         if operation == WOTB_COMMAND_CLASSIFICATION_OPERATION:
             decision = {'matches': self.service.looks_like_command(str(payload.get('text') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
-        if operation == WOTB_IDENTITY_BYPASS_OPERATION:
-            decision = {'bypass': self.service.is_identity_bypass_command_text(str(payload.get('text') or ''))}
-            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_CHAT_GATE_BYPASS_OPERATION:
+            outcome = self.service.chat_gate_bypass_decision(
+                str(payload.get('text') or ''),
+                help_command=payload.get('help_command') is True,
+                acl_command=payload.get('acl_command') is True,
+            )
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'wotb_operation': operation,
+                'decision': {'outcome': outcome},
+            })
         if operation == WOTB_CHAT_GATE_OPERATION:
             gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
             try:

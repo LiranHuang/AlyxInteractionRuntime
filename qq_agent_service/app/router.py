@@ -650,9 +650,21 @@ def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
     return dict(binding) if isinstance(binding, dict) else None
 
 
-def _wotb_identity_bypass(text: str) -> bool:
-    decision = _request_plugin_decision('wotb', 'wotb.identity_bypass_classification.v1', {'text': text})
-    return bool(isinstance(decision, dict) and decision.get('bypass') is True)
+def _wotb_chat_gate_bypass_decision(*, text: str, help_command: bool, acl_command: bool) -> bool:
+    """Decode the strict, fail-closed WoTB chat-gate bypass receipt."""
+    try:
+        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_bypass_decision.v1', {
+            'text': str(text or ''),
+            'help_command': help_command is True,
+            'acl_command': acl_command is True,
+        })
+    except Exception:
+        return False
+    return bool(
+        isinstance(decision, dict)
+        and set(decision) == {'outcome'}
+        and decision.get('outcome') == 'bypass'
+    )
 
 
 def _wotb_chat_gate_decision(context: dict[str, Any], content: str) -> dict[str, Any] | None:
@@ -1617,19 +1629,13 @@ def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
     return bool(isinstance(decision, dict) and decision.get('is_help') is True)
 
 
-def _is_chat_gate_bypass(content: str, message_segments: list[dict] | None) -> bool:
+def _chat_gate_bypass_decision(content: str, message_segments: list[dict] | None) -> bool:
     text = _strip_mentions(content, message_segments).strip()
-    if not text:
-        return True
-    if _is_help_command(content, message_segments):
-        return True
-    if _wotb_identity_bypass(text):
-        return True
-    if parse_acl_command(text)[0]:
-        return True
-    if text in {'团长帮助', '副团长帮助', 'help leader', 'help deputy', 'leader help', 'deputy help'}:
-        return True
-    return False
+    return _wotb_chat_gate_bypass_decision(
+        text=text,
+        help_command=_is_help_command(content, message_segments),
+        acl_command=parse_acl_command(text)[0] is True,
+    )
 
 
 QQ_STICKER_IMAGE_MARKER_KEYS = {
@@ -2342,7 +2348,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     except Exception as exc:
         audit_events.append({'event_type': 'snowluma_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
-    bypass_hit = _is_chat_gate_bypass(content, message_segments)
+    bypass_hit = _chat_gate_bypass_decision(content, message_segments) if chat_gate_enabled else False
     if chat_gate_enabled and trusted_identity:
         bypass_hit = True
         audit_events.append({'event_type': 'chat_gate_identity_trusted_adapter_bypass', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'identity_source': 'qqbot_explicit_mapping'}})

@@ -7,26 +7,51 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.router import _is_chat_gate_bypass  # noqa: E402
+from qqa_plugin_sdk import PluginContext  # noqa: E402
+from plugins.wotb.plugin import WOTB_CHAT_GATE_BYPASS_OPERATION, WotbPlugin  # noqa: E402
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
 
+def _chat_gate_bypass(plugin: WotbPlugin, text: str, *, help_command: object = False, acl_command: object = False) -> dict:
+    routed = plugin.on_message(PluginContext(
+        content='',
+        extras={
+            '_qqa_internal_operation': WOTB_CHAT_GATE_BYPASS_OPERATION,
+            '_qqa_internal_payload': {
+                'text': text,
+                'help_command': help_command,
+                'acl_command': acl_command,
+            },
+        },
+    )).to_legacy()
+    assert isinstance(routed, dict)
+    decision = routed.get('decision')
+    assert isinstance(decision, dict)
+    return decision
+
+
 def main() -> None:
+    plugin = WotbPlugin()
     normal_chat = '可是军团群就是我的家，群友都是我的家人怎么办'
     assert not wotb_stats._is_auto_bind_confirmation_text(normal_chat)  # noqa: SLF001
     assert not wotb_stats.is_identity_bypass_command_text(normal_chat)
-    assert not _is_chat_gate_bypass(normal_chat, [])
+    assert _chat_gate_bypass(plugin, normal_chat) == {'outcome': 'enforce'}
     assert wotb_stats.maybe_handle_auto_bind_confirmation(normal_chat, {'scene': 'group', 'group_id': '111840729', 'user_id': '534612161'}) is None
 
     for text in ['确认绑定', '确认绑定第1个', '绑定这个', '就这个', '是我的', '是我的账号']:
         assert wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
         assert wotb_stats.is_identity_bypass_command_text(text), text
-        assert _is_chat_gate_bypass(text, []), text
+        assert _chat_gate_bypass(plugin, text) == {'outcome': 'bypass'}, text
 
     for text in ['替 @A团 _BA_Ushio_Noa_ 确认绑定', '替@A团_BA_Ushio_Noa_确认绑定第1个']:
         assert wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
         assert wotb_stats.is_identity_bypass_command_text(text), text
-        assert _is_chat_gate_bypass(text, []), text
+        assert _chat_gate_bypass(plugin, text) == {'outcome': 'bypass'}, text
+
+    assert _chat_gate_bypass(plugin, '', help_command=False, acl_command=False) == {'outcome': 'bypass'}
+    assert _chat_gate_bypass(plugin, normal_chat, help_command=True, acl_command=False) == {'outcome': 'bypass'}
+    assert _chat_gate_bypass(plugin, normal_chat, help_command=False, acl_command=True) == {'outcome': 'bypass'}
+    assert _chat_gate_bypass(plugin, normal_chat, help_command='true', acl_command=1) == {'outcome': 'enforce'}
 
     for text in ['这是我的家', '群友都是我的家人', '这个就是我的家', '他是我的队友']:
         assert not wotb_stats._is_auto_bind_confirmation_text(text), text  # noqa: SLF001
