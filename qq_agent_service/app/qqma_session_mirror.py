@@ -1697,8 +1697,14 @@ def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: 
     while not STOP.is_set():
         try:
             POLL_WAKE.clear()
+            # Let scan_once own the live route snapshot.  In particular, it
+            # must run pending-run expiry before it selects routes to poll;
+            # passing a preselected snapshot intentionally bypasses that
+            # maintenance path for explicit/test callers.
+            scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers)
+            # Re-read after scanning: an expiry can clear the final pending
+            # run, and an old snapshot must not keep the listener at 0.5 s.
             route_list = active_routes()
-            scan_once(worker_url=worker_url, dry_run=dry_run, max_workers=mirror_workers, routes=route_list)
             wait_seconds = fast_poll_seconds if _has_pending_route(route_list) else poll_interval_seconds
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])

@@ -1037,7 +1037,7 @@ def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_
 def test_private_duplicate_signature_suppresses_before_affinity_and_send():
     old_post = mirror._post_json
     old_claim = mirror.claim_route_delivery_signature
-    old_apply = mirror.apply_affinity_delta
+    old_apply = mirror._apply_output_affinity
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
@@ -1062,7 +1062,7 @@ def test_private_duplicate_signature_suppresses_before_affinity_and_send():
             'text': '{"user_id":"1","reply":"图来了","safety":"ok","affinity":{"delta_affinity":1}}',
         }]}
         mirror.claim_route_delivery_signature = lambda *a, **k: False
-        mirror.apply_affinity_delta = lambda **kwargs: apply_calls.append(kwargs) or {'updated': True}
+        mirror._apply_output_affinity = lambda *args, **kwargs: apply_calls.append((args, kwargs)) or {'updated': True}
         mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
         mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
@@ -1070,7 +1070,7 @@ def test_private_duplicate_signature_suppresses_before_affinity_and_send():
     finally:
         mirror._post_json = old_post
         mirror.claim_route_delivery_signature = old_claim
-        mirror.apply_affinity_delta = old_apply
+        mirror._apply_output_affinity = old_apply
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
@@ -1259,6 +1259,33 @@ def test_mirror_listener_wakes_immediately_on_route_activation():
         mirror.active_routes = old_active
 
 
+def test_mirror_listener_runs_expiry_before_live_route_selection():
+    old_expiry = mirror._notify_expired_pending_routes
+    old_active = mirror.active_routes
+    calls = []
+    mirror.STOP.clear()
+    mirror.POLL_WAKE.clear()
+    try:
+        def fake_expiry(**kwargs):
+            calls.append(kwargs)
+            mirror.STOP.set()
+            mirror.POLL_WAKE.set()
+            return 0
+
+        mirror._notify_expired_pending_routes = fake_expiry
+        mirror.active_routes = lambda: []
+        thread = threading.Thread(target=mirror._loop, args=('http://worker', 60.0, True, 1), daemon=True)
+        thread.start()
+        thread.join(timeout=1.0)
+        assert not thread.is_alive()
+        assert calls == [{'dry_run': True}]
+    finally:
+        mirror.STOP.set()
+        mirror.POLL_WAKE.set()
+        mirror._notify_expired_pending_routes = old_expiry
+        mirror.active_routes = old_active
+
+
 def test_mirror_sends_private_pending_run_expiry_notice():
     old_expire = mirror.expire_pending_routes_without_final
     old_active = mirror.active_routes
@@ -1351,6 +1378,7 @@ if __name__ == '__main__':
     test_mirror_does_not_poll_when_no_routes()
     test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes()
     test_mirror_listener_wakes_immediately_on_route_activation()
+    test_mirror_listener_runs_expiry_before_live_route_selection()
     test_mirror_sends_private_pending_run_expiry_notice()
     test_polling_audit_cleanup_removes_only_expired_polling_events()
     print('OK: QQMA active polling windows verified')
