@@ -20,7 +20,6 @@ def _request(content: str, **extra: object) -> dict | None:
         'group_id': 'group',
         'message_segments': [],
         'target_user_id': '',
-        'target_display_name': '',
     }
     payload.update(extra)
     return request_plugin_decision('persona_progression', persona_progression.AFFINITY_COMMAND_OPERATION, payload)
@@ -99,6 +98,59 @@ def test_real_target_operation_owns_authorization_mutation_and_failure() -> None
             setattr(persona_progression, name, value)
 
 
+def test_persona_owns_at_target_display_resolution_with_legacy_fallbacks() -> None:
+    originals = {
+        'is_system_master': persona_progression.is_system_master,
+        'is_affinity_external_query_protected': persona_progression.is_affinity_external_query_protected,
+        'get_affinity_status_text': persona_progression.get_affinity_status_text,
+        'get_snowluma_client': persona_progression.get_snowluma_client,
+    }
+    lookups: list[tuple[str, str, bool]] = []
+
+    class FakeSnowluma:
+        def get_group_member_identity(self, group_id, user_id, no_cache=False):
+            lookups.append((group_id, user_id, no_cache))
+            if user_id == 'empty':
+                return {'ok': True, 'card': '', 'nickname': 'Snow 昵称'}
+            if user_id == 'missing':
+                return {'ok': False}
+            if user_id == 'broken':
+                raise RuntimeError('unavailable')
+            return {'ok': True, 'card': 'Snow 名片', 'nickname': 'Snow 昵称'}
+
+    try:
+        persona_progression.is_system_master = lambda uid: uid == 'master'
+        persona_progression.is_affinity_external_query_protected = lambda _uid: False
+        persona_progression.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        persona_progression.get_snowluma_client = lambda: FakeSnowluma()
+        command = '查看 @目标 好感度'
+        assert _request(command, actor_user_id='master', target_user_id='target', message_segments=[
+            {'type': 'at', 'data': {'qq': 'other', 'card': '别的人'}},
+            {'type': 'at', 'data': {'qq': 'target', 'card': '名片', 'name': '名称', 'display': '显示', 'nickname': '昵称'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:target:True:名片'}
+        assert not lookups
+        assert _request(command, actor_user_id='master', target_user_id='target', message_segments=[
+            {'type': 'at', 'data': {'qq': 'target', 'name': 'target'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:target:True:target'}
+        assert not lookups
+        assert _request(command, actor_user_id='master', target_user_id='empty', message_segments=[
+            {'type': 'at', 'data': {'qq': 'empty'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:empty:True:Snow 昵称'}
+        assert lookups == [('group', 'empty', False)]
+        assert _request(command, actor_user_id='master', target_user_id='missing', message_segments=[
+            {'type': 'at', 'data': {'qq': 'missing'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:missing:True:missing'}
+        assert _request(command, actor_user_id='master', target_user_id='broken', message_segments=[
+            {'type': 'at', 'data': {'qq': 'broken'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:broken:True:broken'}
+        assert _request('普通聊天', actor_user_id='master', target_user_id='target', message_segments=[
+            {'type': 'at', 'data': {'qq': 'target'}},
+        ]) == {'outcome': 'pass'}
+    finally:
+        for name, value in originals.items():
+            setattr(persona_progression, name, value)
+
+
 def test_non_at_service_returns_only_a_strict_persona_owned_receipt() -> None:
     originals = {
         'get_affinity_status_text': persona_progression.get_affinity_status_text,
@@ -172,13 +224,18 @@ def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() 
     for retired in (
         'def _parse_affinity_command', 'get_affinity_status_text(', 'get_memory_album_text(',
         'get_weekly_settlement_text(', 'is_affinity_external_query_protected(',
-        'set_affinity_score(', 'reset_affinity(',
+        'set_affinity_score(', 'reset_affinity(', 'def _affinity_target_display_name',
     ):
         assert retired not in source
     original = router._request_plugin_decision
     try:
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': '插件回包'}
+        captured: list[dict] = []
+        def handled(_plugin, _operation, payload):
+            captured.append(dict(payload))
+            return {'outcome': 'handled', 'reply': '插件回包'}
+        router._request_plugin_decision = handled
         assert router._route_affinity_command(content='我的好感度', user_id='u', group_id='g', message_segments=[], audit_events=[]) == '插件回包'
+        assert captured == [{'content': '我的好感度', 'actor_user_id': 'u', 'group_id': 'g', 'message_segments': [], 'target_user_id': ''}]
         router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
         assert router._route_affinity_command(content='普通聊天', user_id='u', group_id='g', message_segments=[], audit_events=[]) is None
         router._request_plugin_decision = lambda *_args, **_kwargs: None
@@ -194,6 +251,7 @@ def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() 
 if __name__ == '__main__':
     test_real_target_operation_handles_self_and_passes_noncommands()
     test_real_target_operation_owns_authorization_mutation_and_failure()
+    test_persona_owns_at_target_display_resolution_with_legacy_fallbacks()
     test_non_at_service_returns_only_a_strict_persona_owned_receipt()
     test_router_only_normalizes_transport_context_and_decodes_strict_receipts()
     print('OK: persona affinity command projection passed')

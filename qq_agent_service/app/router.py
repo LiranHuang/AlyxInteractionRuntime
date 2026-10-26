@@ -370,16 +370,12 @@ def _route_affinity_command(
 ) -> str | None:
     """Normalize QQ mention context, then delegate all affinity command policy to its plugin."""
     target_user_id = str(extract_acl_target_from_segments(message_segments or []) or '').strip()
-    target_display_name = _affinity_target_display_name(
-        target_user_id, message_segments, group_id=str(group_id or ''),
-    ) if target_user_id else ''
     decision = _request_plugin_decision('persona_progression', 'persona_progression.affinity_command.v1', {
         'content': str(content or ''),
         'actor_user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
         'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
         'target_user_id': target_user_id,
-        'target_display_name': target_display_name,
     })
     if isinstance(decision, dict) and set(decision) == {'outcome', 'reply'} and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str) and decision['reply'].strip():
         return decision['reply']
@@ -639,30 +635,6 @@ def is_textual_bot_mention(content: str) -> bool:
 
 def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     return _shared_extract_textual_bot_mention(content)
-
-
-def _affinity_target_display_name(target_user_id: str, message_segments: list[dict] | None, fallback: str = '', group_id: str = '') -> str:
-    target = str(target_user_id or '').strip()
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'at':
-            continue
-        data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        if str(data.get('qq') or '').strip() != target:
-            continue
-        name = ' '.join(str(data.get('card') or data.get('name') or data.get('display') or data.get('nickname') or '').strip().split())[:80]
-        if name:
-            return name
-    gid = str(group_id or '').strip()
-    if gid and target:
-        try:
-            identity = get_snowluma_client().get_group_member_identity(gid, target, no_cache=False)
-        except Exception:
-            identity = {}
-        if isinstance(identity, dict) and identity.get('ok'):
-            name = ' '.join(str(identity.get('card') or identity.get('nickname') or '').strip().split())[:80]
-            if name:
-                return name
-    return ' '.join(str(fallback or target).strip().split())[:80]
 
 
 def _extract_current_keywords(text: str) -> list[str]:

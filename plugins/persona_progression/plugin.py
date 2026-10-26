@@ -441,7 +441,6 @@ class PersonaProgressionPlugin:
         content = ' '.join(str(payload.get('content') or '').strip().split())
         actor_user_id = str(payload.get('actor_user_id') or '').strip()
         target_user_id = str(payload.get('target_user_id') or '').strip()
-        target_display_name = ' '.join(str(payload.get('target_display_name') or target_user_id).strip().split())[:80]
 
         if content in {'查看我的好感度', '我的好感度'}:
             return self._affinity_command_reply(get_affinity_status_text(actor_user_id, include_score=False))
@@ -455,6 +454,11 @@ class PersonaProgressionPlugin:
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
             if is_affinity_external_query_protected(target_user_id):
                 return self._affinity_command_reply('这个用户的好感度不支持被“他的好感度”查询喵。')
+            target_display_name = self._affinity_command_target_display_name(
+                target_user_id=target_user_id,
+                message_segments=payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else [],
+                group_id=str(payload.get('group_id') or ''),
+            )
             return self._affinity_command_reply(
                 get_affinity_status_text(target_user_id, include_score=True, display_name=target_display_name),
             )
@@ -487,6 +491,42 @@ class PersonaProgressionPlugin:
             )
 
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+
+    @staticmethod
+    def _affinity_command_display_name(value: Any) -> str:
+        return ' '.join(str(value or '').strip().split())[:80]
+
+    def _affinity_command_target_display_name(
+        self,
+        *,
+        target_user_id: str,
+        message_segments: list[dict[str, Any]],
+        group_id: str,
+    ) -> str:
+        """Preserve the legacy @-command name precedence inside the Persona owner."""
+        target = str(target_user_id or '').strip()
+        for segment in message_segments:
+            if not isinstance(segment, dict) or segment.get('type') != 'at':
+                continue
+            data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
+            if str(data.get('qq') or '').strip() != target:
+                continue
+            name = self._affinity_command_display_name(
+                data.get('card') or data.get('name') or data.get('display') or data.get('nickname'),
+            )
+            if name:
+                return name
+        group = str(group_id or '').strip()
+        if group and target:
+            try:
+                identity = get_snowluma_client().get_group_member_identity(group, target, no_cache=False)
+            except Exception:
+                identity = {}
+            if isinstance(identity, dict) and identity.get('ok'):
+                name = self._affinity_command_display_name(identity.get('card') or identity.get('nickname'))
+                if name:
+                    return name
+        return self._affinity_command_display_name(target)
 
     def _affinity_command_reply(self, reply: str) -> PluginResult:
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {
