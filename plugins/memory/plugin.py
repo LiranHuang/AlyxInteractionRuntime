@@ -21,6 +21,7 @@ AUDIT_COMMANDS = {'记忆审计', 'memory audit'}
 GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
 ROUTER_TURN_CONTEXT_OPERATION = 'memory.record_router_turn_context.v1'
 ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_interaction.v1'
+FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -80,6 +81,26 @@ class MemoryPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'memory_operation': operation,
                 'decision': {'outcome': 'success', 'upgraded': bool(upgraded)},
+            })
+        if operation == FORWARD_INCIDENT_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='forward_incident_invalid')
+            try:
+                incident = self.record_forward_incident(payload)
+            except Exception as exc:
+                self.services.audit('forward_incident_record_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'memory_operation': operation,
+                    'decision': {'outcome': 'failed', 'error_type': exc.__class__.__name__},
+                })
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': {
+                    'outcome': 'success',
+                    'recorded': bool(incident.get('recorded')),
+                    'event_id': str(incident.get('event_id') or ''),
+                },
             })
         if operation == GROUP_CAPTURE_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
@@ -197,6 +218,21 @@ class MemoryPlugin:
             nickname=nickname,
             instruction_interaction=True,
             upgrade_only=True,
+        )
+
+    @staticmethod
+    def record_forward_incident(payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist a Router-prepared forwarded-message incident without re-parsing ingress."""
+        forward_ids = payload.get('forward_ids')
+        if not isinstance(forward_ids, list):
+            return {'recorded': False, 'event_id': ''}
+        return record_forward_incident(
+            user_id=payload.get('user_id'),
+            group_id=payload.get('group_id'),
+            message_id=payload.get('message_id'),
+            text=payload.get('text'),
+            forward_ids=forward_ids,
+            observed_at=str(payload.get('observed_at') or ''),
         )
 
     @staticmethod

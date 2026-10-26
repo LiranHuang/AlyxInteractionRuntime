@@ -8,12 +8,69 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_memory import UserMemoryEntry
 import qq_agent_service.app.qqma_memory_v2.forward_incident_index as incidents
 import qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt as assembler
+from qq_agent_service.app import router
+from plugins.memory.plugin import FORWARD_INCIDENT_OPERATION, MemoryPlugin
+import plugins.memory.plugin as memory_plugin_module
+from qqa_plugin_sdk import PluginContext
 
 
 def main() -> None:
     assert prompt_message_id('-1475842765') == '-1475842765'
     assert prompt_message_id('snowluma-in--505693051') == '-505693051'
     assert prompt_message_id('qqa-in-internal') == ''
+
+    captured_incident: dict = {}
+    original_record = memory_plugin_module.record_forward_incident
+    try:
+        memory_plugin_module.record_forward_incident = lambda **kwargs: captured_incident.update(kwargs) or {'recorded': True, 'event_id': 'incident-1'}  # type: ignore[assignment]
+        result = MemoryPlugin().on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
+            '_qqa_internal_payload': {
+                'user_id': '1239258344', 'group_id': '111840729', 'message_id': '-1475842765',
+                'text': '[合并转发聊天记录] 证据', 'forward_ids': ['fwd-a'], 'observed_at': '2026-10-04T09:24:32+02:00',
+            },
+        })).to_legacy()
+        assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}
+        assert captured_incident['forward_ids'] == ['fwd-a']
+        invalid = MemoryPlugin().on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
+            '_qqa_internal_payload': {'forward_ids': 'fwd-a'},
+        })).to_legacy()
+        assert isinstance(invalid, dict) and invalid.get('decision') == {'outcome': 'success', 'recorded': False, 'event_id': ''}
+    finally:
+        memory_plugin_module.record_forward_incident = original_record
+
+    original_request = router._request_plugin_decision
+    dispatched: dict = {}
+    try:
+        router._request_plugin_decision = lambda plugin, operation, payload: dispatched.update({
+            'plugin': plugin, 'operation': operation, 'payload': payload,
+        }) or {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}  # type: ignore[assignment]
+        assert router._record_forward_incident_via_memory(
+            user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
+            forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
+        ) == {'recorded': True, 'event_id': 'incident-1'}
+        assert dispatched['plugin'] == 'memory' and dispatched['operation'] == FORWARD_INCIDENT_OPERATION
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'failed'}  # type: ignore[assignment]
+        try:
+            router._record_forward_incident_via_memory(
+                user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
+                forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
+            )
+            raise AssertionError('failed memory receipt must remain observable to Router fallback')
+        except RuntimeError as exc:
+            assert str(exc) == 'memory_forward_incident_record_failed'
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'success', 'recorded': 'false', 'event_id': {'bad': 'shape'}}  # type: ignore[assignment]
+        try:
+            router._record_forward_incident_via_memory(
+                user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
+                forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
+            )
+            raise AssertionError('malformed success receipt must remain observable to Router fallback')
+        except RuntimeError as exc:
+            assert str(exc) == 'memory_forward_incident_record_failed'
+    finally:
+        router._request_plugin_decision = original_request
 
     with tempfile.TemporaryDirectory() as td:
         db = Path(td) / 'forward.sqlite3'

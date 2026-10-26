@@ -2995,6 +2995,15 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
     assert 'append_user_memory(' not in operation_body
 
 
+def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> None:
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
+    assert 'memory.record_forward_incident.v1' in source
+    assert 'from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
+    assert 'FORWARD_INCIDENT_OPERATION' in memory_source
+    assert 'def record_forward_incident(payload:' in memory_source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
@@ -3054,4 +3063,5 @@ if __name__ == '__main__':
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()
     test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
+    test_router_delegates_forward_incident_persistence_to_memory_plugin()
     print('OK: Stage 9.14b PluginRuntime closure passed')

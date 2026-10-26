@@ -39,7 +39,6 @@ from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory, group_memory_path
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
-from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
 from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
@@ -469,6 +468,38 @@ def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '
         if msg_id:
             return msg_id
     return ''
+
+
+def _record_forward_incident_via_memory(
+    *,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str,
+    text: str,
+    forward_ids: list[str],
+    observed_at: str,
+) -> dict[str, Any]:
+    """Use the Memory plugin's sole forward-incident persistence operation."""
+    decision = _request_plugin_decision('memory', 'memory.record_forward_incident.v1', {
+        'user_id': user_id,
+        'group_id': group_id,
+        'message_id': message_id,
+        'text': text,
+        'forward_ids': list(forward_ids),
+        'observed_at': observed_at,
+    })
+    if (
+        not isinstance(decision, dict)
+        or set(decision) != {'outcome', 'recorded', 'event_id'}
+        or decision.get('outcome') != 'success'
+        or type(decision.get('recorded')) is not bool
+        or not isinstance(decision.get('event_id'), str)
+    ):
+        raise RuntimeError('memory_forward_incident_record_failed')
+    return {
+        'recorded': decision['recorded'],
+        'event_id': decision['event_id'],
+    }
 
 
 WEEKLY_REPORT_BYPASS_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
@@ -2309,7 +2340,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 *snowluma_forward_records.extract_forward_segment_ids(message_segments),
                 *snowluma_forward_records.extract_forward_ids_from_text(str(raw_text or content or '')),
             ]
-            incident = record_forward_incident(
+            incident = _record_forward_incident_via_memory(
                 user_id=user_id,
                 group_id=group_id,
                 message_id=_current_inbound_qq_message_id(message_id, raw_message_id),
