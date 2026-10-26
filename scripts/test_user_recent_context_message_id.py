@@ -79,11 +79,11 @@ def main() -> None:
         assert 'message_id' not in entries[0], 'non-numeric internal ids must not be recorded in user recent context'
         assert entries[1].get('message_id') == '2072926756', 'prefixed numeric ids should normalize to the short QQ message id'
         assert entries[1].get('user_id') == '534612161'
-        assert entries[1].get('user_name') == 'LeonCard', 'user_name should prefer group card as readable alias'
+        assert entries[1].get('user_name') == 'Leon Display', 'user_name should preserve the explicit display-name precedence'
         assert entries[1].get('nickname') == 'LeonNick'
         assert entries[1].get('display_name') == 'Leon Display'
         assert entries[1].get('sender_card') == 'LeonCard'
-        assert entries[1].get('aliases') == ['LeonCard', 'Leon Display', 'LeonNick']
+        assert entries[1].get('aliases') == ['Leon Display', 'LeonNick', 'LeonCard']
         assert entries[2].get('message_id') == '2072926756', 'raw numeric QQ message_id must be recorded in user recent context'
         assert 'message_id' not in entries[3], 'uuid-style internal ids must not be exposed in user recent context'
         assert 'message_id' not in entries[4], 'missing ids should not be fabricated for assistant turns'
@@ -157,7 +157,7 @@ def main() -> None:
         assert 'user_id=534612161' in rendered, 'group L1 prompt should keep the current speaker stable user_id when a readable name is shown'
         assert 'group_id=1072756612' not in rendered, 'L1 prompt should not repeat current group_id per message'
         assert 'user_id=998877' in rendered, 'group recent prompt must still identify non-current mixed speakers'
-        assert 'user_name=LeonCard' in rendered, 'L1 prompt should carry readable user_name while preserving stable user_id'
+        assert 'user_name=LeonNick' in rendered, 'L1 prompt should render the nickname-preferred readable user_name while preserving stable user_id'
 
         captured: dict[str, str] = {}
         router.append_turn = lambda *args, **kwargs: None  # type: ignore[assignment]
