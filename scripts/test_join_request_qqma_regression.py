@@ -20,7 +20,24 @@ if 'httpx' not in sys.modules:
     sys.modules['httpx'] = fake
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
+from qqa_plugin_sdk import FrameworkBridge, PluginServices
 from plugins.join_workflows import review as m
+
+
+def _join_request_admin_framework(*, leader: bool) -> FrameworkBridge:
+    return FrameworkBridge(
+        feature_config=lambda _feature: {},
+        project_root=Path.cwd(),
+        service_root=Path.cwd(),
+        session_key=lambda value: value,
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {},
+        send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        leader_or_above_lookup=lambda _user_id: leader,
+    )
 
 
 def run() -> dict:
@@ -457,6 +474,7 @@ def run() -> dict:
         # command delegates instead of maintaining a second cleanup policy.
         def t25():
             from plugins.join_request_admin import runtime as admin_runtime
+            from plugins.join_request_admin.plugin import JoinRequestAdminPlugin
 
             now_text = datetime.now().isoformat()
             m._save_json(m.PROCESSED_PATH, {
@@ -469,13 +487,30 @@ def run() -> dict:
                 'active': {'group_id': 'g', 'user_id': 'u', 'division': 'V团', 'game_id': 'player', 'created_at': now_text},
             })
             assert m.processed_status('active') == 'manual_review'
-            original_leader_check = admin_runtime.acl.is_leader_or_above
+            original_operator_command = m.operator_command
+            operator_calls: list[str] = []
             try:
-                admin_runtime.acl.is_leader_or_above = lambda _uid: True
+                m.operator_command = lambda command: operator_calls.append(command) or original_operator_command(command)
+                admin_runtime.configure(framework=None)
+                try:
+                    admin_runtime.try_handle('清理过期加群记录', {'user_id': 'leader'})
+                    raise AssertionError('missing framework bridge must fail closed')
+                except RuntimeError as exc:
+                    assert str(exc) == 'join request admin framework bridge is not configured'
+                assert operator_calls == []
+
+                plugin = JoinRequestAdminPlugin(services=PluginServices(framework=_join_request_admin_framework(leader=False)))
+                denied = admin_runtime.try_handle('清理过期加群记录', {'user_id': 'member'})
+                assert denied == {'handled': True, 'reply': '该功能仅团长/副团长可用喵。'}
+                assert operator_calls == []
+
+                plugin.setup(PluginServices(framework=_join_request_admin_framework(leader=True)))
                 result = admin_runtime.try_handle('清理过期加群记录', {'user_id': 'leader'})
             finally:
-                admin_runtime.acl.is_leader_or_above = original_leader_check
+                m.operator_command = original_operator_command
+                admin_runtime.configure(framework=None)
             assert result == {'handled': True, 'reply': '已清理过期记录：processed 1 条，pending 2 条。'}, result
+            assert operator_calls == ['清理过期加群记录']
             assert m.processed_status('legacy-old') == ''
             assert m.processed_status('active') == 'manual_review'
             remaining_pending = m._load_json(m.PENDING_CARD_PATH, {})

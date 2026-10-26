@@ -9,6 +9,14 @@ class JoinRequestAdminPlugin(RuntimeHandlerPlugin):
     handler_key = 'plugins.join_request_admin.runtime.try_handle'
     runtime_module = runtime
 
+    def __init__(self, config=None, services=None):
+        super().__init__(config=config, services=services)
+        runtime.configure(framework=self.services.framework)
+
+    def setup(self, services):
+        super().setup(services)
+        runtime.configure(framework=services.framework)
+
 
 def create_plugin(config=None, services=None):
     return JoinRequestAdminPlugin(config=config, services=services)

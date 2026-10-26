@@ -2126,6 +2126,8 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
     assert 'processed_requests.json' not in admin_source
     assert 'pending_card_updates.json' not in admin_source
     assert 'def _cleanup' not in admin_source
+    assert 'from qq_agent_service.app.acl import' not in admin_source
+    assert '_framework().is_leader_or_above(uid)' in admin_source
 
 
 def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:
