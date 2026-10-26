@@ -11,7 +11,6 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
-from qq_agent_service.app.router import _prepare_image_tool_sources
 
 
 STATUS_COMMANDS = {'记忆状态', 'memory status', 'QQMA记忆状态', 'qqa memory status'}
@@ -294,7 +293,7 @@ class MemoryPlugin:
         message_id = str(payload.get('message_id') or '')
         raw_text = str(payload.get('raw_text') or '')
         segments = list(payload.get('message_segments') or [])
-        image_sources, image_audit = _prepare_image_tool_sources(payload.get('media') if isinstance(payload.get('media'), dict) else {}, segments, message_id, image_context='group_context_memory')
+        image_sources, image_audit = self.services.framework_bridge().prepare_inbound_image_sources(payload.get('media') if isinstance(payload.get('media'), dict) else {}, segments, message_id, image_context='group_context_memory')
         if image_audit:
             self.services.audit('group_memory_image_sources_collected', group_id=group_id, user_id=user_id, message_id=message_id, image_source_count=len(image_sources), items=image_audit[:4])
         clean = self._context_text(raw_text, segments, str(payload.get('self_id') or ''), image_sources, stickers=False, message_id=message_id)

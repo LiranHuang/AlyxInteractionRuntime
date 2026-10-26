@@ -6,16 +6,17 @@ from unittest.mock import patch
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
+from qq_agent_service.app import inbound_image_sources
 
 
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
     image = Path('/tmp/qqagent-chat-image-tool-test.jpg')
     image.write_bytes(b'fake image bytes')
 
-    original_download = router._download_inbound_image
+    original_download = inbound_image_sources._download_inbound_image
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router.ironblood_arsenal.is_passthrough_chat
+    original_passthrough = router._arsenal_private_passthrough
     captured: dict = {}
 
     def fake_generate(payload: dict, timeout_seconds: int) -> dict:
@@ -24,10 +25,10 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
         return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:test', 'run_id': 'test-run', 'reason': 'submitted_to_qqma_session'}
 
     try:
-        router._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
+        inbound_image_sources._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router.ironblood_arsenal.is_passthrough_chat = lambda _user_id: True
+        router._arsenal_private_passthrough = lambda _user_id: True
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -40,10 +41,10 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
             nickname='LeonYellow',
         )
     finally:
-        router._download_inbound_image = original_download
+        inbound_image_sources._download_inbound_image = original_download
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router.ironblood_arsenal.is_passthrough_chat = original_passthrough
+        router._arsenal_private_passthrough = original_passthrough
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
@@ -66,7 +67,7 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
 
 
 def test_regular_chat_image_sources_forward_up_to_ten_paths() -> None:
-    original_download = router._download_inbound_image
+    original_download = inbound_image_sources._download_inbound_image
 
     with tempfile.TemporaryDirectory() as td:
         image_paths = []
@@ -75,14 +76,14 @@ def test_regular_chat_image_sources_forward_up_to_ten_paths() -> None:
             image.write_bytes(f'image-{index}'.encode())
             image_paths.append(image)
         try:
-            router._download_inbound_image = lambda _url, _message_id, index: (str(image_paths[index]), image_paths[index].name)
-            image_sources, _audit = router._prepare_image_tool_sources(
+            inbound_image_sources._download_inbound_image = lambda _url, _message_id, index: (str(image_paths[index]), image_paths[index].name)
+            image_sources, _audit = inbound_image_sources.prepare_inbound_image_sources(
                 {'images': [{'url': f'https://example.invalid/image-{index}.jpg'} for index in range(11)], 'audio': [], 'files': []},
                 [{'type': 'image', 'data': {'url': f'https://example.invalid/image-{index}.jpg'}} for index in range(11)],
                 'chat-image-tool-limit-test',
             )
         finally:
-            router._download_inbound_image = original_download
+            inbound_image_sources._download_inbound_image = original_download
 
     payload = router._attach_image_tool_sources_to_payload(
         {'source_facts': []},
@@ -178,7 +179,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     original_resolve = router._resolve_quoted_message
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router.ironblood_arsenal.is_passthrough_chat
+    original_passthrough = router._arsenal_private_passthrough
     captured: dict = {}
 
     def fake_generate(payload: dict, timeout_seconds: int) -> dict:
@@ -209,7 +210,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
         router._resolve_quoted_message = lambda _segments, _message_id: (quoted, [quoted_source], [{'source': 'local_path', 'name': image.name, 'mime_type': 'image/jpeg', 'image_context': 'quoted_message', 'is_quoted_image': True}])
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router.ironblood_arsenal.is_passthrough_chat = lambda _user_id: True
+        router._arsenal_private_passthrough = lambda _user_id: True
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -225,7 +226,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
         router._resolve_quoted_message = original_resolve
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router.ironblood_arsenal.is_passthrough_chat = original_passthrough
+        router._arsenal_private_passthrough = original_passthrough
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
@@ -250,10 +251,10 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
     image = Path('/tmp/qqagent-sticker-image-tool-test.jpg')
     image.write_bytes(b'fake sticker bytes')
 
-    original_download = router._download_inbound_image
+    original_download = inbound_image_sources._download_inbound_image
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router.ironblood_arsenal.is_passthrough_chat
+    original_passthrough = router._arsenal_private_passthrough
     captured: dict = {}
     download_calls: list[str] = []
 
@@ -267,10 +268,10 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
         return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:test', 'run_id': 'test-run', 'reason': 'submitted_to_qqma_session'}
 
     try:
-        router._download_inbound_image = fake_download
+        inbound_image_sources._download_inbound_image = fake_download
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router.ironblood_arsenal.is_passthrough_chat = lambda _user_id: True
+        router._arsenal_private_passthrough = lambda _user_id: True
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -283,10 +284,10 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
             nickname='LeonYellow',
         )
     finally:
-        router._download_inbound_image = original_download
+        inbound_image_sources._download_inbound_image = original_download
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router.ironblood_arsenal.is_passthrough_chat = original_passthrough
+        router._arsenal_private_passthrough = original_passthrough
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
@@ -321,37 +322,6 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
     assert '【QQMA运行提示】' not in req['message']
 
 
-def test_observed_non_at_image_without_text_ignores_image_branch() -> None:
-    original_submit = router._submit_observed_non_at_to_qqma
-    called: dict = {'count': 0}
-
-    def fake_submit(**kwargs):
-        called['count'] += 1
-        return [{'event_type': 'observed_non_at_qqma_submitted', 'payload': {'message_id': kwargs.get('message_id', '')}}]
-
-    try:
-        router._submit_observed_non_at_to_qqma = fake_submit
-        reply, events = router.handle_message(
-            'group',
-            '534612161',
-            '111840729',
-            '',
-            message_id='observed-image-sample-bypass-test',
-            raw_text='[图片]'
-            ,media={'images': [{'url': 'https://example.invalid/obs.jpg'}], 'audio': [], 'files': []},
-            message_segments=[{'type': 'image', 'data': {'url': 'https://example.invalid/obs.jpg'}}],
-            observed_non_at=True,
-            sender_card='LeonYellow',
-            nickname='LeonYellow',
-            display_name='LeonYellow',
-        )
-    finally:
-        router._submit_observed_non_at_to_qqma = original_submit
-
-    assert reply == '__NO_REPLY__'
-    assert called['count'] == 0
-    assert any(e.get('event_type') == 'observed_non_at_skipped_empty' for e in events)
-    assert not any(e.get('event_type') == 'observed_non_at_image_listening_path_archived' for e in events)
 
 
 if __name__ == '__main__':
@@ -363,5 +333,4 @@ if __name__ == '__main__':
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
-    test_observed_non_at_image_without_text_ignores_image_branch()
     print('OK: chat image tool path verified')

@@ -23,7 +23,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message, _has_qq_image, _prepare_image_tool_sources  # type: ignore
+from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message  # type: ignore
+from qq_agent_service.app.inbound_image_sources import has_qq_image
 from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
     CONSOLE_ROOT,
@@ -1488,7 +1489,7 @@ async def snowluma_webhook(request: Request):
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
             image_placeholder_only = _has_inbound_image(media, message_segments) and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-            if str(user_id or '') != str(self_id or '') and _has_qq_image(media, message_segments) and (not text or image_placeholder_only):
+            if str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only):
                 audit('non_at_image_not_paired_with_later_mention', {
                     'group_id': str(group_id or ''),
                     'user_id': str(user_id or ''),

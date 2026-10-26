@@ -118,7 +118,8 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     ):
         assert f'def {helper}(' not in source
     assert 'render_text_with_at_mentions' not in source
-    assert 'def _has_qq_image(' in source
+    assert 'def _prepare_image_tool_sources(' not in source
+    assert 'from qq_agent_service.app.router import _prepare_image_tool_sources' not in (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
     assert 'dispatch_named_plugin_legacy' in source
     assert 'render_text_preserving_context_mentions' in source
     assert 'hashlib.sha256(' in source

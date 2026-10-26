@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -125,7 +126,7 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
     class Proactive:
         def record_group_batch_message(self, **kwargs):
             calls.append(('batch', kwargs)); return {'recorded': True}
-    services = PluginServices(service_lookup=lambda name: Proactive() if name == 'proactive' else None)
+    services = PluginServices(framework=SimpleNamespace(prepare_inbound_image_sources=lambda *args, **kwargs: ([], [])), service_lookup=lambda name: Proactive() if name == 'proactive' else None)
     plugin = memory_plugin.MemoryPlugin(services=services)
     def recent(*args, **kwargs): calls.append(('recent', kwargs))
     def forward(**kwargs): calls.append(('forward', kwargs))
@@ -143,6 +144,43 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
     assert calls[0][1]['text'] == 'hello {sticker}'
 
 
+def test_memory_image_capture_uses_framework_bridge() -> None:
+    calls = []
+    image_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
+    def prepare(media, segments, message_id, *, image_context):
+        calls.append((media, segments, message_id, image_context))
+        return ([{'type': 'qq_chat_image_path', 'path': image_path, 'index': 0}], [])
+    class Proactive:
+        def record_group_batch_message(self, **kwargs): return {'recorded': True}
+    services = PluginServices(framework=SimpleNamespace(prepare_inbound_image_sources=prepare), service_lookup=lambda name: Proactive())
+    plugin = memory_plugin.MemoryPlugin(services=services)
+    recorded = []
+    media = {'images': [{'url': 'https://example.invalid/image.jpg'}]}
+    segments = [{'type': 'image', 'data': media['images'][0]}]
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(memory_plugin, 'record_group_recent_context', lambda *args, **kwargs: recorded.append(kwargs)))
+        stack.enter_context(Patch(memory_plugin, 'append_group_memory', lambda *args, **kwargs: True))
+        plugin.capture_group_message({'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'raw_text': '[图片]', 'message_segments': segments, 'media': media})
+    assert calls == [(media, segments, 'm1', 'group_context_memory')]
+    assert recorded[0]['text'] == '图片:[media_ref=qq_image:m1:0]'
+    assert recorded[0]['source_facts'][0]['path'] == image_path
+
+
+def test_configured_bridge_delegates_media_preparation() -> None:
+    from qq_agent_service.app.framework_bridge import build_framework_bridge
+    bridge = build_framework_bridge()
+    assert bridge.prepare_inbound_image_sources({}, [], 'test') == ([], [])
+
+
+def test_missing_bridge_returns_typed_failure() -> None:
+    plugin = memory_plugin.MemoryPlugin(services=PluginServices())
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION,
+        '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'},
+    })).to_legacy()
+    assert result['decision']['outcome'] == 'failed'
+
+
 def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
@@ -152,6 +190,9 @@ def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
 
 if __name__ == '__main__':
     test_memory_plugin_group_capture_owns_context_and_batch_order()
+    test_memory_image_capture_uses_framework_bridge()
+    test_configured_bridge_delegates_media_preparation()
+    test_missing_bridge_returns_typed_failure()
     test_main_uses_declared_admitted_message_action_for_group_capture()
     test_group_memory_allows_only_inbound_image_file_paths()
     print('OK: group recent context sticker placeholders verified')

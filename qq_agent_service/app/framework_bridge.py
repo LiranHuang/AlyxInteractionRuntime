@@ -8,6 +8,7 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config
+from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
 from qq_agent_service.app.outbound_service import send_group_text
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
@@ -43,4 +44,5 @@ def build_framework_bridge() -> FrameworkBridge:
         worker_post_json=_worker_post_json,
         send_group_text=send_group_text,
         mark_group_essence=_mark_group_essence,
+        inbound_image_source_preparer=prepare_inbound_image_sources,
     )

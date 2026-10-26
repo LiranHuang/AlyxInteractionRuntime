@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import sys
+import io
+import os
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / 'qq_agent_service'))
 
 from app.envelope import normalize_snowluma_event
-from qq_agent_service.app import router
+from qq_agent_service.app import inbound_image_sources
 
 
 def test_snowluma_mface_is_preserved_as_inbound_media() -> None:
@@ -31,7 +35,7 @@ def test_snowluma_mface_is_preserved_as_inbound_media() -> None:
 def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> None:
     image = Path('/tmp/qqagent-inbound-sticker-media-test.gif')
     image.write_bytes(b'gif bytes')
-    original_download = router._download_inbound_image
+    original_download = inbound_image_sources._download_inbound_image
     calls: list[str] = []
 
     def fake_download(url: str, message_id: str, idx: int) -> tuple[str, str]:
@@ -39,14 +43,14 @@ def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> No
         return str(image), image.name
 
     try:
-        router._download_inbound_image = fake_download
-        sources, audit = router._prepare_image_tool_sources(
+        inbound_image_sources._download_inbound_image = fake_download
+        sources, audit = inbound_image_sources.prepare_inbound_image_sources(
             {'images': [{'url': 'https://example.invalid/sticker.gif', 'summary': '[动画表情]', 'emoji_id': '123'}]},
             [{'type': 'image', 'data': {'url': 'https://example.invalid/sticker.gif', 'summary': '[动画表情]', 'emoji_id': '123'}}],
             'sticker-media-test',
         )
     finally:
-        router._download_inbound_image = original_download
+        inbound_image_sources._download_inbound_image = original_download
         image.unlink(missing_ok=True)
 
     assert calls == ['https://example.invalid/sticker.gif']
@@ -57,7 +61,38 @@ def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> No
     assert 'qq_sticker_image_skipped' not in str(audit)
 
 
+def test_media_materialization_ttl_and_context() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        old = root / 'qqagent-observed-old---image-0.jpg'
+        old.write_bytes(b'old')
+        os.utime(old, (1, 1))
+        original = root / 'original.png'
+        original.write_bytes(b'image')
+        with patch.object(inbound_image_sources, 'OPENCLAW_INBOUND_MEDIA_DIR', root):
+            sources, audit = inbound_image_sources.prepare_inbound_image_sources(
+                {'images': [{'path': str(original)}, {'file_id': 'unresolved'}]}, [], 'observed-id', image_context='quoted_message')
+        assert not old.exists()
+        assert Path(sources[0]['path']).read_bytes() == b'image'
+        assert sources[0]['is_quoted_image'] is True
+        assert audit[0]['note'] == 'observed_inbound_image_ttl_24h'
+        assert audit[-1]['note'] == 'file_id_only'
+
+
+def test_download_limit_and_forward_context() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        with patch.object(inbound_image_sources, 'OPENCLAW_INBOUND_MEDIA_DIR', Path(directory)), \
+             patch.object(inbound_image_sources, 'MAX_INBOUND_IMAGE_BYTES', 3), \
+             patch.object(inbound_image_sources.urllib.request, 'urlopen', return_value=io.BytesIO(b'large')):
+            sources, audit = inbound_image_sources.prepare_inbound_image_sources(
+                {'images': [{'url': 'https://example.invalid/a.jpg'}]}, [], 'message', image_context='forward_record_image')
+        assert sources == []
+        assert audit[0]['note'] == 'image_too_large'
+
+
 if __name__ == '__main__':
     test_snowluma_mface_is_preserved_as_inbound_media()
     test_sticker_image_candidate_is_materialized_for_openclaw_image_tool()
+    test_media_materialization_ttl_and_context()
+    test_download_limit_and_forward_context()
     print('OK: inbound sticker media is forwarded to OpenClaw image tool')

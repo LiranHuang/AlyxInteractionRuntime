@@ -5,11 +5,9 @@ import copy
 import html
 import importlib.util
 import mimetypes
-import os
 import time
 import json
 import re
-import shutil
 import urllib.request
 import urllib.error
 import uuid
@@ -22,6 +20,7 @@ from typing import Any
 from qq_agent_service.app.acl import acl_summary, extract_acl_target_from_segments, grant, has_access, is_leader_or_above, is_system_master, parse_acl_command, revoke_role, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
+from qq_agent_service.app import inbound_image_sources
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
@@ -288,15 +287,11 @@ if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
 _MENTION_PARSE_MODULE = importlib.util.module_from_spec(_MENTION_PARSE_SPEC)
 _MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
 _shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
-OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
-MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
 # One backend-owned cap governs every regular QQ image-tool source sent to
 # QQMA.  The separate direct-model attachment limit remains in that owner.
 FORWARD_RECORD_IMAGE_SOURCE_LIMIT = QQMA_IMAGE_TOOL_SOURCE_LIMIT
-OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
-OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
 TEXT_FILE_EXTENSIONS = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log'}
 TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/yaml', 'text/yaml'}
 def _canonical_group_id(group_id: str | int | None) -> str:
@@ -1424,63 +1419,6 @@ def _chat_gate_bypass_decision(content: str, message_segments: list[dict] | None
     )
 
 
-QQ_STICKER_IMAGE_MARKER_KEYS = {
-    'emoji_id',
-    'emojiId',
-    'emoji_package_id',
-    'emojiPackageId',
-    'key',
-    'summary',
-    'face_id',
-    'faceId',
-    'template_id',
-    'templateId',
-}
-QQ_STICKER_IMAGE_SUBTYPES = {'sticker', 'emoji', 'mface', 'market_face', 'marketface', 'face'}
-
-
-def _is_qq_sticker_image_data(data: dict | None) -> bool:
-    if not isinstance(data, dict):
-        return False
-    for key in QQ_STICKER_IMAGE_MARKER_KEYS:
-        if str(data.get(key, '') or '').strip():
-            return True
-    sub_type = str(data.get('sub_type', '') or data.get('subType', '') or data.get('subtype', '') or '').strip().lower()
-    return sub_type in QQ_STICKER_IMAGE_SUBTYPES
-
-
-def _is_transferable_qq_chat_image(data: dict | None, *, image_context: str = 'current_user_message') -> bool:
-    if not isinstance(data, dict):
-        return False
-    usable_ref = bool(str(data.get('url', '') or data.get('path', '') or data.get('file', '') or '').strip())
-    if image_context == 'forward_record_image' or _is_qq_sticker_image_data(data):
-        return usable_ref
-    return True
-
-
-def _has_qq_image(media: dict | None, message_segments: list[dict] | None) -> bool:
-    return any(_is_transferable_qq_chat_image(item) for item in _iter_image_candidates(media, message_segments))
-
-
-def _iter_image_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
-    candidates: list[dict] = []
-    seen: set[str] = set()
-    for item in list((media or {}).get('images', []) or []):
-        if not isinstance(item, dict):
-            continue
-        key = str(sorted(item.items()))
-        if key not in seen:
-            seen.add(key)
-            candidates.append(dict(item))
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'image':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        key = str(sorted(data.items()))
-        if key not in seen:
-            seen.add(key)
-            candidates.append(dict(data))
-    return candidates
 
 
 def _iter_file_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
@@ -1544,11 +1482,6 @@ def _normalize_snowluma_message_segments(raw_message: Any) -> list[dict]:
     return [{'type': 'text', 'data': {'text': str(raw_message or '')}}] if raw_message else []
 
 
-def _guess_image_mime(name: str) -> str:
-    mime, _ = mimetypes.guess_type(str(name or ''))
-    if isinstance(mime, str) and mime.startswith('image/'):
-        return mime
-    return 'image/jpeg'
 
 
 def _file_name_from_candidate(item: dict | None) -> str:
@@ -1687,8 +1620,8 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     except Exception:
         forward_text = ''
         forward_image_segments = []
-    quoted_attachments, attachment_audit = _prepare_image_tool_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
-    forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments, f'{message_id}-quoted-forward', image_context='forward_record_image')
+    quoted_attachments, attachment_audit = inbound_image_sources.prepare_inbound_image_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
+    forward_attachments, forward_attachment_audit = inbound_image_sources.prepare_inbound_image_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments, f'{message_id}-quoted-forward', image_context='forward_record_image')
     quoted_attachments.extend(forward_attachments)
     attachment_audit.extend(forward_attachment_audit)
     if forward_text:
@@ -1731,71 +1664,6 @@ def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dic
     return '\n'.join(prompt_lines), payload
 
 
-def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
-    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(message_id or '').strip())[:80].strip('.-')
-    observed_cache = stem.startswith('observed-')
-    if observed_cache:
-        stem = stem[len('observed-'):].strip('.-')
-    if not stem:
-        stem = f'img-{uuid.uuid4().hex[:8]}'
-    suffix = suffix.lower() if suffix else '.jpg'
-    if suffix not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif'}:
-        suffix = '.jpg'
-    prefix = OBSERVED_INBOUND_IMAGE_PREFIX if observed_cache else 'qqagent-'
-    return f'{prefix}{stem}---image-{index}{suffix}'
-
-
-def _openclaw_inbound_image_path(message_id: str, index: int, suffix: str) -> Path:
-    OPENCLAW_INBOUND_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-    return OPENCLAW_INBOUND_MEDIA_DIR / _safe_inbound_image_name(message_id, index, suffix)
-
-
-def _prune_observed_inbound_images(now: float | None = None) -> tuple[int, int]:
-    base = OPENCLAW_INBOUND_MEDIA_DIR
-    if not base.exists() or not base.is_dir():
-        return 0, 0
-    cutoff = float(now if now is not None else time.time()) - OBSERVED_INBOUND_IMAGE_TTL_SECONDS
-    removed = 0
-    removed_bytes = 0
-    for path in base.glob(f'{OBSERVED_INBOUND_IMAGE_PREFIX}*'):
-        try:
-            if not path.is_file() or path.stat().st_mtime >= cutoff:
-                continue
-            size = path.stat().st_size
-            path.unlink()
-            removed += 1
-            removed_bytes += size
-        except FileNotFoundError:
-            continue
-        except OSError:
-            continue
-    return removed, removed_bytes
-
-
-def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, index: int) -> tuple[str, str]:
-    suffix = source_path.suffix.lower() or '.jpg'
-    out_path = _openclaw_inbound_image_path(message_id, index, suffix)
-    if source_path.resolve() != out_path.resolve():
-        shutil.copyfile(source_path, out_path)
-    return str(out_path.resolve()), out_path.name
-
-
-def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
-    suffix = Path(url.split('?', 1)[0]).suffix.lower() or '.jpg'
-    out_path = _openclaw_inbound_image_path(message_id, index, suffix)
-    req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent/1.0'})
-    total = 0
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        with out_path.open('wb') as f:
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_INBOUND_IMAGE_BYTES:
-                    raise ValueError('image_too_large')
-                f.write(chunk)
-    return str(out_path.resolve()), out_path.name
 
 
 def _safe_downloaded_text_file_name(name: str, message_id: str, index: int) -> str:
@@ -1904,64 +1772,6 @@ def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] 
     return sources[:4], audit
 
 
-def _prepare_image_tool_sources(media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]:
-    image_sources: list[dict] = []
-    audit: list[dict] = []
-    if str(message_id or '').startswith('observed-'):
-        removed_count, removed_bytes = _prune_observed_inbound_images()
-        if removed_count:
-            audit.append({'source': 'ttl_cleanup', 'name': OBSERVED_INBOUND_IMAGE_PREFIX, 'mime_type': '', 'file_id_present': False, 'note': 'observed_inbound_image_ttl_24h', 'removed_count': removed_count, 'removed_bytes': removed_bytes, 'image_context': image_context})
-    for idx, item in enumerate(_iter_image_candidates(media, message_segments)):
-        raw_url = str(item.get('url', '') or '').strip()
-        raw_path = str(item.get('path', '') or item.get('file', '') or '').strip()
-        raw_file_id = str(item.get('file_id', '') or '').strip()
-        chosen_path = ''
-        source = ''
-        note = ''
-        if not _is_transferable_qq_chat_image(item, image_context=image_context):
-            audit.append({
-                'source': 'skipped',
-                'name': Path(raw_path or raw_url).name[:120],
-                'mime_type': '',
-                'file_id_present': bool(raw_file_id),
-                'note': 'qq_sticker_image_skipped',
-                'image_context': image_context,
-                'is_quoted_image': image_context == 'quoted_message',
-                'is_forward_record_image': image_context == 'forward_record_image',
-            })
-            continue
-        if raw_path:
-            candidate = Path(raw_path)
-            if candidate.exists() and candidate.is_file():
-                chosen_path, _ = _materialize_openclaw_inbound_image(candidate, message_id, idx)
-                source = 'openclaw_inbound_media'
-            else:
-                note = 'local_path_missing'
-        if not chosen_path and raw_url.startswith(('http://', 'https://')):
-            try:
-                chosen_path, _ = _download_inbound_image(raw_url, message_id, idx)
-                source = 'downloaded_url'
-            except Exception as exc:
-                note = exc.__class__.__name__ if exc.__class__.__name__ != 'ValueError' else str(exc)
-        if chosen_path:
-            path_obj = Path(chosen_path)
-            mime_type = _guess_image_mime(path_obj.name)
-            image_sources.append({
-                'type': 'qq_chat_image_path',
-                'index': idx,
-                'path': chosen_path,
-                'name': path_obj.name,
-                'mimeType': mime_type,
-                'mime_type': mime_type,
-                'source': source,
-                'image_context': image_context,
-                'is_quoted_image': image_context == 'quoted_message',
-                'is_forward_record_image': image_context == 'forward_record_image',
-            })
-            audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'image_context': image_context, 'is_quoted_image': image_context == 'quoted_message', 'is_forward_record_image': image_context == 'forward_record_image'})
-        else:
-            audit.append({'source': source or 'unresolved', 'name': Path(raw_path or raw_url).name[:120], 'mime_type': '', 'file_id_present': bool(raw_file_id), 'note': note or ('file_id_only' if raw_file_id else 'no_usable_image_ref')})
-    return image_sources[:QQMA_IMAGE_TOOL_SOURCE_LIMIT], audit
 
 
 
@@ -2423,10 +2233,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
     quota_task_type = classify_task_type(content)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
-    image_route_needs_sync = bool(_iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
+    image_route_needs_sync = bool(inbound_image_sources.iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
     if async_enabled and image_route_needs_sync:
         async_enabled = False
-        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(_iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
+        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(inbound_image_sources.iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
     quota_checked = False
     qqma_delivery_state: dict[str, Any] | None = None
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
@@ -2579,8 +2389,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         )
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
-        inbound_attachments, attachment_audit = _prepare_image_tool_sources(media, message_segments, message_id, image_context='current_user_message')
-        forward_attachments, forward_attachment_audit = _prepare_image_tool_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
+        inbound_attachments, attachment_audit = inbound_image_sources.prepare_inbound_image_sources(media, message_segments, message_id, image_context='current_user_message')
+        forward_attachments, forward_attachment_audit = inbound_image_sources.prepare_inbound_image_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
         text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, message_id)
         if attachment_audit or forward_attachment_audit:
             audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(forward_attachments), 'items': (attachment_audit + forward_attachment_audit)[:4]}})
