@@ -17,6 +17,7 @@ Environment=MALLOC_ARENA_MAX=2
 Environment=PYTHONUNBUFFERED=1
 ExecStart=%h/.local/share/qqagent/cosyvoice/venv/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/cosyvoice_server.py --host 127.0.0.1 --port 50000 --model-dir /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/cosyvoice/model
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=10
 TimeoutStartSec=300
 TimeoutStopSec=30

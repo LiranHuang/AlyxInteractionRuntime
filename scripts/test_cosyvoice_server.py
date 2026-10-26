@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.cosyvoice_server import (
     _pcm_chunks,
+    _gpu_precondition_exit_code,
     _require_cuda,
     _stage_prompt,
     create_app,
@@ -90,10 +91,54 @@ def main() -> int:
     else:
         raise AssertionError('a CPU-loaded model must fail closed')
 
+    unavailable_ort = SimpleNamespace(get_available_providers=lambda: ['CPUExecutionProvider'])
+    try:
+        _require_cuda(available, onnxruntime_module=unavailable_ort)
+    except RuntimeError as exc:
+        assert str(exc) == 'cosyvoice_cuda_onnxruntime_provider_required'
+        assert _gpu_precondition_exit_code(exc) == 78
+    else:
+        raise AssertionError('an ONNX Runtime without CUDA must fail closed')
+    available_ort = SimpleNamespace(get_available_providers=lambda: ['CUDAExecutionProvider', 'CPUExecutionProvider'])
+    _require_cuda(available, onnxruntime_module=available_ort)
+    assert _gpu_precondition_exit_code(RuntimeError('ordinary_model_error')) is None
+
+    original_argv = sys.argv
+    original_torch = sys.modules.get('torch')
+    original_ort = sys.modules.get('onnxruntime')
+    try:
+        sys.argv = ['cosyvoice_server.py', '--model-dir', '/not-reached-without-gpu-onnx']
+        sys.modules['torch'] = available
+        sys.modules['onnxruntime'] = unavailable_ort
+        assert server_main() == 78
+    finally:
+        sys.argv = original_argv
+        if original_torch is None:
+            sys.modules.pop('torch', None)
+        else:
+            sys.modules['torch'] = original_torch
+        if original_ort is None:
+            sys.modules.pop('onnxruntime', None)
+        else:
+            sys.modules['onnxruntime'] = original_ort
+
     startup_source = inspect.getsource(server_main)
     assert startup_source.count('_require_cuda(') == 2
-    assert startup_source.index('_require_cuda(torch)') < startup_source.index('AutoModel')
-    assert startup_source.index('_require_cuda(torch, model)') > startup_source.index('AutoModel')
+    assert startup_source.index('_require_cuda(torch, onnxruntime_module=onnxruntime)') < startup_source.index('AutoModel')
+    assert startup_source.index('_require_cuda(torch, model, onnxruntime_module=onnxruntime)') > startup_source.index('AutoModel')
+    assert startup_source.index('return exit_code') < startup_source.index('AutoModel')
+
+    frontend_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/cli/frontend.py').read_text(encoding='utf-8')
+    onnx_helper_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py').read_text(encoding='utf-8')
+    unit_source = (ROOT / 'deploy/systemd/qqagent-cosyvoice.service').read_text(encoding='utf-8')
+    assert 'CPUExecutionProvider' not in frontend_source
+    assert 'CPUExecutionProvider' not in onnx_helper_source
+    assert frontend_source.count('cuda_inference_session(') == 2
+    assert onnx_helper_source.count('cuda_inference_session(') == 3
+    assert "providers=[(CUDA_PROVIDER, {'device_id': int(device_id)})]" in onnx_helper_source
+    assert 'selected[0] != CUDA_PROVIDER' in onnx_helper_source
+    assert 'Restart=on-failure' in unit_source
+    assert 'RestartPreventExitStatus=78' in unit_source
 
     upload = UploadFile(filename='reference.wav', file=BytesIO(b'RIFF-test'))
     prompt_path = asyncio.run(_stage_prompt(upload))
@@ -140,7 +185,7 @@ def main() -> int:
         ('instruct2', '指令', '轻柔', 1.0, b'instruct'),
     ]
 
-    print('PASS: CosyVoice server requires CUDA, stages prompts, forwards speed, and removes staged files')
+    print('PASS: CosyVoice requires CUDA-selected ONNX sessions, fails closed without GPU, stages prompts, forwards speed, and removes staged files')
     return 0
 
 
