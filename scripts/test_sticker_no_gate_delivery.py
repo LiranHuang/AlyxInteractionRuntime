@@ -1,7 +1,29 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
+import sys
+import tempfile
+import types
 from pathlib import Path
+
+_TEST_RUNTIME = tempfile.TemporaryDirectory()
+_TEST_OPENCLAW_CONFIG = Path(_TEST_RUNTIME.name) / 'openclaw.json'
+_TEST_OPENCLAW_CONFIG.write_text('{}', encoding='utf-8')
+_TEST_RUNTIME_ROOT = Path(_TEST_RUNTIME.name) / 'air-runtime'
+_TEST_RUNTIME_ROOT.mkdir()
+for _name in ('alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
+    (_TEST_RUNTIME_ROOT / _name).write_text('{}\n', encoding='utf-8')
+# Persona imports configuration helpers transitively.  This focused semantic
+# test owns a minimal inert AIR root so it never depends on live service state.
+os.environ['OPENCLAW_CONFIG_PATH'] = str(_TEST_OPENCLAW_CONFIG)
+os.environ['ALYX_RUNTIME_ROOT'] = str(_TEST_RUNTIME_ROOT)
+# The test exercises the outbound-token operation only; its unrelated profile
+# history dependency is substituted before importing the full persona plugin.
+_profile_module = types.ModuleType('qq_agent_service.app.user_profile_service')
+_profile_module.CHAPTER_STORYLINE = []
+_profile_module.load_user_profile = lambda *_args, **_kwargs: {}
+sys.modules[_profile_module.__name__] = _profile_module
 
 from qqa_plugin_sdk import PluginContext, PluginServices
 from plugins.persona_progression.plugin import OUTBOUND_PRESENTATION_TOKEN_OPERATION, PersonaProgressionPlugin
