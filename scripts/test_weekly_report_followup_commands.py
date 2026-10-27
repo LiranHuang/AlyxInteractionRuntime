@@ -17,7 +17,7 @@ from plugins.weekly_legion_report.plugin import (
     WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
     WeeklyLegionReportPlugin,
 )
-from qqa_plugin_sdk import PluginContext
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def _mentioned_ctx(group_id: str, user_id: str = '534612161') -> dict:
@@ -45,27 +45,37 @@ def test_followup_prompt_appended_once():
 
 
 def test_qqma_control_classification_is_owned_by_weekly_plugin() -> None:
-    plugin = WeeklyLegionReportPlugin()
-    original = weekly_plugin_module.is_feature_enabled
-    try:
-        weekly_plugin_module.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'weekly_report'
-        controlled = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
-        })).to_legacy()
-        disabled = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
-        })).to_legacy()
-        unrelated = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
-        })).to_legacy()
-    finally:
-        weekly_plugin_module.is_feature_enabled = original
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=Path('.'), service_root=Path('.'),
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        feature_enabled_lookup=lambda group_id, feature: group_id == 'g1' and feature == 'weekly_report',
+    )
+    plugin = WeeklyLegionReportPlugin(services=PluginServices(framework=bridge))
+    controlled = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
+    })).to_legacy()
+    disabled = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
+    })).to_legacy()
+    unrelated = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
+    })).to_legacy()
+    unavailable = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_payload': {'group_id': 'g1', 'content': '生成本周汇报', 'raw_text': ''},
+    })).to_legacy()
     assert controlled['decision'] == {'outcome': 'controlled'}
     assert disabled['decision'] == {'outcome': 'not_controlled'}
     assert unrelated['decision'] == {'outcome': 'not_controlled'}
+    assert unavailable['decision'] == {'outcome': 'failed', 'error': 'RuntimeError'}
+    source = Path(weekly_plugin_module.__file__).read_text(encoding='utf-8')
+    assert 'qq_agent_service.app.group_registry' not in source
 
 
 def test_main_group_id_uses_single_weekly_report_config_owner():

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.weekly_legion_report import runtime as weekly_legion_report
 
 
@@ -51,7 +50,7 @@ class WeeklyLegionReportPlugin:
             group_id = str(payload.get('group_id') or '').strip()
             text = f"{str(payload.get('content') or '')} {str(payload.get('raw_text') or '')}"
             try:
-                controlled = bool(group_id) and is_feature_enabled(group_id, 'weekly_report') and any(
+                controlled = bool(group_id) and self.services.framework_bridge().feature_enabled(group_id, 'weekly_report') and any(
                     keyword in text for keyword in WEEKLY_REPORT_CONTROL_KEYWORDS
                 )
             except Exception as exc:
