@@ -19,18 +19,22 @@ def test_qqbot_config_template_has_no_token_literal() -> None:
 def test_qqbot_config_path_has_one_environment_owner(tmp_path: Path) -> None:
     external = tmp_path / "qqbot-adapter.yaml"
     external.write_text("enabled: false\n", encoding="utf-8")
+    openclaw = tmp_path / "openclaw.json"
+    openclaw.write_text("{}\n", encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
-    env["ALYX_RUNTIME_QQBOT_CONFIG_PATH"] = str(external)
+    env["ALYX_QQBOT_CONFIG_PATH"] = str(external)
+    env["OPENCLAW_CONFIG_PATH"] = str(openclaw)
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             (
-                "from app.adapters.qqbot_adapter import CONFIG_PATH;"
+                "from app.adapters.qqbot_adapter import load_qqbot_adapter_config;"
                 "from qq_agent_service.app.config_service import get_qqbot_adapter_config_path;"
-                "assert CONFIG_PATH == get_qqbot_adapter_config_path();"
-                "print(CONFIG_PATH)"
+                "assert get_qqbot_adapter_config_path().name == 'qqbot-adapter.yaml';"
+                "assert load_qqbot_adapter_config() == {'enabled': False};"
+                "print(get_qqbot_adapter_config_path())"
             ),
         ],
         cwd=ROOT,
@@ -42,3 +46,4 @@ def test_qqbot_config_path_has_one_environment_owner(tmp_path: Path) -> None:
     assert Path(result.stdout.strip()) == external.resolve()
     config_service_source = (ROOT / "qq_agent_service/app/config_service.py").read_text(encoding="utf-8")
     assert "QQAGENT_QQBOT_CONFIG_PATH" not in config_service_source
+    assert "ALYX_RUNTIME_QQBOT_CONFIG_PATH" not in config_service_source

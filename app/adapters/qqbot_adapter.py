@@ -17,8 +17,6 @@ from qq_agent_service.app.config_service import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CONFIG_PATH = get_qqbot_adapter_config_path()
-SNOWLUMA_CONFIG_PATH = get_snowluma_adapter_config_path()
 REGISTRY_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'qqbot_identity_registry.json'
 _LOCK = threading.RLock()
 _INGRESS_TASKS: set[asyncio.Task[Any]] = set()
@@ -39,16 +37,18 @@ class QQBotUserIdentityUnresolved(ValueError):
 
 
 def load_qqbot_adapter_config() -> dict[str, Any]:
+    config_path = get_qqbot_adapter_config_path()
     try:
-        data = yaml.safe_load(CONFIG_PATH.read_text(encoding='utf-8')) if CONFIG_PATH.exists() else {}
+        data = yaml.safe_load(config_path.read_text(encoding='utf-8'))
     except Exception:
         data = {}
     return data if isinstance(data, dict) else {}
 
 
 def load_snowluma_adapter_config() -> dict[str, Any]:
+    config_path = get_snowluma_adapter_config_path()
     try:
-        data = yaml.safe_load(SNOWLUMA_CONFIG_PATH.read_text(encoding='utf-8')) if SNOWLUMA_CONFIG_PATH.exists() else {}
+        data = yaml.safe_load(config_path.read_text(encoding='utf-8'))
     except Exception:
         data = {}
     return data if isinstance(data, dict) else {}

@@ -8,34 +8,22 @@ import time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
-OPENCLAW_CONFIG_PATH = Path(
-    os.getenv('OPENCLAW_CONFIG_PATH') or DEFAULT_OPENCLAW_CONFIG_PATH
-).expanduser()
-
 import yaml
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
 WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.parent).resolve()
-DEFAULT_RUNTIME_CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
-DEFAULT_BRIDGE_CONFIG_PATH = PROJECT_ROOT / 'config' / 'bridge.yaml'
-OPENCLAW_CLI_FALLBACK_PATH = Path('/home/leon/.nvm/versions/node/v24.18.0/bin/openclaw')
-
-
-def get_openclaw_cli_path() -> Path:
-    """Return the canonical WSL OpenClaw CLI used by QQMA runtime tasks."""
-    return Path(os.getenv('OPENCLAW_BIN') or OPENCLAW_CLI_FALLBACK_PATH).expanduser()
-
-
-DEFAULT_QQBOT_ADAPTER_CONFIG_PATH = PROJECT_ROOT / 'config' / 'qqbot_adapter.yaml'
-DEFAULT_SNOWLUMA_ADAPTER_CONFIG_PATH = PROJECT_ROOT / 'config' / 'adapters' / 'snowluma.yaml'
+RUNTIME_CONFIG_FILENAME = 'alyx-runtime.runtime-config.yaml'
+BRIDGE_CONFIG_FILENAME = 'alyx-runtime.bridge.yaml'
+SNOWLUMA_CONFIG_FILENAME = 'snowluma.yaml'
+PLUGIN_CONFIG_FILENAME = 'plugins.yaml'
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
 _RUNTIME_CONFIG_CACHE_LOCK = threading.RLock()
 _RUNTIME_CONFIG_CACHE_KEY: tuple[str, int, int] | None = None
 _RUNTIME_CONFIG_CACHE_VALUE: dict[str, Any] = {}
+_RUNTIME_ROOT_VALIDATION_CACHE: tuple[tuple[str, int, int], ...] | None = None
 
 
 class RuntimeConfigError(RuntimeError):
@@ -53,49 +41,115 @@ def _resolve_regular_file(candidate: Path, error_prefix: str) -> Path:
     return resolved
 
 
-def resolve_runtime_root() -> Path | None:
-    """Return the optional external configuration root selected for Alyx Runtime."""
+def _validate_yaml_mapping(path: Path, error_prefix: str) -> None:
+    try:
+        value = yaml.safe_load(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise RuntimeConfigError(f'{error_prefix}_yaml_unreadable') from exc
+    if not isinstance(value, dict):
+        raise RuntimeConfigError(f'{error_prefix}_yaml_not_mapping')
+
+
+def _validate_runtime_root_layout(root: Path) -> None:
+    """Validate a changed external root once, without parsing it on each turn."""
+    global _RUNTIME_ROOT_VALIDATION_CACHE
+    resolved: list[tuple[Path, str]] = []
+    for filename, error_prefix in (
+        (RUNTIME_CONFIG_FILENAME, 'runtime_config'),
+        (BRIDGE_CONFIG_FILENAME, 'bridge_config'),
+        (SNOWLUMA_CONFIG_FILENAME, 'snowluma_config'),
+        (PLUGIN_CONFIG_FILENAME, 'plugin_config'),
+    ):
+        resolved.append((_resolve_regular_file(root / filename, error_prefix), error_prefix))
+    try:
+        cache_key = tuple((str(path), int(path.stat().st_mtime_ns), int(path.stat().st_size)) for path, _ in resolved)
+    except OSError as exc:
+        raise RuntimeConfigError('runtime_root_path_unavailable') from exc
+    with _RUNTIME_CONFIG_CACHE_LOCK:
+        if cache_key == _RUNTIME_ROOT_VALIDATION_CACHE:
+            return
+        for path, error_prefix in resolved:
+            _validate_yaml_mapping(path, error_prefix)
+        _RUNTIME_ROOT_VALIDATION_CACHE = cache_key
+
+
+def resolve_runtime_root() -> Path:
+    """Return the one required external configuration root for AIR."""
     configured = str(os.getenv('ALYX_RUNTIME_ROOT') or '').strip()
     if not configured:
-        return None
+        raise RuntimeConfigError('runtime_root_required')
     try:
         root = Path(configured).expanduser().resolve(strict=True)
     except OSError as exc:
         raise RuntimeConfigError('runtime_root_unavailable') from exc
     if not root.is_dir():
         raise RuntimeConfigError('runtime_root_not_directory')
+    _validate_runtime_root_layout(root)
     return root
 
 
-def _resolve_config_path(env_name: str, root_filename: str, default_path: Path, error_prefix: str) -> Path:
-    """Resolve one config selection: explicit file, selected root, then default."""
-    configured = str(os.getenv(env_name) or '').strip()
-    if configured:
-        return _resolve_regular_file(Path(configured).expanduser(), error_prefix)
-    root = resolve_runtime_root()
-    if root is not None:
-        return _resolve_regular_file(root / root_filename, error_prefix)
-    return default_path
+def _reject_legacy_file_overrides() -> None:
+    """Reject mixed-source configuration before any runtime side effect occurs."""
+    names = (
+        'ALYX_RUNTIME_CONFIG_PATH',
+        'ALYX_RUNTIME_BRIDGE_CONFIG_PATH',
+        'ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH',
+        'QQA_PLUGIN_CONFIG',
+    )
+    if any(str(os.getenv(name) or '').strip() for name in names):
+        raise RuntimeConfigError('legacy_single_file_override_forbidden')
+
+
+def _resolve_runtime_root_file(root_filename: str, error_prefix: str) -> Path:
+    _reject_legacy_file_overrides()
+    return _resolve_regular_file(resolve_runtime_root() / root_filename, error_prefix)
 
 
 def resolve_runtime_config_path() -> Path:
-    """Resolve the sole runtime configuration path without fallback on override errors."""
-    return _resolve_config_path('ALYX_RUNTIME_CONFIG_PATH', 'alyx-runtime.runtime-config.yaml', DEFAULT_RUNTIME_CONFIG_PATH, 'runtime_config')
+    """Resolve runtime configuration from the sole AIR runtime root."""
+    return _resolve_runtime_root_file(RUNTIME_CONFIG_FILENAME, 'runtime_config')
 
 
 def resolve_bridge_config_path() -> Path:
-    """Resolve the bridge config used by the runtime entry point without fallback."""
-    return _resolve_config_path('ALYX_RUNTIME_BRIDGE_CONFIG_PATH', 'alyx-runtime.bridge.yaml', DEFAULT_BRIDGE_CONFIG_PATH, 'bridge_config')
+    """Resolve bridge configuration from the sole AIR runtime root."""
+    return _resolve_runtime_root_file(BRIDGE_CONFIG_FILENAME, 'bridge_config')
 
 
 def get_qqbot_adapter_config_path() -> Path:
-    """Return the single QQBot adapter config path used by runtime callers."""
-    return _resolve_config_path('ALYX_RUNTIME_QQBOT_CONFIG_PATH', 'qqbot_adapter.yaml', DEFAULT_QQBOT_ADAPTER_CONFIG_PATH, 'qqbot_config')
+    """Return an explicit future QQBot config; SnowLuma never falls back to it."""
+    configured = str(os.getenv('ALYX_QQBOT_CONFIG_PATH') or '').strip()
+    if not configured:
+        raise RuntimeConfigError('qqbot_config_required')
+    return _resolve_regular_file(Path(configured).expanduser(), 'qqbot_config')
 
 
 def get_snowluma_adapter_config_path() -> Path:
-    """Return the single Snowluma config path used by runtime callers."""
-    return _resolve_config_path('ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH', 'snowluma.yaml', DEFAULT_SNOWLUMA_ADAPTER_CONFIG_PATH, 'snowluma_config')
+    """Return SnowLuma configuration from the sole AIR runtime root."""
+    return _resolve_runtime_root_file(SNOWLUMA_CONFIG_FILENAME, 'snowluma_config')
+
+
+def resolve_plugin_config_path() -> Path:
+    """Return the configured plugin manifest from the sole AIR runtime root."""
+    return _resolve_runtime_root_file(PLUGIN_CONFIG_FILENAME, 'plugin_config')
+
+
+def resolve_openclaw_config_path() -> Path:
+    """Resolve the explicitly mounted OpenClaw configuration domain."""
+    configured = str(os.getenv('OPENCLAW_CONFIG_PATH') or '').strip()
+    if not configured:
+        raise RuntimeConfigError('openclaw_config_required')
+    return _resolve_regular_file(Path(configured).expanduser(), 'openclaw_config')
+
+
+OPENCLAW_CONFIG_PATH = resolve_openclaw_config_path()
+
+
+def get_openclaw_cli_path() -> Path:
+    """Return the explicitly configured OpenClaw CLI without host-local fallback."""
+    configured = str(os.getenv('OPENCLAW_BIN') or '').strip()
+    if not configured:
+        raise RuntimeConfigError('openclaw_bin_required')
+    return _resolve_regular_file(Path(configured).expanduser(), 'openclaw_bin')
 
 
 def load_runtime_config() -> dict[str, Any]:

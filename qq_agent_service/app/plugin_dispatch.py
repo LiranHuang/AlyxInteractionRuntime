@@ -9,6 +9,7 @@ from qqa_core import PluginRuntime
 from qqa_plugin_sdk import PluginServices
 
 from qq_agent_service.app.audit_logger import audit as plugin_audit
+from qq_agent_service.app.config_service import resolve_plugin_config_path
 from qq_agent_service.app.framework_bridge import build_framework_bridge
 from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
 from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter, ProfileServiceAdapter
@@ -23,7 +24,7 @@ def _configured_qqma_prompt_fragment_collector(payload: dict[str, Any]) -> list[
     return collect_qqma_prompt_fragments(payload)
 
 
-_PLUGIN_RUNTIME = PluginRuntime(services=PluginServices(
+_PLUGIN_RUNTIME = PluginRuntime(config_path=resolve_plugin_config_path(), services=PluginServices(
     logger=_audit_plugin_event,
     framework=build_framework_bridge(),
     economy=EconomyServiceAdapter(),

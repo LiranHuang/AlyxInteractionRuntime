@@ -11,6 +11,7 @@ services:
     environment:
       ALYX_RUNTIME_ROOT: /run/alyx/runtime
       OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
+      OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
       OPENCLAW_WORKSPACE_ROOT: /opt
     volumes:
@@ -40,6 +41,7 @@ services:
     command: ["worker"]
     environment:
       OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
+      OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
       QQAGENT_GATEWAY_URL: ${QQAGENT_GATEWAY_URL:?set QQAGENT_GATEWAY_URL}
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}

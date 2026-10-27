@@ -29,10 +29,12 @@ def main() -> None:
     assert 'QQAGENT_WORKER_SESSION_KEY: ${QQAGENT_WORKER_SESSION_KEY:?set QQAGENT_WORKER_SESSION_KEY}' in compose
     assert 'ALYX_RUNTIME_ROOT_HOST' in compose
     assert 'ALYX_OPENCLAW_CONFIG_HOST' in compose
+    assert 'OPENCLAW_BIN: /usr/local/bin/openclaw' in compose
     assert 'external: true' not in compose
     assert 'name:' not in compose.split('volumes:', 1)[1]
     assert 'gateway_token_required' in entrypoint
     assert 'openclaw_dist_required' in entrypoint
+    assert 'plugins.yaml' in entrypoint
     assert 'replace-with-secret-store-value' in example
     assert 'ALYX_INSTANCE=replace-with-unique-air-instance-name' in example
     assert 'ALYX_RUNTIME_ROOT_HOST=/replace-with/this-instance/runtime' in example

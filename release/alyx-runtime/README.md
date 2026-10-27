@@ -9,14 +9,20 @@ It does not contact providers, log in, install packages, change systemd units,
 restart services, or mutate GitHub. It also does not read current QQAgent
 production configuration.
 
-Each plan now also renders `alyx-runtime.runtime-config.yaml`: a secret-free,
-path-neutral external configuration candidate referenced by the rendered
-environment file. It is deliberately **not** a bootable service configuration.
-The future installer must supply the selected adapter, bridge, credentials,
-explicit ACL policy, plugin manifest, and service environment. In particular,
-do not point a running production process at this file merely because it
-parses: `ALYX_RUNTIME_CONFIG_PATH` replaces the whole runtime YAML rather than
-merging with the production configuration.
+Each plan renders one secret-free, path-neutral **external runtime root** with
+exactly these files:
+
+- `alyx-runtime.runtime-config.yaml`
+- `alyx-runtime.bridge.yaml`
+- `snowluma.yaml`
+- `plugins.yaml`
+
+`ALYX_RUNTIME_ROOT` is the only AIR application-configuration authority. The
+operator must complete all four files with instance-local adapter credentials,
+identity, explicit ACL policy, plugin manifest and state policy before startup.
+The generated files deliberately contain no production account, token, group
+scope or state. They are a validated operator template, not proof that a
+provider account is configured or that deployment has occurred.
 
 ## Capability status
 

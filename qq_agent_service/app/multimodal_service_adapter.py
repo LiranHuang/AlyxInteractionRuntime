@@ -2,14 +2,9 @@ from __future__ import annotations
 
 import copy
 import time
-from pathlib import Path
 from typing import Any
 
 import yaml
-
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
-
 
 class MultimodalProviderError(RuntimeError):
     pass
@@ -72,7 +67,10 @@ class ProductionMultimodalService:
         return reply
 
 
-def load_multimodal_provider_config(path: Path = PLUGIN_CONFIG_PATH) -> dict[str, Any]:
+def load_multimodal_provider_config(path: Any | None = None) -> dict[str, Any]:
+    if path is None:
+        from qq_agent_service.app.config_service import resolve_plugin_config_path
+        path = resolve_plugin_config_path()
     raw = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
     for entry in list(raw.get('plugins') or []):
         if isinstance(entry, dict) and str(entry.get('name') or '') == 'multimodal_companion':
@@ -81,7 +79,7 @@ def load_multimodal_provider_config(path: Path = PLUGIN_CONFIG_PATH) -> dict[str
     return {}
 
 
-def build_multimodal_service(path: Path = PLUGIN_CONFIG_PATH) -> ProductionMultimodalService | None:
+def build_multimodal_service(path: Any | None = None) -> ProductionMultimodalService | None:
     config = load_multimodal_provider_config(path)
     if not bool(config.get('enabled', False)):
         return None

@@ -73,14 +73,9 @@ def main() -> None:
     assert openclaw_plan['production_deployable'] is True
     assert openclaw_plan['persona'] is None
     assert openclaw_plan['dry_run'] is True
-    assert openclaw_plan['runtime_config'] == {
-        'artifact': 'alyx-runtime.runtime-config.yaml',
-        'status': 'template_only',
-        'deployment_complete': False,
-    }
-    assert openclaw_plan['bridge_config'] == {
-        'artifact': 'alyx-runtime.bridge.yaml',
-        'status': 'template_only',
+    assert openclaw_plan['external_runtime_root'] == {
+        'artifacts': ['alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'],
+        'status': 'operator_template',
         'deployment_complete': False,
     }
 
@@ -100,7 +95,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         output_root = Path(temporary_directory) / 'release-plan'
         paths = alyx_release.render_release_plan(api_plan, output_root)
-        assert set(paths) == {'plan', 'environment', 'runtime_config', 'bridge_config'}
+        assert set(paths) == {'plan', 'environment', 'runtime_config', 'bridge_config', 'snowluma_config', 'plugin_config'}
         assert all(path.parent == output_root.resolve() for path in paths.values())
         rendered_plan = json.loads(paths['plan'].read_text(encoding='utf-8'))
         environment = paths['environment'].read_text(encoding='utf-8')
@@ -108,10 +103,15 @@ def main() -> None:
         runtime_config = yaml.safe_load(runtime_config_text)
         bridge_config_text = paths['bridge_config'].read_text(encoding='utf-8')
         bridge_config = yaml.safe_load(bridge_config_text)
+        snowluma_config_text = paths['snowluma_config'].read_text(encoding='utf-8')
+        snowluma_config = yaml.safe_load(snowluma_config_text)
+        plugin_config_text = paths['plugin_config'].read_text(encoding='utf-8')
+        plugin_config = yaml.safe_load(plugin_config_text)
         assert rendered_plan == api_plan
         assert 'ALYX_RUNTIME_PERSONA_PATH=state/persona/custom.md' in environment
-        assert 'ALYX_RUNTIME_CONFIG_PATH=./alyx-runtime.runtime-config.yaml' in environment
-        assert 'ALYX_RUNTIME_BRIDGE_CONFIG_PATH=./alyx-runtime.bridge.yaml' in environment
+        assert 'ALYX_RUNTIME_ROOT=.' in environment
+        assert 'ALYX_RUNTIME_CONFIG_PATH=' not in environment
+        assert 'ALYX_RUNTIME_BRIDGE_CONFIG_PATH=' not in environment
         assert 'ALYX_RUNTIME_API_KEY=' not in environment
         assert 'TOKEN=' not in environment
         assert 'systemctl' not in environment.lower()
@@ -122,21 +122,16 @@ def main() -> None:
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:'):
             assert forbidden not in runtime_config_text.lower()
         assert bridge_config == {'trigger': {'self_id': ''}}
+        assert snowluma_config['snowluma']['auth']['enabled'] is True
+        assert snowluma_config['snowluma']['auth']['token'] == ''
+        assert snowluma_config['snowluma']['accounts']['default']['self_id'] == ''
+        assert plugin_config == {'plugins': []}
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:', 'server:', 'security:', 'openclaw:', 'audit:', 'routing:'):
             assert forbidden not in bridge_config_text.lower()
 
-        old_config_path = os.environ.get('ALYX_RUNTIME_CONFIG_PATH')
-        os.environ['ALYX_RUNTIME_CONFIG_PATH'] = str(paths['runtime_config'])
-        try:
-            from qq_agent_service.app.config_service import load_runtime_config, resolve_runtime_config_path
-
-            assert resolve_runtime_config_path() == paths['runtime_config'].resolve()
-            assert load_runtime_config() == runtime_config
-        finally:
-            if old_config_path is None:
-                os.environ.pop('ALYX_RUNTIME_CONFIG_PATH', None)
-            else:
-                os.environ['ALYX_RUNTIME_CONFIG_PATH'] = old_config_path
+        for text in (runtime_config_text, bridge_config_text, snowluma_config_text, plugin_config_text):
+            for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer '):
+                assert forbidden not in text.lower()
 
     source = MODULE_PATH.read_text(encoding='utf-8')
     for forbidden in ('systemctl', 'subprocess', 'requests.', 'httpx.', 'git push'):

@@ -1,0 +1,4 @@
+# External plugin manifest template. Add only the plugins enabled for this AIR
+# instance. Plugin policies, group scopes, state roots, and credentials are
+# instance-owned operator input and must not be committed to this repository.
+plugins: []

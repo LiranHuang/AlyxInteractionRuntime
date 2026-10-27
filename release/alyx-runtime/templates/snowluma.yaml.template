@@ -1,0 +1,11 @@
+# External SnowLuma adapter template. Fill instance-local values outside Git.
+snowluma:
+  auth:
+    enabled: true
+    header_name: Authorization
+    token: ''
+  accounts:
+    default:
+      self_id: ''
+      token: ''
+  onebot_base: ''

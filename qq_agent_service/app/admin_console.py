@@ -21,7 +21,6 @@ from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
-PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
 PREFERENCES_PATH = SERVICE_ROOT / 'state' / 'admin_ui' / 'preferences.json'
 CONSOLE_ROOT = PROJECT_ROOT / 'admin_ui'
 _CONFIG_LOCK = threading.RLock()
@@ -214,7 +213,13 @@ def _validate_setting(spec: dict[str, Any], value: Any) -> Any:
 def update_plugin(runtime: PluginRuntime, plugin_name: str, payload: dict[str, Any], *, actor: str = '') -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError('invalid_payload')
-    config_path = Path(runtime.config_path) if runtime.config_path else PLUGIN_CONFIG_PATH
+    if runtime.config_path:
+        config_path = Path(runtime.config_path)
+    else:
+        from qq_agent_service.app.config_service import resolve_plugin_config_path
+        config_path = resolve_plugin_config_path()
+    if not os.access(config_path, os.W_OK):
+        raise PermissionError('plugin_config_read_only')
     with _CONFIG_LOCK:
         raw = yaml.safe_load(config_path.read_text(encoding='utf-8')) or {}
         entries = raw.get('plugins')

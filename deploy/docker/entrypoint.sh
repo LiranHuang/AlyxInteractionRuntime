@@ -12,6 +12,7 @@ case "$mode" in
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/alyx-runtime.runtime-config.yaml"
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/alyx-runtime.bridge.yaml"
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/snowluma.yaml"
+    require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/plugins.yaml"
     require_file "${OPENCLAW_CONFIG_PATH:-/run/alyx/openclaw/openclaw.json}"
     exec python3 -m uvicorn app.main:app --host 0.0.0.0 --port 18910
     ;;
