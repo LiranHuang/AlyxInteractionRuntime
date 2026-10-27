@@ -286,6 +286,12 @@ def _require_real_environment_value(values: dict[str, str], key: str) -> str:
     return value
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ReleaseContractError('runtime_configuration_invalid')
+    return value
+
+
 def _validated_deploy_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
 ) -> tuple[Path, dict[str, str]]:
@@ -333,15 +339,19 @@ def _validated_deploy_instance(
         raise ReleaseContractError('runtime_configuration_invalid') from exc
     if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(snowluma, dict) or not isinstance(plugins, dict):
         raise ReleaseContractError('runtime_configuration_invalid')
-    if not isinstance((runtime_config.get('acl') or {}).get('allowed_groups'), list) or not runtime_config['acl']['allowed_groups']:
+    acl = _mapping(runtime_config.get('acl'))
+    persistent_backend = _mapping(runtime_config.get('persistent_backend'))
+    trigger = _mapping(bridge.get('trigger'))
+    if not isinstance(acl.get('allowed_groups'), list) or not acl['allowed_groups']:
         raise ReleaseContractError('runtime_acl_incomplete')
-    if str(((runtime_config.get('persistent_backend') or {}).get('worker_url') or '')).strip() != 'http://worker:18916':
+    if str(persistent_backend.get('worker_url') or '').strip() != 'http://worker:18916':
         raise ReleaseContractError('runtime_worker_url_invalid')
-    if not str(((bridge.get('trigger') or {}).get('self_id') or '')).strip():
+    if not str(trigger.get('self_id') or '').strip():
         raise ReleaseContractError('runtime_bridge_incomplete')
-    adapter = snowluma.get('snowluma') if isinstance(snowluma.get('snowluma'), dict) else {}
-    auth = adapter.get('auth') if isinstance(adapter.get('auth'), dict) else {}
-    account = (adapter.get('accounts') or {}).get('default') if isinstance(adapter.get('accounts'), dict) else {}
+    adapter = _mapping(snowluma.get('snowluma'))
+    auth = _mapping(adapter.get('auth'))
+    accounts = _mapping(adapter.get('accounts'))
+    account = _mapping(accounts.get('default'))
     if not all(str(value or '').strip() for value in (auth.get('token'), (account or {}).get('self_id'), (account or {}).get('token'), adapter.get('onebot_base'))):
         raise ReleaseContractError('runtime_snowluma_incomplete')
     if not isinstance(plugins.get('plugins'), list) or not plugins['plugins']:
