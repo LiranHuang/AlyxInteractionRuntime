@@ -5,7 +5,7 @@ Candidate baseline: 21da72f96531c65eed6ea9e47c6dfcb605b1b781
 
 ## Safety boundary
 
-This is an exact parent-cutover inventory only. No legacy file, model, benchmark, service, or runtime was deleted, stopped, restarted, deployed, or published by this candidate. The direct route is the sole active singing implementation after adoption: plugins/soulx_singing -> scripts/soulx_singer_api_server.py -> official SoulX-Singer adapter. Seed-VC/SVC is not imported, configured, or used as a fallback.
+This began as the exact parent-cutover inventory. The direct route is now adopted on canonical main: plugins/soulx_singing -> scripts/soulx_singer_api_server.py -> official SoulX-Singer adapter. Seed-VC/SVC, ACE-Step, DiffSinger, and GPT-SoVITS are not imported, configured, or used as fallbacks.
 
 ## Retain after cutover
 
@@ -44,7 +44,14 @@ These are already superseded or deleted in the candidate diff; parent integratio
 
 - /home/leon/.local/share/qqagent-benchmarks/tts-singing-20261026/gpt-sovits-v5 — complete benchmark runtime: GPT-SoVITS v5 checkout, venv, caches, reference audio, run logs, and model/download outputs. Ledger ID: qqagent-gptsovits-v5-benchmark-runtime-20261026.
 
-## Exact parent completion order
+## Deletion closure evidence
+
+- Adopted commit: beede2d4164697b1abf746698614ca97a58517d8 (cherry-picked candidate 2927eeedebdcb00c68f63de7eeedff583439a993).
+- Confirmed deletion sizes: Seed-VC/SVC model stack 7.6G; legacy SVC outputs 4.3M; ACE-Step plugin 116K; Seed-VC benchmark source 75M; DiffSinger benchmark runtime 8.1G; GPT-SoVITS benchmark runtime 4.3G.
+- Family-specific mixed benchmark outputs removed: GPT-SoVITS metrics/audio, DiffSinger metrics/audio, and Seed-VC log/audio. CosyVoice and SoulX benchmark evidence in that mixed directory were retained.
+- The retained SoulX official checkout/model/venv/runtime dependencies, approved prompt pair, technical E2E, owner audition, and unrelated data were not deleted.
+
+## Historical parent completion order
 
 1. Integrate this candidate commit into the canonical QQAgent main checkout; do not deploy from this worktree.
 2. Run the single final acceptance gate on the adopted revision: focused routing tests, compile checks, negative legacy-route scans, direct route health, and the already verified E2E/prompt hashes.
