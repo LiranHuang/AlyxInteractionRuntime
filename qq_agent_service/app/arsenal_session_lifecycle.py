@@ -1585,7 +1585,12 @@ def _manual_business_facts(record: dict[str, Any]) -> dict[str, Any]:
                 'approved': {'approved', 'sent', 'failed'},
                 'sent': {'sent'},
                 'cancelled': {'cancelled'},
-                'failed': {'failed', 'sent'},
+                # A definite preview failure can be retried safely by the
+                # launch-notice gate.  Once that retry is accepted, the same
+                # run legitimately advances through the normal approval
+                # states; it must not be held merely because the historical
+                # durable snapshot recorded the earlier failure.
+                'failed': {'failed', 'pending', 'paused', 'approved', 'sent', 'cancelled'},
             }
             notice_resumable = current_notice_state in allowed.get(expected_notice_state, set())
     return {

@@ -1755,6 +1755,37 @@ def test_operator_revalidates_legacy_success_hold_without_second_delete() -> Non
         delete.assert_not_called()
 
 
+def test_failed_notice_snapshot_accepts_safe_preview_retry_progress(tmp_path) -> None:
+    final_apply = tmp_path / 'final_apply.json'
+    ledger = tmp_path / 'shop_front.json'
+    notice = tmp_path / 'launch_notice_delivery.json'
+    status = tmp_path / 'runner_status.json'
+    _write(final_apply, {'ok': True})
+    _write(ledger, {'products': []})
+    _write(notice, {'run_id': 'run-1', 'status': 'pending', 'pending_approval': True})
+    _write(status, {'terminal': True, 'run_id': 'run-1', 'verified_logout': True})
+    record = {
+        'arsenal_run_id': 'run-1',
+        'business': {
+            'catalog_applied': True,
+            'product_ledger_path': str(ledger),
+            'product_ledger_sha256_after': lifecycle._file_sha256(ledger),
+            'final_apply_path': str(final_apply),
+            'final_apply_sha256': lifecycle._file_sha256(final_apply),
+            'logout_verified': True,
+            'logout_evidence_path': str(status),
+            'notice_persisted': True,
+            'notice_path': str(notice),
+            'notice_state': 'failed',
+        },
+    }
+
+    facts = lifecycle._manual_business_facts(record)
+
+    assert facts['notice_state_after'] == 'pending'
+    assert facts['notice_resumable'] is True
+
+
 def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch) -> None:
     from qq_agent_service.app import arsenal_catalog
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
