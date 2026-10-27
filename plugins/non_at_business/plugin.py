@@ -21,6 +21,16 @@ class NonAtBusinessPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
 
+    def _legacy_context(self, context: PluginContext) -> dict[str, Any]:
+        legacy = context.to_legacy()
+        try:
+            legacy['_framework_audit'] = self.services.framework_bridge().audit
+        except RuntimeError:
+            # Direct selector use remains valid without a configured host; the
+            # runtime treats missing audit delivery as a best-effort no-op.
+            pass
+        return legacy
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
@@ -30,7 +40,7 @@ class NonAtBusinessPlugin:
                 from plugins.non_at_business.runtime import orchestrate_ingress
                 result = orchestrate_ingress(
                     str(payload.get('content') or context.content or ''),
-                    context.to_legacy(),
+                    self._legacy_context(context),
                     chat_gate_enabled=payload.get('chat_gate_enabled') is True,
                 )
             except Exception as exc:
@@ -44,7 +54,7 @@ class NonAtBusinessPlugin:
             })
         if operation == NON_AT_BUSINESS_HANDLE_OPERATION:
             try:
-                result = self.handle_non_at(context.content, context.to_legacy())
+                result = self.handle_non_at(context.content, self._legacy_context(context))
             except Exception as exc:
                 self.services.audit('non_at_business_handle_failed', error_type=exc.__class__.__name__)
                 return PluginResult.pass_(plugin=self.name, reason='non_at_business_handle_failed')

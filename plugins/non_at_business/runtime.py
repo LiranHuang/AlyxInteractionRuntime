@@ -3,10 +3,21 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit
-
 class _AffinitySelfServiceFailure(RuntimeError):
     """Stop this non-@ selector pass when its canonical service is unavailable."""
+
+
+def _audit(context: dict[str, Any], event_type: str, payload: dict[str, Any]) -> None:
+    """Emit optional framework observability without affecting command routing."""
+    callback = context.get('_framework_audit')
+    if not callable(callback):
+        return
+    try:
+        callback(str(event_type), **dict(payload))
+    except Exception:
+        # Audit transport is observability only. A failed recorder must never
+        # alter selector routing or weaken an existing fail-closed decision.
+        return
 
 
 def _acl_admin_command_candidate(content: str) -> bool:
@@ -119,7 +130,7 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
     try:
         priority = _named_operation('wotb', 'wotb.priority_handle.v1', {'content': text, 'context': ctx}, ctx)
     except Exception as exc:
-        audit('wotb_auto_bind_confirm_non_at_failed', {
+        _audit(ctx, 'wotb_auto_bind_confirm_non_at_failed', {
             'group_id': str(ctx.get('group_id') or ''),
             'user_id': str(ctx.get('user_id') or ''),
             'error': str(exc)[:300],
@@ -132,7 +143,7 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
     try:
         _named_operation('team_match', 'team_match.due_task_processing.v1', {'context': ctx}, ctx)
     except Exception as exc:
-        audit('team_match_due_task_failed', {
+        _audit(ctx, 'team_match_due_task_failed', {
             'group_id': str(ctx.get('group_id') or ''),
             'user_id': str(ctx.get('user_id') or ''),
             'error': str(exc)[:300],
@@ -147,12 +158,12 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
                     raise RuntimeError(str(gate_decision.get('error') or 'wotb_gate_failed'))
                 gate = gate_decision.get('gate') if isinstance(gate_decision, dict) else None
                 if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
-                    audit('wotb_service_unavailable_gate_closed', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or '')})
+                    _audit(ctx, 'wotb_service_unavailable_gate_closed', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or '')})
                     return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}}
             except Exception as exc:
                 payload = {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
-                audit('wotb_chat_gate_before_non_at_injection_failed', payload)
-                audit('wotb_service_error_gate_closed', payload)
+                _audit(ctx, 'wotb_chat_gate_before_non_at_injection_failed', payload)
+                _audit(ctx, 'wotb_service_error_gate_closed', payload)
                 return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}}
             if gate.get('allowed') is not True:
                 return {'kind': 'gate', 'result': {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}}
@@ -322,11 +333,11 @@ def route(content: str, context: dict[str, Any] | None = None) -> dict[str, Any]
         ingress_started_at = float(ctx.get('_ingress_started_at') or 0.0)
         handler_started_at = time.time()
         if is_wotb:
-            audit('wotb_non_at_handler_entry', group_id=str(ctx.get('group_id') or ''), user_id=str(ctx.get('user_id') or ''), message_id=str(ctx.get('message_id') or ''), elapsed_since_ingress_ms=int((handler_started_at - ingress_started_at) * 1000) if ingress_started_at > 0 else None)
+            _audit(ctx, 'wotb_non_at_handler_entry', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'elapsed_since_ingress_ms': int((handler_started_at - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
         result = handler(content, ctx)
         handler_elapsed_ms = int((time.time() - handler_started_at) * 1000)
         if is_wotb:
-            audit('wotb_non_at_handler_exit', group_id=str(ctx.get('group_id') or ''), user_id=str(ctx.get('user_id') or ''), message_id=str(ctx.get('message_id') or ''), handled=bool(isinstance(result, dict) and result.get('handled')) or bool(isinstance(result, str) and result.strip()), handler_elapsed_ms=handler_elapsed_ms, elapsed_since_ingress_ms=int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None)
+            _audit(ctx, 'wotb_non_at_handler_exit', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'handled': bool(isinstance(result, dict) and result.get('handled')) or bool(isinstance(result, str) and result.strip()), 'handler_elapsed_ms': handler_elapsed_ms, 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
         if isinstance(result, dict) and result.get('handled'):
             merged = dict(result)
             if is_wotb:

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from qq_agent_service.app import user_profile_service as ups
 from plugins.non_at_business.plugin import NON_AT_BUSINESS_HANDLE_OPERATION, NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression
-from qqa_plugin_sdk import PluginContext, PluginResultType
+from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
 
 
 def _dispatch_persona_progression(name: str, content: str, context: dict) -> dict | None:
@@ -123,7 +124,46 @@ def test_missing_host_dispatcher_passes_to_later_selector() -> None:
     assert calls == ['later_plugin']
 
 
+def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_import() -> None:
+    source = (Path(__file__).resolve().parents[1] / 'plugins' / 'non_at_business' / 'runtime.py').read_text(encoding='utf-8')
+    assert 'qq_agent_service.app.audit_logger' not in source
+
+    original_named_operation = non_at_group_commands._named_operation
+    original_handlers = non_at_group_commands._HANDLERS
+    events: list[tuple[str, dict]] = []
+    try:
+        non_at_group_commands._HANDLERS = ()
+
+        def broken_priority(_name: str, operation: str, _payload: dict, _context: dict):
+            if operation == 'wotb.priority_handle.v1':
+                raise RuntimeError('priority unavailable')
+            return None
+
+        non_at_group_commands._named_operation = broken_priority
+        plugin = NonAtBusinessPlugin(services=PluginServices(framework=SimpleNamespace(
+            audit=lambda event_type, **payload: events.append((event_type, dict(payload))),
+        )))
+        context = _ctx()
+        context['_qqa_internal_operation'] = 'non_at_business.orchestrate_ingress.v1'
+        context['_qqa_internal_payload'] = {'content': 'ordinary', 'chat_gate_enabled': False}
+        result = plugin.on_message(PluginContext.from_legacy('ordinary', context))
+    finally:
+        non_at_group_commands._named_operation = original_named_operation
+        non_at_group_commands._HANDLERS = original_handlers
+
+    assert result.type == PluginResultType.PASS
+    event_type, payload = events[0]
+    assert event_type == 'wotb_auto_bind_confirm_non_at_failed'
+    assert payload['group_id'] == 'g-affinity'
+    assert payload['user_id'] == 'u-affinity'
+
+    callback_context = _ctx()
+    callback_context['_framework_audit'] = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('audit unavailable'))
+    assert non_at_group_commands._audit(callback_context, 'test', {'field': 'value'}) is None
+
+
 def main() -> None:
+    test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_import()
     with TemporaryDirectory() as td:
         with PatchProfiles(Path(td)):
             ret = ups.apply_affinity_delta(
