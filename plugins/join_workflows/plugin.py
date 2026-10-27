@@ -11,6 +11,7 @@ JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION = 'join_workflows.newcomer_fol
 JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION = 'join_workflows.friend_request_approval.v1'
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION = 'join_workflows.system_request_poll_lifecycle_start.v1'
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION = 'join_workflows.system_request_poll_lifecycle_stop.v1'
+JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION = 'join_workflows.division_join_notice.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -131,6 +132,30 @@ class JoinWorkflowsPlugin:
                 'join_workflows_operation': operation,
                 'decision': {'active': item is not None},
             })
+        if operation == JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION:
+            try:
+                from plugins.join_workflows.division_join_notice import maybe_notify_division_leader
+                result = maybe_notify_division_leader(
+                    framework=self.services.framework_bridge(),
+                    group_id=str(payload.get('group_id') or ''),
+                    user_id=str(payload.get('user_id') or ''),
+                    text=str(payload.get('text') or ''),
+                    task_type=str(payload.get('task_type') or ''),
+                    source=str(payload.get('source') or 'qqma_reply'),
+                )
+                if not isinstance(result, dict):
+                    raise TypeError('division_join_notice_result_invalid')
+                self.services.audit('division_join_notice_checked', result=dict(result))
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'join_workflows_operation': operation,
+                    'decision': {'outcome': 'processed', 'result': dict(result)},
+                })
+            except Exception as exc:
+                self.services.audit('division_join_notice_failed', error_type=exc.__class__.__name__)
+                return PluginResult.reply_('', plugin=self.name, payload={
+                    'join_workflows_operation': operation,
+                    'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
+                })
         if operation == JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION:
             event = self._friend_request_event(payload.get('event') if isinstance(payload.get('event'), dict) else {})
             if payload.get('hook') and str(payload.get('hook')) != 'request.friend':

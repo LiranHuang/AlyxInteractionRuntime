@@ -19,7 +19,6 @@ from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plug
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
-from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -1433,10 +1432,14 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     dry_run=dry_run,
                 )
                 try:
-                    notice_ret = maybe_notify_division_leader(group_id=group_id, user_id=speaker_user_id, text=text, task_type=task_type, source='qqma_session_mirror')
-                    audit('division_join_notice_checked', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), result=notice_ret)
+                    notice_ret = request_plugin_decision('join_workflows', 'join_workflows.division_join_notice.v1', {
+                        'group_id': group_id, 'user_id': speaker_user_id, 'text': text,
+                        'task_type': task_type, 'source': 'qqma_session_mirror',
+                    })
+                    if not (isinstance(notice_ret, dict) and set(notice_ret) == {'outcome', 'result'} and notice_ret.get('outcome') == 'processed' and isinstance(notice_ret.get('result'), dict)):
+                        audit('division_join_notice_dispatch_failed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id))
                 except Exception as exc:
-                    audit('division_join_notice_failed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), error=str(exc)[:200])
+                    audit('division_join_notice_dispatch_failed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), error_type=exc.__class__.__name__)
             elif not _delivery_status_unknown(sent) and delivery_signature:
                 release_route_delivery_signature(route_key, delivery_signature)
         else:

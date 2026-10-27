@@ -6,9 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.outbound_service import send_group_reply
-
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SERVICE_ROOT = PROJECT_ROOT / 'qq_agent_service'
 IDENTITY_INDEX_PATH = SERVICE_ROOT / 'state/group_identity_index/group_identity_index_111840729.json'
 STATE_PATH = SERVICE_ROOT / 'state/join_request/division_join_notices.json'
 CADRE_GROUP_ID = '469117293'
@@ -114,7 +113,7 @@ def _claim_notice(group_id: str, user_id: str, division: str, game_id: str) -> b
     return True
 
 
-def maybe_notify_division_leader(*, group_id: str, user_id: str, text: str, task_type: str = '', source: str = 'qqma_reply') -> dict[str, Any]:
+def maybe_notify_division_leader(*, framework: Any, group_id: str, user_id: str, text: str, task_type: str = '', source: str = 'qqma_reply') -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     if gid != EXTERNAL_GROUP_ID:
@@ -133,5 +132,7 @@ def maybe_notify_division_leader(*, group_id: str, user_id: str, text: str, task
         return {'sent': False, 'reason': 'duplicate', 'division': division, 'game_id': game_id, 'leaders': leaders}
     player = game_id or f'QQ {uid}'
     msg = f'入团审批提醒：外部群新人 {player} 数据匹配 {division}，请对应团长查看并安排入团审核。'
-    sent = send_group_reply(CADRE_GROUP_ID, msg, source='division_join_notice', context={'source_group_id': gid, 'newcomer_user_id': uid, 'division': division, 'game_id': game_id, 'notice_source': source}, mention_user_ids=leaders, mention_sender=False, dedupe_ttl_seconds=NOTICE_TTL_SECONDS)
+    if framework is None:
+        raise RuntimeError('framework_bridge_unavailable')
+    sent = framework.send_group_reply(CADRE_GROUP_ID, msg, source='division_join_notice', context={'source_group_id': gid, 'newcomer_user_id': uid, 'division': division, 'game_id': game_id, 'notice_source': source}, mention_user_ids=leaders, mention_sender=False, dedupe_ttl_seconds=NOTICE_TTL_SECONDS)
     return {'sent': bool(sent.get('success')), 'send_result': sent, 'division': division, 'game_id': game_id, 'leaders': leaders, 'cadre_group_id': CADRE_GROUP_ID}
