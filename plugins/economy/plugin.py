@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
@@ -104,6 +103,10 @@ class EconomyPlugin:
     def _qqma_config(self) -> dict[str, Any]:
         config = self.config.get('qqma_access')
         return config if isinstance(config, dict) else {}
+
+    def _is_system_master(self, user_id: str | None) -> bool:
+        """Read the canonical privileged-user fact through the framework bridge."""
+        return self.services.framework_bridge().is_system_master(str(user_id or '').strip())
 
     @staticmethod
     def _qqma_access_receipt(
@@ -251,7 +254,7 @@ class EconomyPlugin:
                 'event_type': f'qqma_{charge_type}_extra_charge_disabled',
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'amount': 0},
             }])
-        if is_system_master(uid):
+        if self._is_system_master(uid):
             return self._qqma_access_receipt(allowed=True, audit_events=[{
                 'event_type': f'qqma_{charge_type}_extra_master_bypassed',
                 'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or '')},
@@ -287,7 +290,7 @@ class EconomyPlugin:
     ) -> dict[str, Any]:
         """Own private QQMA daily admission, free window, and merit overage charging."""
         uid = str(user_id or '').strip()
-        if is_system_master(uid):
+        if self._is_system_master(uid):
             access_context = self.qqma_private_access_context(user_id=uid)
             return self._qqma_access_receipt(
                 allowed=True,
@@ -330,7 +333,7 @@ class EconomyPlugin:
 
     def qqma_private_access_context(self, *, user_id: str | None) -> dict[str, Any]:
         uid = str(user_id or '').strip()
-        if is_system_master(uid):
+        if self._is_system_master(uid):
             return {
                 'type': 'qqma_daily_access_context', 'user_id': uid, 'group_id': '',
                 'required_merit': 0, 'master_quota_bypassed': True, 'master_bypassed': True,

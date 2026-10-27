@@ -4,6 +4,7 @@ from __future__ import annotations
 import tempfile
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -12,6 +13,7 @@ if str(ROOT) not in sys.path:
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import quota_overage, router
 from plugins.economy import plugin as economy_plugin
+from qqa_plugin_sdk import PluginServices
 
 
 class Patch:
@@ -70,20 +72,20 @@ def test_extra_usage_dedupes_and_does_not_pollute_daily_access_index():
     assert [item['tx_type'] for item in calls] == ['qqma_image_recognition_extra', 'qqma_daily_access']
 
 
-def _economy_for_extra_usage(*, image_recognition_cost: int = 0, image_generation_cost: int = 1):
+def _economy_for_extra_usage(*, image_recognition_cost: int = 0, image_generation_cost: int = 1, system_master: bool = False):
     return economy_plugin.EconomyPlugin(config={
         'scope': {'default': 'disabled', 'enabled_groups': ['g1']},
         'qqma_access': {'extra_usage': {
             'image_recognition_cost': image_recognition_cost,
             'image_generation_cost': image_generation_cost,
         }},
-    })
+    }, services=PluginServices(framework=SimpleNamespace(is_system_master=lambda _user_id: system_master)))
 
 
 def test_economy_master_bypass_never_calls_wallet():
-    economy = _economy_for_extra_usage()
+    economy = _economy_for_extra_usage(system_master=True)
     calls: list[dict] = []
-    with Patch(economy_plugin, 'is_system_master', lambda user_id: str(user_id) == '534612161'), Patch(
+    with Patch(
         economy_plugin, 'charge_qqma_extra_usage', lambda *args, **kwargs: calls.append({'args': args, 'kwargs': kwargs})
     ):
         decision = economy.qqma_extra_usage(
@@ -98,7 +100,7 @@ def test_economy_master_bypass_never_calls_wallet():
 
 def test_economy_non_master_extra_charge_produces_billing_note():
     economy = _economy_for_extra_usage()
-    with Patch(economy_plugin, 'is_system_master', lambda _user_id: False), Patch(
+    with Patch(
         economy_plugin, 'charge_qqma_extra_usage',
         lambda *args, **kwargs: {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'},
     ):
@@ -126,7 +128,7 @@ def test_economy_zero_cost_recognition_never_calls_wallet():
 
 def test_economy_insufficient_extra_usage_preserves_private_reply_contract():
     economy = _economy_for_extra_usage(image_recognition_cost=1)
-    with Patch(economy_plugin, 'is_system_master', lambda _user_id: False), Patch(
+    with Patch(
         economy_plugin, 'charge_qqma_extra_usage',
         lambda *args, **kwargs: {'ok': False, 'error': 'insufficient_funds', 'access_context': {'wallet_available': 0}},
     ):

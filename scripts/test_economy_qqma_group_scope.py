@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,7 @@ if str(ROOT) not in sys.path:
 from plugins.economy import plugin as economy_module
 from plugins.economy.plugin import EconomyPlugin
 from qqa_core import PluginRuntime
-from qqa_plugin_sdk import PluginContext
+from qqa_plugin_sdk import PluginContext, PluginServices
 from qq_agent_service.app import router
 
 
@@ -39,7 +40,7 @@ def _plugin(groups: list[str]) -> EconomyPlugin:
             'group_level_quota': {'enabled': True, 'default_daily_quota': 5, 'reset_timezone': 'Asia/Shanghai'},
             'extra_usage': {'image_recognition_cost': 0, 'image_generation_cost': 1},
         },
-    })
+    }, services=PluginServices(framework=SimpleNamespace(is_system_master=lambda _user_id: False)))
 
 
 def test_acl_allowed_but_economy_disabled_group_has_zero_economy_effect() -> None:
@@ -125,13 +126,35 @@ def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None
 def test_private_daily_access_is_owned_by_the_economy_plugin() -> None:
     economy = _plugin([])
     calls: list[dict] = []
-    with Patch(economy_module, 'is_system_master', lambda user_id: False), \
-         Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: calls.append({'args': args, 'kwargs': kwargs}) or {'ok': True, 'amount': 0, 'already_unlocked': True, 'access_context': {'wallet_available': 9}}):
+    with Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: calls.append({'args': args, 'kwargs': kwargs}) or {'ok': True, 'amount': 0, 'already_unlocked': True, 'access_context': {'wallet_available': 9}}):
         decision = economy.qqma_private_access(user_id='10001', content='私聊问题', message_id='m-private')
     assert decision['outcome'] == 'allowed'
     assert decision['access_context']['wallet_available'] == 9
     assert calls == [{'args': ('10001', '', 1), 'kwargs': {'quota_info': {}, 'free_accesses': 10}}]
     assert decision['audit_events'][0]['event_type'] == 'private_qqma_daily_access_reused'
+
+
+def test_system_master_private_access_uses_bridge_and_never_charges() -> None:
+    economy = _plugin([])
+    economy.services = PluginServices(framework=SimpleNamespace(is_system_master=lambda user_id: str(user_id) == '534612161'))
+    with Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('system master must not charge'))):
+        access = economy.qqma_private_access(user_id='534612161', content='私聊问题', message_id='m-master-private')
+        context = economy.qqma_private_access_context(user_id='534612161')
+    assert access['outcome'] == 'allowed'
+    assert access['audit_events'][0]['event_type'] == 'private_qqma_master_quota_bypassed'
+    assert context['master_quota_bypassed'] is True
+    assert context['master_bypassed'] is True
+
+
+def test_missing_system_master_bridge_fails_before_private_wallet_charge() -> None:
+    economy = EconomyPlugin(_plugin([]).config)
+    with Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('missing bridge must not charge'))):
+        try:
+            economy.qqma_private_access(user_id='534612161', content='私聊问题', message_id='m-no-bridge')
+        except RuntimeError as exc:
+            assert str(exc) == 'framework bridge is not configured'
+        else:
+            raise AssertionError('missing system-master bridge must fail closed')
 
 
 def test_router_only_delegates_group_access_and_extra_charging_to_economy_service() -> None:
