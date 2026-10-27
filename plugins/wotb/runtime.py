@@ -24,7 +24,7 @@ from qq_agent_service.app.time_service import beijing_date_str
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app import wotb_formatter
+from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
 from qq_agent_service.app import wotb_resolver
 from qq_agent_service.app import wotb_binding
