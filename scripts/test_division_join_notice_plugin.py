@@ -6,6 +6,8 @@ import tempfile
 from pathlib import Path
 
 from plugins.join_workflows import division_join_notice as notice
+from plugins.join_workflows.plugin import JoinWorkflowsPlugin, JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION
+from qqa_plugin_sdk import PluginContext, PluginServices
 
 
 class Bridge:
@@ -50,7 +52,48 @@ def test_core_has_no_direct_notice_owner() -> None:
     assert 'outbound_service' not in source
 
 
+def test_core_delegate_is_post_delivery_and_fail_open() -> None:
+    root = Path(__file__).resolve().parents[1]
+    mirror = (root / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
+    start = mirror.index("if bool(sent.get('success', False)):")
+    end = mirror.index("elif not _delivery_status_unknown(sent)", start)
+    primary_delivery_branch = mirror[start:end]
+    dispatch = "request_plugin_decision('join_workflows', 'join_workflows.division_join_notice.v1'"
+    assert dispatch in primary_delivery_branch
+    assert primary_delivery_branch.index(dispatch) > primary_delivery_branch.index("if bool(sent.get('success', False)):")
+    assert 'division_join_notice_dispatch_failed' not in mirror
+    assert "audit('plugin_operation_dispatch_failed', plugin='join_workflows'" in primary_delivery_branch
+    assert 'except Exception as exc:' in primary_delivery_branch
+
+
+def test_plugin_operation_returns_typed_receipts() -> None:
+    # The constructor and setup start unrelated long-lived workflow wiring.
+    # Exercise the real operation handler with the production service contract
+    # without creating those background owners.
+    plugin = object.__new__(JoinWorkflowsPlugin)
+    plugin.config = {}
+    bridge = Bridge()
+    events: list[tuple[str, dict]] = []
+    services = PluginServices(
+        framework=bridge,
+        logger=lambda event, details: events.append((event, details)),
+    )
+    plugin.services = services
+    original = notice.maybe_notify_division_leader
+    try:
+        notice.maybe_notify_division_leader = lambda **kwargs: {'sent': False, 'reason': 'not_external_group'}
+        context = PluginContext.from_legacy('', {'_qqa_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION, '_qqa_internal_payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'route_key': 'r'}}})
+        assert plugin.on_message(context).payload['decision'] == {'outcome': 'processed', 'result': {'sent': False, 'reason': 'not_external_group'}}
+        assert events[-1] == ('division_join_notice_checked', {'result': {'sent': False, 'reason': 'not_external_group'}, 'route_key': 'r'})
+        plugin.services = PluginServices()
+        assert plugin.on_message(context).payload['decision']['outcome'] == 'failed'
+    finally:
+        notice.maybe_notify_division_leader = original
+
+
 if __name__ == '__main__':
     test_notice_is_plugin_owned_and_deduplicated()
     test_core_has_no_direct_notice_owner()
+    test_core_delegate_is_post_delivery_and_fail_open()
+    test_plugin_operation_returns_typed_receipts()
     print('OK: division join notice plugin migration passed')

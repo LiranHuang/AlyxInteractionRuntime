@@ -1435,11 +1435,12 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     notice_ret = request_plugin_decision('join_workflows', 'join_workflows.division_join_notice.v1', {
                         'group_id': group_id, 'user_id': speaker_user_id, 'text': text,
                         'task_type': task_type, 'source': 'qqma_session_mirror',
+                        'correlation': {'route_key': route_key[:160], 'session_id': session_id[:160], 'output_id': output_id[:160], 'group_id': safe_group_id(group_id), 'speaker_user_id': safe_user_id(speaker_user_id)},
                     })
                     if not (isinstance(notice_ret, dict) and set(notice_ret) == {'outcome', 'result'} and notice_ret.get('outcome') == 'processed' and isinstance(notice_ret.get('result'), dict)):
-                        audit('division_join_notice_dispatch_failed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id))
+                        audit('plugin_operation_dispatch_failed', plugin='join_workflows', operation='join_workflows.division_join_notice.v1')
                 except Exception as exc:
-                    audit('division_join_notice_dispatch_failed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), speaker_user_id=safe_user_id(speaker_user_id), error_type=exc.__class__.__name__)
+                    audit('plugin_operation_dispatch_failed', plugin='join_workflows', operation='join_workflows.division_join_notice.v1', error_type=exc.__class__.__name__)
             elif not _delivery_status_unknown(sent) and delivery_signature:
                 release_route_delivery_signature(route_key, delivery_signature)
         else:

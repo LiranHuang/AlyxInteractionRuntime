@@ -133,6 +133,7 @@ class JoinWorkflowsPlugin:
                 'decision': {'active': item is not None},
             })
         if operation == JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION:
+            correlation = payload.get('correlation') if isinstance(payload.get('correlation'), dict) else {}
             try:
                 from plugins.join_workflows.division_join_notice import maybe_notify_division_leader
                 result = maybe_notify_division_leader(
@@ -145,13 +146,13 @@ class JoinWorkflowsPlugin:
                 )
                 if not isinstance(result, dict):
                     raise TypeError('division_join_notice_result_invalid')
-                self.services.audit('division_join_notice_checked', result=dict(result))
+                self.services.audit('division_join_notice_checked', result=dict(result), **correlation)
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'join_workflows_operation': operation,
                     'decision': {'outcome': 'processed', 'result': dict(result)},
                 })
             except Exception as exc:
-                self.services.audit('division_join_notice_failed', error_type=exc.__class__.__name__)
+                self.services.audit('division_join_notice_failed', error_type=exc.__class__.__name__, **correlation)
                 return PluginResult.reply_('', plugin=self.name, payload={
                     'join_workflows_operation': operation,
                     'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'},
