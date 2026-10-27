@@ -7,7 +7,7 @@ from typing import Any
 
 from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, append_jsonl
-from qq_agent_service.app.merit_products import get_product
+from plugins.economy.merit_products import get_product
 from qq_agent_service.app.merit_economy import EconomyError, fund_receive_frozen_user, fund_receive_user
 from qq_agent_service.app.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_iso

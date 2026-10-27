@@ -2775,7 +2775,8 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
 
 
 def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
-    from qq_agent_service.app import merit_products, plugin_dispatch
+    from plugins.economy import merit_products
+    from qq_agent_service.app import plugin_dispatch
     from plugins.title.plugin import TitlePlugin
     plugin = TitlePlugin()
     catalog = plugin.product_catalog()
@@ -2793,10 +2794,17 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
         assert merit_products._default_products() == []
     finally:
         plugin_dispatch.request_plugin_decision = original
-    source = (ROOT / 'qq_agent_service/app/merit_products.py').read_text(encoding='utf-8')
+    source = (ROOT / 'plugins/economy/merit_products.py').read_text(encoding='utf-8')
     assert "_plugin_service('title')" not in source and '.product_catalog(' not in source
     assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
+    assert not (ROOT / 'qq_agent_service/app/merit_products.py').exists()
+    assert not (ROOT / 'qq_agent_service/app/merit_orders.py').exists()
+    order_source = (ROOT / 'plugins/economy/merit_orders.py').read_text(encoding='utf-8')
+    runtime_source = (ROOT / 'plugins/economy/runtime_merit.py').read_text(encoding='utf-8')
+    assert 'qq_agent_service.app.merit_products' not in order_source
+    assert 'qq_agent_service.app.merit_products' not in runtime_source
+    assert 'qq_agent_service.app.merit_orders' not in runtime_source
 
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
@@ -2874,7 +2882,6 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
         ROOT / 'qq_agent_service/app/group_identity_gate.py',
         ROOT / 'qq_agent_service/app/manager_core.py',
-        ROOT / 'qq_agent_service/app/merit_products.py',
         ROOT / 'qq_agent_service/app/reply_normalizer.py',
         ROOT / 'plugins/non_at_business/runtime.py',
     ]

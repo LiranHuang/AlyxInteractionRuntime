@@ -15,8 +15,8 @@ from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
-from qq_agent_service.app.merit_products import find_product, list_products
+from plugins.economy.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
+from plugins.economy.merit_products import find_product, list_products
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.time_service import beijing_now, beijing_iso
