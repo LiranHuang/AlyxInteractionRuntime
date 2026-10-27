@@ -745,96 +745,17 @@ async def static_plugin_asset(asset_root: str, file_path: str):
     return FileResponse(candidate)
 
 
-SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT = {
-    'essence',
-    'group_upload',
-    'group_admin',
-    'group_decrease',
-    'group_ban',
-    'friend_add',
-    'group_msg_emoji_like',
-    'group_recall',
-    'friend_recall',
-    'offline_file',
-    'client_status',
-}
-SYSTEM_NOTIFY_SUBTYPES_IGNORED_FOR_CHAT = {
-    'poke',
-    'honor',
-    'lucky_king',
-    'title',
-    'profile_like',
-    'input_status',
-}
-SYSTEM_META_EVENT_TYPES_IGNORED_FOR_CHAT = {'heartbeat', 'lifecycle'}
-SYSTEM_NOTICE_HINT_KEYS = (
-    'notice_type',
-    'request_type',
-    'meta_event_type',
-    'message_sent_type',
-    'operator_id',
-    'target_id',
-    'sub_type',
-)
+def _handle_adapter_poke_to_self(
+    body: dict[str, Any],
+    transport: str,
+    *,
+    effective_self_id: str,
+    actor_user_id: str,
+) -> JSONResponse:
+    """Apply framework ACL and hook dispatch to an adapter-projected self poke."""
 
-
-def _is_system_event_ignored_for_chat(body: dict[str, Any]) -> tuple[bool, str]:
-    post_type = str(body.get('post_type', '') or '').strip()
-    notice_type = str(body.get('notice_type', '') or '').strip()
-    sub_type = str(body.get('sub_type', '') or '').strip()
-    meta_event_type = str(body.get('meta_event_type', '') or '').strip()
-    if post_type == 'message':
-        return False, ''
-    if post_type == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
-        return True, 'self_sent'
-    if post_type == 'meta_event':
-        return True, f'meta_event:{meta_event_type or "unknown"}'
-    if post_type == 'notice':
-        if notice_type == 'group_increase':
-            return False, ''
-        if notice_type in SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT:
-            return True, f'notice:{notice_type}'
-        if notice_type == 'notify' or sub_type in SYSTEM_NOTIFY_SUBTYPES_IGNORED_FOR_CHAT:
-            return True, f'notice:{notice_type or "notify"}:{sub_type or "unknown"}'
-        return True, f'notice:{notice_type or "unknown"}'
-    if post_type == 'request':
-        return True, f'request:{str(body.get("request_type", "") or "unknown")}'
-    if not post_type and any(key in body for key in SYSTEM_NOTICE_HINT_KEYS) and 'message_type' not in body:
-        return True, f'system_event:{notice_type or sub_type or meta_event_type or "unknown"}'
-    return False, ''
-
-
-def _is_user_poke_to_self(body: dict[str, Any]) -> bool:
-    if str(body.get('post_type', '') or '').strip() != 'notice':
-        return False
-    if str(body.get('notice_type', '') or '').strip() != 'notify':
-        return False
-    if str(body.get('sub_type', '') or '').strip() != 'poke':
-        return False
-    self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
-    target_id = str(body.get('target_id') or '').strip()
-    actor_id = _poke_actor_user_id(body)
-    if not self_id or not actor_id or not target_id:
-        return False
-    return target_id == self_id and actor_id != self_id
-
-
-def _poke_actor_user_id(body: dict[str, Any]) -> str:
-    self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
-    for key in ('operator_id', 'sender_id', 'user_id'):
-        candidate = str(body.get(key) or '').strip()
-        if candidate and candidate != self_id:
-            return candidate
-    return ''
-
-
-def _handle_user_poke_to_self(body: dict[str, Any], transport: str) -> JSONResponse:
     group_id = str(body.get('group_id') or '').strip()
-    effective_self_id = str(body.get('self_id') or BRIDGE_CFG.get('trigger', {}).get('self_id', '') or '').strip()
-    user_id = _poke_actor_user_id(body)
-    if not user_id:
-        audit('inbound_transport_poke_ignored', {'reason': 'missing_user_id', 'group_id': group_id})
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'missing_user_id'})
+    user_id = str(actor_user_id or '').strip()
     if group_id:
         allowed, deny_reason = group_message_access_decision(group_id)
         if not allowed:
@@ -990,38 +911,29 @@ async def snowluma_webhook(request: Request):
     body = dict(admission.event or {})
     ingress_transport = admission.transport
     configured_onebot_runtime = admission.effective_runtime
-    post_type = str(body.get('post_type', '') or '')
-    if post_type == 'request':
-        request_type = str(body.get('request_type', '') or '')
-        sub_type = str(body.get('sub_type', '') or '')
-        if request_type == 'friend':
-            return _onebot_inbound_hook_response('request.friend', body, ingress_transport)
-        if request_type == 'group' and sub_type in {'add', 'invite', ''}:
-            return _onebot_inbound_hook_response('request.group_add', body, ingress_transport)
-
-    if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase':
-        return _onebot_inbound_hook_response('notice.group_increase', body, ingress_transport)
-
-    if _is_user_poke_to_self(body):
-        return _handle_user_poke_to_self(body, ingress_transport)
-
-    ignored_system_event, ignore_reason = _is_system_event_ignored_for_chat(body)
-    if ignored_system_event:
-        audit('inbound_snowluma_system_event_ignored', {
+    route = QQ_ADAPTER_RUNTIME.classify_inbound_event(
+        body,
+        fallback_self_id=str((BRIDGE_CFG.get('trigger') or {}).get('self_id') or ''),
+    )
+    if route.kind == 'hook':
+        return _onebot_inbound_hook_response(route.hook, body, ingress_transport)
+    if route.kind == 'poke_self':
+        return _handle_adapter_poke_to_self(
+            body,
+            ingress_transport,
+            effective_self_id=route.effective_self_id,
+            actor_user_id=route.actor_user_id,
+        )
+    if route.kind == 'ignored':
+        audit(route.audit_event, {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,
-            'reason': ignore_reason,
-            'post_type': str(body.get('post_type', '') or ''),
-            'notice_type': str(body.get('notice_type', '') or ''),
-            'sub_type': str(body.get('sub_type', '') or ''),
-            'message_type': str(body.get('message_type', '') or ''),
-            'group_id': str(body.get('group_id', '') or ''),
-            'user_id': str(body.get('user_id', '') or ''),
-            'message_id': str(body.get('message_id', '') or ''),
+            'reason': route.reason,
+            **dict(route.audit_fields),
         })
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': ignore_reason})
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': route.reason})
 
-    if post_type == 'message' and str(body.get('message_type', '') or '') == 'group':
+    if route.is_message and str(body.get('message_type', '') or '') == 'group':
         allowed, deny_reason = group_message_access_decision(body.get('group_id'))
         if not allowed:
             audit('inbound_group_message_reception_denied', {
@@ -1032,7 +944,7 @@ async def snowluma_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
 
-    if post_type == 'message':
+    if route.is_message:
         allowed, deny_reason = _message_user_reception_gate(body.get('user_id'))
         if not allowed:
             audit('inbound_message_user_reception_denied', {
@@ -1044,7 +956,7 @@ async def snowluma_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
 
-    if post_type == 'message':
+    if route.is_message:
         scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
         dedupe_content = str(body.get('raw_message') or QQ_ADAPTER_RUNTIME.message_to_text(body.get('message')) or '')
         if should_suppress_duplicate_inbound(
@@ -1088,15 +1000,12 @@ async def snowluma_webhook(request: Request):
         'message': body.get('message', []),
     })
     audit('inbound_snowluma_envelope', envelope)
-    if str(body.get('post_type', '') or '') == 'message_sent' or str(body.get('message_sent_type', '') or '') == 'self':
+    if route.self_sent_after_normalization:
         audit('inbound_snowluma_self_message_ignored', {
             'transport': ingress_transport,
             'onebot_runtime': configured_onebot_runtime,
-            'message_id': str(body.get('message_id', '') or ''),
-            'post_type': str(body.get('post_type', '') or ''),
+            **dict(route.audit_fields),
             'message_sent_type': str(body.get('message_sent_type', '') or ''),
-            'group_id': str(body.get('group_id', '') or ''),
-            'user_id': str(body.get('user_id', '') or ''),
         })
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'self_sent'})
     scene = envelope.get('channel', {}).get('scene', 'private')

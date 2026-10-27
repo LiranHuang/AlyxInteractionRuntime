@@ -1822,7 +1822,7 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
         actions.get_snowluma_client = original_client
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    handler = source[source.index('def _handle_user_poke_to_self'):source.index('\n\ndef _message_user_reception_gate')]
+    handler = source[source.index('def _handle_adapter_poke_to_self'):source.index('\n\ndef _message_user_reception_gate')]
     assert '.send_poke(' not in handler
     assert 'inbound_user_poke_reply_' not in handler
     assert '_moderation_user_poke_reply_decision' not in source
@@ -2236,9 +2236,10 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
-    group_request_source = inbound_source[inbound_source.index("if request_type == 'group'"):inbound_source.index("if post_type == 'notice'")]
-    assert "_plugin_route_service('join_workflows')" not in group_request_source
-    assert '.handle_group_add_request(' not in group_request_source
+    assert 'QQ_ADAPTER_RUNTIME.classify_inbound_event(' in inbound_source
+    assert "if request_type == 'group'" not in inbound_source
+    assert "_plugin_route_service('join_workflows')" not in inbound_source
+    assert '.handle_group_add_request(' not in inbound_source
 
 
 def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None:
@@ -2364,10 +2365,11 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
-    notice_source = inbound_source[inbound_source.index("if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase'"):inbound_source.index("if _is_user_poke_to_self(body)")]
-    assert '_handle_main_group_unauthorized_inviter(' not in notice_source
-    assert "_plugin_route_service('join_workflows')" not in notice_source
-    assert '.handle_group_increase(' not in notice_source
+    assert 'QQ_ADAPTER_RUNTIME.classify_inbound_event(' in inbound_source
+    assert "if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase'" not in inbound_source
+    assert '_handle_main_group_unauthorized_inviter(' not in inbound_source
+    assert "_plugin_route_service('join_workflows')" not in inbound_source
+    assert '.handle_group_increase(' not in inbound_source
 
 
 def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open() -> None:

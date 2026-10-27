@@ -44,6 +44,7 @@ class QQAdapterRuntime:
     inbound_admitter: Callable[..., Any]
     enrich_admitted_envelope: Callable[[dict[str, Any], Any], dict[str, Any]]
     reply_target_resolver: Callable[..., tuple[bool, dict[str, Any]]]
+    inbound_route_classifier: Callable[..., Any]
     inbound_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
     observed_reply_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
     group_reply_formatter: Callable[[str, str, str, Mapping[str, Any] | None], str]
@@ -67,6 +68,9 @@ class QQAdapterRuntime:
 
     def inbound_delivery_projection(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
         return self.inbound_delivery_context(envelope)
+
+    def classify_inbound_event(self, event: Mapping[str, Any], *, fallback_self_id: Any = '') -> Any:
+        return self.inbound_route_classifier(event, fallback_self_id=fallback_self_id)
 
     def observed_reply_delivery_projection(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
         return self.observed_reply_delivery_context(envelope)
@@ -171,6 +175,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     from app.adapters.snowluma_adapter import SnowlumaAdapter, parse_snowluma_segments, snowluma_message_to_text
     from app.adapters.snowluma_inbound import (
         admit_snowluma_inbound,
+        classify_snowluma_inbound_event,
         enrich_snowluma_admitted_envelope,
         format_group_reply,
         inbound_delivery_context,
@@ -216,6 +221,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         inbound_admitter=admit_snowluma_inbound,
         enrich_admitted_envelope=enrich_snowluma_admitted_envelope,
         reply_target_resolver=reply_targets_snowluma_self,
+        inbound_route_classifier=classify_snowluma_inbound_event,
         inbound_delivery_context=inbound_delivery_context,
         observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply,

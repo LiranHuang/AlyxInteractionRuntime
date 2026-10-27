@@ -31,6 +31,35 @@ class InboundAdmission:
     diagnostics: Mapping[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class InboundRouteProjection:
+    """Closed provider event-taxonomy result consumed by AIR orchestration."""
+
+    kind: Literal['chat', 'hook', 'poke_self', 'ignored']
+    hook: str
+    reason: str
+    is_message: bool
+    self_sent_after_normalization: bool
+    effective_self_id: str
+    actor_user_id: str
+    audit_event: str
+    audit_fields: Mapping[str, Any]
+
+
+_SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT = frozenset({
+    'essence', 'group_upload', 'group_admin', 'group_decrease', 'group_ban',
+    'friend_add', 'group_msg_emoji_like', 'group_recall', 'friend_recall',
+    'offline_file', 'client_status',
+})
+_SYSTEM_NOTIFY_SUBTYPES_IGNORED_FOR_CHAT = frozenset({
+    'poke', 'honor', 'lucky_king', 'title', 'profile_like', 'input_status',
+})
+_SYSTEM_NOTICE_HINT_KEYS = (
+    'notice_type', 'request_type', 'meta_event_type', 'message_sent_type',
+    'operator_id', 'target_id', 'sub_type',
+)
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -110,6 +139,79 @@ def reply_targets_snowluma_self(
     })
     normalized_self_id = str(self_id or '').strip()
     return bool(quoted_user_id and (quoted_user_id == normalized_self_id or is_self_user_id(quoted_user_id))), info
+
+
+def _route_audit_fields(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    return MappingProxyType({
+        'post_type': str(event.get('post_type') or ''),
+        'notice_type': str(event.get('notice_type') or ''),
+        'sub_type': str(event.get('sub_type') or ''),
+        'message_type': str(event.get('message_type') or ''),
+        'group_id': str(event.get('group_id') or ''),
+        'user_id': str(event.get('user_id') or ''),
+        'message_id': str(event.get('message_id') or ''),
+    })
+
+
+def _poke_actor_user_id(event: Mapping[str, Any], self_id: str) -> str:
+    for key in ('operator_id', 'sender_id', 'user_id'):
+        candidate = str(event.get(key) or '').strip()
+        if candidate and candidate != self_id:
+            return candidate
+    return ''
+
+
+def classify_snowluma_inbound_event(
+    event: Mapping[str, Any],
+    *,
+    fallback_self_id: Any = '',
+) -> InboundRouteProjection:
+    """Classify raw OneBot event taxonomy without invoking AIR policy or hooks."""
+
+    post_type = str(event.get('post_type') or '').strip()
+    notice_type = str(event.get('notice_type') or '').strip()
+    sub_type = str(event.get('sub_type') or '').strip()
+    meta_event_type = str(event.get('meta_event_type') or '').strip()
+    request_type = str(event.get('request_type') or '').strip()
+    self_id = str(event.get('self_id') or fallback_self_id or '').strip()
+    audit_fields = _route_audit_fields(event)
+
+    if post_type == 'request':
+        if request_type == 'friend':
+            return InboundRouteProjection('hook', 'request.friend', '', False, False, self_id, '', '', audit_fields)
+        if request_type == 'group' and sub_type in {'add', 'invite', ''}:
+            return InboundRouteProjection('hook', 'request.group_add', '', False, False, self_id, '', '', audit_fields)
+        return InboundRouteProjection('ignored', '', f'request:{request_type or "unknown"}', False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+
+    if post_type == 'notice' and notice_type == 'group_increase':
+        return InboundRouteProjection('hook', 'notice.group_increase', '', False, False, self_id, '', '', audit_fields)
+
+    if post_type == 'notice' and notice_type == 'notify' and sub_type == 'poke':
+        target_id = str(event.get('target_id') or '').strip()
+        actor_id = _poke_actor_user_id(event, self_id)
+        if self_id and target_id == self_id and actor_id:
+            return InboundRouteProjection('poke_self', 'notice.poke_self', '', False, False, self_id, actor_id, '', audit_fields)
+        return InboundRouteProjection('ignored', '', 'notice:notify:poke', False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+
+    if post_type == 'message':
+        return InboundRouteProjection(
+            'chat', '', '', True,
+            str(event.get('message_sent_type') or '').strip() == 'self',
+            self_id, '', '', audit_fields,
+        )
+    if post_type == 'message_sent':
+        return InboundRouteProjection('ignored', '', 'self_sent', False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+    if post_type == 'meta_event':
+        return InboundRouteProjection('ignored', '', f'meta_event:{meta_event_type or "unknown"}', False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+    if post_type == 'notice':
+        if notice_type in _SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT:
+            reason = f'notice:{notice_type}'
+        else:
+            reason = f'notice:{notice_type or "unknown"}:{sub_type or "unknown"}'
+        return InboundRouteProjection('ignored', '', reason, False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+    if not post_type and any(key in event for key in _SYSTEM_NOTICE_HINT_KEYS) and 'message_type' not in event:
+        return InboundRouteProjection('ignored', '', f'system_event:{notice_type or sub_type or meta_event_type or "unknown"}', False, False, self_id, '', 'inbound_snowluma_system_event_ignored', audit_fields)
+    return InboundRouteProjection('chat', '', '', False, False, self_id, '', '', audit_fields)
 
 
 def inbound_delivery_context(envelope: Mapping[str, Any]) -> dict[str, Any]:

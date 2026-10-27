@@ -1,19 +1,26 @@
 from __future__ import annotations
 
-from app.main import _is_system_event_ignored_for_chat
+from pathlib import Path
+
+from app.adapters.snowluma_inbound import classify_snowluma_inbound_event
 from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION, JoinWorkflowsPlugin
 from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def assert_ignored(body: dict, expected_prefix: str) -> None:
-    ignored, reason = _is_system_event_ignored_for_chat(body)
-    assert ignored, (body, reason)
-    assert reason.startswith(expected_prefix), (body, reason, expected_prefix)
+    route = classify_snowluma_inbound_event(body)
+    assert route.kind == 'ignored', (body, route)
+    assert route.reason.startswith(expected_prefix), (body, route.reason, expected_prefix)
 
 
 def assert_not_ignored(body: dict) -> None:
-    ignored, reason = _is_system_event_ignored_for_chat(body)
-    assert not ignored, (body, reason)
+    route = classify_snowluma_inbound_event(body)
+    assert route.kind != 'ignored', (body, route)
+
+
+def assert_route(body: dict, kind: str, hook: str = '') -> None:
+    route = classify_snowluma_inbound_event(body, fallback_self_id='2267236706')
+    assert (route.kind, route.hook) == (kind, hook), (body, route)
 
 
 def assert_main_group_invite_guard() -> None:
@@ -116,8 +123,16 @@ def main() -> None:
     assert_ignored({'post_type': 'meta_event', 'meta_event_type': 'heartbeat'}, 'meta_event:heartbeat')
     assert_ignored({'notice_type': 'notify', 'sub_type': 'poke', 'group_id': 1, 'user_id': 2}, 'system_event:notify')
 
-    assert_not_ignored({'post_type': 'message', 'message_type': 'group', 'group_id': 1, 'user_id': 2, 'message': [{'type': 'text', 'data': {'text': '@Alyx help'}}]})
-    assert_not_ignored({'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 1, 'user_id': 2})
+    assert_route({'post_type': 'message', 'message_type': 'group', 'group_id': 1, 'user_id': 2, 'message': [{'type': 'text', 'data': {'text': '@Alyx help'}}]}, 'chat')
+    assert_route({'post_type': 'request', 'request_type': 'friend'}, 'hook', 'request.friend')
+    assert_route({'post_type': 'request', 'request_type': 'group', 'sub_type': 'add'}, 'hook', 'request.group_add')
+    assert_route({'post_type': 'notice', 'notice_type': 'group_increase', 'group_id': 1, 'user_id': 2}, 'hook', 'notice.group_increase')
+    assert_route({'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke', 'self_id': '2267236706', 'target_id': '2267236706', 'user_id': '42'}, 'poke_self', 'notice.poke_self')
+    assert_ignored({'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke', 'self_id': '2267236706', 'target_id': '2267236706'}, 'notice:notify:poke')
+    main_source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert 'def _is_system_event_ignored_for_chat' not in main_source
+    assert 'def _is_user_poke_to_self' not in main_source
+    assert 'QQ_ADAPTER_RUNTIME.classify_inbound_event(' in main_source
     assert_main_group_invite_guard()
     print('OK: Snowluma system event filter verified')
 
