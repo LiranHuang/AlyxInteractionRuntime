@@ -166,7 +166,7 @@ class QQAdapterRuntime:
 
 def _selected_adapter_id(adapter_id: str | None) -> str:
     selected = str(adapter_id if adapter_id is not None else os.getenv('ALYX_INBOUND_ADAPTER', 'snowluma')).strip().lower()
-    if selected != 'snowluma':
+    if selected not in {'snowluma', 'napcat'}:
         raise RuntimeError(f'unsupported_qq_adapter:{selected or "empty"}')
     return selected
 
@@ -186,6 +186,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         observed_reply_delivery_context,
         reply_targets_snowluma_self,
     )
+
     from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
     from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id, validate_snowluma_inbound_account
     from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -232,6 +233,57 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     )
 
 
+def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> QQAdapterRuntime:
+    """Build the provider-owned NapCat runtime without SnowLuma fallback."""
+    from app.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments
+    from app.adapters.napcat_client import get_napcat_client
+    from app.adapters.napcat_inbound import (
+        admit_napcat_inbound, classify_napcat_inbound_event, enrich_napcat_admitted_envelope,
+        format_group_reply, inbound_delivery_context, normalize_napcat_event,
+        observed_reply_delivery_context, reply_targets_napcat_self,
+    )
+    from qq_agent_service.app.config_service import get_napcat_adapter_config_path
+
+    raw_config = yaml.safe_load(get_napcat_adapter_config_path().read_text(encoding='utf-8')) or {}
+    provider_config = raw_config.get('napcat') if isinstance(raw_config, dict) else None
+    if not isinstance(provider_config, dict):
+        raise RuntimeError('adapter_runtime_napcat_config_invalid')
+    auth_config = provider_config.get('auth')
+    if not isinstance(auth_config, dict) or not isinstance(auth_config.get('enabled'), bool):
+        raise RuntimeError('adapter_runtime_napcat_auth_invalid')
+    header_name = auth_config.get('header_name')
+    token = auth_config.get('token')
+    if not isinstance(header_name, str) or not _HTTP_FIELD_NAME_RE.fullmatch(header_name):
+        raise RuntimeError('adapter_runtime_napcat_auth_header_invalid')
+    if not isinstance(token, str) or (auth_config['enabled'] and not token.strip()):
+        raise RuntimeError('adapter_runtime_napcat_auth_token_invalid')
+    self_id = str(provider_config.get('self_id') or '').strip()
+    if not self_id.isdigit():
+        raise RuntimeError('adapter_runtime_napcat_self_id_invalid')
+    if not str(provider_config.get('onebot_base') or '').strip().startswith(('http://', 'https://')):
+        raise RuntimeError('adapter_runtime_napcat_onebot_base_invalid')
+
+    def validate_inbound_account(observed: Any) -> tuple[bool, str, dict[str, Any]]:
+        value = str(observed or '').strip()
+        return (value == self_id, '' if value == self_id else 'napcat_self_id_mismatch', {'self_id': self_id})
+
+    async def reject_qqbot_inbound(**_kwargs: Any) -> Any:
+        raise RuntimeError('qqbot_ingress_unavailable_for_napcat')
+
+    return QQAdapterRuntime(
+        provider_id='napcat', provider_config=MappingProxyType(dict(provider_config)),
+        auth=AdapterAuth(enabled=auth_config['enabled'], header_name=header_name, token=token),
+        adapter=NapCatAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
+        client=get_napcat_client(), message_to_text=napcat_message_to_text,
+        parse_segments=parse_napcat_segments, normalize_event=normalize_napcat_event,
+        validate_inbound_account=validate_inbound_account, is_self_user_id=lambda value: str(value or '').strip() == self_id,
+        inbound_admitter=admit_napcat_inbound, enrich_admitted_envelope=enrich_napcat_admitted_envelope,
+        reply_target_resolver=reply_targets_napcat_self, inbound_route_classifier=classify_napcat_inbound_event,
+        inbound_delivery_context=inbound_delivery_context, observed_reply_delivery_context=observed_reply_delivery_context,
+        group_reply_formatter=format_group_reply, qqbot_inbound_handler=reject_qqbot_inbound,
+    )
+
+
 def build_qq_adapter_runtime(
     *,
     public_asset_url_resolver: Callable[[str, str], str | None],
@@ -242,6 +294,8 @@ def build_qq_adapter_runtime(
     selected = _selected_adapter_id(adapter_id)
     if selected == 'snowluma':
         return _build_snowluma_runtime(public_asset_url_resolver=public_asset_url_resolver)
+    if selected == 'napcat':
+        return _build_napcat_runtime(public_asset_url_resolver=public_asset_url_resolver)
     raise AssertionError('unreachable selected adapter')
 
 

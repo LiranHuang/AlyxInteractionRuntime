@@ -136,7 +136,7 @@ def test_core_webhook_delegates_provider_admission_to_adapter_runtime() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     inbound = next(
         node for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook'
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == '_adapter_webhook'
     )
     inbound_source = ast.get_source_segment(source, inbound) or ''
     assert 'QQ_ADAPTER_RUNTIME.admit_inbound(' in inbound_source

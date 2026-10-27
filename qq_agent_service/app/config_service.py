@@ -17,6 +17,7 @@ WORKSPACE_ROOT = Path(os.getenv('OPENCLAW_WORKSPACE_ROOT') or PROJECT_ROOT.paren
 RUNTIME_CONFIG_FILENAME = 'alyx-runtime.runtime-config.yaml'
 BRIDGE_CONFIG_FILENAME = 'alyx-runtime.bridge.yaml'
 SNOWLUMA_CONFIG_FILENAME = 'snowluma.yaml'
+NAPCAT_CONFIG_FILENAME = 'napcat.yaml'
 PLUGIN_CONFIG_FILENAME = 'plugins.yaml'
 SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
@@ -54,10 +55,17 @@ def _validate_runtime_root_layout(root: Path) -> None:
     """Validate a changed external root once, without parsing it on each turn."""
     global _RUNTIME_ROOT_VALIDATION_CACHE
     resolved: list[tuple[Path, str]] = []
+    selected = str(os.getenv('ALYX_INBOUND_ADAPTER') or 'snowluma').strip().lower()
+    provider_files = {
+        'snowluma': (SNOWLUMA_CONFIG_FILENAME, 'snowluma_config'),
+        'napcat': (NAPCAT_CONFIG_FILENAME, 'napcat_config'),
+    }
+    if selected not in provider_files:
+        raise RuntimeConfigError('inbound_adapter_unsupported')
     for filename, error_prefix in (
         (RUNTIME_CONFIG_FILENAME, 'runtime_config'),
         (BRIDGE_CONFIG_FILENAME, 'bridge_config'),
-        (SNOWLUMA_CONFIG_FILENAME, 'snowluma_config'),
+        provider_files[selected],
         (PLUGIN_CONFIG_FILENAME, 'plugin_config'),
     ):
         resolved.append((_resolve_regular_file(root / filename, error_prefix), error_prefix))
@@ -126,6 +134,13 @@ def get_qqbot_adapter_config_path() -> Path:
 def get_snowluma_adapter_config_path() -> Path:
     """Return SnowLuma configuration from the sole AIR runtime root."""
     return _resolve_runtime_root_file(SNOWLUMA_CONFIG_FILENAME, 'snowluma_config')
+
+
+def get_napcat_adapter_config_path() -> Path:
+    """Return NapCat configuration only when NapCat is explicitly selected."""
+    if str(os.getenv('ALYX_INBOUND_ADAPTER') or 'snowluma').strip().lower() != 'napcat':
+        raise RuntimeConfigError('napcat_adapter_not_selected')
+    return _resolve_runtime_root_file(NAPCAT_CONFIG_FILENAME, 'napcat_config')
 
 
 def resolve_plugin_config_path() -> Path:

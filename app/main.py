@@ -686,7 +686,7 @@ async def _submit_adapter_inbound(body: dict[str, Any], transport: str) -> Any:
             'x-qqagent-transport': str(transport or ''),
         },
     )
-    return await snowluma_webhook(synthetic_request)
+    return await _adapter_webhook(synthetic_request)
 
 
 @app.post('/api/v1/webhooks/qqbot')
@@ -700,14 +700,13 @@ async def qqbot_webhook(request: Request):
     return JSONResponse(result.body, status_code=result.status_code)
 
 
-@app.post('/api/v1/webhooks/snowluma')
-async def snowluma_webhook(request: Request):
+async def _adapter_webhook(request: Request):
     ingress_started_at = time.time()
     body = await request.json()
     header_token = request.headers.get(QQ_ADAPTER_RUNTIME.auth.header_name, '')
     query_token = request.query_params.get('token', '')
     if not QQ_ADAPTER_RUNTIME.inbound_request_authorized(header_token, query_token):
-        raise HTTPException(status_code=401, detail='bad_snowluma_token')
+        raise HTTPException(status_code=401, detail='bad_adapter_token')
     admission = QQ_ADAPTER_RUNTIME.admit_inbound(
         body,
         requested_transport=request.headers.get('x-qqagent-transport'),
@@ -1116,6 +1115,20 @@ async def snowluma_webhook(request: Request):
         'message_id': str(envelope.get('message_id', '') or ''),
     })
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+
+
+@app.post('/api/v1/webhooks/snowluma')
+async def snowluma_webhook(request: Request):
+    if QQ_ADAPTER_RUNTIME.provider_id != 'snowluma':
+        raise HTTPException(status_code=404, detail='adapter_not_selected')
+    return await _adapter_webhook(request)
+
+
+@app.post('/api/v1/webhooks/napcat')
+async def napcat_webhook(request: Request):
+    if QQ_ADAPTER_RUNTIME.provider_id != 'napcat':
+        raise HTTPException(status_code=404, detail='adapter_not_selected')
+    return await _adapter_webhook(request)
 
 
 @app.post('/api/v1/webhooks/{webhook:path}')

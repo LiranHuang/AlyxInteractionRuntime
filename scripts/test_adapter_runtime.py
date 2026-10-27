@@ -99,11 +99,11 @@ def test_active_runtime_requires_explicit_registration() -> None:
         raise AssertionError('action consumers must not create a provider fallback runtime')
 
 
-def test_unsupported_adapter_selection_fails_closed() -> None:
+def test_unconfigured_napcat_selection_fails_closed() -> None:
     try:
         build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='napcat')
     except RuntimeError as exc:
-        assert str(exc) == 'unsupported_qq_adapter:napcat'
+        assert str(exc) == 'napcat_adapter_not_selected'
     else:
         raise AssertionError('unsupported adapter selection must fail closed')
 
@@ -146,7 +146,7 @@ def test_runtime_replacements_are_immutable_projections() -> None:
 if __name__ == '__main__':
     test_active_runtime_requires_explicit_registration()
     test_snowluma_runtime_projects_existing_provider_owners()
-    test_unsupported_adapter_selection_fails_closed()
+    test_unconfigured_napcat_selection_fails_closed()
     test_invalid_auth_configuration_fails_closed()
     test_runtime_replacements_are_immutable_projections()
     print('OK: adapter runtime composition verified')
