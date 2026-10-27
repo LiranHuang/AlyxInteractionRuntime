@@ -5,10 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.newcomer_followup import submit_join_notice
-from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_mixed_text_image
+from qqa_plugin_sdk import FrameworkBridge
+from plugins.join_workflows.newcomer_followup import submit_join_notice
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_DIR = SERVICE_ROOT / 'state/join_request'
@@ -16,6 +14,30 @@ PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 WELCOME_HISTORY_PATH = STATE_DIR / 'welcome_history.jsonl'
 WELCOME_DEDUPE_PATH = STATE_DIR / 'welcome_dedupe.json'
 PROCESSED_REQUESTS_PATH = STATE_DIR / 'processed_requests.json'
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('join workflows welcome framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_text(*args, **kwargs)
+
+
+def send_group_image(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_image(*args, **kwargs)
+
+
+def send_group_mixed_text_image(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_mixed_text_image(*args, **kwargs)
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -39,7 +61,7 @@ def _append_history(payload: dict[str, Any]) -> None:
 
 
 def _cfg() -> dict[str, Any]:
-    cfg = load_runtime_config()
+    cfg = _framework_bridge().runtime_config()
     out = (cfg.get('join_welcome') or {}) if isinstance(cfg, dict) else {}
     if not out:
         legacy = (cfg.get('join_request') or {}) if isinstance(cfg, dict) else {}
@@ -55,7 +77,7 @@ def _enabled(group_id: str) -> bool:
     if not bool(c.get('enabled', False)):
         return False
     gid = str(group_id or '').strip()
-    return bool(is_feature_enabled(gid, 'join_welcome'))
+    return _framework_bridge().feature_enabled(gid, 'join_welcome')
 
 
 def _dedupe_key(group_id: str, user_id: str, notice_id: str) -> str:

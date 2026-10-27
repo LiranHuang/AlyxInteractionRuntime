@@ -63,6 +63,12 @@ def _pin_existing_persistent_session_model(session_key: str, model: str, provide
     return {'ok': True, 'session_key': str(session_key), 'changed': before != after, **after}
 
 
+def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Late-bind the generic assembler to avoid a framework-bridge/router import cycle."""
+    from qq_agent_service.app.router import _build_qqma_prompt_payload as build_payload
+    return build_payload(**kwargs)
+
+
 def build_framework_bridge() -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=_feature_config,
@@ -83,6 +89,7 @@ def build_framework_bridge() -> FrameworkBridge:
         system_master_lookup=is_system_master,
         group_member_info_lookup=_group_member_info,
         persistent_qqma_submitter=generate_reply_via_persistent_session,
+        qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
         persistent_worker_health_probe=_probe_worker_health,
         existing_persistent_session_model_pinner=_pin_existing_persistent_session_model,

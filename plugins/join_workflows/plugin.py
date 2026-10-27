@@ -36,6 +36,10 @@ class JoinWorkflowsPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        from plugins.join_workflows import newcomer_followup, welcome
+        framework = services.framework_bridge()
+        newcomer_followup.configure_framework_bridge(framework)
+        welcome.configure_framework_bridge(framework)
 
     def _workflow_audit(self, event_type: str, details: dict[str, Any]) -> None:
         self.services.audit(str(event_type), **(dict(details) if isinstance(details, dict) else {}))
@@ -121,7 +125,7 @@ class JoinWorkflowsPlugin:
                 return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
             return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': outcome}})
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION:
-            from qq_agent_service.app import newcomer_followup
+            from plugins.join_workflows import newcomer_followup
             item = newcomer_followup.active_item(str(payload.get('group_id') or ''), str(payload.get('user_id') or ''))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'join_workflows_operation': operation,
@@ -135,7 +139,7 @@ class JoinWorkflowsPlugin:
             return self._friend_request_inbound_response(event)
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_SUBMIT_OPERATION:
             try:
-                from qq_agent_service.app import newcomer_followup
+                from plugins.join_workflows import newcomer_followup
                 result = newcomer_followup.submit_newcomer_non_at_message(
                     group_id=str(payload.get('group_id') or ''),
                     user_id=str(payload.get('user_id') or ''),

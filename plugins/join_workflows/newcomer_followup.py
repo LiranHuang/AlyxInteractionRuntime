@@ -7,13 +7,25 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.model_backend import generate_reply
+from qqa_plugin_sdk import FrameworkBridge
 
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state/join_request/newcomer_followups.json'
 FOLLOWUP_TTL_SECONDS = 24 * 60 * 60
 NEWCOMER_NON_AT_MAX_SUBMISSIONS = 5
 NEWCOMER_LOW_SIGNAL_PATTERN = re.compile(r'^(好|好的?|(好滴)+|好嘞|嗯|哦|行|草|笑死|哈哈+|hhh+|6+|来了|在|不是|没有|可以|谢谢|谢了|收到|ok|OK|牛逼|nb|乐)$', re.I)
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('join workflows newcomer follow-up framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
 
 
 def _read_state() -> dict[str, Any]:
@@ -108,8 +120,6 @@ def _mark_newcomer_non_at_submitted(group_id: str, user_id: str, *, now_ts: floa
 
 
 def _payload_base(*, task_type: str, group_id: str, user_id: str, content: str, message_id: str = '', recent: list[dict] | None = None, current_speaker: dict[str, Any] | None = None) -> dict[str, Any]:
-    from qq_agent_service.app.router import _build_qqma_prompt_payload
-
     speaker = current_speaker if isinstance(current_speaker, dict) else {
         'user_id': user_id,
         'group_id': group_id,
@@ -129,7 +139,7 @@ def _payload_base(*, task_type: str, group_id: str, user_id: str, content: str, 
             'route': 'bound_group_session',
         },
     }
-    payload, _ = _build_qqma_prompt_payload(
+    payload, _ = _framework_bridge().build_qqma_prompt_payload(
         base_payload=base_payload,
         task_type=task_type,
         current_text=content,
@@ -171,7 +181,7 @@ def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', j
     if remark:
         content += f'\n入群申请备注（仅供理解新人来意，不要原文复述或泄露不必要隐私）：{remark[:300]}'
     payload = _payload_base(task_type='newcomer_joined', group_id=gid, user_id=uid, content=content, recent=recent or [])
-    result = generate_reply(payload, timeout_seconds)
+    result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)
     return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}
 
 
@@ -190,6 +200,6 @@ def submit_newcomer_non_at_message(*, group_id: str, user_id: str, text: str, me
     payload['observed_subsession_lane'] = 'observed_newcomer_' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
     payload['newcomer_followup']['route'] = 'short_lived_observed_subsession'
     payload['newcomer_followup']['short_lifecycle'] = {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'}
-    result = generate_reply(payload, timeout_seconds)
+    result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)
     _mark_newcomer_non_at_submitted(gid, uid)
     return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else '', 'expires_at': item.get('expires_at'), 'reason': reason}

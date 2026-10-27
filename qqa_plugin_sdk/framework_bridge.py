@@ -55,6 +55,7 @@ class FrameworkBridge:
     system_master_lookup: UserRoleFact | None = None
     group_member_info_lookup: GroupMemberInfoFact | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
+    qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
     persistent_worker_health_probe: Callable[[str, int], dict[str, Any]] | None = None
     existing_persistent_session_model_pinner: Callable[[str, str, str], dict[str, Any]] | None = None
@@ -109,6 +110,15 @@ class FrameworkBridge:
             raise RuntimeError('persistent QQMA submitter is not configured')
         value = self.persistent_qqma_submitter(dict(payload), int(timeout_seconds))
         return dict(value) if isinstance(value, dict) else {}
+
+    def build_qqma_prompt_payload(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        if self.qqma_prompt_payload_builder is None:
+            raise RuntimeError('QQMA prompt payload builder is not configured')
+        payload, context = self.qqma_prompt_payload_builder(**kwargs)
+        return (
+            dict(payload) if isinstance(payload, dict) else {},
+            dict(context) if isinstance(context, dict) else {},
+        )
 
     def send_group_reply(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
         if self.group_reply_sender is None:

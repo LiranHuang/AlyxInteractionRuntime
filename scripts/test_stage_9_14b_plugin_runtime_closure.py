@@ -3129,7 +3129,7 @@ def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_co
 
 def test_join_workflows_owns_newcomer_followup_operations() -> None:
     from plugins.join_workflows.plugin import JoinWorkflowsPlugin
-    from qq_agent_service.app import newcomer_followup
+    from plugins.join_workflows import newcomer_followup
 
     plugin = JoinWorkflowsPlugin()
     original_active = newcomer_followup.active_item
@@ -3160,6 +3160,36 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'def active_newcomer_followup(' not in source
     assert 'def submit_newcomer_non_at_message(' not in source
+
+
+def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None:
+    welcome_source = (ROOT / 'plugins/join_workflows/welcome.py').read_text(encoding='utf-8')
+    followup_source = (ROOT / 'plugins/join_workflows/newcomer_followup.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    assert not (ROOT / 'qq_agent_service/app/newcomer_followup.py').exists()
+    for forbidden in (
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+        'from qq_agent_service.app.outbound_service import',
+        'from qq_agent_service.app.newcomer_followup import',
+    ):
+        assert forbidden not in welcome_source
+    assert 'from qq_agent_service.app.model_backend import' not in followup_source
+    assert 'from qq_agent_service.app.router import' not in followup_source
+    assert "SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'" in followup_source
+    assert 'cfg = _framework_bridge().runtime_config()' in welcome_source
+    assert "return _framework_bridge().feature_enabled(gid, 'join_welcome')" in welcome_source
+    assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in welcome_source
+    assert 'return _framework_bridge().send_group_image(*args, **kwargs)' in welcome_source
+    assert 'return _framework_bridge().send_group_mixed_text_image(*args, **kwargs)' in welcome_source
+    assert followup_source.count('result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)') == 2
+    assert '_framework_bridge().build_qqma_prompt_payload(' in followup_source
+    assert 'qqma_prompt_payload_builder' in sdk_source
+    assert 'qqma_prompt_payload_builder=_build_qqma_prompt_payload' in app_bridge_source
+    assert 'newcomer_followup.configure_framework_bridge(framework)' in plugin_source
+    assert 'welcome.configure_framework_bridge(framework)' in plugin_source
 
 
 
@@ -3404,6 +3434,7 @@ if __name__ == '__main__':
     test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources()
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_join_workflows_owns_newcomer_followup_operations()
+    test_join_workflows_welcome_and_followup_use_only_framework_bridge()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()

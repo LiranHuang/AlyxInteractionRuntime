@@ -3,12 +3,45 @@ from __future__ import annotations
 
 import json
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
-from qq_agent_service.app import newcomer_followup as nf
 from qq_agent_service.app import router
 from qq_agent_service.app.openclaw_persistent_backend import _conversation_lane_for_payload, build_conversation_id
+from plugins.join_workflows import newcomer_followup as nf
 from plugins.join_workflows import welcome as join_welcome
+from qqa_plugin_sdk import FrameworkBridge, PluginServices
+
+
+def _framework_bridge(submitter, *, runtime_config_loader=None, feature_enabled_lookup=None, group_text_sender=None, group_image_sender=None, group_mixed_text_image_sender=None):
+    return FrameworkBridge(
+        feature_config=lambda _feature: {},
+        project_root=Path(__file__).resolve().parents[1],
+        service_root=nf.SERVICE_ROOT,
+        session_key=lambda value: value,
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {},
+        send_group_text=group_text_sender or (lambda *_args, **_kwargs: {'success': True}),
+        mark_group_essence=lambda _message_id: {},
+        persistent_qqma_submitter=submitter,
+        qqma_prompt_payload_builder=router._build_qqma_prompt_payload,
+        runtime_config_loader=runtime_config_loader,
+        feature_enabled_lookup=feature_enabled_lookup,
+        group_image_sender=group_image_sender,
+        group_mixed_text_image_sender=group_mixed_text_image_sender,
+    )
+
+
+@contextmanager
+def _followup_bridge(submitter):
+    original = nf._FRAMEWORK_BRIDGE
+    nf.configure_framework_bridge(_framework_bridge(submitter))
+    try:
+        yield
+    finally:
+        nf.configure_framework_bridge(original)
 
 
 def run() -> dict:
@@ -26,12 +59,7 @@ def run() -> dict:
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            orig_generate = nf.generate_reply
-            try:
-                def fake_generate(payload: dict, timeout_seconds: int) -> dict:
-                    captured.append(payload)
-                    return {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
-                nf.generate_reply = fake_generate
+            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
                 nf.activate('111840729', '2598066179')
                 result = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='我是新人，刚进群', message_id='m1', recent=[])
                 assert result.get('submitted') is True, result
@@ -39,21 +67,17 @@ def run() -> dict:
                 assert payload['task_type'] == 'newcomer_group_chat', payload
                 assert payload['group']['group_id'] == '111840729', payload
                 assert payload['current_speaker']['user_id'] == '2598066179', payload
-                assert payload['user_profile_context']['user_id'] == '2598066179', payload
+                assert payload['user_profile']['user_id'] == '2598066179', payload
                 assert payload['conversation_context'] == {'recent': [], 'summary': ''}, payload
                 assert payload.get('user_input_with_ids'), 'newcomer route must use canonical QQMA payload builder identity block'
                 assert _conversation_lane_for_payload(payload) == ''
                 assert build_conversation_id(payload['group']['group_id'], payload['user']['user_id'], _conversation_lane_for_payload(payload)) == 'group:111840729'
-            finally:
-                nf.generate_reply = orig_generate
 
     def t_newcomer_low_signal_stays_silent_before_qqma():
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            orig_generate = nf.generate_reply
-            try:
-                nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply': 'should-not-run'}
+            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply': 'should-not-run'}):
                 nf.activate('111840729', '2598066179')
                 result = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='哈哈哈', message_id='m-low', recent=[])
                 assert result.get('submitted') is False, result
@@ -61,16 +85,12 @@ def run() -> dict:
                 ack = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='好滴好滴', message_id='m-low-ack', recent=[])
                 assert ack.get('submitted') is False and ack.get('reason') == 'low_signal_short_ack', ack
                 assert not captured
-            finally:
-                nf.generate_reply = orig_generate
 
     def t_newcomer_active_non_low_signal_ignores_keyword_gate_and_max_submissions():
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            orig_generate = nf.generate_reply
-            try:
-                nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True}
+            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True}):
                 nf.activate('111840729', '2598066179')
                 first = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='请问怎么改群名片？', message_id='m-q1', recent=[])
                 assert first.get('submitted') is True and first.get('reason') == 'active_newcomer_followup', first
@@ -91,8 +111,6 @@ def run() -> dict:
                 nf._write_state(state)
                 capped = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='请问怎么进主群？', message_id='m-q4', recent=[])
                 assert capped.get('submitted') is False and capped.get('reason') == 'max_submissions_reached', capped
-            finally:
-                nf.generate_reply = orig_generate
 
     def t_join_welcome_submits_qqma_notice():
         with tempfile.TemporaryDirectory() as td:
@@ -158,11 +176,62 @@ def run() -> dict:
                 join_welcome.send_group_text = orig_send
                 join_welcome.submit_join_notice = orig_submit
 
+    def t_join_workflows_setup_injects_welcome_bridge_capabilities():
+        from plugins.join_workflows.plugin import JoinWorkflowsPlugin
+
+        sent: list[tuple[str, str, dict]] = []
+        images: list[tuple[str, str, dict]] = []
+        mixed: list[tuple[str, str, str, dict]] = []
+        bridge = _framework_bridge(
+            lambda _payload, _timeout: {'reply_suppressed': True},
+            runtime_config_loader=lambda: {'join_welcome': {'enabled': True, 'qqma_proactive_welcome': False}},
+            feature_enabled_lookup=lambda group_id, feature: group_id == '111840729' and feature == 'join_welcome',
+            group_text_sender=lambda group_id, text, **kwargs: sent.append((group_id, text, kwargs)) or {'success': True},
+            group_image_sender=lambda group_id, image_path, **kwargs: images.append((group_id, image_path, kwargs)) or {'success': True},
+            group_mixed_text_image_sender=lambda group_id, text, image_path, **kwargs: mixed.append((group_id, text, image_path, kwargs)) or {'success': False},
+        )
+        plugin = JoinWorkflowsPlugin()
+        original_paths = (join_welcome.WELCOME_DEDUPE_PATH, join_welcome.WELCOME_HISTORY_PATH, join_welcome.PENDING_CARD_PATH, join_welcome.PROCESSED_REQUESTS_PATH)
+        try:
+            plugin.setup(PluginServices(framework=bridge))
+            with tempfile.TemporaryDirectory() as td:
+                base = Path(td)
+                join_welcome.WELCOME_DEDUPE_PATH = base / 'welcome_dedupe.json'
+                join_welcome.WELCOME_HISTORY_PATH = base / 'welcome_history.jsonl'
+                join_welcome.PENDING_CARD_PATH = base / 'pending_card_updates.json'
+                join_welcome.PROCESSED_REQUESTS_PATH = base / 'processed_requests.json'
+                result = join_welcome.handle_group_increase({'group_id': '111840729', 'user_id': '2598066179'}, rename_result=None, audit=lambda *_args: None)
+                assert result == {'handled': True, 'status': 'sent'}
+                assert sent and sent[0][0] == '111840729'
+                assert sent[0][2] == {
+                    'source': 'join_welcome',
+                    'context': {'user_id': '2598066179', 'matched_pending': False, 'card_update_success': False},
+                }
+
+                qr_path = base / 'external-qr.png'
+                qr_path.write_bytes(b'png')
+                ok = join_welcome._send_external_welcome(
+                    '111840729', '2598066179',
+                    {'send_qr_image': True, 'qr_image_path': str(qr_path)},
+                    lambda *_args: None,
+                )
+                assert ok is True
+                assert mixed and mixed[-1][3] == {
+                    'source': 'join_welcome_external_894271601',
+                    'context': {'user_id': '2598066179', 'group_id': '111840729'},
+                }
+                assert images and images[-1][0] == '111840729'
+        finally:
+            (
+                join_welcome.WELCOME_DEDUPE_PATH,
+                join_welcome.WELCOME_HISTORY_PATH,
+                join_welcome.PENDING_CARD_PATH,
+                join_welcome.PROCESSED_REQUESTS_PATH,
+            ) = original_paths
+
     def t_submit_join_notice_includes_join_request_comment_in_payload():
         captured: list[dict] = []
-        orig_generate = nf.generate_reply
-        try:
-            nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
+        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
             result = nf.submit_join_notice(
                 group_id='111840729',
                 user_id='2598066179',
@@ -172,14 +241,10 @@ def run() -> dict:
             assert captured, captured
             assert '入群申请备注' in captured[-1]['current_user_message'], captured[-1]['current_user_message']
             assert 'V团 RemarkPlayer' in captured[-1]['current_user_message'], captured[-1]['current_user_message']
-        finally:
-            nf.generate_reply = orig_generate
 
     def t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm():
         captured: list[dict] = []
-        orig_generate = nf.generate_reply
-        try:
-            nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
+        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
             result = nf.submit_join_notice(group_id='894271601', user_id='HondaDreamWing')
             assert result.get('submitted') is True, result
             assert captured, captured
@@ -191,14 +256,10 @@ def run() -> dict:
             assert '需要氪金可以私聊我哦' in message, message
             assert '不明文发主群号' not in message, message
             assert '这里不明文发主群号' not in message, message
-        finally:
-            nf.generate_reply = orig_generate
 
     def t_main_group_join_notice_mentions_recharge_dm_once():
         captured: list[dict] = []
-        orig_generate = nf.generate_reply
-        try:
-            nf.generate_reply = lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}
+        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
             result = nf.submit_join_notice(group_id='111840729', user_id='NewMainMember')
             assert result.get('submitted') is True, result
             assert captured, captured
@@ -207,8 +268,6 @@ def run() -> dict:
             assert '需要氪金可以私聊我哦' in message, message
             assert message.count('需要氪金可以私聊我哦') == 1, message
             assert '按图中二维码提示申请主群' not in message, message
-        finally:
-            nf.generate_reply = orig_generate
 
     def t_router_non_at_message_remains_tick_owned():
         orig_has_access = router.has_access
@@ -298,6 +357,7 @@ def run() -> dict:
     test_case('newcomer_active_non_low_signal_ignores_keyword_gate_and_max_submissions', t_newcomer_active_non_low_signal_ignores_keyword_gate_and_max_submissions)
     test_case('join_welcome_submits_qqma_notice', t_join_welcome_submits_qqma_notice)
     test_case('join_welcome_forwards_join_request_comment_to_qqma', t_join_welcome_forwards_join_request_comment_to_qqma)
+    test_case('join_workflows_setup_injects_welcome_bridge_capabilities', t_join_workflows_setup_injects_welcome_bridge_capabilities)
     test_case('submit_join_notice_includes_join_request_comment_in_payload', t_submit_join_notice_includes_join_request_comment_in_payload)
     test_case('external_join_notice_prompt_is_cute_and_mentions_recharge_dm', t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm)
     test_case('main_group_join_notice_mentions_recharge_dm_once', t_main_group_join_notice_mentions_recharge_dm_once)
