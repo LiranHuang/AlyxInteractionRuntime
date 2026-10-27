@@ -39,6 +39,7 @@ _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 _INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
 _ENV_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
+_SUPPORTED_ACTIVE_AGENT_IDS = frozenset({'qqmanageragent', 'leon'})
 
 
 class ReleaseContractError(ValueError):
@@ -234,7 +235,7 @@ def provision_instance(
             f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
             'ALYX_GATEWAY_URL=replace-with-instance-gateway-url',
             'OPENCLAW_GATEWAY_TOKEN=replace-with-secret-store-value',
-            'ALYX_WORKER_SESSION_KEY=replace-with-instance-session-key',
+            'ALYX_WORKER_SESSION_KEY=agent:qqmanageragent:main',
             'ALYX_IMAGE_TAG=local',
             'ALYX_OPENCLAW_VERSION=2026.10.5',
             '',
@@ -341,19 +342,28 @@ def _validated_deploy_instance(
         raise ReleaseContractError('runtime_configuration_invalid')
     acl = _mapping(runtime_config.get('acl'))
     persistent_backend = _mapping(runtime_config.get('persistent_backend'))
+    agent_runtime = _mapping(runtime_config.get('agent_runtime') or {})
     trigger = _mapping(bridge.get('trigger'))
     if not isinstance(acl.get('allowed_groups'), list) or not acl['allowed_groups']:
         raise ReleaseContractError('runtime_acl_incomplete')
     if str(persistent_backend.get('worker_url') or '').strip() != 'http://worker:18916':
         raise ReleaseContractError('runtime_worker_url_invalid')
-    if not str(trigger.get('self_id') or '').strip():
+    bridge_self_id = str(trigger.get('self_id') or '').strip()
+    if not bridge_self_id:
         raise ReleaseContractError('runtime_bridge_incomplete')
+    active_agent_id = str(agent_runtime.get('active_agent_id') or 'qqmanageragent').strip()
+    if active_agent_id not in _SUPPORTED_ACTIVE_AGENT_IDS:
+        raise ReleaseContractError('runtime_agent_invalid')
+    if values['ALYX_WORKER_SESSION_KEY'] != f'agent:{active_agent_id}:main':
+        raise ReleaseContractError('compose_environment_worker_session_mismatch')
     adapter = _mapping(snowluma.get('snowluma'))
     auth = _mapping(adapter.get('auth'))
     accounts = _mapping(adapter.get('accounts'))
     account = _mapping(accounts.get('default'))
     if not all(str(value or '').strip() for value in (auth.get('token'), (account or {}).get('self_id'), (account or {}).get('token'), adapter.get('onebot_base'))):
         raise ReleaseContractError('runtime_snowluma_incomplete')
+    if bridge_self_id != str(account.get('self_id') or '').strip():
+        raise ReleaseContractError('runtime_snowluma_identity_mismatch')
     if not isinstance(plugins.get('plugins'), list) or not plugins['plugins']:
         raise ReleaseContractError('runtime_plugins_incomplete')
     openclaw_path = root / 'openclaw' / 'openclaw.json'

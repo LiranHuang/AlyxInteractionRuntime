@@ -29,6 +29,11 @@ OpenClaw Gateway/session-state domain: their active-agent session namespaces
 can collide. Give every instance its own Gateway configuration and state domain
 until a separately validated session-namespace migration exists.
 
+`ALYX_WORKER_SESSION_KEY` is deliberately a supported agent main key rather
+than an instance-qualified key. The release validator requires it to match the
+instance's configured active agent; the independent Gateway/state domain is
+what prevents session collision between instances.
+
 ## Configure
 
 Copy `air.env.example` to a separately named environment file such as

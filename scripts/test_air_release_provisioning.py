@@ -34,7 +34,7 @@ def main() -> None:
             assert (target / 'runtime' / name).is_file()
         env = (target / 'compose.env').read_text(encoding='utf-8')
         assert 'ALYX_INSTANCE=alpha_1' in env and 'ALYX_AIR_PORT=18910' in env
-        assert 'ALYX_GATEWAY_URL=' in env and 'ALYX_WORKER_SESSION_KEY=' in env
+        assert 'ALYX_GATEWAY_URL=' in env and 'ALYX_WORKER_SESSION_KEY=agent:qqmanageragent:main' in env
         assert 'QQAGENT_' not in env
         assert 'replace-with-secret-store-value' in env
         assert 'docker ' not in env.lower() and 'token=' not in env.lower().replace('openclaw_gateway_token=', '')
@@ -98,7 +98,6 @@ def main() -> None:
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         environment = environment.replace('replace-with-instance-gateway-url', 'ws://gateway.example:18789')
         environment = environment.replace('replace-with-secret-store-value', 'secret-managed-elsewhere')
-        environment = environment.replace('replace-with-instance-session-key', 'agent:alyx:ready')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         malformed = (
             ('alyx-runtime.runtime-config.yaml', 'acl: 7\npersistent_backend:\n  worker_url: http://worker:18916\n'),
@@ -116,7 +115,6 @@ def main() -> None:
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         environment = environment.replace('replace-with-instance-gateway-url', 'ws://gateway.example:18789')
         environment = environment.replace('replace-with-secret-store-value', 'secret-managed-elsewhere')
-        environment = environment.replace('replace-with-instance-session-key', 'agent:alyx:ready')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         commands: list[list[str]] = []
         class Result:
@@ -133,6 +131,28 @@ def main() -> None:
         (target / 'compose.env').write_text(environment.replace('secret-managed-elsewhere', 'replace-with-secret-store-value'), encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_placeholder:OPENCLAW_GATEWAY_TOKEN')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
+        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
+        expect_error(
+            lambda: release.deploy_instance(
+                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
+                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
+            ),
+            'runtime_snowluma_identity_mismatch',
+        )
+        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "1"\n', encoding='utf-8')
+        mismatched_session = environment.replace(
+            'ALYX_WORKER_SESSION_KEY=agent:qqmanageragent:main',
+            'ALYX_WORKER_SESSION_KEY=agent:leon:main',
+        )
+        (target / 'compose.env').write_text(mismatched_session, encoding='utf-8')
+        expect_error(
+            lambda: release.deploy_instance(
+                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
+                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
+            ),
+            'compose_environment_worker_session_mismatch',
+        )
+        (target / 'compose.env').write_text(environment, encoding='utf-8')
         class Failed:
             returncode = 1
         try:
@@ -141,6 +161,29 @@ def main() -> None:
             assert str(exc) == 'compose_config_failed'
         else:
             raise AssertionError('compose failure expected')
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        base = Path(temporary_directory)
+        alpha, beta = base / 'alpha', base / 'beta'
+        release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='alpha_1', instance_root=alpha, air_port=18930)
+        release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='beta_2', instance_root=beta, air_port=18931)
+        for root, self_id, gateway, token in (
+            (alpha, '10001', 'ws://alpha-gateway.example:18789', 'alpha-token'),
+            (beta, '10002', 'ws://beta-gateway.example:18789', 'beta-token'),
+        ):
+            runtime = root / 'runtime'
+            (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\npersistent_backend:\n  worker_url: http://worker:18916\n', encoding='utf-8')
+            (runtime / 'alyx-runtime.bridge.yaml').write_text(f'trigger:\n  self_id: "{self_id}"\n', encoding='utf-8')
+            (runtime / 'snowluma.yaml').write_text(f'snowluma:\n  auth:\n    token: auth-{self_id}\n  accounts:\n    default:\n      self_id: "{self_id}"\n      token: account-{self_id}\n  onebot_base: http://snowluma-{self_id}\n', encoding='utf-8')
+            (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
+            (root / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
+            env = (root / 'compose.env').read_text(encoding='utf-8')
+            env = env.replace('replace-with-instance-gateway-url', gateway).replace('replace-with-secret-store-value', token)
+            (root / 'compose.env').write_text(env, encoding='utf-8')
+        alpha_root, alpha_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=alpha)
+        beta_root, beta_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=beta)
+        assert alpha_root != beta_root
+        for key in ('ALYX_INSTANCE', 'ALYX_AIR_PORT', 'ALYX_RUNTIME_ROOT_HOST', 'ALYX_OPENCLAW_CONFIG_HOST', 'ALYX_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN'):
+            assert alpha_values[key] != beta_values[key]
     for wrapper in ('provision-air-instance.ps1', 'provision-air-instance.sh'):
         text = (ROOT / 'release' / 'alyx-runtime' / wrapper).read_text(encoding='utf-8').lower()
         assert 'alyx_release.py' in text

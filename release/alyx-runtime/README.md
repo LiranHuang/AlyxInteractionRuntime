@@ -94,4 +94,8 @@ build/start, and status checks:
 The Bash wrapper accepts the same arguments. This command never logs in to a
 provider, obtains credentials, changes a Gateway, or stops an existing AIR
 instance. It rejects placeholders, missing configuration, cross-instance
-mounts, and every unimplemented inbound or LLM selection before Docker runs.
+mounts, a bridge identity that differs from the selected SnowLuma account, and
+every unimplemented inbound or LLM selection before Docker runs. Its worker
+session key must remain the configured supported agent's `main` key; per-instance
+isolation is provided by the separately operated Gateway/state domain, not by
+inventing an incompatible session-key format.
