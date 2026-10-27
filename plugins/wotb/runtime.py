@@ -26,11 +26,11 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
-from qq_agent_service.app import wotb_resolver
-from qq_agent_service.app import wotb_binding
+from plugins.wotb import binding as wotb_binding
+from plugins.wotb import resolver as wotb_resolver
 from plugins.wotb.frontend_realtime import fetch_frontend_last_battle_quick, fetch_player_profile_frontend
 from plugins.group_card_audit.runtime import parse_group_card
-from qq_agent_service.app.wotb_blitzstars_client import (
+from plugins.wotb.blitzstars_client import (
     BlitzStarsClient,
     BlitzStarsUnavailable,
     activity_status_from_days,

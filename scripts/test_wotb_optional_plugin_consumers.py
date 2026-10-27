@@ -41,13 +41,19 @@ def test_profile_projection_adapter_preserves_canonical_mapping() -> None:
 def test_optional_consumer_seams_and_static_closure() -> None:
     arsenal = (ROOT / 'plugins/arsenal/runtime.py').read_text(encoding='utf-8')
     farm = (ROOT / 'plugins/farm/runtime.py').read_text(encoding='utf-8')
-    binding = (ROOT / 'qq_agent_service/app/wotb_binding.py').read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.wotb_binding' not in arsenal
-    assert 'qq_agent_service.app.wotb_blitzstars_client' not in farm
+    binding = (ROOT / 'plugins/wotb/binding.py').read_text(encoding='utf-8')
+    runtime = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
+    retired_root = ROOT / 'qq_agent_service' / 'app'
+    for module in ('binding', 'resolver', 'blitzstars_client', 'types'):
+        assert not (retired_root / f'wotb_{module}.py').exists()
     assert 'from plugins.wotb' not in arsenal
     assert 'from plugins.wotb' not in farm
     assert 'update_user_wotb_binding' not in binding
     assert binding.count('update_wotb_binding_projection(') == 2
+    assert 'from plugins.wotb import binding as wotb_binding' in runtime
+    assert 'from plugins.wotb import resolver as wotb_resolver' in runtime
+    assert 'from plugins.wotb.blitzstars_client import (' in runtime
+    assert 'qq_agent_service.app.wotb_' not in runtime
     assert 'configure_wotb_service' in arsenal
     assert 'configure_wotb_service' in farm
     assert 'binding_for_user' in arsenal

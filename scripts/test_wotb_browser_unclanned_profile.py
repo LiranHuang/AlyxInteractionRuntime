@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.app import wotb_resolver
+from plugins.wotb import resolver as wotb_resolver
 from plugins.wotb import runtime as wotb_stats
 
 

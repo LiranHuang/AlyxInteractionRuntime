@@ -4,7 +4,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from qq_agent_service.app import wotb_resolver
+from plugins.wotb import resolver as wotb_resolver
 
 _ENV: dict[str, Any] = {}
 _OWN_NAMES = {

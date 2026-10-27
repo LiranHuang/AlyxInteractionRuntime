@@ -17,7 +17,7 @@ if str(QQAGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(QQAGENT_ROOT))
 
 from qq_agent_service.app.outbound_service import send_group_reply  # noqa: E402
-from qq_agent_service.app.wotb_blitzstars_client import BlitzStarsClient  # noqa: E402
+from plugins.wotb.blitzstars_client import BlitzStarsClient  # noqa: E402
 from plugins.group_card_audit.runtime import _list_group_members  # noqa: E402
 
 DEFAULT_GROUP_ID = '111840729'

@@ -1,4 +1,4 @@
-from qq_agent_service.app import wotb_resolver
+from plugins.wotb import resolver as wotb_resolver
 
 
 def test_rendered_clan_authority_replaces_api_clan_and_preserves_matching_role():

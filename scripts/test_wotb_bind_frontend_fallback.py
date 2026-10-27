@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from plugins.wotb import frontend_realtime as wotb_frontend_realtime
-from qq_agent_service.app import wotb_binding
-from qq_agent_service.app.wotb_blitzstars_client import BlitzStarsClient, BlitzStarsUnavailable
+from plugins.wotb import binding as wotb_binding
+from plugins.wotb.blitzstars_client import BlitzStarsClient, BlitzStarsUnavailable
 from plugins.wotb import runtime as wotb_stats
 
 
@@ -48,7 +48,7 @@ def test_fetch_player_profile_uses_wg_account_info_when_blitzstars_profile_empty
 
     class FakeClient(BlitzStarsClient):
         def _resolve_candidate(self, server: str, player_id_or_nickname: int | str):
-            from qq_agent_service.app.wotb_blitzstars_client import BlitzStarsCandidate
+            from plugins.wotb.blitzstars_client import BlitzStarsCandidate
             return BlitzStarsCandidate(account_id=3013814897, nickname='Design_Ation', server='asia')
 
         def fetch_profile(self, account_id: int | str) -> dict:
