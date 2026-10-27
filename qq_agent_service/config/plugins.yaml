@@ -10,6 +10,7 @@ plugins:
   - wotb.identity_gate
   state_dir: qq_agent_service/state/plugins/wotb
   config:
+    non_at_handler: {handler_id: wotb, order: 16, dispatch: message, source: wotb_non_at, reason: wotb_non_at, mention_sender: true, extract_leading_mentions: false, media_first: false, timing_audit_prefix: wotb_non_at}
     scope:
       default: enabled
       enabled_groups: []
@@ -63,6 +64,7 @@ plugins:
   - economy.manage
   state_dir: qq_agent_service/state/plugins/economy
   config:
+    non_at_handler: {handler_id: economy, order: 3, dispatch: message, source: economy_non_at, reason: economy, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: disabled
       enabled_groups:
@@ -114,6 +116,7 @@ plugins:
   - arsenal.manage
   state_dir: qq_agent_service/state/plugins/arsenal
   config:
+    non_at_handler: {handler_id: arsenal, order: 4, dispatch: message, source: arsenal_non_at, reason: arsenal, mention_sender: true, extract_leading_mentions: false, media_first: false}
     health_projection:
       operation: arsenal.lifecycle_status.v1
       payload: {ensure: true}
@@ -209,6 +212,7 @@ plugins:
   - deer.manage
   state_dir: qq_agent_service/state/plugins/deer
   config:
+    non_at_handler: {handler_id: deer, order: 5, dispatch: message, source: deer_non_at, reason: deer, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.deer.runtime.try_handle
     scope:
       default: enabled
@@ -227,6 +231,7 @@ plugins:
   - niuniu.manage
   state_dir: qq_agent_service/state/plugins/niuniu
   config:
+    non_at_handler: {handler_id: niuniu, order: 6, dispatch: message, source: niuniu_non_at, reason: niuniu, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.niuniu.runtime.try_handle
     scope:
       default: enabled
@@ -254,6 +259,7 @@ plugins:
   - pocket_palou.manage
   state_dir: qq_agent_service/state/plugins/pocket_palou
   config:
+    non_at_handler: {handler_id: pocket_palou, order: 7, dispatch: message, source: pocket_palou_non_at, reason: pocket_palou, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.pocket_palou.runtime.try_handle
     scope:
       default: enabled
@@ -274,6 +280,7 @@ plugins:
   - zombie.manage
   state_dir: qq_agent_service/state/plugins/zombie
   config:
+    non_at_handler: {handler_id: zombie, order: 8, dispatch: message, source: zombie_non_at, reason: zombie, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.zombie.runtime.try_handle
     scope:
       default: enabled
@@ -292,6 +299,7 @@ plugins:
   - farm.manage
   state_dir: qq_agent_service/state/plugins/farm
   config:
+    non_at_handler: {handler_id: farm, order: 9, dispatch: message, source: farm_non_at, reason: farm, mention_sender: false, extract_leading_mentions: true, media_first: true}
     legacy_handler: plugins.farm.runtime.try_handle
     scope:
       default: enabled
@@ -313,6 +321,7 @@ plugins:
   - team_match.manage
   state_dir: qq_agent_service/state/plugins/team_match
   config:
+    non_at_handler: {handler_id: team_match, order: 10, dispatch: message, source: team_match_non_at, reason: team_match, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.team_match.runtime.try_handle
     scope:
       default: enabled
@@ -332,6 +341,7 @@ plugins:
   - title.manage
   state_dir: qq_agent_service/state/plugins/title
   config:
+    non_at_handler: {handler_id: title, order: 11, dispatch: message, source: title_non_at, reason: title, mention_sender: false, extract_leading_mentions: true, media_first: false}
     legacy_handler: plugins.title.runtime.try_handle
     scope:
       default: enabled
@@ -512,6 +522,7 @@ plugins:
     public_path: weekly_reports
     outbound: true
   config:
+    non_at_handler: {handler_id: weekly_control, order: 13, dispatch: message, source: weekly_report_non_at, reason: weekly_report, mention_sender: false, extract_leading_mentions: false, media_first: false}
     legacy_handler: plugins.weekly_legion_report.runtime.try_handle
     qqma_turn_policy:
       operation: weekly_legion_report.qqma_turn_policy.v1
@@ -648,6 +659,7 @@ plugins:
   - diagnostics.image_source
   state_dir: qq_agent_service/state/image_source_tests
   config:
+    non_at_handler: {handler_id: image_source_test, order: 20, dispatch: message, source: image_source_test_non_at, reason: image_source_test, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -661,6 +673,7 @@ plugins:
   - group.all_members_counter
   state_dir: qq_agent_service/state/all_members_counter
   config:
+    non_at_handler: {handler_id: all_members_counter, order: 21, dispatch: message, source: all_members_counter, reason: all_members_counter, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -674,6 +687,7 @@ plugins:
   - group.join_request_admin
   state_dir: qq_agent_service/state/join_request
   config:
+    non_at_handler: {handler_id: join_request_admin, order: 2, dispatch: message, source: join_request_admin_non_at, reason: join_request_admin, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -687,6 +701,7 @@ plugins:
   - group.card_audit
   state_dir: qq_agent_service/state/group_card_audit
   config:
+    non_at_handler: {handler_id: group_card_preview, order: 14, dispatch: message, source: group_card_audit_non_at, reason: group_card_audit_preview, mention_sender: false, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -700,6 +715,7 @@ plugins:
   - documents.pdf_read
   state_dir: qq_agent_service/state/pdf_ingest
   config:
+    non_at_handler: {handler_id: pdf_reader, order: 17, dispatch: message, source: pdf_reader_non_at, reason: pdf_reader, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -713,6 +729,7 @@ plugins:
   - diagnostics.ping
   state_dir: qq_agent_service/state/plugins/ping
   config:
+    non_at_handler: {handler_id: ping, order: 19, dispatch: message, source: ping_non_at, reason: ping, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -726,6 +743,7 @@ plugins:
   - conversation.summarize
   state_dir: qq_agent_service/state/plugins/summarize
   config:
+    non_at_handler: {handler_id: summarize, order: 18, dispatch: message, source: summarize_non_at, reason: summarize, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -744,6 +762,7 @@ plugins:
   - help.read
   state_dir: qq_agent_service/state/plugins/help
   config:
+    non_at_handler: {handler_id: help, order: 1, dispatch: message, source: help_non_at, reason: help_non_at, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []
@@ -931,6 +950,7 @@ plugins:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression
   config:
+    non_at_handler: {handler_id: affinity_self_service, order: 15, dispatch: operation, operation: persona_progression.non_at_affinity_self_service.v1, source: affinity_self_service_non_at, reason: affinity_self_service, mention_sender: false, extract_leading_mentions: false, media_first: false, terminal_on_failure: true}
     scope:
       default: enabled
       enabled_groups: []
@@ -995,6 +1015,7 @@ plugins:
   - acl.admin
   state_dir: qq_agent_service/state/plugins/acl_admin
   config:
+    non_at_handler: {handler_id: acl_admin, order: 12, dispatch: operation, operation: acl_admin.non_at_handle.v1, source: acl_list_non_at, reason: acl_list, mention_sender: false, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
       enabled_groups: []

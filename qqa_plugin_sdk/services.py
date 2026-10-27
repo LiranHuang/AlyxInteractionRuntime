@@ -29,6 +29,7 @@ class PluginServices:
     profile: ProfileService | None = None
     multimodal: MultimodalService | None = None
     qqma_prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+    non_at_handler_selector: Callable[[str, dict[str, Any]], dict[str, Any] | None] | None = None
     service_lookup: Callable[[str], Any | None] | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
@@ -80,3 +81,10 @@ class PluginServices:
         if service is None:
             raise RuntimeError(f'plugin service is not configured: {name}')
         return service
+
+    def dispatch_non_at_handlers(self, content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        """Run the host-owned, manifest-configured local command selector."""
+        if self.non_at_handler_selector is None:
+            raise RuntimeError('non-at handler selector is not configured')
+        result = self.non_at_handler_selector(str(content or ''), dict(context or {}))
+        return dict(result) if isinstance(result, dict) else None

@@ -360,35 +360,27 @@ def run() -> dict:
 
     def t_non_at_selector_owns_media_first_delivery_metadata():
         from plugins.non_at_business import runtime as non_at_runtime
+        from qqa_core.plugin_host import PluginHost
+        from qqa_plugin_sdk import PluginManifest, PluginServices
 
-        original_handlers = non_at_runtime._HANDLERS
-        try:
-            non_at_runtime._HANDLERS = (
-                {
-                    'name': 'farm',
-                    'handler': lambda content, _context: {'handled': True, 'reply': 'farm', 'media_first': 'untrusted'} if content == 'farm' else None,
-                    'source': 'farm_non_at',
-                    'reason': 'farm',
-                    'media_first': True,
-                },
-                {
-                    'name': 'other',
-                    'handler': lambda content, _context: {'handled': True, 'reply': 'other', 'media_first': 'untrusted'} if content == 'other' else None,
-                    'source': 'other_non_at',
-                    'reason': 'other',
-                },
-            )
-            base_context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001'}
-            farm = non_at_runtime.route('farm', base_context)
-            other = non_at_runtime.route('other', base_context)
-            assert farm and farm['media_first'] is True
-            assert other and 'media_first' not in other
-            farm_delivery = app_main._local_group_reply_context(farm, envelope={'message_id': 'farm-1'}, user_id='10001', handler_name=str(farm['non_at_handler']))
-            other_delivery = app_main._local_group_reply_context(other, envelope={'message_id': 'other-1'}, user_id='10001', handler_name=str(other['non_at_handler']))
-            assert farm_delivery['media_first'] is True
-            assert other_delivery['media_first'] is False
-        finally:
-            non_at_runtime._HANDLERS = original_handlers
+        class Plugin:
+            def __init__(self, reply): self.reply = reply
+            def on_message(self, _context): return {'handled': True, 'reply': self.reply, 'media_first': 'untrusted'}
+
+        host = PluginHost([
+            PluginManifest(name='farm', module='plugins.farm', config={'non_at_handler': {'handler_id': 'farm', 'order': 1, 'dispatch': 'message', 'source': 'farm_non_at', 'reason': 'farm', 'mention_sender': False, 'extract_leading_mentions': True, 'media_first': True}}),
+            PluginManifest(name='other', module='plugins.other', config={'non_at_handler': {'handler_id': 'other', 'order': 2, 'dispatch': 'message', 'source': 'other_non_at', 'reason': 'other', 'mention_sender': False, 'extract_leading_mentions': False, 'media_first': False}}),
+        ], services=PluginServices())
+        host.get_plugin = lambda name: Plugin(name) if name in {'farm', 'other'} else None
+        base_context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001'}
+        farm = non_at_runtime.route('farm', base_context, selector=host.dispatch_configured_non_at_handlers)
+        other = non_at_runtime.route('other', base_context, selector=host.dispatch_configured_non_at_handlers)
+        assert farm and farm['media_first'] is True
+        assert other and other['media_first'] is False
+        farm_delivery = app_main._local_group_reply_context(farm, envelope={'message_id': 'farm-1'}, user_id='10001', handler_name=str(farm['non_at_handler']))
+        other_delivery = app_main._local_group_reply_context(other, envelope={'message_id': 'other-1'}, user_id='10001', handler_name=str(other['non_at_handler']))
+        assert farm_delivery['media_first'] is True
+        assert other_delivery['media_first'] is False
 
     def t_non_at_injection_is_wotb_gated_before_local_command_route():
         from plugins.non_at_business import runtime as non_at_runtime
@@ -397,7 +389,7 @@ def run() -> dict:
         local_calls: list[str] = []
 
         try:
-            non_at_runtime.route = lambda text, _context: local_calls.append(text) or None
+            non_at_runtime.route = lambda text, _context, *, selector=None: local_calls.append(text) or None
 
             def dispatch(name, _content, payload):
                 operation = payload['_qqa_internal_operation']

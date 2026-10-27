@@ -7,9 +7,9 @@ from plugins.acl_admin import plugin as acl_plugin_module
 from plugins.acl_admin.plugin import (
     ACL_ADMIN_CLASSIFY_OPERATION,
     ACL_ADMIN_HANDLE_OPERATION,
+    ACL_ADMIN_NON_AT_HANDLE_OPERATION,
     AclAdminPlugin,
 )
-from plugins.non_at_business import runtime as non_at
 from qq_agent_service.app import router
 from qqa_plugin_sdk import PluginContext
 from qqa_core import PluginRuntime
@@ -89,25 +89,22 @@ def test_router_command_receipt_is_typed_and_unavailable_is_terminal() -> None:
     assert events[0]['event_type'] == 'acl_admin_command_unavailable'
 
 
-def test_non_at_reuses_named_acl_operation_for_list_only() -> None:
-    calls: list[tuple[str, str]] = []
-
-    def dispatch(name: str, _content: str, context: dict):
-        operation = str(context.get('_qqa_internal_operation') or '')
-        calls.append((name, operation))
-        if operation == ACL_ADMIN_CLASSIFY_OPERATION:
-            return {'decision': {'outcome': 'recognized'}}
-        if operation == ACL_ADMIN_HANDLE_OPERATION:
-            assert context['_qqa_internal_payload']['allowed_actions'] == ['list']
-            return {'decision': {'outcome': 'handled', 'reply': '列表', 'audit_events': []}}
-        return None
-
-    result = non_at._acl_admin_try_handle('干部列表', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': dispatch})
-    assert result == {'handled': True, 'reply': '列表', 'action': 'acl_list'}
-    assert calls == [('acl_admin', ACL_ADMIN_CLASSIFY_OPERATION), ('acl_admin', ACL_ADMIN_HANDLE_OPERATION)]
-    unavailable = non_at._acl_admin_try_handle('干部列表', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': lambda *_args: None})
-    assert unavailable == {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'}
-    assert non_at._acl_admin_try_handle('普通聊天', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': lambda *_args: {'decision': {'outcome': 'failed', 'error': 'unavailable'}}}) is None
+def test_acl_plugin_owns_non_at_list_only_receipt() -> None:
+    plugin = AclAdminPlugin()
+    with Patch(plugin, '_handle', lambda payload: (
+        {'outcome': 'handled', 'reply': '列表', 'audit_events': []}
+        if payload['allowed_actions'] == ['list'] else {'outcome': 'pass'}
+    )):
+        assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '干部列表'}) == {
+            'outcome': 'handled',
+            'result': {'handled': True, 'reply': '列表', 'action': 'acl_list'},
+        }
+    with Patch(plugin, '_handle', lambda _payload: {'outcome': 'pass'}):
+        assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '干部列表'}) == {
+            'outcome': 'handled',
+            'result': {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'},
+        }
+    assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '普通聊天'}) == {'outcome': 'pass'}
 
 
 def test_configured_acl_admin_target_load_has_no_wotb_dependency() -> None:
@@ -123,6 +120,6 @@ if __name__ == '__main__':
     test_classifier_is_side_effect_free_and_strict()
     test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed()
     test_router_command_receipt_is_typed_and_unavailable_is_terminal()
-    test_non_at_reuses_named_acl_operation_for_list_only()
+    test_acl_plugin_owns_non_at_list_only_receipt()
     test_configured_acl_admin_target_load_has_no_wotb_dependency()
     print('OK: ACL administration plugin boundary')

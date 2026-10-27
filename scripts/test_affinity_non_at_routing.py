@@ -5,26 +5,37 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from qq_agent_service.app import user_profile_service as ups
-from plugins.non_at_business.plugin import NON_AT_BUSINESS_HANDLE_OPERATION, NonAtBusinessPlugin
+from plugins.non_at_business.plugin import NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression
-from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
+from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+from qqa_core.plugin_host import PluginHost
 from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
 
-def _dispatch_persona_progression(name: str, content: str, context: dict) -> dict | None:
-    if name != 'persona_progression':
-        return None
-    return persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=ProfileServiceAdapter())).on_message(
-        PluginContext.from_legacy(content, context),
-    ).to_legacy()
+def _persona_selector():
+    host = PluginHost([PluginManifest(name='persona_progression', module='plugins.persona_progression', config={
+        'non_at_handler': {
+            'handler_id': 'affinity_self_service', 'order': 1, 'dispatch': 'operation',
+            'operation': 'persona_progression.non_at_affinity_self_service.v1',
+            'source': 'affinity_self_service_non_at', 'reason': 'affinity_self_service',
+            'mention_sender': False, 'extract_leading_mentions': False, 'media_first': False,
+            'terminal_on_failure': True,
+        },
+    })], services=PluginServices())
+    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=ProfileServiceAdapter()))
+    host.get_plugin = lambda name: plugin if name == 'persona_progression' else None
+    return host.dispatch_configured_non_at_handlers
+
+
+def _route(content: str, context: dict) -> dict | None:
+    return non_at_group_commands.route(content, context, selector=_persona_selector())
 
 
 def _ctx(user_id: str = 'u-affinity') -> dict:
     return {
         'scene': 'group', 'user_id': user_id, 'group_id': 'g-affinity',
         'sender_card': 'M团 测试者', 'display_name': '测试者', 'message_segments': [],
-        '_plugin_dispatch_named': _dispatch_persona_progression,
     }
 
 
@@ -36,7 +47,6 @@ def _ctx_with_mention(target_user_id: str, target_name: str = '目标用户', us
         'sender_card': 'M团 查询者',
         'display_name': '查询者',
         'message_segments': [{'type': 'at', 'data': {'qq': target_user_id, 'name': target_name}}],
-        '_plugin_dispatch_named': _dispatch_persona_progression,
     }
 
 
@@ -55,74 +65,36 @@ class PatchProfiles:
         ups.LOG_PATH = self.old_log
 
 
-def test_affinity_plugin_failures_stop_the_current_non_at_selector_pass() -> None:
-    malformed_decisions = (
-        None,
-        {'outcome': 'failed', 'error': 'profile storage unavailable'},
-        {'outcome': 'handled', 'result': {'handled': True, 'reply': 'unexpected', 'action': 'affinity_self_view', 'extra': True}},
-    )
-    for decision in malformed_decisions:
-        calls: list[str] = []
-
-        def dispatch(name: str, _content: str, _context: dict) -> dict | None:
-            calls.append(name)
-            if name == 'persona_progression':
-                return {'decision': decision}
-            if name in {'wotb', 'pdf_reader', 'summarize', 'ping'}:
-                return {'handled': True, 'reply': f'wrong_handler:{name}'}
-            return None
-
-        context = _ctx()
-        context['_plugin_dispatch_named'] = dispatch
-        try:
-            non_at_group_commands.route('我的好感度', context)
-        except non_at_group_commands._AffinitySelfServiceFailure:
-            pass
-        else:
-            raise AssertionError(f'affinity failure did not stop routing: {decision!r}')
-        assert 'persona_progression' in calls
-        assert not ({'wotb', 'pdf_reader', 'summarize', 'ping'} & set(calls))
-
-        outer_context = dict(context)
-        outer_context['_qqa_internal_operation'] = NON_AT_BUSINESS_HANDLE_OPERATION
-        outer = NonAtBusinessPlugin().on_message(PluginContext.from_legacy('我的好感度', outer_context))
-        assert outer.type == PluginResultType.PASS
-        assert outer.reason == 'non_at_business_handle_failed'
-
-
-def test_missing_host_dispatcher_passes_to_later_selector() -> None:
-    """A standalone selector has no Persona capability, not a failed Persona service."""
+def test_affinity_typed_failure_stops_the_manifest_selector_pass() -> None:
     calls: list[str] = []
-    original_handlers = non_at_group_commands._HANDLERS
-    try:
-        non_at_group_commands._HANDLERS = (
-            {
-                'name': 'affinity_self_service',
-                'handler': non_at_group_commands._affinity_self_service_try_handle,
-                'source': 'affinity_self_service_non_at',
-                'reason': 'affinity_self_service',
-            },
-            {
-                'name': 'later_plugin',
-                'handler': lambda _content, _context: calls.append('later_plugin') or {
-                    'handled': True,
-                    'reply': 'later selector handled',
-                },
-                'source': 'later_plugin_non_at',
-                'reason': 'later_plugin',
-            },
-        )
-        result = non_at_group_commands.route('ordinary plugin command', {
-            'scene': 'group',
-            'user_id': 'u-no-host',
-            'group_id': 'g-no-host',
-        })
-    finally:
-        non_at_group_commands._HANDLERS = original_handlers
 
-    assert result and result['handled'] is True
-    assert result['non_at_handler'] == 'later_plugin'
-    assert calls == ['later_plugin']
+    class PersonaFailure:
+        def on_message(self, _context):
+            calls.append('persona_progression')
+            return PluginResult.reply_('', payload={'decision': {'outcome': 'failed', 'error': 'unavailable'}})
+
+    class LaterPlugin:
+        def on_message(self, _context):
+            calls.append('later_plugin')
+            return {'handled': True, 'reply': 'must not run'}
+
+    host = PluginHost([
+        PluginManifest(name='persona_progression', module='plugins.persona', config={'non_at_handler': {
+            'handler_id': 'affinity_self_service', 'order': 1, 'dispatch': 'operation',
+            'operation': 'persona_progression.non_at_affinity_self_service.v1',
+            'source': 'affinity_self_service_non_at', 'reason': 'affinity_self_service',
+            'mention_sender': False, 'extract_leading_mentions': False, 'media_first': False,
+            'terminal_on_failure': True,
+        }}),
+        PluginManifest(name='later_plugin', module='plugins.later', config={'non_at_handler': {
+            'handler_id': 'later_plugin', 'order': 2, 'dispatch': 'message',
+            'source': 'later', 'reason': 'later', 'mention_sender': False,
+            'extract_leading_mentions': False, 'media_first': False,
+        }}),
+    ])
+    host.get_plugin = lambda name: PersonaFailure() if name == 'persona_progression' else LaterPlugin()
+    assert non_at_group_commands.route('我的好感度', _ctx(), selector=host.dispatch_configured_non_at_handlers) is None
+    assert calls == ['persona_progression']
 
 
 def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_import() -> None:
@@ -130,12 +102,8 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     assert 'qq_agent_service.app.audit_logger' not in source
 
     original_named_operation = non_at_group_commands._named_operation
-    original_handlers = non_at_group_commands._HANDLERS
     events: list[tuple[str, dict]] = []
-    dispatched_contexts: list[dict] = []
     try:
-        non_at_group_commands._HANDLERS = ()
-
         def broken_priority(_name: str, operation: str, _payload: dict, _context: dict):
             if operation == 'wotb.priority_handle.v1':
                 raise RuntimeError('priority unavailable')
@@ -151,24 +119,12 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
         result = plugin.on_message(PluginContext.from_legacy('ordinary', context))
     finally:
         non_at_group_commands._named_operation = original_named_operation
-        non_at_group_commands._HANDLERS = original_handlers
 
     assert result.type == PluginResultType.PASS
     event_type, payload = events[0]
     assert event_type == 'wotb_auto_bind_confirm_non_at_failed'
     assert payload['group_id'] == 'g-affinity'
     assert payload['user_id'] == 'u-affinity'
-
-    dispatch_context = _ctx()
-    dispatch_context['_framework_audit'] = lambda *_args, **_kwargs: None
-    dispatch_context['_plugin_dispatch_named'] = lambda _name, _content, forwarded_context: dispatched_contexts.append(dict(forwarded_context)) or None
-    non_at_group_commands._configured_named_plugin('downstream', 'ordinary', dispatch_context)
-    non_at_group_commands._named_operation('downstream', 'downstream.operation.v1', {'key': 'value'}, dispatch_context)
-    assert len(dispatched_contexts) == 2
-    assert all('_framework_audit' not in dispatched for dispatched in dispatched_contexts)
-    assert '_qqa_internal_operation' not in dispatched_contexts[0]
-    assert dispatched_contexts[1]['_qqa_internal_operation'] == 'downstream.operation.v1'
-    assert dispatched_contexts[1]['_qqa_internal_payload'] == {'key': 'value'}
 
     nested_contexts: list[dict] = []
 
@@ -220,7 +176,7 @@ def main() -> None:
             )
             assert ret['updated'] is True
 
-            status = non_at_group_commands.route('我的好感度', _ctx())
+            status = _route('我的好感度', _ctx())
             assert status and status['handled'] is True
             assert status['non_at_handler'] == 'affinity_self_service'
             assert status.get('mention_sender') is False
@@ -235,7 +191,7 @@ def main() -> None:
             assert '【可推进方向】' in status['reply']
             assert status['source'] == 'affinity_self_service_non_at'
 
-            album = non_at_group_commands.route('我的回忆册', _ctx())
+            album = _route('我的回忆册', _ctx())
             assert album and album['handled'] is True
             assert album['non_at_handler'] == 'affinity_self_service'
             assert '【回忆册】' in album['reply']
@@ -243,7 +199,7 @@ def main() -> None:
             assert '稀有' in album['reply']
             assert '未解锁回忆线索：' in album['reply']
 
-            settlement = non_at_group_commands.route('本周结算', _ctx())
+            settlement = _route('本周结算', _ctx())
             assert settlement and settlement['handled'] is True
             assert settlement['non_at_handler'] == 'affinity_self_service'
             assert '【本周章节结算】' in settlement['reply']
@@ -266,7 +222,7 @@ def main() -> None:
                 chapter_progress_delta=5,
                 message_id='m-affinity-target-1',
             )
-            other = non_at_group_commands.route('他的好感度@目标用户', _ctx_with_mention('u-target'))
+            other = _route('他的好感度@目标用户', _ctx_with_mention('u-target'))
             assert other and other['handled'] is True
             assert other['non_at_handler'] == 'affinity_self_service'
             assert other['action'] == 'affinity_other_view'
@@ -287,25 +243,25 @@ def main() -> None:
             old_get_snowluma_client = persona_progression.get_snowluma_client
             try:
                 persona_progression.get_snowluma_client = lambda: FakeSnowluma()
-                card_resolved = non_at_group_commands.route('他的好感度@u-target', _ctx_with_mention('u-target', 'u-target'))
+                card_resolved = _route('他的好感度@u-target', _ctx_with_mention('u-target', 'u-target'))
             finally:
                 persona_progression.get_snowluma_client = old_get_snowluma_client
             assert card_resolved and card_resolved['handled'] is True
             assert card_resolved['reply'].splitlines()[0] == 'M团 目标名片'
             assert card_resolved['reply'].splitlines()[0] != 'u-target'
 
-            protected = non_at_group_commands.route('他的好感度@LeonYellow', _ctx_with_mention('534612161', 'LeonYellow'))
+            protected = _route('他的好感度@LeonYellow', _ctx_with_mention('534612161', 'LeonYellow'))
             assert protected and protected['handled'] is True
             assert protected['action'] == 'affinity_other_view_protected'
             assert '不支持被“他的好感度”查询' in protected['reply']
             assert '【关系状态】' not in protected['reply']
 
-            missing = non_at_group_commands.route('他的好感度', _ctx())
+            missing = _route('他的好感度', _ctx())
             assert missing and missing['handled'] is True
             assert '请 @一个要查询的用户' in missing['reply']
 
-            assert non_at_group_commands.route('今天好像心情不错', _ctx()) is None
-            assert non_at_group_commands.route('查看别人好感度', _ctx()) is None
+            assert _route('今天好像心情不错', _ctx()) is None
+            assert _route('查看别人好感度', _ctx()) is None
 
     source = Path(non_at_group_commands.__file__).read_text(encoding='utf-8')
     for retired in (
@@ -318,8 +274,7 @@ def main() -> None:
     ):
         assert retired not in source
 
-    test_affinity_plugin_failures_stop_the_current_non_at_selector_pass()
-    test_missing_host_dispatcher_passes_to_later_selector()
+    test_affinity_typed_failure_stops_the_manifest_selector_pass()
 
     print('OK: affinity non-at routing verified')
 

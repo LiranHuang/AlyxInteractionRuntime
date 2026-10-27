@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import json
 import os
 import re
 import threading
+import time
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +51,7 @@ _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
 _PRE_QQMA_TERMINAL_COMMAND_PHASES = frozenset({'early', 'late'})
 _QQMA_OUTPUT_POSTPROCESSOR_NAME = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_NON_AT_HANDLER_DISPATCHES = frozenset({'message', 'operation'})
 _OUTBOUND_PRESENTATION_TOKEN_NAMESPACE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 _NEUTRAL_QQMA_TURN_POLICY = {
     'rate_limit_exempt': False,
@@ -95,6 +98,10 @@ class ConfiguredPluginQQMATurnPolicyError(ValueError):
 
 class ConfiguredPluginPreQQMATerminalCommandError(ValueError):
     """A manifest-declared pre-QQMA terminal command is malformed or ambiguous."""
+
+
+class ConfiguredPluginNonAtHandlerError(ValueError):
+    """A manifest-declared non-@ command handler is malformed or ambiguous."""
 
 
 class ConfiguredPluginPublicAssetError(ValueError):
@@ -208,6 +215,7 @@ class PluginHost:
             storage=self.services.storage, scheduler=self.services.scheduler, media=self.services.media,
             economy=self.services.economy, memory=self.services.memory, profile=self.services.profile, multimodal=self.services.multimodal,
             qqma_prompt_fragment_collector=self.services.qqma_prompt_fragment_collector,
+            non_at_handler_selector=self.dispatch_configured_non_at_handlers,
             service_lookup=self.get_service,
         )
         plugin = factory(manifest.config, plugin_services)
@@ -688,6 +696,191 @@ class PluginHost:
                             return result
         self.services.audit('plugin_dispatch_passed', message_id=context.message_id, group_id=context.group_id, user_id=context.user_id, reason='named_plugin_not_handled')
         return PluginResult.pass_(reason='named_plugin_not_handled')
+
+    def _validate_non_at_handler_spec(self, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('non_at_handler') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_spec_invalid:{manifest.name}')
+        required = {
+            'handler_id', 'order', 'dispatch', 'source', 'reason',
+            'mention_sender', 'extract_leading_mentions', 'media_first',
+        }
+        allowed = required | {'operation', 'timing_audit_prefix', 'terminal_on_failure'}
+        if set(raw) - allowed or not required.issubset(raw):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_fields_invalid:{manifest.name}')
+        handler_id = raw.get('handler_id')
+        source = raw.get('source')
+        reason = raw.get('reason')
+        dispatch = raw.get('dispatch')
+        order = raw.get('order')
+        if not all(isinstance(value, str) and _HTTP_ERROR_TOKEN.fullmatch(value) for value in (handler_id, source, reason)):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_token_invalid:{manifest.name}')
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_order_invalid:{manifest.name}')
+        if dispatch not in _NON_AT_HANDLER_DISPATCHES:
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_dispatch_invalid:{manifest.name}')
+        if any(type(raw.get(key)) is not bool for key in ('mention_sender', 'extract_leading_mentions', 'media_first')):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_delivery_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if dispatch == 'operation':
+            if (
+                not isinstance(operation, str)
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+                or not operation.startswith(f'{manifest.name}.')
+            ):
+                raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_operation_invalid:{manifest.name}')
+        elif operation is not None:
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_message_operation_invalid:{manifest.name}')
+        timing_audit_prefix = raw.get('timing_audit_prefix', '')
+        if not isinstance(timing_audit_prefix, str) or (timing_audit_prefix and not _HTTP_ERROR_TOKEN.fullmatch(timing_audit_prefix)):
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_timing_invalid:{manifest.name}')
+        terminal_on_failure = raw.get('terminal_on_failure', False)
+        if type(terminal_on_failure) is not bool:
+            raise ConfiguredPluginNonAtHandlerError(f'non_at_handler_failure_policy_invalid:{manifest.name}')
+        return {
+            'handler_id': handler_id,
+            'plugin': manifest.name,
+            'order': order,
+            'dispatch': dispatch,
+            'operation': operation if dispatch == 'operation' else None,
+            'source': source,
+            'reason': reason,
+            'mention_sender': raw['mention_sender'],
+            'extract_leading_mentions': raw['extract_leading_mentions'],
+            'media_first': raw['media_first'],
+            'timing_audit_prefix': timing_audit_prefix,
+            'terminal_on_failure': terminal_on_failure,
+            'manifest_position': self._manifest_position(manifest.name),
+        }
+
+    def configured_non_at_handlers(self) -> list[dict[str, Any]]:
+        """Return the enabled, manifest-owned ordered local command registry."""
+        declarations: list[dict[str, Any]] = []
+        for manifest in self.manifests:
+            try:
+                spec = self._validate_non_at_handler_spec(manifest)
+            except ConfiguredPluginNonAtHandlerError as exc:
+                self.services.audit('configured_non_at_handler_invalid', plugin=manifest.name, error=str(exc))
+                continue
+            if spec is not None and manifest.enabled:
+                declarations.append(spec)
+        duplicate_fields = ('handler_id', 'order', 'operation')
+        rejected: set[tuple[str, Any]] = set()
+        for field in duplicate_fields:
+            values = [item[field] for item in declarations if item.get(field) is not None]
+            for value in {value for value in values if values.count(value) > 1}:
+                rejected.add((field, value))
+        if rejected:
+            self.services.audit('configured_non_at_handler_ambiguous', declarations=sorted(f'{field}:{value}' for field, value in rejected))
+        accepted = [
+            item for item in declarations
+            if not any((field, item.get(field)) in rejected for field in duplicate_fields)
+        ]
+        return sorted(accepted, key=lambda item: (item['order'], item['manifest_position'], item['handler_id']))
+
+    @staticmethod
+    def _non_at_downstream_context(context: dict[str, Any]) -> dict[str, Any]:
+        """Remove host-only coordination capabilities before target dispatch."""
+        return {
+            key: value for key, value in dict(context or {}).items()
+            if key not in {
+                '_framework_audit', '_plugin_dispatch_named', '_qqa_internal_operation',
+                '_qqa_internal_payload', 'non_at_handler_selector',
+            }
+        }
+
+    @staticmethod
+    def _non_at_json_mapping(value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, dict):
+            return None
+        try:
+            json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            return None
+        return dict(value)
+
+    def _non_at_result_from_operation(self, result: PluginResult) -> dict[str, Any] | None:
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+            return None
+        if not (isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'handled'):
+            return None
+        return self._non_at_json_mapping(decision.get('result'))
+
+    def _non_at_result_from_message(self, result: PluginResult) -> dict[str, Any] | None:
+        routed = result.to_legacy()
+        if isinstance(routed, str):
+            return {'handled': True, 'reply': routed}
+        return self._non_at_json_mapping(routed)
+
+    def dispatch_configured_non_at_handlers(self, content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        """Run locally handled commands through the one manifest-declared registry.
+
+        Target plugins own recognition and business results.  AIR owns registry
+        validation, dispatch containment, and delivery projection, so a plugin
+        cannot alter another plugin's order or outbound routing semantics.
+        """
+        downstream = self._non_at_downstream_context(context)
+        for spec in self.configured_non_at_handlers():
+            prefix = spec['timing_audit_prefix']
+            started_at = time.time()
+            audit_payload = {
+                'group_id': str(downstream.get('group_id') or ''),
+                'user_id': str(downstream.get('user_id') or ''),
+                'message_id': str(downstream.get('message_id') or ''),
+            }
+            if prefix:
+                ingress_started_at = float(downstream.get('_ingress_started_at') or 0.0)
+                self.services.audit(f'{prefix}_handler_entry', **audit_payload, elapsed_since_ingress_ms=int((started_at - ingress_started_at) * 1000) if ingress_started_at > 0 else None)
+            try:
+                operation_failure = False
+                if spec['dispatch'] == 'operation':
+                    result = self.dispatch_named_message(spec['plugin'], PluginContext.from_legacy('', {
+                        '_qqa_internal_operation': spec['operation'],
+                        '_qqa_internal_payload': {'content': str(content or ''), **downstream},
+                    }))
+                    raw = self._non_at_result_from_operation(result)
+                    routed = result.to_legacy()
+                    decision = routed.get('decision') if isinstance(routed, dict) else None
+                    operation_failure = (
+                        result.type != PluginResultType.PASS
+                        and raw is None
+                        and not (isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass')
+                    )
+                else:
+                    result = self.dispatch_named_message(spec['plugin'], PluginContext.from_legacy(str(content or ''), downstream))
+                    raw = self._non_at_result_from_message(result)
+            except Exception as exc:
+                self.services.audit('configured_non_at_handler_dispatch_error', plugin=spec['plugin'], handler_id=spec['handler_id'], error_type=exc.__class__.__name__)
+                raw = None
+            elapsed_ms = int((time.time() - started_at) * 1000)
+            if prefix:
+                ingress_started_at = float(downstream.get('_ingress_started_at') or 0.0)
+                self.services.audit(f'{prefix}_handler_exit', **audit_payload, handled=bool(isinstance(raw, dict) and raw.get('handled') is True), handler_elapsed_ms=elapsed_ms, elapsed_since_ingress_ms=int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None)
+            if not (isinstance(raw, dict) and raw.get('handled') is True and isinstance(raw.get('reply'), str)):
+                if operation_failure and spec['terminal_on_failure']:
+                    self.services.audit('configured_non_at_handler_terminal_failure', plugin=spec['plugin'], handler_id=spec['handler_id'])
+                    return {'_non_at_terminal': True}
+                continue
+            merged = dict(raw)
+            merged.update({
+                'handled': True,
+                'reply': str(raw['reply']),
+                'non_at_handler': spec['handler_id'],
+                'source': spec['source'],
+                'reason': spec['reason'],
+                'mention_sender': spec['mention_sender'],
+                'extract_leading_mentions': spec['extract_leading_mentions'],
+                'media_first': spec['media_first'],
+            })
+            if prefix:
+                merged['_timing_audit_prefix'] = prefix
+                merged['_handler_elapsed_ms'] = elapsed_ms
+            return merged
+        return None
 
     async def dispatch_named_async_message(self, name: str, context: PluginContext) -> PluginResult:
         """Await one explicit named async operation on the configured plugin.
@@ -1663,6 +1856,9 @@ class PluginRuntime:
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         return self.host().dispatch_named_message(name, context)
+
+    def dispatch_configured_non_at_handlers(self, content: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        return self.host().dispatch_configured_non_at_handlers(content, context)
 
     def resolve_configured_public_asset(self, asset_name: str, file_path: str) -> Path | None:
         return self.host().resolve_configured_public_asset(asset_name, file_path)

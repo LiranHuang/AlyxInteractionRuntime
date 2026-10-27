@@ -9,6 +9,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 ACL_ADMIN_CLASSIFY_OPERATION = 'acl_admin.classify_command.v1'
 ACL_ADMIN_HANDLE_OPERATION = 'acl_admin.handle_command.v1'
+ACL_ADMIN_NON_AT_HANDLE_OPERATION = 'acl_admin.non_at_handle.v1'
 
 
 def _extract_acl_target(text: str, prefix: str) -> str | None:
@@ -258,6 +259,32 @@ class AclAdminPlugin:
         label = '团长' if role == 'leader' else '副团长'
         return {'outcome': 'handled', 'reply': f'已撤销该用户的{label}权限喵。', 'audit_events': events}
 
+    def _non_at_handle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Own the local ACL-list command lane without exposing policy to AIR."""
+        if self._classify(payload) != {'outcome': 'recognized'}:
+            return {'outcome': 'pass'}
+        try:
+            decision = self._handle({**payload, 'allowed_actions': ['list']})
+        except Exception:
+            decision = None
+        if (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'reply', 'audit_events'}
+            and decision.get('outcome') == 'handled'
+            and isinstance(decision.get('reply'), str)
+            and isinstance(decision.get('audit_events'), list)
+        ):
+            return {'outcome': 'handled', 'result': {
+                'handled': True,
+                'reply': str(decision['reply']),
+                'action': 'acl_list',
+            }}
+        return {'outcome': 'handled', 'result': {
+            'handled': True,
+            'reply': '权限管理功能暂不可用，请稍后再试喵。',
+            'action': 'acl_list_unavailable',
+        }}
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
@@ -270,6 +297,8 @@ class AclAdminPlugin:
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': exc.__class__.__name__}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
+        if operation == ACL_ADMIN_NON_AT_HANDLE_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self._non_at_handle(request)})
         return PluginResult.pass_(plugin=self.name)
 
 

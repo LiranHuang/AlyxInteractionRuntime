@@ -43,6 +43,7 @@ class NonAtBusinessPlugin:
                     str(payload.get('content') or context.content or ''),
                     legacy_context,
                     chat_gate_enabled=self.services.framework_bridge().feature_enabled(context.group_id, 'chat_gate'),
+                    selector=self.services.dispatch_non_at_handlers,
                 )
             except Exception as exc:
                 self.services.audit('non_at_business_ingress_orchestration_failed', error_type=exc.__class__.__name__)
@@ -76,7 +77,7 @@ class NonAtBusinessPlugin:
         """
         from plugins.non_at_business.runtime import route
 
-        return route(content, context)
+        return route(content, context, selector=self.services.dispatch_non_at_handlers)
 
 
 def create_plugin(config=None, services=None):

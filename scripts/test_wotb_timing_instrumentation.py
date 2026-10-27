@@ -4,37 +4,41 @@ import time
 
 from plugins.non_at_business import runtime as non_at
 from qq_agent_service.app import outbound_service as outbound
+from qqa_core.plugin_host import PluginHost
+from qqa_plugin_sdk import PluginManifest, PluginServices
 
 
 def test_wotb_non_at_handler_timing_events():
-    old_handlers = list(non_at._HANDLERS)
-    old_audit = non_at.audit
     events = []
-    try:
-        non_at._HANDLERS = [{
-            'name': 'wotb',
-            'handler': lambda content, ctx: {'handled': True, 'reply': 'ok'},
-            'source': 'wotb_non_at',
-            'reason': 'wotb_non_at',
-            'mention_sender': True,
-        }]
-        non_at.audit = lambda event_type, **payload: events.append((event_type, payload))
-        result = non_at.route('我的战绩', {
-            'scene': 'group',
-            'group_id': '1072756612',
-            'user_id': '534612161',
-            'message_id': 'm1',
-            '_ingress_started_at': time.time() - 1,
-        })
-    finally:
-        non_at._HANDLERS = old_handlers
-        non_at.audit = old_audit
+
+    class WotbPlugin:
+        def on_message(self, _context):
+            return {'handled': True, 'reply': 'ok'}
+
+    host = PluginHost([
+        PluginManifest(name='wotb', module='plugins.wotb', config={'non_at_handler': {
+            'handler_id': 'wotb', 'order': 1, 'dispatch': 'message',
+            'source': 'wotb_non_at', 'reason': 'wotb_non_at',
+            'mention_sender': True, 'extract_leading_mentions': False,
+            'media_first': False, 'timing_audit_prefix': 'wotb_non_at',
+        }}),
+    ], services=PluginServices(logger=lambda event_type, payload: events.append((event_type, payload))))
+    host.get_plugin = lambda name: WotbPlugin() if name == 'wotb' else None
+    context = {
+        'scene': 'group',
+        'group_id': '1072756612',
+        'user_id': '534612161',
+        'message_id': 'm1',
+        '_ingress_started_at': time.time() - 1,
+        '_framework_audit': lambda event_type, **payload: events.append((event_type, payload)),
+    }
+    result = non_at.route('我的战绩', context, selector=host.dispatch_configured_non_at_handlers)
     assert result and result.get('handled') is True
     assert result.get('_handler_elapsed_ms') is not None
     names = [name for name, _payload in events]
     assert names.count('wotb_non_at_handler_entry') == 1
     assert names.count('wotb_non_at_handler_exit') == 1
-    exit_payload = dict(events[-1][1])
+    exit_payload = dict(next(payload for name, payload in events if name == 'wotb_non_at_handler_exit'))
     assert exit_payload['handled'] is True
     assert isinstance(exit_payload['handler_elapsed_ms'], int)
     assert exit_payload['elapsed_since_ingress_ms'] >= 0

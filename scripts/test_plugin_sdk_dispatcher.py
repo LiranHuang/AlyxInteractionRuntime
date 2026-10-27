@@ -35,6 +35,16 @@ class ReplyPlugin:
         return PluginResult.reply_('handled:' + context.content, plugin=self.name)
 
 
+class NonAtReplyPlugin:
+    name = 'non_at_reply'
+    priority = 1
+
+    def on_message(self, context):
+        assert '_framework_audit' not in context.extras
+        assert '_qqa_internal_operation' not in context.extras
+        return {'handled': True, 'reply': 'local:' + context.content, 'source': 'untrusted'}
+
+
 def test_framework_bridge_exposes_persistent_qqma_and_group_reply_capabilities():
     submissions = []
     replies = []
@@ -86,6 +96,49 @@ def test_dispatcher_orders_plugins_and_stops_on_reply():
     result = host.dispatch_message(PluginContext(content='ping', scene='private'))
     assert result.reply == 'handled:ping'
     assert result.plugin == 'reply_plugin'
+
+
+def test_manifest_owned_non_at_registry_overlays_target_delivery_metadata():
+    events = []
+    host = PluginHost([
+        PluginManifest(name='non_at_reply', module='plugins.non_at_reply', enabled=True, config={
+            'non_at_handler': {
+                'handler_id': 'local_reply', 'order': 7, 'dispatch': 'message',
+                'source': 'manifest_source', 'reason': 'manifest_reason',
+                'mention_sender': True, 'extract_leading_mentions': False,
+                'media_first': True,
+            },
+        }),
+    ], services=PluginServices(logger=lambda event, payload: events.append((event, payload))))
+    plugin = NonAtReplyPlugin()
+    host.get_plugin = lambda name: plugin if name == 'non_at_reply' else None
+    result = host.dispatch_configured_non_at_handlers('hello', {
+        'scene': 'group', 'group_id': 'g1', 'user_id': 'u1',
+        '_framework_audit': lambda *_args, **_kwargs: None,
+        '_qqa_internal_operation': 'outer.operation.v1',
+        '_qqa_internal_payload': {'outer': True},
+    })
+    assert result == {
+        'handled': True, 'reply': 'local:hello', 'source': 'manifest_source',
+        'plugin': 'non_at_reply', 'non_at_handler': 'local_reply', 'reason': 'manifest_reason',
+        'mention_sender': True, 'extract_leading_mentions': False, 'media_first': True,
+    }
+    assert [event for event, _payload in events] == ['plugin_dispatch_handled']
+
+
+def test_non_at_registry_excludes_invalid_and_ambiguous_declarations():
+    host = PluginHost([
+        PluginManifest(name='first', module='plugins.first', config={'non_at_handler': {
+            'handler_id': 'same', 'order': 1, 'dispatch': 'message', 'source': 'a', 'reason': 'a',
+            'mention_sender': False, 'extract_leading_mentions': False, 'media_first': False,
+        }}),
+        PluginManifest(name='second', module='plugins.second', config={'non_at_handler': {
+            'handler_id': 'same', 'order': 2, 'dispatch': 'message', 'source': 'b', 'reason': 'b',
+            'mention_sender': False, 'extract_leading_mentions': False, 'media_first': False,
+        }}),
+        PluginManifest(name='invalid', module='plugins.invalid', config={'non_at_handler': {'handler_id': 'bad'}}),
+    ])
+    assert host.configured_non_at_handlers() == []
 
 
 def test_legacy_context_roundtrip_preserves_existing_fields():
