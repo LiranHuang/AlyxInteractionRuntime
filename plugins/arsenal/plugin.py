@@ -61,6 +61,20 @@ ARSENAL_PURCHASE_ACTION_PATTERN = re.compile(r'(买|购买|下单|想买|想要|
 ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商品|礼包|战令|金币|金券|坦克|箱子|集装箱|offer|通行证|pass)')
 ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
 ARSENAL_GENERIC_RECHARGE_PATTERN = re.compile(r'(军火库|代充|充值|氪金|查看商品|军火库商品)')
+PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS = 1800
+
+
+def _private_main_menu_proactive_qqma_content(originating_user_text: str) -> str:
+    """Return Arsenal-owned QQMA follow-up policy after its private menu opens."""
+    user_text = str(originating_user_text or '').strip() or '（空）'
+    return (
+        '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
+        '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
+        f'\n用户私聊原文：{user_text}\n'
+        '请以 Alyx 的身份主动发起一句简短自然的开场。'
+        '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
+        '泛代充意图只提示用户发送“军火库”激活 QQA 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 QQA 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
+    )[:PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS]
 
 
 def _qqma_unread_instruction_interaction(action: Any, *, scene: str) -> bool:
@@ -198,10 +212,12 @@ class ArsenalRouteService:
     def is_passthrough_chat(self, user_id: str | None) -> bool:
         return bool(ironblood_arsenal.is_passthrough_chat(user_id))
 
-    def private_main_menu(self, user_id: str | None) -> dict[str, Any]:
+    def private_main_menu(self, user_id: str | None, originating_user_text: str = '') -> dict[str, Any]:
         return {
             'reply': ironblood_arsenal.private_main_menu_reply(),
             'auto_chat': ironblood_arsenal.activate_private_main_menu_chat(user_id),
+            'proactive_qqma_after_menu': True,
+            'proactive_qqma_content': _private_main_menu_proactive_qqma_content(originating_user_text),
         }
 
     def record_catalog_product(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -486,7 +502,7 @@ class ArsenalPlugin:
                 'decision': {'passthrough': self.service.is_passthrough_chat(user_id)},
             })
         if operation == ARSENAL_PRIVATE_MAIN_MENU_OPERATION:
-            menu = self.service.private_main_menu(user_id)
+            menu = self.service.private_main_menu(user_id, str(payload.get('content') or ''))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'menu': dict(menu) if isinstance(menu, dict) else None},
@@ -706,6 +722,8 @@ class ArsenalPlugin:
         result = ironblood_arsenal.try_handle(context.content, legacy_context)
         if isinstance(result, dict) and result.get('handled'):
             payload = dict(result)
+            if payload.get('proactive_qqma_after_menu') is True:
+                payload['proactive_qqma_content'] = _private_main_menu_proactive_qqma_content(context.content)
             payload.setdefault('arsenal_handler', 'ironblood_arsenal')
             payload['qqma_unread_instruction_interaction'] = _qqma_unread_instruction_interaction(
                 payload.get('action'), scene=context.scene,

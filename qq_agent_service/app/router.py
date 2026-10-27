@@ -30,6 +30,7 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from qq_agent_service.app.outbound_service import send_private_reply
+from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
@@ -244,9 +245,10 @@ def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
     return candidate if isinstance(candidate, bool) else None
 
 
-def _arsenal_private_main_menu(user_id: str | None) -> dict[str, Any] | None:
+def _arsenal_private_main_menu(user_id: str | None, originating_user_text: str) -> dict[str, Any] | None:
     decision = _request_plugin_decision('arsenal', 'arsenal.private_main_menu.v1', {
         'user_id': str(user_id or ''),
+        'content': str(originating_user_text or ''),
     })
     menu = decision.get('menu') if isinstance(decision, dict) else None
     return dict(menu) if isinstance(menu, dict) else None
@@ -334,19 +336,20 @@ def _record_forward_incident_via_memory(
     }
 
 
-PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX = (
-    '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
-    '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
-)
 PRIVATE_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS = 5 * 60
+PRIVATE_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS = 1800
 _PRIVATE_MENU_PROACTIVE_QQMA_PENDING: dict[str, tuple[float, dict[str, Any]]] = {}
 _PRIVATE_MENU_PROACTIVE_QQMA_LOCK = threading.Lock()
 
-PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX = (
-    '请以 Alyx 的身份主动发起一句简短自然的开场。'
-    '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
-    '泛代充意图只提示用户发送“军火库”激活 QQA 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 QQA 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
-)
+def _validated_private_menu_proactive_content(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    content = value.strip()
+    if not content or len(content) > PRIVATE_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS:
+        return None
+    return content
+
+
 def _group_session_refusal(
     scene: str | None,
     content: str,
@@ -1132,7 +1135,7 @@ def _submit_private_main_menu_proactive_qqma(
     display_name: str,
     sender_card: str,
     nickname: str,
-    originating_user_text: str,
+    proactive_qqma_content: str,
     dry_run: bool,
     debug_backend: str,
     debug_force_persistent_fail: bool,
@@ -1144,8 +1147,11 @@ def _submit_private_main_menu_proactive_qqma(
         ret = {'submitted': False, 'reason': 'missing_user_id'}
         audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
         return ret
-    user_text = str(originating_user_text or '').strip()
-    content = f'{PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX}\n用户私聊原文：{user_text or "（空）"}\n{PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX}'
+    content = str(proactive_qqma_content or '').strip()
+    if not content:
+        ret = {'submitted': False, 'reason': 'missing_proactive_content'}
+        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
+        return ret
     payload = build_manager_payload(content=content, recent=recent, user_id=uid, role='user', group_id='', allowed=True)
     payload['private_main_menu_auto_greeting'] = {
         'enabled': True,
@@ -1230,7 +1236,7 @@ def _defer_private_main_menu_proactive_qqma(
     display_name: str,
     sender_card: str,
     nickname: str,
-    originating_user_text: str,
+    proactive_qqma_content: str,
     dry_run: bool,
     debug_backend: str,
     debug_force_persistent_fail: bool,
@@ -1247,7 +1253,7 @@ def _defer_private_main_menu_proactive_qqma(
             display_name=display_name,
             sender_card=sender_card,
             nickname=nickname,
-            originating_user_text=originating_user_text,
+            proactive_qqma_content=proactive_qqma_content,
             dry_run=True,
             debug_backend=debug_backend,
             debug_force_persistent_fail=debug_force_persistent_fail,
@@ -1267,7 +1273,7 @@ def _defer_private_main_menu_proactive_qqma(
         'display_name': display_name,
         'sender_card': sender_card,
         'nickname': nickname,
-        'originating_user_text': originating_user_text,
+        'proactive_qqma_content': proactive_qqma_content,
         'dry_run': False,
         'debug_backend': debug_backend,
         'debug_force_persistent_fail': debug_force_persistent_fail,
@@ -2159,23 +2165,27 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text, instruction_interaction=instruction_reply)
         if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
-            proactive_ret = _defer_private_main_menu_proactive_qqma(
-                user_id=user_id,
-                group_id=group_id,
-                message_id=message_id,
-                recent=recent,
-                current_speaker=current_speaker,
-                display_name=display_name,
-                sender_card=sender_card,
-                nickname=nickname,
-                originating_user_text=content,
-                dry_run=dry_run,
-                debug_backend=debug_backend,
-                debug_force_persistent_fail=debug_force_persistent_fail,
-                audit_events=audit_events,
-                cfg=cfg,
-            )
-            audit_events.append({'event_type': 'private_main_menu_return_proactive_qqma_result', 'payload': proactive_ret})
+            proactive_content = _validated_private_menu_proactive_content(skill_reply.get('proactive_qqma_content'))
+            if proactive_content is None:
+                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': {'submitted': False, 'reason': 'plugin_proactive_content_invalid'}})
+            else:
+                proactive_ret = _defer_private_main_menu_proactive_qqma(
+                    user_id=user_id,
+                    group_id=group_id,
+                    message_id=message_id,
+                    recent=recent,
+                    current_speaker=current_speaker,
+                    display_name=display_name,
+                    sender_card=sender_card,
+                    nickname=nickname,
+                    proactive_qqma_content=proactive_content,
+                    dry_run=dry_run,
+                    debug_backend=debug_backend,
+                    debug_force_persistent_fail=debug_force_persistent_fail,
+                    audit_events=audit_events,
+                    cfg=cfg,
+                )
+                audit_events.append({'event_type': 'private_main_menu_return_proactive_qqma_result', 'payload': proactive_ret})
         return reply_text, audit_events
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
@@ -2183,7 +2193,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     initial_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
     if scene == 'private' and initial_arsenal_passthrough is False:
-        private_menu = _arsenal_private_main_menu(user_id)
+        private_menu = _arsenal_private_main_menu(user_id, content)
         if private_menu is None:
             initial_arsenal_passthrough = None
         else:
@@ -2191,23 +2201,27 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             auto_chat = private_menu.get('auto_chat')
             audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
             _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
-            proactive_ret = _defer_private_main_menu_proactive_qqma(
-                user_id=user_id,
-                group_id=group_id,
-                message_id=message_id,
-                recent=recent,
-                current_speaker=current_speaker,
-                display_name=display_name,
-                sender_card=sender_card,
-                nickname=nickname,
-                originating_user_text=content,
-                dry_run=dry_run,
-                debug_backend=debug_backend,
-                debug_force_persistent_fail=debug_force_persistent_fail,
-                audit_events=audit_events,
-                cfg=cfg,
-            )
-            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
+            proactive_content = _validated_private_menu_proactive_content(private_menu.get('proactive_qqma_content'))
+            if proactive_content is None:
+                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': {'submitted': False, 'reason': 'plugin_proactive_content_invalid'}})
+            else:
+                proactive_ret = _defer_private_main_menu_proactive_qqma(
+                    user_id=user_id,
+                    group_id=group_id,
+                    message_id=message_id,
+                    recent=recent,
+                    current_speaker=current_speaker,
+                    display_name=display_name,
+                    sender_card=sender_card,
+                    nickname=nickname,
+                    proactive_qqma_content=proactive_content,
+                    dry_run=dry_run,
+                    debug_backend=debug_backend,
+                    debug_force_persistent_fail=debug_force_persistent_fail,
+                    audit_events=audit_events,
+                    cfg=cfg,
+                )
+                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
             return menu_reply, audit_events
 
 
