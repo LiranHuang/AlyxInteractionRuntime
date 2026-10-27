@@ -8,7 +8,9 @@ from pathlib import Path
 from qq_agent_service.app import asset_market
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.niuniu import runtime as niuniu_duel
+from plugins.pocket_palou.plugin import PocketPalouPlugin
 from plugins.pocket_palou import runtime as p
+from qqa_plugin_sdk import FrameworkBridge, PluginServices
 
 
 class LowRng:
@@ -1846,6 +1848,36 @@ def test_trainer_cannot_duel_own_palou() -> None:
             _restore_state(old_state)
 
 
+def test_default_outbound_sender_is_framework_bridge_owned_and_fails_closed():
+    original_bridge = p._FRAMEWORK_BRIDGE
+    try:
+        sent = []
+        bridge = FrameworkBridge(
+            feature_config=lambda _feature: {},
+            project_root=Path(__file__).resolve().parents[1],
+            service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+            session_key=lambda value: value,
+            audit_event=lambda _event, _payload: None,
+            preview_text=lambda value, _limit: value,
+            safe_group_id=lambda value: value,
+            worker_post_json=lambda *_args: {},
+            send_group_text=lambda group_id, text, **kwargs: sent.append((group_id, text, kwargs)) or {'success': True},
+            mark_group_essence=lambda _message_id: {},
+        )
+        PocketPalouPlugin().setup(PluginServices(framework=bridge))
+        assert p._FRAMEWORK_BRIDGE is bridge
+        assert p.send_group_text('111840729', '测试公告', source='pocket_palou_test') == {'success': True}
+        assert sent == [('111840729', '测试公告', {'source': 'pocket_palou_test'})]
+        p.configure_framework_bridge(None)
+        try:
+            p.send_group_text('111840729', '不可发送', source='pocket_palou_test')
+            raise AssertionError('unconfigured bridge must fail closed')
+        except RuntimeError as exc:
+            assert str(exc) == 'pocket palou framework bridge is not configured'
+    finally:
+        p.configure_framework_bridge(original_bridge)
+
+
 def run() -> None:
     tests = [
         test_master_ball_is_resistible,
@@ -1891,6 +1923,7 @@ def run() -> None:
         test_all_work_dispatches_all_idle_owned_palous,
         test_work_daily_cap_limits_each_palou_and_all_work_skips_capped,
         test_trainer_cannot_duel_own_palou,
+        test_default_outbound_sender_is_framework_bridge_owned_and_fails_closed,
     ]
     for test in tests:
         test()

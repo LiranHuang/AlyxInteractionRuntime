@@ -13,13 +13,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from qqa_plugin_sdk import FrameworkBridge
+
 from qq_agent_service.app.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.outbound_service import send_group_text
 from qq_agent_service.app.time_service import beijing_now
 from qq_agent_service.app.user_profile_service import load_user_profile
 from qq_agent_service.app.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, item_count as warehouse_item_count
@@ -27,6 +28,23 @@ from plugins.niuniu import runtime as niuniu_duel
 from plugins.farm.render import _download_avatar as download_avatar_icon, _font as load_farm_cjk_font, render_farm_inventory_template
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
+
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('pocket palou framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_text(*args, **kwargs)
 
 try:
     from PIL import Image, ImageDraw, ImageFont
