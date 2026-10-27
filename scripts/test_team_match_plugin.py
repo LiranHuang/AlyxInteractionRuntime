@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from plugins.team_match.plugin import TEAM_MATCH_HANDLER_KEY, TeamMatchPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
 from plugins.team_match import runtime as team_match  # noqa: E402
 from plugins.non_at_business import runtime as non_at_group_commands
 from qq_agent_service.app import router as router  # noqa: E402
@@ -26,8 +26,19 @@ def _ctx(content: str = '组队') -> dict:
     }
 
 
+def _services(sender=lambda *_args, **_kwargs: {'success': True}) -> PluginServices:
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {}, group_segments_sender=sender,
+    )
+    return PluginServices(framework=bridge)
+
+
 def test_configured_plugin_order_and_legacy_exclusion() -> None:
-    host = build_default_plugin_host(services=PluginServices())
+    host = build_default_plugin_host(services=_services())
     host.load()
     assert [loaded.name for loaded in host.plugins] == ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'proactive', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin']
     assert 'legacy_skills' not in {loaded.name for loaded in host.plugins}
@@ -45,7 +56,7 @@ def test_team_match_plugin_claims_only_team_commands() -> None:
             return None
 
         team_match.try_handle = fake_try_handle
-        plugin = TeamMatchPlugin(config={}, services=PluginServices())
+        plugin = TeamMatchPlugin(config={}, services=_services())
         team = plugin.on_message(PluginContext.from_legacy('组队', _ctx()))
         non_team = plugin.on_message(PluginContext.from_legacy('我的农场', _ctx('我的农场')))
         assert team.type.value == 'REPLY'
@@ -66,7 +77,7 @@ def test_plugin_host_routes_team_match_through_canonical_chain() -> None:
             return {'handled': True, 'reply': f'team plugin: {content}'}
 
         team_match.try_handle = fake_try_handle
-        host = build_default_plugin_host(services=PluginServices())
+        host = build_default_plugin_host(services=_services())
         result = host.dispatch_message(PluginContext.from_legacy('组队', _ctx('组队')))
         assert result.reply == 'team plugin: 组队'
         assert result.plugin == 'team_match'

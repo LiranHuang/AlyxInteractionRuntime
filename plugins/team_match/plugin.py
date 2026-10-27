@@ -30,6 +30,7 @@ class TeamMatchPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        team_match.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
