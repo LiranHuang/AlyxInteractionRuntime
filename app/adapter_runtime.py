@@ -44,6 +44,9 @@ class QQAdapterRuntime:
     inbound_admitter: Callable[..., Any]
     enrich_admitted_envelope: Callable[[dict[str, Any], Any], dict[str, Any]]
     reply_target_resolver: Callable[..., tuple[bool, dict[str, Any]]]
+    inbound_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
+    observed_reply_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
+    group_reply_formatter: Callable[[str, str, str, Mapping[str, Any] | None], str]
     qqbot_inbound_handler: Callable[..., Awaitable[Any]]
 
     def route_key_for_message_type(self, message_type: Any) -> str:
@@ -61,6 +64,27 @@ class QQAdapterRuntime:
             envelope,
             {self.provider_id: {'message_scene': 'group' if scene == 'group' else 'private'}},
         )
+
+    def inbound_delivery_projection(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
+        return self.inbound_delivery_context(envelope)
+
+    def observed_reply_delivery_projection(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
+        return self.observed_reply_delivery_context(envelope)
+
+    def format_group_reply(
+        self,
+        reply: str,
+        user_id: str,
+        scene: str,
+        delivery_context: Mapping[str, Any] | None = None,
+    ) -> str:
+        return self.group_reply_formatter(reply, user_id, scene, delivery_context)
+
+    def outbound_target(self, scene: str) -> dict[str, str]:
+        return {
+            'system': self.provider_id,
+            'route_key': self.route_key_for_message_type('group' if scene == 'group' else 'private'),
+        }
 
     def inbound_request_authorized(self, header_token: Any, query_token: Any) -> bool:
         if not self.auth.enabled:
@@ -145,7 +169,15 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     # returned runtime surface and never parses provider configuration itself.
     from app.adapters.qqbot_adapter import handle_qqbot_inbound
     from app.adapters.snowluma_adapter import SnowlumaAdapter, parse_snowluma_segments, snowluma_message_to_text
-    from app.adapters.snowluma_inbound import admit_snowluma_inbound, enrich_snowluma_admitted_envelope, normalize_snowluma_event, reply_targets_snowluma_self
+    from app.adapters.snowluma_inbound import (
+        admit_snowluma_inbound,
+        enrich_snowluma_admitted_envelope,
+        format_group_reply,
+        inbound_delivery_context,
+        normalize_snowluma_event,
+        observed_reply_delivery_context,
+        reply_targets_snowluma_self,
+    )
     from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
     from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id, validate_snowluma_inbound_account
     from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -184,6 +216,9 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         inbound_admitter=admit_snowluma_inbound,
         enrich_admitted_envelope=enrich_snowluma_admitted_envelope,
         reply_target_resolver=reply_targets_snowluma_self,
+        inbound_delivery_context=inbound_delivery_context,
+        observed_reply_delivery_context=observed_reply_delivery_context,
+        group_reply_formatter=format_group_reply,
         qqbot_inbound_handler=handle_qqbot_inbound,
     )
 

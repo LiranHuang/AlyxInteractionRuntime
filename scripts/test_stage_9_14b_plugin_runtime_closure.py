@@ -633,7 +633,7 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert '.looks_like_command(' not in source
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     main_tree = ast.parse(main_source)
-    inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_snowluma_message_async')
+    inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_adapter_message_async')
     assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
     assert 'def _wotb_priority_handle' not in main_source
     retired = {

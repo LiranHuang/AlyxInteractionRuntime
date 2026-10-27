@@ -98,12 +98,12 @@ def test_history_and_realtime_ingress_share_atomic_dedupe() -> None:
     main = _load_main()
     old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     old_validate = main.QQ_ADAPTER_RUNTIME.validate_inbound_account
-    old_process = main._process_snowluma_message_guarded
+    old_process = main._process_adapter_message_guarded
     old_state_path = inbound_dedupe_service.STATE_PATH
     with tempfile.TemporaryDirectory() as td:
         try:
             main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False).with_inbound_account_validator(lambda self_id: (True, '', {'generation': 3}))
-            main._process_snowluma_message_guarded = lambda *args, **kwargs: None
+            main._process_adapter_message_guarded = lambda *args, **kwargs: None
             inbound_dedupe_service.STATE_PATH = Path(td) / 'dedupe.json'
             payload = _row(987654321, '实时漏报后由历史补回', int(time.time()))
             payload.update({'post_type': 'message', 'self_id': 2267236706, 'target_id': 2267236706})
@@ -118,15 +118,16 @@ def test_history_and_realtime_ingress_share_atomic_dedupe() -> None:
             assert duplicate.json().get('reason') == 'inbound_duplicate', duplicate.json()
         finally:
             inbound_dedupe_service.STATE_PATH = old_state_path
-            main._process_snowluma_message_guarded = old_process
+            main._process_adapter_message_guarded = old_process
             main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(old_validate).with_auth_enabled(old_auth_enabled)
 
 
 def test_system_request_polling_has_one_serial_owner() -> None:
     main_source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     poll_source = (ROOT / 'plugins' / 'join_workflows' / 'system_request_poll.py').read_text(encoding='utf-8')
+    plugin_config = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
     assert 'def _start_system_request_poll_thread()' not in main_source
-    assert 'join_workflows.system_request_poll_lifecycle_start.v1' in main_source
+    assert 'join_workflows.system_request_poll_lifecycle_start.v1' in plugin_config
     assert 'serialized_alternating' in poll_source
     assert 'def _start_join_request_system_poll_thread()' not in poll_source
     assert 'def _start_friend_request_system_poll_thread()' not in poll_source

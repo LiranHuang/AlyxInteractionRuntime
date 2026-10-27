@@ -33,6 +33,13 @@ def test_snowluma_runtime_projects_existing_provider_owners() -> None:
     assert runtime.auth.header_name == 'Authorization'
     assert runtime.route_key_for_message_type('group') == 'qq_group_default'
     assert runtime.route_key_for_message_type('private') == 'qq_friend_default'
+    assert runtime.outbound_target('group') == {'system': 'snowluma', 'route_key': 'qq_group_default'}
+    delivery = runtime.inbound_delivery_projection({'metadata': {'transport': 'qqbot', 'raw_message_id': 42}})
+    assert delivery == {'transport': 'qqbot', 'raw_message_id': '42', 'quote_message_id': '42'}
+    observed = runtime.observed_reply_delivery_projection({'metadata': {'transport': 'snowluma', 'raw_message_id': 43, 'snowluma_account_generation': 7}})
+    assert observed == {'transport': 'snowluma', 'snowluma_account_generation': 7, 'quote_message_id': '43', 'observed_reply_delivery': 'snowluma_quote_no_at'}
+    assert runtime.format_group_reply('收到喵', '534612161', 'group', delivery) == '收到喵'
+    assert runtime.format_group_reply('收到喵', '534612161', 'group', observed) == '@534612161 收到喵'
     payload = runtime.outbound_payload({
         'content_type': 'image',
         'content': {'text': ''},

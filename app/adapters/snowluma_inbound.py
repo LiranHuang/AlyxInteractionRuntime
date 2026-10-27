@@ -9,6 +9,8 @@ import re
 import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
+from qq_agent_service.app.qq_at_mentions import has_qq_at
+from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 
 
@@ -108,6 +110,57 @@ def reply_targets_snowluma_self(
     })
     normalized_self_id = str(self_id or '').strip()
     return bool(quoted_user_id and (quoted_user_id == normalized_self_id or is_self_user_id(quoted_user_id))), info
+
+
+def inbound_delivery_context(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """Project provider-owned inbound delivery facts for AIR orchestration."""
+
+    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), Mapping) else {}
+    transport = str(metadata.get('transport') or 'snowluma').strip().lower()
+    if transport not in {'snowluma', 'qqbot'}:
+        transport = 'snowluma'
+    context: dict[str, Any] = {
+        'transport': transport,
+        'raw_message_id': str(metadata.get('raw_message_id') or ''),
+        'quote_message_id': prompt_message_id(metadata.get('raw_message_id')),
+    }
+    if metadata.get('snowluma_account_generation') is not None:
+        context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
+    return context
+
+
+def observed_reply_delivery_context(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """Project the native observed-message quote policy for this adapter."""
+
+    context = inbound_delivery_context(envelope)
+    context.pop('raw_message_id', None)
+    context['observed_reply_delivery'] = 'snowluma_quote_no_at'
+    return context
+
+
+def format_group_reply(
+    reply: str,
+    user_id: str,
+    scene: str,
+    delivery_context: Mapping[str, Any] | None = None,
+) -> str:
+    """Apply adapter-native group reply formatting without AIR policy leakage."""
+
+    text = str(reply or '').strip()
+    if scene != 'group':
+        return text
+    if str((delivery_context or {}).get('transport') or '').strip().lower() == 'qqbot':
+        # QQBot replies use the provider message id as the native reply target;
+        # a legacy numeric @ prefix would be rendered as plain text.
+        return text
+    if re.match(r'^\s*(?:MEDIA|AUDIO)\s*:', text, flags=re.IGNORECASE):
+        return text
+    if has_qq_at(text):
+        return text
+    mention = str(user_id or '').strip()
+    if not mention or text.startswith(f'@{mention} '):
+        return text
+    return f'@{mention} {text}'
 
 
 def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[str, Any]:

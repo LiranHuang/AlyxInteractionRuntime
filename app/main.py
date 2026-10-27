@@ -38,7 +38,6 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
 from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
@@ -47,7 +46,6 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
@@ -352,11 +350,6 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
 
 
 
-def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
-    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    return prompt_message_id(metadata.get('raw_message_id'))
-
-
 def admin_token() -> str:
     admin = CFG.get('admin', {}) or {}
     env_name = str(admin.get('auth_token_env', 'QQAGENT_ADMIN_TOKEN'))
@@ -506,13 +499,9 @@ def _local_group_reply_context(
         '_ingress_started_at': float(ingress_started_at or 0.0),
         '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
-    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    transport = str(metadata.get('transport') or 'snowluma').strip().lower()
-    if transport not in {'snowluma', 'qqbot'}:
-        transport = 'snowluma'
-    if metadata.get('snowluma_account_generation') is not None:
-        context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
-    context['transport'] = transport
+    context.update(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope))
+    context.pop('raw_message_id', None)
+    context.pop('quote_message_id', None)
     return context
 
 
@@ -527,32 +516,24 @@ def _observed_quote_reply_context(
     source: str = '',
 ) -> dict[str, Any]:
     inbound_message_id = str(envelope.get('message_id', '') or '')
-    quote_message_id = _snowluma_raw_message_id(envelope)
     context = {
         'inbound_message_id': inbound_message_id,
-        'quote_message_id': quote_message_id,
         'sender_user_id': str(user_id or ''),
         'display_name': str(display_name or ''),
         'sender_card': str(sender_card or ''),
         'nickname': str(nickname or ''),
-        'observed_reply_delivery': 'snowluma_quote_no_at',
         'source': str(source or ''),
         '_ingress_started_at': float(ingress_started_at or 0.0),
     }
-    metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
-    transport = str(metadata.get('transport') or 'snowluma').strip().lower()
-    if transport not in {'snowluma', 'qqbot'}:
-        transport = 'snowluma'
-    if metadata.get('snowluma_account_generation') is not None:
-        context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
-    context['transport'] = transport
+    context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
     return context
 
 
-def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, reply_to_bot_mention: bool = False) -> None:
+def _process_adapter_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, reply_to_bot_mention: bool = False) -> None:
     metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
+    delivery_context = QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope)
     inbound_message_id = str(envelope.get('message_id', '') or '')
-    audit('perf_marker', {'stage': 'snowluma_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+    audit('perf_marker', {'stage': 'adapter_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
     reply, audit_events = handle_message(
         scene,
         user_id,
@@ -573,10 +554,10 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
         timestamp=str(envelope.get('timestamp', '') or ''),
         debug_skip_rate_limit=allow_debug_skip_rate_limit,
         dry_run=staging_outbound_dry_run(),
-        raw_message_id=str(metadata.get('raw_message_id') or ''),
+        raw_message_id=str(delivery_context.get('raw_message_id') or ''),
         ingress_started_at=ingress_started_at,
         trusted_identity=bool(metadata.get('identity_trusted', False)),
-        transport=str(metadata.get('transport') or 'snowluma'),
+        transport=str(delivery_context.get('transport') or ''),
         reply_to_bot_mention=reply_to_bot_mention,
         account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
     )
@@ -603,10 +584,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
             )
         audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
         return
-    inbound_transport = str(metadata.get('transport') or 'snowluma').strip().lower()
-    if inbound_transport not in {'snowluma', 'qqbot'}:
-        inbound_transport = 'snowluma'
-    final_reply = _format_group_reply(raw_reply, user_id, scene, display_name, group_id=group_id, transport=inbound_transport).strip() or '这个我现在不太确定喵。'
+    final_reply = QQ_ADAPTER_RUNTIME.format_group_reply(raw_reply, user_id, scene, delivery_context).strip() or '这个我现在不太确定喵。'
     outbound_target_id = str(group_id or user_id)
     runtime = runtime_from_events(audit_events, scene, staging_outbound_dry_run())
     runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
@@ -616,7 +594,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
     segments_to_send = [final_reply]
     sent = []
     for idx, segment in enumerate(segments_to_send):
-        quoted_message_id = '' if scene == 'group' else str(envelope.get('quoted_message_id') or (metadata.get('raw_message_id') or ''))
+        quoted_message_id = '' if scene == 'group' else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
         allow_send, dedupe_key = _should_send_outbound_once(scene, outbound_target_id, inbound_message_id, quoted_message_id, str(segment or ''))
         if not allow_send:
             audit('outbound_dedupe_skipped', {
@@ -633,7 +611,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
             'message_id': f"reply-{int(time.time())}-{idx+1}",
             'direction': 'outbound',
             'channel': 'qq_group_default' if scene == 'group' else 'qq_friend_default',
-            'target': {'system': 'snowluma', 'route_key': 'qq_group_default' if scene == 'group' else 'qq_friend_default'},
+            'target': QQ_ADAPTER_RUNTIME.outbound_target(scene),
             'conversation_ref': {'id': outbound_target_id},
             'content_type': 'text',
             'content': {'text': str(segment or '')},
@@ -647,9 +625,8 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
             sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
-            reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or ''), 'transport': inbound_transport}
-            if metadata.get('snowluma_account_generation') is not None:
-                reply_context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
+            reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
+            reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
             mention_user_ids = None
             mention_sender = False
             if qqma_direct_reply:
@@ -690,38 +667,18 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
     audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
 
 
-def _process_snowluma_message_guarded(*args: Any, **kwargs: Any) -> None:
+def _process_adapter_message_guarded(*args: Any, **kwargs: Any) -> None:
     envelope = args[0] if args and isinstance(args[0], dict) else {}
     try:
-        _process_snowluma_message_async(*args, **kwargs)
+        _process_adapter_message_async(*args, **kwargs)
     except Exception as exc:
-        audit('snowluma_message_processing_failed', {
+        audit('adapter_message_processing_failed', {
             'message_id': str(envelope.get('message_id', '') or ''),
             'group_id': str(((envelope.get('conversation_ref') or {}) if isinstance(envelope.get('conversation_ref'), dict) else {}).get('id') or ''),
             'user_id': str(((envelope.get('user_ref') or {}) if isinstance(envelope.get('user_ref'), dict) else {}).get('id') or ''),
             'exception_type': exc.__class__.__name__,
             'error_preview': str(exc)[:500],
         })
-
-
-def _format_group_reply(reply: str, user_id: str, scene: str, display_name: str = '', *, group_id: str = '', transport: str = 'snowluma') -> str:
-    text = str(reply or '').strip()
-    if scene != 'group':
-        return text
-    if str(transport or '').strip().lower() == 'qqbot':
-        # QQBot replies use the provider message id as the native reply target;
-        # a legacy numeric @ prefix would be rendered as plain text.
-        return text
-    if re.match(r'^\s*(?:MEDIA|AUDIO)\s*:', text, flags=re.IGNORECASE):
-        return text
-    if has_qq_at(text):
-        return text
-    mention = str(user_id or '').strip()
-    if not mention:
-        return text
-    if text.startswith(f'@{mention} '):
-        return text
-    return f'@{mention} {text}'
 
 
 def _normalize_dedupe_content(reply_text: str) -> str:
@@ -1255,7 +1212,7 @@ async def snowluma_webhook(request: Request):
             audit('moderation_group_recall_policy_failed', {'scene': 'private', 'error_type': exc.__class__.__name__})
     if scene == 'group':
         try:
-            recall_terminal = plugin_runtime().dispatch_configured_post_normalization_message_gate('moderation-recall', {'scene': 'group', 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or body.get('message_id', '') or ''), 'media': media if isinstance(media, dict) else {}, 'message_segments': message_segments if isinstance(message_segments, list) else [], 'dry_run': staging_outbound_dry_run()})
+            recall_terminal = plugin_runtime().dispatch_configured_post_normalization_message_gate('moderation-recall', {'scene': 'group', 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or body.get('message_id', '') or ''), 'media': media if isinstance(media, dict) else {}, 'message_segments': message_segments if isinstance(message_segments, list) else [], 'dry_run': staging_outbound_dry_run()})
         except Exception as exc:
             audit('moderation_group_recall_policy_failed', {'scene': 'group', 'error_type': exc.__class__.__name__})
             recall_terminal = None
@@ -1282,26 +1239,23 @@ async def snowluma_webhook(request: Request):
             'transport': ingress_transport,
             '_plugin_dispatch_named': _dispatch_named_plugin,
         }
-        if metadata.get('snowluma_account_generation') is not None:
-            tm_ctx['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
+        tm_ctx.update({key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}})
     if not mentioned:
         session_control = handle_qqma_session_control(
             scene=scene,
             user_id=str(user_id or ''),
             group_id=str(group_id or ''),
             content=str(clean_content or '').strip(),
-            message_id=_snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+            message_id=str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
             transport=ingress_transport,
         )
         if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
             session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
             slash_context = {
-                'inbound_message_id': _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or ''),
+                'inbound_message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
                 'sender_user_id': str(user_id or ''),
-                'transport': ingress_transport,
+                **{key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}},
             }
-            if metadata.get('snowluma_account_generation') is not None:
-                slash_context['snowluma_account_generation'] = int(metadata.get('snowluma_account_generation') or 0)
             if scene == 'group':
                 send_group_text(str(group_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context, mention_sender=False)
             else:
@@ -1342,8 +1296,7 @@ async def snowluma_webhook(request: Request):
                             else:
                                 handler_name = str(local.get('non_at_handler') or '')
                                 reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
-                                reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
-                                reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
+                                reply_context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
                                 send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
                         if kind == 'local':
                             audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
@@ -1353,7 +1306,7 @@ async def snowluma_webhook(request: Request):
             group_memory_recorded = False
             if str(user_id or '') != str(self_id or ''):
                 try:
-                    group_context_message_id = _snowluma_raw_message_id(envelope) or str(envelope.get('message_id', '') or '')
+                    group_context_message_id = str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or '')
                     group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
                         'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
                         'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
@@ -1386,10 +1339,10 @@ async def snowluma_webhook(request: Request):
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
     if local_request and ingress_transport != 'snowluma_history':
-        await asyncio.to_thread(_process_snowluma_message_guarded, *process_args)
+        await asyncio.to_thread(_process_adapter_message_guarded, *process_args)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
     threading.Thread(
-        target=_process_snowluma_message_guarded,
+        target=_process_adapter_message_guarded,
         args=process_args,
         daemon=True,
     ).start()
