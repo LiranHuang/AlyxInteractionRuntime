@@ -358,6 +358,38 @@ def run() -> dict:
         assert ctx['non_at_handler'] == 'niuniu_duel'
         assert ctx['media_first'] is False
 
+    def t_non_at_selector_owns_media_first_delivery_metadata():
+        from plugins.non_at_business import runtime as non_at_runtime
+
+        original_handlers = non_at_runtime._HANDLERS
+        try:
+            non_at_runtime._HANDLERS = (
+                {
+                    'name': 'farm',
+                    'handler': lambda content, _context: {'handled': True, 'reply': 'farm', 'media_first': 'untrusted'} if content == 'farm' else None,
+                    'source': 'farm_non_at',
+                    'reason': 'farm',
+                    'media_first': True,
+                },
+                {
+                    'name': 'other',
+                    'handler': lambda content, _context: {'handled': True, 'reply': 'other', 'media_first': 'untrusted'} if content == 'other' else None,
+                    'source': 'other_non_at',
+                    'reason': 'other',
+                },
+            )
+            base_context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001'}
+            farm = non_at_runtime.route('farm', base_context)
+            other = non_at_runtime.route('other', base_context)
+            assert farm and farm['media_first'] is True
+            assert other and 'media_first' not in other
+            farm_delivery = app_main._local_group_reply_context(farm, envelope={'message_id': 'farm-1'}, user_id='10001', handler_name=str(farm['non_at_handler']))
+            other_delivery = app_main._local_group_reply_context(other, envelope={'message_id': 'other-1'}, user_id='10001', handler_name=str(other['non_at_handler']))
+            assert farm_delivery['media_first'] is True
+            assert other_delivery['media_first'] is False
+        finally:
+            non_at_runtime._HANDLERS = original_handlers
+
     def t_non_at_injection_is_wotb_gated_before_local_command_route():
         from plugins.non_at_business import runtime as non_at_runtime
 
@@ -381,7 +413,7 @@ def run() -> dict:
 
             context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [], '_plugin_dispatch_named': dispatch}
             ret = non_at_runtime.orchestrate_ingress('注入', context, chat_gate_enabled=True)
-            assert ret == {'kind': 'gate', 'result': {'handled': True, 'reply': 'WOTB gate denied', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
+            assert ret == {'kind': 'gate', 'result': {'handled': True, 'reply': 'WOTB gate denied', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
             assert local_calls == []
 
             ret = non_at_runtime.orchestrate_ingress('注入排行', context, chat_gate_enabled=True)
@@ -419,6 +451,7 @@ def run() -> dict:
     test_case('injection_is_blocked_when_actor_fatigue_empty', t_injection_is_blocked_when_actor_fatigue_empty)
     test_case('inject_rank_uses_event_ledger_for_actor_and_target_top_five', t_inject_rank_uses_event_ledger_for_actor_and_target_top_five)
     test_case('non_at_injection_reply_context_has_no_media_caption_switch', t_non_at_injection_reply_context_has_no_media_caption_switch)
+    test_case('non_at_selector_owns_media_first_delivery_metadata', t_non_at_selector_owns_media_first_delivery_metadata)
     test_case('non_at_injection_is_wotb_gated_before_local_command_route', t_non_at_injection_is_wotb_gated_before_local_command_route)
     test_case('mentions_and_resolved_targets_prefer_sender_card_over_nickname', t_mentions_and_resolved_targets_prefer_sender_card_over_nickname)
     return out

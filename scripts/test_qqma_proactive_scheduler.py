@@ -102,11 +102,11 @@ def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
 
 def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    startup_start = source.index("async def _startup_weekly_auto_finalize()")
+    startup_start = source.index("async def _startup_plugin_lifecycle_coordinator()")
     startup_end = source.index("@app.on_event('shutdown')", startup_start)
     startup_source = source[startup_start:startup_end]
     assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup_source
-    shutdown_source = source[source.index("async def _shutdown_weekly_auto_finalize()"):]
+    shutdown_source = source[source.index("async def _shutdown_plugin_lifecycle_coordinator()"):]
     assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
 
 

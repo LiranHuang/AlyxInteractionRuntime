@@ -2429,6 +2429,15 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
     assert 'wotb.priority_handle.v1' not in source
     assert 'niuniu.injection_command_classification.v1' not in source
     assert 'wotb.chat_gate_identity_check.v1' not in source
+    for retired_framework_business_literal in (
+        'ironblood_farm',
+        'wotb_non_at_outbound_prepare',
+        'wotb_auto_bind_confirm_non_at_detected',
+        'wotb_chat_gate_before_non_at_injection_checked',
+        '_startup_weekly_auto_finalize',
+        '_shutdown_weekly_auto_finalize',
+    ):
+        assert retired_framework_business_literal not in source
     router_source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
     backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
     control_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')

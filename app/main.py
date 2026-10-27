@@ -251,7 +251,7 @@ async def internal_plugin_capability(capability: str, request: Request):
 
 
 @app.on_event('startup')
-async def _startup_weekly_auto_finalize() -> None:
+async def _startup_plugin_lifecycle_coordinator() -> None:
     await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.pre_mirror')
     mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
     persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
@@ -278,7 +278,7 @@ async def _startup_weekly_auto_finalize() -> None:
 
 
 @app.on_event('shutdown')
-async def _shutdown_weekly_auto_finalize() -> None:
+async def _shutdown_plugin_lifecycle_coordinator() -> None:
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop')
     stop_private_history_reconciler()
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop')
@@ -576,7 +576,7 @@ def _local_group_reply_context(
         'sender_card': str(sender_card or ''),
         'nickname': str(nickname or ''),
         'non_at_handler': str(handler_name or ''),
-        'media_first': str(handler_name or '') == 'ironblood_farm',
+        'media_first': local.get('media_first') is True,
         '_ingress_started_at': float(ingress_started_at or 0.0),
         '_handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0) if isinstance(local, dict) else 0,
     }
@@ -1475,9 +1475,19 @@ async def snowluma_webhook(request: Request):
                         kind = str(ingress_decision['kind'])
                         local = ingress_decision['result']
                         reply_text = str(local.get('reply') or '').strip()
-                        source = str(local.get('source') or ('wotb_auto_bind_confirm_non_at' if kind == 'priority' else 'wotb_chat_gate_before_non_at_injection' if kind == 'gate' else 'non_at_group_command'))
+                        source = str(local.get('source') or (f'non_at_{kind}' if kind in {'priority', 'gate'} else 'non_at_group_command'))
                         reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
                         if reply_text:
+                            audit('non_at_business_delivery_prepared', {
+                                'kind': kind,
+                                'group_id': tm_ctx['group_id'],
+                                'user_id': tm_ctx['user_id'],
+                                'message_id': tm_ctx['message_id'],
+                                'handler': str(local.get('non_at_handler') or ''),
+                                'source': source,
+                                'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0),
+                                'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None,
+                            })
                             if kind in {'priority', 'gate'}:
                                 reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
                                 send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
@@ -1486,13 +1496,7 @@ async def snowluma_webhook(request: Request):
                                 reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
                                 reply_context['quote_message_id'] = _snowluma_raw_message_id(envelope)
                                 reply_context['observed_reply_delivery'] = 'snowluma_quote_no_at'
-                                if handler_name == 'wotb':
-                                    audit('wotb_non_at_outbound_prepare', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0), 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None})
                                 send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
-                        if kind == 'priority':
-                            audit('wotb_auto_bind_confirm_non_at_detected', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'content_preview': str(clean_content or '')[:80]})
-                        if kind == 'gate':
-                            audit('wotb_chat_gate_before_non_at_injection_checked', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'message_id': tm_ctx['message_id'], 'handled': True})
                         if kind == 'local':
                             audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
                         return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})

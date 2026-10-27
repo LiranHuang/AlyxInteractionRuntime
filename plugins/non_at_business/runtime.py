@@ -155,7 +155,15 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
         priority = None
     priority_result = priority.get('result') if isinstance(priority, dict) else None
     if isinstance(priority_result, dict) and priority_result.get('handled') is True:
-        return {'kind': 'priority', 'result': dict(priority_result)}
+        result = dict(priority_result)
+        result.setdefault('source', 'wotb_auto_bind_confirm_non_at')
+        _audit(ctx, 'wotb_auto_bind_confirm_non_at_detected', {
+            'group_id': str(ctx.get('group_id') or ''),
+            'user_id': str(ctx.get('user_id') or ''),
+            'message_id': str(ctx.get('message_id') or ''),
+            'content_preview': text[:80],
+        })
+        return {'kind': 'priority', 'result': result}
 
     try:
         _named_operation('team_match', 'team_match.due_task_processing.v1', {'context': ctx}, ctx)
@@ -176,14 +184,20 @@ def orchestrate_ingress(content: str, context: dict[str, Any] | None = None, *, 
                 gate = gate_decision.get('gate') if isinstance(gate_decision, dict) else None
                 if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
                     _audit(ctx, 'wotb_service_unavailable_gate_closed', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or '')})
-                    return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}}
+                    return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_service_unavailable_gate_closed'}}
             except Exception as exc:
                 payload = {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
                 _audit(ctx, 'wotb_chat_gate_before_non_at_injection_failed', payload)
                 _audit(ctx, 'wotb_service_error_gate_closed', payload)
-                return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_error_gate_closed'}}
+                return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_service_error_gate_closed'}}
             if gate.get('allowed') is not True:
-                return {'kind': 'gate', 'result': {'handled': True, 'reply': str(gate.get('reply') or ''), 'reason': 'wotb_chat_gate_before_non_at_injection'}}
+                _audit(ctx, 'wotb_chat_gate_before_non_at_injection_checked', {
+                    'group_id': str(ctx.get('group_id') or ''),
+                    'user_id': str(ctx.get('user_id') or ''),
+                    'message_id': str(ctx.get('message_id') or ''),
+                    'handled': True,
+                })
+                return {'kind': 'gate', 'result': {'handled': True, 'reply': str(gate.get('reply') or ''), 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
 
     local = route(text, ctx)
     if isinstance(local, dict) and local.get('handled') is True:
@@ -254,6 +268,7 @@ _HANDLERS: tuple[dict[str, Any], ...] = (
         'source': 'farm_non_at',
         'reason': 'farm',
         'extract_leading_mentions': True,
+        'media_first': True,
     },
     {
         'name': 'team_match',
@@ -368,6 +383,19 @@ def route(content: str, context: dict[str, Any] | None = None) -> dict[str, Any]
                 merged['mention_sender'] = True
             if spec.get('extract_leading_mentions'):
                 merged['extract_leading_mentions'] = True
+            media_first = spec.get('media_first')
+            if type(media_first) is bool:
+                merged['media_first'] = media_first
+            else:
+                merged.pop('media_first', None)
+            if is_wotb:
+                _audit(ctx, 'wotb_non_at_outbound_prepare', {
+                    'group_id': str(ctx.get('group_id') or ''),
+                    'user_id': str(ctx.get('user_id') or ''),
+                    'message_id': str(ctx.get('message_id') or ''),
+                    'handler_elapsed_ms': handler_elapsed_ms,
+                    'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None,
+                })
             return merged
         if isinstance(result, str) and result.strip():
             merged = {
@@ -381,5 +409,8 @@ def route(content: str, context: dict[str, Any] | None = None) -> dict[str, Any]
             }
             if is_wotb:
                 merged['_handler_elapsed_ms'] = handler_elapsed_ms
+            media_first = spec.get('media_first')
+            if type(media_first) is bool:
+                merged['media_first'] = media_first
             return merged
     return None
