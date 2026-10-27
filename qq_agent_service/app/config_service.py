@@ -8,7 +8,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
+DEFAULT_OPENCLAW_CONFIG_PATH = Path('/home/leon/.openclaw/openclaw.json')
+OPENCLAW_CONFIG_PATH = Path(
+    os.getenv('OPENCLAW_CONFIG_PATH') or DEFAULT_OPENCLAW_CONFIG_PATH
+).expanduser()
 
 import yaml
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id

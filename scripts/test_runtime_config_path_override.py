@@ -56,6 +56,21 @@ print(json.dumps({'path': str(resolve_bridge_config_path()), 'bridge': BRIDGE_CF
     return __import__('json').loads(result.stdout.strip().splitlines()[-1])
 
 
+def run_openclaw_config_probe(config_path: Path) -> dict:
+    probe = '''
+import json
+from qq_agent_service.app.config_service import OPENCLAW_CONFIG_PATH
+print(json.dumps({'openclaw_config_path': str(OPENCLAW_CONFIG_PATH)}))
+'''
+    env = dict(os.environ)
+    env['OPENCLAW_CONFIG_PATH'] = str(config_path)
+    env['PYTHONPATH'] = str(ROOT)
+    result = subprocess.run([PYTHON, '-c', probe], cwd=ROOT, env=env, text=True, capture_output=True)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return __import__('json').loads(result.stdout.strip().splitlines()[-1])
+
+
 def run_root_probe(config_root: Path, overrides: dict[str, Path] | None = None) -> dict:
     probe = '''
 import json
@@ -121,6 +136,11 @@ def main() -> None:
         bridge_path.write_text(yaml.safe_dump({'trigger': {'self_id': ''}}), encoding='utf-8')
         bridge_observed = run_bridge_probe(bridge_path)
         assert bridge_observed == {'path': str(bridge_path.resolve()), 'bridge': {'trigger': {'self_id': ''}}}
+
+        openclaw_config_path = root / 'openclaw.json'
+        openclaw_config_path.write_text('{}\n', encoding='utf-8')
+        openclaw_config_observed = run_openclaw_config_probe(openclaw_config_path)
+        assert openclaw_config_observed == {'openclaw_config_path': str(openclaw_config_path)}
 
         external_root = root / 'alyx-runtime'
         external_root.mkdir()
