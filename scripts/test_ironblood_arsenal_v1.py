@@ -3652,7 +3652,7 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert front.index('--集装箱--') < front.index('【占卜机系列】') < front.index('--限时礼包--') < front.index('【必备礼包订阅】'), front
         assert '【金币/金券】' in front, front
         assert '【订阅资】¥27' in front, front
-        assert '【必备礼包订阅】¥56' in front, front
+        assert '【必备礼包订阅】¥57' in front, front
         assert '5天每日奖励；金币 3,750；活动代币 x25；黑色集装箱 x6；金色集装箱 x1；蓝色集装箱 x1' in front, front
         assert '商品收录标准：军火库优先录入金币:人民币比率≥50的礼包' in front, front
 
@@ -3667,7 +3667,7 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         fortune = assert_handled(route(str(fortune_entry['slot'])), '【占卜机系列】')
         assert '1. 占卜机 x1｜¥12' in fortune, fortune
         assert '2. 占卜机 x3｜¥23' in fortune, fortune
-        assert '3. 占卜机 x5｜¥56' in fortune, fortune
+        assert '3. 占卜机 x5｜¥57' in fortune, fortune
         assert '4. 占卜机 x7｜¥62' in fortune, fortune
         assert '5. 占卜机 x10｜¥112' in fortune, fortune
         assert '6. 占卜机 x20｜¥202' in fortune, fortune
@@ -3683,7 +3683,7 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.6
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
     assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v10'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v11'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3700,16 +3700,20 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     # USD 20 and above continue the effective rate reached by the linear
     # portion at the ceiling; for the current anchors that rate is 5.6.
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1) == 6
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 39
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 45
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 40
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 46
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 112
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 112
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 112
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 113
     assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 5.6
-    # Preserve Python's final int(round(...)) semantics.
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == int(round((106 / 19) * 7.1 + 8 / 19))
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == int(round(24.99 * 5.6))
+    # Any fractional CNY result rounds upward; exact integers remain unchanged.
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == 41
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 57
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == 140
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
+    repriced = arsenal_catalog.apply_fixed_usd_pricing({'usd_price': 9.99})
+    assert repriced['base_price_cny'] == 57
+    assert repriced['pricing_anchor'] == 'direct_usd_price_formula_v11'
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
     assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 34
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49

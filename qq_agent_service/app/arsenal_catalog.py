@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import threading
 import time
@@ -162,7 +163,7 @@ FIXED_USD_RATE_K = FIXED_USD_PRICE_K
 FIXED_USD_RATE_D = FIXED_USD_PRICE_D
 EUR_TO_USD_PRICE_DIVISOR = 1.20
 EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
-FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v10'
+FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v11'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0
@@ -240,7 +241,7 @@ def fixed_recharge_price_cny_from_usd(usd_price: float | int | str | None) -> in
         price_cny = FIXED_USD_PRICE_K * usd + FIXED_USD_PRICE_D
     else:
         price_cny = usd * FIXED_USD_RATE_ABOVE_CEILING
-    return int(round(price_cny))
+    return math.ceil(price_cny)
 
 
 def apply_fixed_usd_pricing(product: dict[str, Any]) -> dict[str, Any]:
