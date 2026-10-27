@@ -34,7 +34,7 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
     old_validate = main.QQ_ADAPTER_RUNTIME.validate_inbound_account
     old_group_gate = main.group_message_access_decision
     old_client = main.QQ_ADAPTER_RUNTIME.client
-    old_guarded = main._process_adapter_message_guarded
+    old_guarded = main._run_adapter_turn_guarded
     old_audit = main.audit
     try:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False).with_inbound_account_validator(lambda self_id: (True, '', {'generation': 9}))
@@ -51,7 +51,7 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
             captured['args'] = args
             captured['kwargs'] = kwargs
 
-        main._process_adapter_message_guarded = fake_guarded
+        main._run_adapter_turn_guarded = fake_guarded
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
@@ -76,13 +76,13 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
                 break
             _time.sleep(0.05)
         args = captured.get('args')
-        assert isinstance(args, tuple), captured
-        assert args[-1] is True, args
+        assert isinstance(args, tuple) and len(args) == 1, captured
+        assert args[0].reply_to_bot_mention is True, args
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled).with_inbound_account_validator(old_validate)
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
         main.group_message_access_decision = old_group_gate
-        main._process_adapter_message_guarded = old_guarded
+        main._run_adapter_turn_guarded = old_guarded
         main.audit = old_audit
 
 

@@ -113,6 +113,20 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
     assert 'plugins.' not in projection_source
 
 
+def test_main_composes_but_does_not_own_air_turn_execution() -> None:
+    root = Path(__file__).resolve().parents[1]
+    main_source = (root / 'app' / 'main.py').read_text(encoding='utf-8')
+    air_source = (root / 'app' / 'air_turn_runtime.py').read_text(encoding='utf-8')
+    assert 'from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime' in main_source
+    assert 'def _process_adapter_message_async(' not in main_source
+    assert 'def _process_adapter_message_guarded(' not in main_source
+    assert 'def _legacy_process_adapter_message_async(' not in main_source
+    for retired in ('OUTBOUND_DEDUPE_PATH', 'OUTBOUND_DEDUPE_TTL_SECONDS', '_normalize_dedupe_content', '_outbound_dedupe_key', '_should_send_outbound_once'):
+        assert retired not in main_source
+    assert 'class AirTurnRuntime:' in air_source
+    assert 'def execute(self, request: AdapterTurnRequest)' in air_source
+
+
 if __name__ == '__main__':
     test_group_media_reply_is_not_prefixed_before_outbound_parser()
     test_group_audio_reply_is_not_prefixed_before_outbound_parser()
@@ -121,4 +135,5 @@ if __name__ == '__main__':
     test_observed_quote_context_uses_adapter_raw_message_id()
     test_skill_reply_delivery_payload_reads_suppress_quote()
     test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults()
+    test_main_composes_but_does_not_own_air_turn_execution()
     print('OK: main media reply formatting verified')

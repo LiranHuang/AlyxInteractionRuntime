@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import ipaddress
 import json
 import os
@@ -64,6 +63,7 @@ from app.qqma_delivery_projection import (
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
 from app.adapter_runtime import build_qq_adapter_runtime
+from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
@@ -266,8 +266,6 @@ async def _shutdown_plugin_lifecycle_coordinator() -> None:
     audit('plugin_lifecycle_shutdown_complete', {})
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
-OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
-OUTBOUND_DEDUPE_TTL_SECONDS = 180
 
 
 def staging_outbound_dry_run() -> bool:
@@ -529,175 +527,19 @@ def _observed_quote_reply_context(
     return context
 
 
-def _process_adapter_message_async(envelope: dict[str, Any], body: dict[str, Any], allow_debug_skip_rate_limit: bool, raw_text: str, clean_content: str, message_segments: list[dict], scene: str, user_id: str, group_id: str, display_name: str, sender_card: str, nickname: str, sender_title: str, sender_role: str, ingress_started_at: float, reply_to_bot_mention: bool = False) -> None:
-    metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
-    delivery_context = QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope)
-    inbound_message_id = str(envelope.get('message_id', '') or '')
-    audit('perf_marker', {'stage': 'adapter_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
-    reply, audit_events = handle_message(
-        scene,
-        user_id,
-        group_id,
-        clean_content,
-        inbound_message_id,
-        '',
-        False,
-        False,
-        display_name=display_name,
-        raw_text=raw_text,
-        sender_card=sender_card,
-        nickname=nickname,
-        sender_title=sender_title,
-        sender_role=sender_role,
-        media=envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
-        message_segments=message_segments,
-        timestamp=str(envelope.get('timestamp', '') or ''),
-        debug_skip_rate_limit=allow_debug_skip_rate_limit,
-        dry_run=staging_outbound_dry_run(),
-        raw_message_id=str(delivery_context.get('raw_message_id') or ''),
-        ingress_started_at=ingress_started_at,
-        trusted_identity=bool(metadata.get('identity_trusted', False)),
-        transport=str(delivery_context.get('transport') or ''),
-        reply_to_bot_mention=reply_to_bot_mention,
-        account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
+def _run_adapter_turn_guarded(request: AdapterTurnRequest) -> None:
+    dependencies = AirTurnDependencies(
+        handle_message=handle_message, normalize_reply=normalize_outbound_reply,
+        runtime_from_events=runtime_from_events, direct_reply_marked=events_mark_direct_reply,
+        direct_reply_user_id=direct_reply_user_id, skill_reply_delivery=skill_reply_delivery_payload,
+        private_menu_job=private_main_menu_proactive_job,
+        complete_private_menu_job=complete_private_main_menu_proactive_qqma,
+        outbound_result_confirms_delivery=outbound_result_confirms_delivery,
+        send_group_reply=send_group_reply,
+        send_private_reply=send_private_reply, dry_run=staging_outbound_dry_run,
+        audit=audit, adapter_runtime=QQ_ADAPTER_RUNTIME,
     )
-    audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
-    for event in audit_events:
-        if isinstance(event, dict) and 'event_type' in event:
-            audit(event.get('event_type', 'unknown'), event.get('payload', {}))
-    proactive_job = private_main_menu_proactive_job(audit_events)
-    proactive_job_id = str(proactive_job.get('job_id') or '')
-    proactive_job_owner = bool(proactive_job.get('owns_job'))
-    normalized_reply = normalize_outbound_reply(reply)
-    if bool(normalized_reply.get('no_reply', False)):
-        if proactive_job_id:
-            complete_private_main_menu_proactive_qqma(
-                proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
-            )
-        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
-        return
-    raw_reply = str(normalized_reply.get('reply', '') or '').strip()
-    if not raw_reply:
-        if proactive_job_id:
-            complete_private_main_menu_proactive_qqma(
-                proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
-            )
-        audit('no_reply_suppressed', {'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
-        return
-    final_reply = QQ_ADAPTER_RUNTIME.format_group_reply(raw_reply, user_id, scene, delivery_context).strip() or '这个我现在不太确定喵。'
-    outbound_target_id = str(group_id or user_id)
-    runtime = runtime_from_events(audit_events, scene, staging_outbound_dry_run())
-    runtime['debug_skip_rate_limit_used'] = bool(allow_debug_skip_rate_limit)
-    qqma_direct_reply = events_mark_direct_reply(audit_events)
-    qqma_direct_reply_user_id = direct_reply_user_id(audit_events)
-    skill_reply_delivery = skill_reply_delivery_payload(audit_events)
-    segments_to_send = [final_reply]
-    sent = []
-    for idx, segment in enumerate(segments_to_send):
-        quoted_message_id = '' if scene == 'group' else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
-        allow_send, dedupe_key = _should_send_outbound_once(scene, outbound_target_id, inbound_message_id, quoted_message_id, str(segment or ''))
-        if not allow_send:
-            audit('outbound_dedupe_skipped', {
-                'scene': scene,
-                'target_id': outbound_target_id,
-                'inbound_message_id': inbound_message_id,
-                'quoted_message_id': quoted_message_id,
-                'dedupe_key': dedupe_key,
-                'reply_preview': str(segment or '')[:120],
-            })
-            sent.append({'suppressed': True, 'reason': 'outbound_dedupe', 'dedupe_key': dedupe_key})
-            continue
-        envelope_out = {
-            'message_id': f"reply-{int(time.time())}-{idx+1}",
-            'direction': 'outbound',
-            'channel': 'qq_group_default' if scene == 'group' else 'qq_friend_default',
-            'target': QQ_ADAPTER_RUNTIME.outbound_target(scene),
-            'conversation_ref': {'id': outbound_target_id},
-            'content_type': 'text',
-            'content': {'text': str(segment or '')},
-            'timestamp': envelope.get('timestamp'),
-            'source': {'system': 'openclaw', 'adapter': 'qqagent_unified'},
-            'user_ref': {'id': user_id, 'display_name': display_name},
-            'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
-        }
-        if staging_outbound_dry_run():
-            would_send_payload = QQ_ADAPTER_RUNTIME.outbound_payload(envelope_out, scene=scene)
-            sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
-            audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
-        else:
-            reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': str(user_id or ''), 'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''), 'nickname': str(nickname or '')}
-            reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
-            mention_user_ids = None
-            mention_sender = False
-            if qqma_direct_reply:
-                reply_context['qqma_reply'] = True
-                if qqma_direct_reply_user_id:
-                    reply_context['qqma_reply_user_id'] = qqma_direct_reply_user_id
-            if bool(skill_reply_delivery.get('suppress_quote')):
-                reply_context['suppress_quote'] = True
-            try:
-                if scene == 'group':
-                    result = send_group_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
-                else:
-                    result = send_private_reply(outbound_target_id, str(segment or ''), source='router_reply', context=reply_context)
-            except Exception:
-                if proactive_job_id:
-                    release = complete_private_main_menu_proactive_qqma(
-                        proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
-                    )
-                    audit('private_main_menu_proactive_qqma_release_result', release)
-                    proactive_job_id = ''
-                raise
-            audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000), 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'status_code': result.get('status_code')})
-            sent.append(result)
-            if proactive_job_id:
-                delivery_confirmed = outbound_result_confirms_delivery(result)
-                release = complete_private_main_menu_proactive_qqma(
-                    proactive_job_id,
-                    menu_sent=delivery_confirmed,
-                    owns_job=proactive_job_owner,
-                )
-                audit('private_main_menu_proactive_qqma_release_result', release)
-                proactive_job_id = ''
-    if proactive_job_id:
-        release = complete_private_main_menu_proactive_qqma(
-            proactive_job_id, menu_sent=False, owns_job=proactive_job_owner
-        )
-        audit('private_main_menu_proactive_qqma_release_result', release)
-    audit('unified_runtime_response', {'content': clean_content[:120], 'runtime': runtime, 'scene': scene})
-
-
-def _process_adapter_message_guarded(*args: Any, **kwargs: Any) -> None:
-    envelope = args[0] if args and isinstance(args[0], dict) else {}
-    try:
-        _process_adapter_message_async(*args, **kwargs)
-    except Exception as exc:
-        audit('adapter_message_processing_failed', {
-            'message_id': str(envelope.get('message_id', '') or ''),
-            'group_id': str(((envelope.get('conversation_ref') or {}) if isinstance(envelope.get('conversation_ref'), dict) else {}).get('id') or ''),
-            'user_id': str(((envelope.get('user_ref') or {}) if isinstance(envelope.get('user_ref'), dict) else {}).get('id') or ''),
-            'exception_type': exc.__class__.__name__,
-            'error_preview': str(exc)[:500],
-        })
-
-
-def _normalize_dedupe_content(reply_text: str) -> str:
-    return ' '.join(str(reply_text or '').split())
-
-
-def _outbound_dedupe_key(scene: str, target_id: str, quoted_message_id: str, reply_text: str) -> str:
-    raw = json.dumps({
-        'scene': scene,
-        'target_id': str(target_id or ''),
-        'quoted_message_id': str(quoted_message_id or ''),
-        'reply_text': _normalize_dedupe_content(reply_text),
-    }, ensure_ascii=False, sort_keys=True)
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
-
-
-def _should_send_outbound_once(scene: str, target_id: str, inbound_message_id: str, quoted_message_id: str, reply_text: str, ttl_seconds: int = OUTBOUND_DEDUPE_TTL_SECONDS) -> tuple[bool, str]:
-    key = _outbound_dedupe_key(scene, target_id, quoted_message_id, reply_text)
-    return True, key
+    AirTurnRuntime(dependencies).guarded(request)
 
 
 def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:
@@ -1243,16 +1085,33 @@ async def snowluma_webhook(request: Request):
     if body_debug_skip_rate_limit or header_skip_rl or header_debug:
         audit('debug_skip_rate_limit_used' if allow_debug_skip_rate_limit else 'debug_skip_rate_limit_denied', {'source': source_value, 'user_id': user_id, 'group_id': group_id})
 
-    process_args = (envelope, body, allow_debug_skip_rate_limit, raw_text, clean_content, message_segments, scene, str(user_id or ''), str(group_id or ''), str(display_name or ''), str(sender_card or ''), str(nickname or ''), str(sender_title or ''), str(sender_role or ''), ingress_started_at, bool(reply_to_bot_mention))
+    turn_request = AdapterTurnRequest(
+        envelope=envelope,
+        body=body,
+        allow_debug_skip_rate_limit=allow_debug_skip_rate_limit,
+        raw_text=raw_text,
+        clean_content=clean_content,
+        message_segments=message_segments,
+        scene=scene,
+        user_id=str(user_id or ''),
+        group_id=str(group_id or ''),
+        display_name=str(display_name or ''),
+        sender_card=str(sender_card or ''),
+        nickname=str(nickname or ''),
+        sender_title=str(sender_title or ''),
+        sender_role=str(sender_role or ''),
+        ingress_started_at=ingress_started_at,
+        reply_to_bot_mention=bool(reply_to_bot_mention),
+    )
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
     if local_request and ingress_transport != 'snowluma_history':
-        await asyncio.to_thread(_process_adapter_message_guarded, *process_args)
+        await asyncio.to_thread(_run_adapter_turn_guarded, turn_request)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
     threading.Thread(
-        target=_process_adapter_message_guarded,
-        args=process_args,
+        target=_run_adapter_turn_guarded,
+        args=(turn_request,),
         daemon=True,
     ).start()
     audit('mentioned_message_queued', {

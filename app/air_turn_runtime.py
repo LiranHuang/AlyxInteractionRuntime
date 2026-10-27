@@ -1,0 +1,205 @@
+"""Canonical AIR execution path for one normalized inbound adapter turn."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import time
+from typing import Any, Callable
+
+
+OUTBOUND_DEDUPE_TTL_SECONDS = 180
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterTurnRequest:
+    envelope: dict[str, Any]
+    body: dict[str, Any]
+    allow_debug_skip_rate_limit: bool
+    raw_text: str
+    clean_content: str
+    message_segments: list[dict[str, Any]]
+    scene: str
+    user_id: str
+    group_id: str
+    display_name: str
+    sender_card: str
+    nickname: str
+    sender_title: str
+    sender_role: str
+    ingress_started_at: float
+    reply_to_bot_mention: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AirTurnDependencies:
+    handle_message: Callable[..., tuple[str, list[dict[str, Any]]]]
+    normalize_reply: Callable[[str], dict[str, Any]]
+    runtime_from_events: Callable[[list[dict[str, Any]], str, bool], dict[str, Any]]
+    direct_reply_marked: Callable[[list[dict[str, Any]]], bool]
+    direct_reply_user_id: Callable[[list[dict[str, Any]]], str]
+    skill_reply_delivery: Callable[[list[dict[str, Any]]], dict[str, Any]]
+    private_menu_job: Callable[[list[dict[str, Any]]], dict[str, Any]]
+    complete_private_menu_job: Callable[..., dict[str, Any]]
+    outbound_result_confirms_delivery: Callable[[dict[str, Any]], bool]
+    send_group_reply: Callable[..., dict[str, Any]]
+    send_private_reply: Callable[..., dict[str, Any]]
+    dry_run: Callable[[], bool]
+    audit: Callable[[str, dict[str, Any]], None]
+    adapter_runtime: Any
+
+
+class AirTurnRuntime:
+    """Runs the single Router-to-outbound AIR path for normalized ingress."""
+
+    def __init__(self, dependencies: AirTurnDependencies):
+        self._deps = dependencies
+
+    def execute(self, request: AdapterTurnRequest) -> None:
+        deps = self._deps
+        envelope = request.envelope
+        metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
+        delivery_context = deps.adapter_runtime.inbound_delivery_projection(envelope)
+        inbound_message_id = str(envelope.get('message_id', '') or '')
+        deps.audit('perf_marker', {'stage': 'adapter_in', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id})
+        reply, audit_events = deps.handle_message(
+            request.scene, request.user_id, request.group_id, request.clean_content,
+            inbound_message_id, '', False, False,
+            display_name=request.display_name, raw_text=request.raw_text,
+            sender_card=request.sender_card, nickname=request.nickname,
+            sender_title=request.sender_title, sender_role=request.sender_role,
+            media=envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
+            message_segments=request.message_segments,
+            timestamp=str(envelope.get('timestamp', '') or ''),
+            debug_skip_rate_limit=request.allow_debug_skip_rate_limit,
+            dry_run=deps.dry_run(), raw_message_id=str(delivery_context.get('raw_message_id') or ''),
+            ingress_started_at=request.ingress_started_at,
+            trusted_identity=bool(metadata.get('identity_trusted', False)),
+            transport=str(delivery_context.get('transport') or ''),
+            reply_to_bot_mention=request.reply_to_bot_mention,
+            account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
+        )
+        deps.audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id})
+        for event in audit_events:
+            if isinstance(event, dict) and 'event_type' in event:
+                deps.audit(event.get('event_type', 'unknown'), event.get('payload', {}))
+        proactive_job = deps.private_menu_job(audit_events)
+        proactive_job_id = str(proactive_job.get('job_id') or '')
+        proactive_job_owner = bool(proactive_job.get('owns_job'))
+
+        def release(menu_sent: bool) -> None:
+            nonlocal proactive_job_id
+            if not proactive_job_id:
+                return
+            receipt = deps.complete_private_menu_job(proactive_job_id, menu_sent=menu_sent, owns_job=proactive_job_owner)
+            deps.audit('private_main_menu_proactive_qqma_release_result', receipt)
+            proactive_job_id = ''
+
+        normalized_reply = deps.normalize_reply(reply)
+        if bool(normalized_reply.get('no_reply', False)):
+            release(False)
+            deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
+            return
+        raw_reply = str(normalized_reply.get('reply', '') or '').strip()
+        if not raw_reply:
+            release(False)
+            deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
+            return
+        final_reply = deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。'
+        outbound_target_id = str(request.group_id or request.user_id)
+        runtime = deps.runtime_from_events(audit_events, request.scene, deps.dry_run())
+        runtime['debug_skip_rate_limit_used'] = bool(request.allow_debug_skip_rate_limit)
+        direct_reply = deps.direct_reply_marked(audit_events)
+        direct_user_id = deps.direct_reply_user_id(audit_events)
+        skill_delivery = deps.skill_reply_delivery(audit_events)
+        quoted_message_id = '' if request.scene == 'group' else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
+        allow_send, dedupe_key = _should_send_outbound_once(
+            request.scene,
+            outbound_target_id,
+            inbound_message_id,
+            quoted_message_id,
+            final_reply,
+        )
+        if not allow_send:
+            deps.audit('outbound_dedupe_skipped', {'scene': request.scene, 'target_id': outbound_target_id, 'inbound_message_id': inbound_message_id, 'quoted_message_id': quoted_message_id, 'dedupe_key': dedupe_key, 'reply_preview': final_reply[:120]})
+            release(False)
+            deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
+            return
+        envelope_out = {
+            'message_id': f"reply-{int(time.time())}-1", 'direction': 'outbound',
+            'channel': 'qq_group_default' if request.scene == 'group' else 'qq_friend_default',
+            'target': deps.adapter_runtime.outbound_target(request.scene),
+            'conversation_ref': {'id': outbound_target_id}, 'content_type': 'text',
+            'content': {'text': final_reply}, 'timestamp': envelope.get('timestamp'),
+            'source': {'system': 'openclaw', 'adapter': 'qqagent_unified'},
+            'user_ref': {'id': request.user_id, 'display_name': request.display_name},
+            'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
+        }
+        if deps.dry_run():
+            payload = deps.adapter_runtime.outbound_payload(envelope_out, scene=request.scene)
+            deps.audit('outbound_dry_run', {'message_id': envelope_out['message_id'], 'content_type': 'text', 'channel': envelope_out['channel'], 'would_send_payload': payload, 'dedupe_key': dedupe_key})
+            release(False)
+            deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
+            return
+        reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': request.user_id, 'display_name': request.display_name, 'sender_card': request.sender_card, 'nickname': request.nickname}
+        reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
+        if direct_reply:
+            reply_context['qqma_reply'] = True
+            if direct_user_id:
+                reply_context['qqma_reply_user_id'] = direct_user_id
+        if bool(skill_delivery.get('suppress_quote')):
+            reply_context['suppress_quote'] = True
+        try:
+            if request.scene == 'group':
+                result = deps.send_group_reply(outbound_target_id, final_reply, source='router_reply', context=reply_context, mention_user_ids=None, mention_sender=False)
+            else:
+                result = deps.send_private_reply(outbound_target_id, final_reply, source='router_reply', context=reply_context)
+        except Exception:
+            release(False)
+            raise
+        deps.audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'status_code': result.get('status_code')})
+        release(deps.outbound_result_confirms_delivery(result))
+        deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
+
+    def guarded(self, request: AdapterTurnRequest) -> None:
+        try:
+            self.execute(request)
+        except Exception as exc:
+            envelope = request.envelope
+            self._deps.audit('adapter_message_processing_failed', {
+                'message_id': str(envelope.get('message_id', '') or ''),
+                'group_id': str(((envelope.get('conversation_ref') or {}) if isinstance(envelope.get('conversation_ref'), dict) else {}).get('id') or ''),
+                'user_id': str(((envelope.get('user_ref') or {}) if isinstance(envelope.get('user_ref'), dict) else {}).get('id') or ''),
+                'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500],
+            })
+
+
+def _normalize_dedupe_content(reply_text: str) -> str:
+    return ' '.join(str(reply_text or '').split())
+
+
+def _outbound_dedupe_key(
+    scene: str,
+    target_id: str,
+    quoted_message_id: str,
+    reply_text: str,
+) -> str:
+    raw = json.dumps({
+        'scene': scene,
+        'target_id': str(target_id or ''),
+        'quoted_message_id': str(quoted_message_id or ''),
+        'reply_text': _normalize_dedupe_content(reply_text),
+    }, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def _should_send_outbound_once(
+    scene: str,
+    target_id: str,
+    inbound_message_id: str,
+    quoted_message_id: str,
+    reply_text: str,
+    ttl_seconds: int = OUTBOUND_DEDUPE_TTL_SECONDS,
+) -> tuple[bool, str]:
+    del inbound_message_id, ttl_seconds
+    return True, _outbound_dedupe_key(scene, target_id, quoted_message_id, reply_text)

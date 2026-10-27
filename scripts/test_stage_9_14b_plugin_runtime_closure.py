@@ -109,6 +109,19 @@ def test_main_has_no_retired_unowned_helpers() -> None:
         assert retired_weekly_asset_symbol not in source
 
 
+def test_air_turn_runtime_is_the_only_router_to_delivery_orchestrator() -> None:
+    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
+    runtime_source = (ROOT / 'app/air_turn_runtime.py').read_text(encoding='utf-8')
+    assert 'AirTurnRuntime(dependencies).guarded(request)' in main_source
+    for retired in ('def _process_adapter_message_async(', 'def _process_adapter_message_guarded(', 'def _legacy_process_adapter_message_async('):
+        assert retired not in main_source
+    for retired in ('OUTBOUND_DEDUPE_PATH', 'OUTBOUND_DEDUPE_TTL_SECONDS', '_normalize_dedupe_content', '_outbound_dedupe_key', '_should_send_outbound_once'):
+        assert retired not in main_source
+    assert 'deps.handle_message(' in runtime_source
+    assert 'deps.send_group_reply(' in runtime_source
+    assert 'deps.send_private_reply(' in runtime_source
+
+
 def test_weekly_public_asset_delivery_has_no_legacy_authorization_path() -> None:
     source = (ROOT / 'plugins/weekly_legion_report/runtime.py').read_text(encoding='utf-8')
     outbound = source[source.index('def _image_send_ref('):source.index('def _weekly_send_confirmed(')]
@@ -633,8 +646,9 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     assert '.looks_like_command(' not in source
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     main_tree = ast.parse(main_source)
-    inbound = next(node for node in ast.walk(main_tree) if isinstance(node, ast.FunctionDef) and node.name == '_process_adapter_message_async')
-    assert '.handle_priority(' not in ast.get_source_segment(main_source, inbound)
+    air_source = (ROOT / 'app/air_turn_runtime.py').read_text(encoding='utf-8')
+    assert '_process_adapter_message_async' not in main_source
+    assert '.handle_priority(' not in air_source
     assert 'def _wotb_priority_handle' not in main_source
     retired = {
         '_wotb_join_card_game_id_candidates',
@@ -3545,6 +3559,7 @@ if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
     test_main_has_no_retired_unowned_helpers()
+    test_air_turn_runtime_is_the_only_router_to_delivery_orchestrator()
     test_weekly_public_asset_delivery_has_no_legacy_authorization_path()
     test_router_has_no_unreferenced_legacy_helpers()
     test_startup_wake_notice_uses_only_the_framework_bridge()

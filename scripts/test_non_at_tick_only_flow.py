@@ -30,7 +30,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
-        'guarded': main._process_adapter_message_guarded,
+        'guarded': main._run_adapter_turn_guarded,
         'non_at_ingress': main._non_at_business_ingress_decision,
         'audit': main.audit,
     }
@@ -43,7 +43,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
         })()
-        main._process_adapter_message_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
+        main._run_adapter_turn_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
         main._non_at_business_ingress_decision = lambda *_args, **_kwargs: None
         main.audit = lambda *_args, **_kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
@@ -63,7 +63,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['validate'])
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
-        main._process_adapter_message_guarded = originals['guarded']
+        main._run_adapter_turn_guarded = originals['guarded']
         main._non_at_business_ingress_decision = originals['non_at_ingress']
         main.audit = originals['audit']
 
