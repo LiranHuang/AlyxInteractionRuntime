@@ -20,23 +20,26 @@ class Patch:
         setattr(self.obj, self.name, self.old)
 
 
-def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_result: dict | None = None):
+def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_result: dict | None = None, gate_applicability: dict | None = None):
     def plugin_decision(plugin, operation, _payload):
-        if plugin == 'wotb' and operation == 'wotb.chat_gate_bypass_decision.v1':
-            return {'bypass': False}
-        if plugin == 'wotb' and operation == 'wotb.chat_gate_identity_check.v1':
-            return {'gate': chat_gate_result or {'allowed': True}}
+        if plugin == 'wotb' and operation == 'wotb.chat_gate_applicability.v1':
+            return gate_applicability if gate_applicability is not None else {'outcome': 'apply' if chat_gate_enabled else 'pass'}
+        if plugin == 'wotb' and operation == 'wotb.chat_gate_decision.v1':
+            if isinstance(chat_gate_result, dict) and chat_gate_result.get('allowed') is False:
+                return {'outcome': 'handled', 'reply': str(chat_gate_result.get('reply') or '身份验证失败。')}
+            return {'outcome': 'allow'}
         return None
 
     return [
         Patch(router, 'has_access', lambda user_id: False),
-        Patch(router, 'is_feature_enabled', lambda group_id, feature: bool(chat_gate_enabled) if feature == 'chat_gate' else False),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
         Patch(router, 'get_recent', lambda *a, **k: []),
         Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, '_route_plugins', lambda *a, **k: None),
         Patch(router, '_route_named_plugin', lambda *a, **k: None),
         Patch(router, '_request_plugin_decision', plugin_decision),
+        Patch(router, '_emit_plugin_event', lambda *a, **k: None),
+        Patch(router, '_build_qqma_prompt_payload', lambda **kwargs: (kwargs['base_payload'], {})),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),
         Patch(router, 'release', lambda *a, **k: None),
@@ -70,7 +73,19 @@ def test_enabled_wotb_chat_gate_is_the_entry_gate():
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
 
 
+def test_unknown_wotb_chat_gate_applicability_fails_closed():
+    calls: list[dict] = []
+    patches = _base_patches(calls, chat_gate_enabled=False, gate_applicability={'outcome': 'unavailable'})
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        reply, _events = router.handle_message('group', 'u1', 'g1', '你好', message_id='wotb-disabled-unavailable', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
+    assert reply == '身份验证服务暂不可用，请稍后再试。'
+    assert calls == []
+
+
 if __name__ == '__main__':
     test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled()
     test_enabled_wotb_chat_gate_is_the_entry_gate()
+    test_unknown_wotb_chat_gate_applicability_fails_closed()
     print('OK: ACL entry gate removed')

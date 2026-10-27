@@ -701,40 +701,75 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     from qq_agent_service.app import router
     from plugins.wotb.plugin import WotbPlugin
 
-    plugin = WotbPlugin()
+    bridge_calls: list[tuple[str, str]] = []
+    plugin_audits: list[tuple[str, dict]] = []
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        feature_enabled_lookup=lambda group_id, feature: bridge_calls.append((group_id, feature)) or (group_id == 'g1' and feature == 'chat_gate'),
+    )
+    plugin = WotbPlugin(services=PluginServices(framework=bridge, logger=lambda event, payload: plugin_audits.append((event, payload))))
     plugin.service.is_identity_bypass_command_text = lambda text: text == '确认绑定'
-    plugin.service.chat_gate_identity_check = lambda context, content: {'allowed': content == context['content']}
+    identity_inputs: list[str] = []
+    plugin.service.chat_gate_identity_check = lambda context, content: identity_inputs.append(content) or {'allowed': content == context['content']}
     bypass = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_bypass_decision.v1', '_qqa_internal_payload': {'text': '确认绑定', 'help_command': False, 'acl_command': False}})).to_legacy()
     gate = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': {'user_id': 'u1', 'content': 'x'}, 'content': 'x'}})).to_legacy()
+    applicability = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_applicability.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}}})).to_legacy()
+    composite = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': 'x'}, 'content': 'x', 'bypass_text': 'x', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
     assert isinstance(bypass, dict) and bypass['decision'] == {'outcome': 'bypass'}
     assert isinstance(gate, dict) and gate['decision'] == {'gate': {'allowed': True}}
+    assert isinstance(applicability, dict) and applicability['decision'] == {'outcome': 'apply'}
+    assert isinstance(composite, dict) and composite['decision'] == {'outcome': 'allow'}
+    assert bridge_calls == [('g1', 'chat_gate')]
+    raw_identity = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': '@Alyx identity'}, 'content': '@Alyx identity', 'bypass_text': 'identity', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
+    assert isinstance(raw_identity, dict) and raw_identity['decision'] == {'outcome': 'allow'}
+    assert identity_inputs[-1] == '@Alyx identity'
+    trusted = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}, 'content': 'ordinary @Alyx', 'bypass_text': 'ordinary', 'help_command': False, 'acl_command': False, 'trusted_identity': True}})).to_legacy()
+    assert isinstance(trusted, dict) and trusted['decision'] == {'outcome': 'allow'}
+    assert plugin_audits[-1] == ('chat_gate_identity_trusted_adapter_bypass', {'group_id': 'g1', 'user_id': 'u1', 'identity_source': 'qqbot_explicit_mapping'})
 
-    original = router._route_named_plugin
+    original = router._request_plugin_decision
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'bypass', 'extra': 'bad'}}
-        assert router._wotb_chat_gate_bypass_decision(text='确认绑定', help_command=False, acl_command=False) is False
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'bypass'}}
-        assert router._wotb_chat_gate_bypass_decision(text='确认绑定', help_command=False, acl_command=False) is True
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'failed'}}
-        assert router._wotb_chat_gate_bypass_decision(text='确认绑定', help_command=False, acl_command=False) is False
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'gate': 'bad'}}
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x') is None
-        router._route_named_plugin = lambda *_args, **_kwargs: None
-        assert router._wotb_chat_gate_bypass_decision(text='确认绑定', help_command=False, acl_command=False) is False
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x') is None
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
+        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'pass'
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'apply'}
+        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'apply'
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'unavailable'}
+        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'unexpected'}
+        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
+        def raise_applicability(*_args, **_kwargs):
+            raise RuntimeError('plugin unavailable')
+        router._request_plugin_decision = raise_applicability
+        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': 'careful'}
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'allow', 'warn': 'careful'}
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': 'denied'}
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'handled', 'reply': 'denied'}
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': True}
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
+        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
+        router._request_plugin_decision = lambda *_args, **_kwargs: None
+        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
     finally:
-        router._route_named_plugin = original
+        router._request_plugin_decision = original
 
-    def invoke_gate(gate_result: dict | None) -> tuple[str, list[dict], list[bool]]:
+    def invoke_gate(gate_result: dict | None, *, applicability: str | None = 'apply') -> tuple[str, list[dict], list[bool]]:
         original_gate = router._wotb_chat_gate_decision
-        original_feature = router.is_feature_enabled
-        original_bypass = router._chat_gate_bypass_decision
+        original_applicability = router._wotb_chat_gate_applicability
+        original_help = router._is_help_command
+        original_acl = router._acl_admin_command_classified
         original_model = router.generate_model_reply
         model_calls: list[bool] = []
         try:
             router._wotb_chat_gate_decision = lambda *_args, **_kwargs: gate_result
-            router.is_feature_enabled = lambda _group_id, feature: feature == 'chat_gate'
-            router._chat_gate_bypass_decision = lambda *_args, **_kwargs: False
+            router._wotb_chat_gate_applicability = lambda *_args, **_kwargs: applicability
+            router._is_help_command = lambda *_args, **_kwargs: False
+            router._acl_admin_command_classified = lambda *_args, **_kwargs: 'pass'
             router.generate_model_reply = lambda *_args, **_kwargs: model_calls.append(True) or {'reply': 'MODEL_MUST_NOT_RUN'}
             reply, events = router.handle_message(
                 'group', 'u1', 'g1', 'ordinary question',
@@ -745,20 +780,25 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
             return reply, events, model_calls
         finally:
             router._wotb_chat_gate_decision = original_gate
-            router.is_feature_enabled = original_feature
-            router._chat_gate_bypass_decision = original_bypass
+            router._wotb_chat_gate_applicability = original_applicability
+            router._is_help_command = original_help
+            router._acl_admin_command_classified = original_acl
             router.generate_model_reply = original_model
 
     reply, _events, model_calls = invoke_gate(None)
     assert reply == '身份验证服务暂不可用，请稍后再试。'
     assert model_calls == []
-    reply, _events, model_calls = invoke_gate({'allowed': False, 'reply': '请先完成绑定喵。'})
+    reply, _events, model_calls = invoke_gate({'outcome': 'allow'}, applicability=None)
+    assert reply == '身份验证服务暂不可用，请稍后再试。'
+    assert model_calls == []
+    reply, _events, model_calls = invoke_gate({'outcome': 'handled', 'reply': '请先完成绑定喵。'})
     assert reply == '请先完成绑定喵。'
     assert model_calls == []
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert 'def _wotb_identity_bypass' not in source
-    assert 'def _is_chat_gate_bypass' not in source
-    assert '.chat_gate_identity_check(' not in source
+    assert 'is_feature_enabled' not in source
+    assert 'get_groups_for_feature' not in source
+    assert 'wotb.chat_gate_bypass_decision.v1' not in source
+    assert 'wotb.chat_gate_identity_check.v1' not in source
     assert "_plugin_service('wotb')" not in source
 
 

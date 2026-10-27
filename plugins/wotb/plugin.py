@@ -15,6 +15,8 @@ WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
 WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
 WOTB_CHAT_GATE_BYPASS_OPERATION = 'wotb.chat_gate_bypass_decision.v1'
+WOTB_CHAT_GATE_APPLICABILITY_OPERATION = 'wotb.chat_gate_applicability.v1'
+WOTB_CHAT_GATE_DECISION_OPERATION = 'wotb.chat_gate_decision.v1'
 WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates.v1'
 WOTB_NEWS_WATCHER_START_OPERATION = 'wotb.news_watcher_start.v1'
 WOTB_NEWS_WATCHER_STOP_OPERATION = 'wotb.news_watcher_stop.v1'
@@ -164,6 +166,50 @@ class WotbPlugin:
                 decision = {'gate': self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))}
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}' }
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_CHAT_GATE_APPLICABILITY_OPERATION:
+            gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            try:
+                group_id = str(gate_context.get('group_id') or '')
+                applies = str(gate_context.get('scene') or '') == 'group' and self.services.framework_bridge().feature_enabled(group_id, 'chat_gate')
+                decision = {'outcome': 'apply' if applies else 'pass'}
+            except Exception:
+                decision = {'outcome': 'unavailable'}
+            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_CHAT_GATE_DECISION_OPERATION:
+            gate_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            try:
+                group_id = str(gate_context.get('group_id') or '')
+                if self.service.chat_gate_bypass_decision(
+                    str(payload.get('bypass_text') or ''),
+                    help_command=payload.get('help_command') is True,
+                    acl_command=payload.get('acl_command') is True,
+                ) == 'bypass':
+                    decision = {'outcome': 'allow'}
+                elif payload.get('trusted_identity') is True:
+                    self.services.audit(
+                        'chat_gate_identity_trusted_adapter_bypass',
+                        group_id=group_id,
+                        user_id=str(gate_context.get('user_id') or ''),
+                        identity_source='qqbot_explicit_mapping',
+                    )
+                    decision = {'outcome': 'allow'}
+                else:
+                    gate = self.service.chat_gate_identity_check(gate_context, str(payload.get('content') or ''))
+                    if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
+                        decision = {'outcome': 'unavailable'}
+                    elif gate['allowed'] is False:
+                        reply = str(gate.get('reply') or '').strip()
+                        decision = {'outcome': 'handled', 'reply': reply} if reply else {'outcome': 'unavailable'}
+                    else:
+                        warn = str(gate.get('warn') or '').strip()
+                        if warn:
+                            self.services.audit('chat_gate_identity_warn', group_id=group_id, user_id=str(gate_context.get('user_id') or ''), warn=warn[:160])
+                            decision = {'outcome': 'allow', 'warn': warn}
+                        else:
+                            decision = {'outcome': 'allow'}
+            except Exception:
+                decision = {'outcome': 'unavailable'}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         if operation == WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION:
             candidates = self.service.extract_game_id_candidates_from_card(str(payload.get('text') or ''))

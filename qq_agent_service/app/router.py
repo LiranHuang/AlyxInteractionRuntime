@@ -22,7 +22,6 @@ from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app import inbound_image_sources
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
@@ -581,27 +580,54 @@ def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
     return dict(binding) if isinstance(binding, dict) else None
 
 
-def _wotb_chat_gate_bypass_decision(*, text: str, help_command: bool, acl_command: bool) -> bool:
-    """Decode the strict, fail-closed WoTB chat-gate bypass receipt."""
+def _wotb_chat_gate_decision(
+    context: dict[str, Any],
+    content: str,
+    *,
+    bypass_text: str,
+    help_command: bool,
+    acl_command: bool,
+    trusted_identity: bool,
+) -> dict[str, Any] | None:
+    """Decode the closed, plugin-owned WoTB chat-gate receipt."""
     try:
-        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_bypass_decision.v1', {
-            'text': str(text or ''),
+        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_decision.v1', {
+            'context': dict(context),
+            'content': str(content or ''),
+            'bypass_text': str(bypass_text or ''),
             'help_command': help_command is True,
             'acl_command': acl_command is True,
+            'trusted_identity': trusted_identity is True,
         })
     except Exception:
-        return False
-    return bool(
-        isinstance(decision, dict)
-        and set(decision) == {'outcome'}
-        and decision.get('outcome') == 'bypass'
-    )
+        return None
+    if not isinstance(decision, dict):
+        return None
+    outcome = decision.get('outcome')
+    if outcome in {'allow', 'unavailable'} and set(decision) <= {'outcome', 'warn'}:
+        warn = decision.get('warn')
+        if warn is not None and (not isinstance(warn, str) or not warn.strip() or outcome != 'allow'):
+            return None
+        return {'outcome': outcome, **({'warn': warn.strip()} if isinstance(warn, str) else {})}
+    if outcome == 'handled' and set(decision) == {'outcome', 'reply'} and isinstance(decision.get('reply'), str) and decision['reply'].strip():
+        return {'outcome': 'handled', 'reply': decision['reply'].strip()}
+    return None
 
 
-def _wotb_chat_gate_decision(context: dict[str, Any], content: str) -> dict[str, Any] | None:
-    decision = _request_plugin_decision('wotb', 'wotb.chat_gate_identity_check.v1', {'context': context, 'content': content})
-    gate = decision.get('gate') if isinstance(decision, dict) else None
-    return dict(gate) if isinstance(gate, dict) else None
+def _wotb_chat_gate_applicability(context: dict[str, Any]) -> str | None:
+    """Accept only a verified plugin-owned applicability receipt.
+
+    ``pass`` is an affirmative disabled-policy result.  A missing, malformed,
+    or unavailable result is deliberately distinct so a potentially enabled
+    identity gate never becomes an implicit allow.
+    """
+    try:
+        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_applicability.v1', {'context': dict(context)})
+    except Exception:
+        return None
+    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in {'pass', 'apply'}:
+        return str(decision['outcome'])
+    return None
 
 
 def _read_group_member_identity_for_prompt(
@@ -1496,17 +1522,6 @@ def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
     return bool(isinstance(decision, dict) and decision.get('is_help') is True)
 
 
-def _chat_gate_bypass_decision(content: str, message_segments: list[dict] | None) -> bool:
-    text = _strip_mentions(content, message_segments).strip()
-    return _wotb_chat_gate_bypass_decision(
-        text=text,
-        help_command=_is_help_command(content, message_segments),
-        acl_command=_acl_admin_command_classified(text),
-    )
-
-
-
-
 def _iter_file_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
     candidates: list[dict] = []
     seen: set[str] = set()
@@ -1991,12 +2006,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             }})
     except Exception as exc:
         audit_events.append({'event_type': 'snowluma_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
-    chat_gate_enabled = bool(scene == 'group' and is_feature_enabled(group_id, 'chat_gate'))
-    bypass_hit = _chat_gate_bypass_decision(content, message_segments) if chat_gate_enabled else False
-    if chat_gate_enabled and trusted_identity:
-        bypass_hit = True
-        audit_events.append({'event_type': 'chat_gate_identity_trusted_adapter_bypass', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'identity_source': 'qqbot_explicit_mapping'}})
-    if chat_gate_enabled and not bypass_hit:
+    if scene == 'group':
         gate_context = {
             'scene': scene,
             'user_id': str(user_id or ''),
@@ -2013,17 +2023,27 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             'content': content,
             'dry_run': dry_run,
         }
-        gate = _wotb_chat_gate_decision(gate_context, content)
-        if gate is None:
+        gate_applicability = _wotb_chat_gate_applicability(gate_context)
+        if gate_applicability is None:
             plugin_runtime().services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
             return '身份验证服务暂不可用，请稍后再试。', audit_events
-        if not bool(gate.get('allowed', False)):
-            reply_text = str(gate.get('reply') or '')
-            if reply_text:
+        if gate_applicability == 'apply':
+            gate_text = _strip_mentions(content, message_segments).strip()
+            gate = _wotb_chat_gate_decision(
+                gate_context,
+                content,
+                bypass_text=gate_text,
+                help_command=_is_help_command(content, message_segments),
+                acl_command=_acl_admin_command_classified(gate_text),
+                trusted_identity=trusted_identity is True,
+            )
+            if gate is None or gate.get('outcome') == 'unavailable':
+                plugin_runtime().services.audit('wotb_service_unavailable_gate_closed', group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=str(message_id or ''))
+                return '身份验证服务暂不可用，请稍后再试。', audit_events
+            if gate.get('outcome') == 'handled':
+                reply_text = str(gate.get('reply') or '')
                 _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
-        elif str(gate.get('warn') or '').strip():
-            audit_events.append({'event_type': 'chat_gate_identity_warn', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'warn': str(gate.get('warn') or '')[:160]}})
 
     pre_all_members = _route_named_plugin('all_members_counter', content, {
         'scene': scene,
