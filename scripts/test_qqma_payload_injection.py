@@ -171,7 +171,26 @@ def build_payload(*, group_id: str) -> dict:
     return payload
 
 
-def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
+def _isolated_front_memory_lines(payload: dict, *, current_text: str) -> list[str]:
+    """Provide the memory contract fixture without opening a runtime SQLite store."""
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    payload['_qqma_memory_v2_query_plan'] = {
+        'rewrite_backend': 'deterministic',
+        'llm_query_rewrite': {'enabled': False},
+        'subject_user_ids': [str(speaker.get('user_id') or '')] if str(speaker.get('user_id') or '') else [],
+    }
+    payload['_qqma_memory_v2_sections'] = {'fixture': 'isolated_prompt_contract'}
+    return ['【临时记忆】', '- fixture L1', '【稳定记忆】', '- fixture L2', '【长期记忆】', '- fixture L3']
+
+
+def _isolated_tick_memory_lines(_payload: dict, *, current_text: str) -> list[str]:
+    """Keep tick prompt-plan coverage independent from production memory state."""
+    return ['【临时记忆】', '- fixture L1', '【稳定记忆】', '- fixture L2', '【长期记忆】', '- fixture L3']
+
+
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
+def test_persona_relationship_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
     payload = build_payload(group_id='987654321')
     _refresh_persona_relationship_fragment(payload)
     fragments = [
@@ -198,7 +217,9 @@ def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
     assert proactive_fragments == [], 'proactive tick must not receive persona prompt fragments'
 
 
-def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
+def test_arsenal_commerce_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
     """The framework only collects/renders the Arsenal-owned commerce receipt."""
     common = {
         'task_type': 'chat',
@@ -284,7 +305,9 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
     assert "plan.add('arsenal_tool'" not in backend_source
 
 
-def main() -> None:
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
+@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
+def main(*_mocks: object) -> None:
     test_persona_relationship_fragment_uses_real_manifest_pipeline()
     test_arsenal_commerce_fragment_uses_real_manifest_pipeline()
     group_payload = build_payload(group_id='987654321')
