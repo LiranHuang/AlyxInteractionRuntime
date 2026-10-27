@@ -6,9 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from qq_agent_service.app.qqbot_transport import message_transport
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.time_service import beijing_iso
+from qqa_plugin_sdk import FrameworkBridge
 
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
@@ -16,6 +14,18 @@ TARGET_GROUP_MESSAGE_RECALL_USER_ID = '1736651719'
 STATE_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'group_message_recall_restrictions.json'
 RECALL_DELETE_ATTEMPTS = 3
 RECALL_DELETE_RETRY_DELAY_SECONDS = 0.35
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('moderation group recall framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
 
 
 class GroupRecallPolicy:
@@ -37,7 +47,7 @@ class GroupRecallPolicy:
         return set()
 
     def _save_restricted_ids(self, user_ids: set[str], *, reason: str, operator_user_id: str) -> None:
-        payload = {'restricted_user_ids': sorted({str(value).strip() for value in user_ids if str(value).strip()}), 'updated_at': beijing_iso(), 'reason': reason, 'operator_user_id': operator_user_id}
+        payload = {'restricted_user_ids': sorted({str(value).strip() for value in user_ids if str(value).strip()}), 'updated_at': _framework_bridge().beijing_iso(), 'reason': reason, 'operator_user_id': operator_user_id}
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         STATE_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
@@ -46,8 +56,10 @@ class GroupRecallPolicy:
             return {'ok': True, 'dry_run': True, 'attempts': 1}
         last: dict[str, Any] = {}
         for attempt in range(1, RECALL_DELETE_ATTEMPTS + 1):
-            transport_name, client = message_transport(group_id or user_id, is_group=bool(group_id), snowluma_client=get_snowluma_client())
-            result = client.delete_msg(message_id, group_id=group_id, user_id=user_id) if transport_name == 'qqbot' else client.delete_msg(message_id)
+            try:
+                result = _framework_bridge().delete_message(message_id, group_id=group_id, user_id=user_id)
+            except Exception as exc:
+                result = {'ok': False, 'error': f'framework_bridge_error:{exc.__class__.__name__}'}
             last = dict(result) if isinstance(result, dict) else {'ok': False, 'error': 'invalid_delete_msg_result'}
             last['attempts'] = attempt
             if bool(last.get('ok')):

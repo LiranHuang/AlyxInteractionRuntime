@@ -15,6 +15,7 @@ from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSI
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.snowluma_client import get_snowluma_client
+from qq_agent_service.app.time_service import beijing_iso
 
 
 def _feature_config(name: str) -> dict[str, Any]:
@@ -102,6 +103,20 @@ def _review_group_add_request(group_id: str, user_id: str, request_id: str, appr
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _delete_message(message_id: str, group_id: str, user_id: str) -> dict[str, Any]:
+    transport_name, client = message_transport(
+        group_id or user_id,
+        is_group=bool(group_id),
+        snowluma_client=get_snowluma_client(),
+    )
+    value = (
+        client.delete_msg(message_id, group_id=group_id, user_id=user_id)
+        if transport_name == 'qqbot'
+        else client.delete_msg(message_id)
+    )
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
     try:
         sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
@@ -166,4 +181,6 @@ def build_framework_bridge() -> FrameworkBridge:
         group_segments_sender=send_group_segments,
         group_mixed_text_image_sender=send_group_mixed_text_image,
         image_segment_builder=build_image_segment,
+        message_deleter=_delete_message,
+        beijing_iso_factory=beijing_iso,
     )

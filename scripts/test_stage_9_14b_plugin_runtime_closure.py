@@ -1663,22 +1663,29 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
 def test_moderation_group_recall_policy_is_plugin_owned() -> None:
     from plugins.moderation.plugin import GROUP_RECALL_POLICY_OPERATION, ModerationPlugin
     from plugins.moderation import group_recall_policy
-    plugin = ModerationPlugin()
+    from qqa_plugin_sdk import FrameworkBridge
     calls: list[tuple[str, dict]] = []
-    original_transport = group_recall_policy.message_transport
-    original_client = group_recall_policy.get_snowluma_client
+    original_bridge = group_recall_policy._FRAMEWORK_BRIDGE
     original_state = group_recall_policy.STATE_PATH
     import tempfile
     from pathlib import Path
-    class Client:
-        def delete_msg(self, message_id):
-            calls.append((str(message_id), {})); return {'ok': True, 'status_code': 200}
+    def delete_message(message_id, group_id, user_id):
+        calls.append((str(message_id), {'group_id': str(group_id), 'user_id': str(user_id)}))
+        return {'ok': True, 'status_code': 200}
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             group_recall_policy.STATE_PATH = Path(tmpdir) / 'group_message_recall_restrictions.json'
             group_recall_policy.STATE_PATH.write_text('{"restricted_user_ids": ["1736651719"]}', encoding='utf-8')
-            group_recall_policy.message_transport = lambda *_args, **_kwargs: ('snowluma', Client())
-            group_recall_policy.get_snowluma_client = lambda: Client()
+            bridge = FrameworkBridge(
+                feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+                session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+                preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+                worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+                mark_group_essence=lambda _message_id: {}, message_deleter=delete_message,
+                beijing_iso_factory=lambda: '2026-10-27T00:00:00+08:00',
+            )
+            plugin = ModerationPlugin()
+            plugin.setup(PluginServices(framework=bridge))
             result = plugin.on_message(PluginContext(content='', extras={
                 '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
                 '_qqa_internal_payload': {'scene': 'group', 'group_id': '111840729', 'user_id': '1736651719', 'message_id': 'm1', 'dry_run': False},
@@ -1688,21 +1695,59 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
             assert decision['outcome'] == 'terminal' and decision['status'] == 200
             assert decision['body']['reason'] == 'target_group_message_recall'
             assert decision['body']['target_group_recall']['handled'] is True
-            assert calls == [('m1', {})]
+            assert calls == [('m1', {'group_id': '111840729', 'user_id': '1736651719'})]
             unlock = plugin.on_message(PluginContext(content='', extras={
                 '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
                 '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
             })).to_legacy()
             assert isinstance(unlock, dict) and unlock['decision'] == {'outcome': 'pass'}
     finally:
-        group_recall_policy.message_transport = original_transport
-        group_recall_policy.get_snowluma_client = original_client
+        group_recall_policy.configure_framework_bridge(original_bridge)
         group_recall_policy.STATE_PATH = original_state
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert '_recall_target_group_message' not in source
     assert '_delete_msg_for_recall' not in source
     assert 'def _moderation_group_recall_policy(' not in source
     assert 'moderation.group_recall_policy.v1' not in source
+
+
+def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
+    from qq_agent_service.app import framework_bridge as app_bridge
+
+    calls: list[tuple[str, str, dict]] = []
+
+    class QQBotClient:
+        def delete_msg(self, message_id, *, group_id, user_id):
+            calls.append(('qqbot', str(message_id), {'group_id': str(group_id), 'user_id': str(user_id)}))
+            return {'ok': True, 'status_code': 200}
+
+    class SnowLumaClient:
+        def delete_msg(self, message_id):
+            calls.append(('snowluma', str(message_id), {}))
+            return {'ok': True, 'status_code': 200}
+
+    original_transport = app_bridge.message_transport
+    original_client = app_bridge.get_snowluma_client
+    try:
+        app_bridge.get_snowluma_client = lambda: SnowLumaClient()
+        app_bridge.message_transport = lambda group_id, *, is_group, snowluma_client: (
+            ('qqbot', QQBotClient()) if str(group_id) == 'g-qqbot' else ('snowluma', SnowLumaClient())
+        )
+        assert app_bridge._delete_message('m1', 'g-qqbot', 'u1') == {'ok': True, 'status_code': 200}
+        assert app_bridge._delete_message('m2', 'g-snowluma', 'u2') == {'ok': True, 'status_code': 200}
+    finally:
+        app_bridge.message_transport = original_transport
+        app_bridge.get_snowluma_client = original_client
+    assert calls == [
+        ('qqbot', 'm1', {'group_id': 'g-qqbot', 'user_id': 'u1'}),
+        ('snowluma', 'm2', {}),
+    ]
+    source = (ROOT / 'plugins/moderation/group_recall_policy.py').read_text(encoding='utf-8')
+    assert 'qq_agent_service.app.qqbot_transport' not in source
+    assert 'qq_agent_service.app.snowluma_client' not in source
+    assert 'qq_agent_service.app.time_service' not in source
+    assert "_framework_bridge().delete_message(message_id, group_id=group_id, user_id=user_id)" in source
+    assert "_framework_bridge().beijing_iso()" in source
 
 
 def test_moderation_user_poke_reply_is_plugin_owned() -> None:
@@ -3495,6 +3540,7 @@ if __name__ == '__main__':
     test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
     test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
     test_moderation_group_recall_policy_is_plugin_owned()
+    test_moderation_group_recall_transport_is_framework_bridge_owned()
     test_moderation_user_poke_reply_is_plugin_owned()
     test_group_memory_capture_is_a_manifest_declared_admitted_action()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()

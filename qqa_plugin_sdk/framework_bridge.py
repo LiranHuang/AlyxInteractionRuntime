@@ -61,6 +61,10 @@ class GroupReplySender(Protocol):
     def __call__(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]: ...
 
 
+class MessageDeleter(Protocol):
+    def __call__(self, message_id: str, group_id: str, user_id: str) -> dict[str, Any]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -98,6 +102,8 @@ class FrameworkBridge:
     group_segments_sender: Callable[..., dict[str, Any]] | None = None
     group_mixed_text_image_sender: Callable[..., dict[str, Any]] | None = None
     image_segment_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
+    message_deleter: MessageDeleter | None = None
+    beijing_iso_factory: Callable[[], str] | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -254,3 +260,15 @@ class FrameworkBridge:
             raise RuntimeError('image segment builder is not configured')
         segment, metadata = self.image_segment_builder(str(image_url_or_path), **kwargs)
         return (dict(segment) if isinstance(segment, dict) else {}, dict(metadata) if isinstance(metadata, dict) else {})
+
+    def delete_message(self, message_id: str, *, group_id: str = '', user_id: str = '') -> dict[str, Any]:
+        """Delete one QQ message through the selected transport adapter."""
+        if self.message_deleter is None:
+            raise RuntimeError('message deleter is not configured')
+        value = self.message_deleter(str(message_id), str(group_id), str(user_id))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def beijing_iso(self) -> str:
+        if self.beijing_iso_factory is None:
+            raise RuntimeError('beijing ISO clock is not configured')
+        return str(self.beijing_iso_factory() or '')

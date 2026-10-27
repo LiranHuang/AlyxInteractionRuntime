@@ -29,6 +29,8 @@ class ModerationPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        from plugins.moderation import group_recall_policy
+        group_recall_policy.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
