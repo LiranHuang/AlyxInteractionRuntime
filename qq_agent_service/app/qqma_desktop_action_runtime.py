@@ -16,6 +16,7 @@ from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, no
 
 
 JsonObject = dict[str, Any]
+MAX_CAPTURE_ATTEMPTS = 3
 
 
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
@@ -158,7 +159,13 @@ def execute_step(
     build_grid: Callable[[str], Mapping[str, Any]],
     checkpoint: Callable[[str, Any], Mapping[str, Any] | None] | None = None,
 ) -> JsonObject:
-    """Execute one common action, capture once, and persist that current frame."""
+    """Execute one common action, then persist one usable fresh grid capture.
+
+    A Windows input is never replayed here.  Only the read-only post-action
+    capture/grid step is retried when a screenshot is missing or its grid
+    cannot be decoded yet (for example while the PNG writer is still
+    finishing the file).
+    """
     started = time.perf_counter()
     command_path = paths.get("command")
     if not isinstance(command_path, Path):
@@ -205,23 +212,31 @@ def execute_step(
             previous_mtime_ns=previous_mtime_ns,
             stdout=getattr(proc, "stdout", "") if proc is not None else "",
         )
-    capture_started = time.perf_counter()
-    observed = observe(paths)
-    capture = observed if isinstance(observed, dict) else dict(observed or {})
-    post_action_capture_ms = round((time.perf_counter() - capture_started) * 1000, 3)
-    grid_started = time.perf_counter()
-    visual_grid = capture.get("visual_grid") if isinstance(capture.get("visual_grid"), dict) else {}
-    screenshot = str(capture.get("screenshot_path") or capture.get("image_path") or "").strip()
-    if not visual_grid.get("ok"):
-        if screenshot:
-            built = build_grid(screenshot)
-            if isinstance(built, Mapping):
-                visual_grid = dict(built)
-                capture["visual_grid"] = visual_grid
-        else:
-            capture.setdefault("ok", False)
-            capture.setdefault("visual_grid", {"ok": False, "blockers": ["capture_screenshot_missing"]})
-    grid_build_ms = round((time.perf_counter() - grid_started) * 1000, 3)
+    capture: JsonObject = {}
+    post_action_capture_ms = 0.0
+    grid_build_ms = 0.0
+    for _attempt in range(MAX_CAPTURE_ATTEMPTS):
+        capture_started = time.perf_counter()
+        observed = observe(paths)
+        capture = observed if isinstance(observed, dict) else dict(observed or {})
+        post_action_capture_ms += (time.perf_counter() - capture_started) * 1000
+        grid_started = time.perf_counter()
+        visual_grid = capture.get("visual_grid") if isinstance(capture.get("visual_grid"), dict) else {}
+        screenshot = str(capture.get("screenshot_path") or capture.get("image_path") or "").strip()
+        if not visual_grid.get("ok"):
+            if screenshot:
+                built = build_grid(screenshot)
+                if isinstance(built, Mapping):
+                    visual_grid = dict(built)
+                    capture["visual_grid"] = visual_grid
+            else:
+                capture.setdefault("ok", False)
+                capture.setdefault("visual_grid", {"ok": False, "blockers": ["capture_screenshot_missing"]})
+        grid_build_ms += (time.perf_counter() - grid_started) * 1000
+        if isinstance(capture.get("visual_grid"), dict) and capture["visual_grid"].get("ok"):
+            break
+    post_action_capture_ms = round(post_action_capture_ms, 3)
+    grid_build_ms = round(grid_build_ms, 3)
     capture["grid_build_ms"] = grid_build_ms
     interruption = checkpoint("after_capture", proc) if checkpoint else None
     if interruption is None:

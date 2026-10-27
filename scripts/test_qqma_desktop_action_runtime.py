@@ -183,6 +183,45 @@ def test_execute_step_preserves_capture_grid_failure_without_stale_success(tmp_p
     assert step["capture"]["visual_grid"] == {"ok": False, "blockers": ["capture_screenshot_missing"]}
 
 
+def test_execute_step_retries_only_capture_grid_without_replaying_action(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    first = paths["task_root"] / "store_scans" / "partial.png"
+    second = paths["task_root"] / "store_scans" / "complete.png"
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_bytes(b"partial")
+    second.write_bytes(b"complete")
+    execute_calls: list[str] = []
+    observe_calls: list[str] = []
+    grid_calls: list[str] = []
+
+    def observe(_paths: dict[str, Path]) -> dict[str, str]:
+        observe_calls.append("observe")
+        return {"screenshot_path": str(first if len(observe_calls) == 1 else second)}
+
+    def build_grid(screenshot: str) -> dict[str, object]:
+        grid_calls.append(screenshot)
+        if screenshot == str(first):
+            return {"ok": False, "blockers": ["OSError: unrecognized data stream contents"]}
+        return {"ok": True, "grid_json": f"{screenshot}.json"}
+
+    step = runtime.execute_step(
+        paths,
+        {"action": "coordinate_click", "agent_decision": {}},
+        execute=lambda *_args: execute_calls.append("execute") or SimpleNamespace(
+            returncode=0, stdout='{"executed": true}', stderr="",
+        ),
+        observe=observe,
+        build_grid=build_grid,
+    )
+
+    assert execute_calls == ["execute"]
+    assert observe_calls == ["observe", "observe"]
+    assert grid_calls == [str(first), str(second)]
+    assert step["capture"]["screenshot_path"] == str(second)
+    assert step["capture"]["visual_grid"]["ok"] is True
+    assert runtime.load_current_capture(paths)["screenshot_path"] == str(second)
+
+
 def test_arsenal_rejects_a_fresh_empty_worker_result_even_with_a_capture(tmp_path: Path) -> None:
     root = tmp_path / "arsenal"
     with patch.object(arsenal_runner, "RUN_ARTIFACT_ROOT", root):

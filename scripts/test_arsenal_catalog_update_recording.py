@@ -3727,6 +3727,7 @@ def test_catalog_action_returns_its_post_action_capture_in_same_tool_result() ->
             'screenshot_path': str(root / 'fresh-post-action.png'),
             'capture_source': 'runner_post_action',
             'source_action': 'coordinate_click',
+            'visual_grid': {'ok': True, 'grid_json': str(root / 'fresh-post-action_qqma_grid.json')},
         }
 
         def fake_bridge(capture, **_kwargs):
@@ -6088,6 +6089,153 @@ def test_pending_family_reopens_only_original_entry_without_losing_members() -> 
             assert recovered['ok'] is True
             move.assert_called_once()
             assert runner._load_scan_state(paths)['family_traversal'] == traversal
+
+
+def test_pending_family_reopen_accepts_current_rotated_quantity_and_price() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(
+                returncode=0, stdout='{"executed": true}', stderr='')) as move,
+            patch.object(runner, '_capture_after_runner_action', side_effect=lambda paths, *, action: _post_action_capture(
+                paths, page_type='product_detail_page')),
+        ):
+            paths = runner.artifact_paths('family-rotated-reopen')
+            _prime_current_grid(paths)
+            traversal = {
+                'first_member_key': '恶意保险箱的恶意钥匙x20|49.99',
+                'current_member_key': '恶意保险箱的恶意钥匙x20|49.99',
+                'observed_members': [{'title': '恶意保险箱的恶意钥匙 x20', 'price_text': '$49.99'}],
+                'entry_product': {
+                    'source_category': 'discount',
+                    'declared_product_title': '恶意保险箱的恶意钥匙 x20',
+                    'declared_price_text': '$49.99',
+                },
+            }
+            runner._save_scan_state(paths, _verified_category_state('discount', family_traversal=traversal))
+
+            recovered = _run_catalog_action('open_product_detail', {
+                'run_id': 'family-rotated-reopen', 'grid_cell': 'R14C07',
+                'product_title': '恶意保险箱的恶意钥匙 x5', 'price_text': '$9.99',
+                'reason': 'reopen the same visible family card at its current rotated member',
+            })
+
+            assert recovered['ok'] is True
+            move.assert_called_once()
+            assert runner._load_scan_state(paths)['family_traversal'] == traversal
+
+
+def test_uncertain_family_next_preserves_fresh_detail_for_one_model_recording() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(
+                returncode=0, stdout='{"executed": false, "status": "store_page_action_execution_unknown"}', stderr='')) as move,
+            patch.object(recording, 'RUNS_ROOT', Path(tmp) / 'records'),
+        ):
+            paths = runner.artifact_paths('family-uncertain-next')
+            initial_grid = _prime_current_grid(paths, stamp='20261027T080800Z')
+            initial = runner._load_current_page_fact(paths)
+            initial.update(page_type='product_detail_page', source_category='discount',
+                           visual_grid={'ok': True, 'grid_json': str(initial_grid)})
+            initial_grid_data = json.loads(initial_grid.read_text(encoding='utf-8'))
+            initial_grid_data['source_image'] = initial['screenshot_path']
+            runner._write_json(initial_grid, initial_grid_data)
+            runner._write_json(paths['page_fact'], initial)
+            runner._save_last_product_detail_capture(paths, {'source_category': 'discount'}, initial)
+            first_member = {
+                'title': '恶意保险箱的恶意钥匙 x1', 'price_text': '$1.99',
+                'contents': [], 'labels': [], 'remaining_delist_time': '',
+                'screenshot_path': initial['screenshot_path'],
+                '_frame_digest': runner._screenshot_digest(initial['screenshot_path']),
+            }
+            traversal = {
+                'first_member_key': recording.family_member_key(first_member),
+                'current_member_key': recording.family_member_key(first_member),
+                'observed_members': [first_member], 'unchanged_count': 0,
+                'last_recorded_frame': initial['screenshot_path'],
+                'entry_product': {'source_category': 'discount', 'declared_product_title': first_member['title'],
+                                  'declared_price_text': first_member['price_text']},
+            }
+            runner._save_scan_state(paths, _verified_category_state('discount', family_traversal=traversal))
+
+            fresh_grid = _prime_current_grid(paths, stamp='20261027T080801Z')
+            fresh = runner._load_current_page_fact(paths)
+            fresh.update(page_type='product_detail_page', source_category='discount',
+                         visual_grid={'ok': True, 'grid_json': str(fresh_grid)})
+            fresh_grid_data = json.loads(fresh_grid.read_text(encoding='utf-8'))
+            fresh_grid_data['source_image'] = fresh['screenshot_path']
+            runner._write_json(fresh_grid, fresh_grid_data)
+            runner._write_json(paths['page_fact'], initial)
+
+            with patch.object(runner, '_capture_after_runner_action', return_value=fresh):
+                result = _run_catalog_action('coordinate_click', {
+                    'run_id': 'family-uncertain-next', 'page_type': 'product_detail_page',
+                    'grid_cell': 'R14C18', 'reason': 'visible 下一个 control',
+                })
+
+            assert result['status'] == 'store_page_action_execution_unknown'
+            assert result['required_action'] == 'recording_product'
+            assert move.call_count == 1
+            assert runner._current_bound_detail_capture(paths)['screenshot_path'] == fresh['screenshot_path']
+            assert len(runner._load_scan_state(paths)['family_traversal']['observed_members']) == 1
+
+            unrelated = recording.bind_catalog_run({
+                'product_title': '无关商品', 'price_text': '$9.99',
+                'is_family_product': True, 'family_display_mode': 'paged_next',
+                'remaining_delist_time': '', 'reason': 'must not enter the pending family',
+            }, active_run_id='family-uncertain-next')
+            rejected = runner.validate_recording_product_against_current_detail(
+                'family-uncertain-next', unrelated)
+            assert rejected['reason'] == 'uncertain_family_member_identity_mismatch'
+            assert len(runner._load_scan_state(paths)['family_traversal']['observed_members']) == 1
+
+            with patch.object(runner, '_capture_after_runner_action', return_value=fresh):
+                waited = _run_catalog_action('waiting', {
+                    'run_id': 'family-uncertain-next', 'page_type': 'product_detail_page',
+                    'reason': 'refresh the uncertain family detail without another click',
+                })
+            assert waited['status'] == 'observed'
+            rejected_after_wait = runner.validate_recording_product_against_current_detail(
+                'family-uncertain-next', unrelated)
+            assert rejected_after_wait['reason'] == 'uncertain_family_member_identity_mismatch'
+            assert len(runner._load_scan_state(paths)['family_traversal']['observed_members']) == 1
+
+            payload = recording.bind_catalog_run({
+                'product_title': '恶意保险箱的恶意钥匙 x5', 'price_text': '$9.99',
+                'is_family_product': True, 'family_display_mode': 'paged_next',
+                'remaining_delist_time': '', 'reason': 'current visible member after uncertain next',
+            }, active_run_id='family-uncertain-next')
+            accepted = runner.validate_recording_product_against_current_detail('family-uncertain-next', payload)
+            assert accepted['recording_pending'] is True
+            members = runner._load_scan_state(paths)['family_traversal']['observed_members']
+            assert [(item['title'], item['price_text']) for item in members] == [
+                ('恶意保险箱的恶意钥匙 x1', '$1.99'),
+                ('恶意保险箱的恶意钥匙 x5', '$9.99'),
+            ]
+
+            bad_screenshot = paths['store_scans'] / 'raw_observation_20261027T080802Z.png'
+            bad_screenshot.write_bytes(b'partial-png')
+            bad_capture = {
+                'page_type': 'product_detail_page', 'source_category': 'discount',
+                'screenshot_path': str(bad_screenshot),
+                'visual_grid': {'ok': False, 'blockers': ['OSError: unrecognized data stream contents']},
+            }
+            with (
+                patch.object(runner, '_capture_after_runner_action', return_value=bad_capture) as recapture,
+                patch.object(runner, '_visual_grid_for_screenshot', return_value=bad_capture['visual_grid']),
+            ):
+                failed_capture = _run_catalog_action('coordinate_click', {
+                    'run_id': 'family-uncertain-next', 'page_type': 'product_detail_page',
+                    'grid_cell': 'R14C18', 'reason': 'visible 下一个 control after x5',
+                })
+            assert failed_capture['status'] == 'capture_grid_unavailable'
+            assert recapture.call_count == 3
+            assert len(runner._load_scan_state(paths)['family_traversal']['observed_members']) == 2
+            retained = json.loads(paths['last_product_detail_capture'].read_text(encoding='utf-8'))
+            assert retained['screenshot_path'] == fresh['screenshot_path']
 
 
 def test_pending_family_reopens_original_ledger_bound_entry_fields() -> None:

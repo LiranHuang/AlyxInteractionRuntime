@@ -2313,6 +2313,20 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     if paged_next:
         if 'family_members' in payload:
             return {'ok': False, 'reason': 'paged_next_requires_current_member_only'}
+        uncertain_family_key = str(capture.get('_uncertain_family_key') or '').strip()
+        if (uncertain_family_key
+                and _purchase_marker_family_key(payload.get('product_title')) != uncertain_family_key):
+            return {
+                'ok': False,
+                'reason': 'uncertain_family_member_identity_mismatch',
+                'required_action': 'coordinate_click_or_waiting',
+                'recovery_hint': (
+                    'The prior family-control click was not confirmed. This recovery frame may record only '
+                    'the same quantity-rotating family (trailing xN and price may change). Do not append the '
+                    'unrelated title. Reinspect the current frame; use a confirmed visible family control or '
+                    'waiting, while preserving the pending members.'
+                ),
+            }
         # Recording is the only source of member facts. Movement never submits
         # or creates them, and screenshot identity remains backend-owned.
         member = _family_member_from_recording(payload, capture)
@@ -3544,13 +3558,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     family_entry_price = str(
         family_entry.get('price_text') or family_entry.get('declared_price_text') or ''
     ).strip()
+    family_entry_key = _purchase_marker_family_key(family_entry_title)
+    requested_family_key = _purchase_marker_family_key(payload.get('product_title'))
     family_reopen = bool(
-        traversal and action == 'open_product_detail' and family_entry_title
+        traversal and action == 'open_product_detail' and family_entry_key
         and source_category == family_entry.get('source_category')
-        and _catalog_title_key(str(payload.get('product_title') or '')) == _catalog_title_key(family_entry_title)
-        and (not payload.get('price_text') or not family_entry_price
-             or arsenal_catalog_update_recording.usd_price_from_text(str(payload['price_text']))
-             == arsenal_catalog_update_recording.usd_price_from_text(family_entry_price))
+        and requested_family_key == family_entry_key
     )
     if traversal and not family_reopen and (page_type == 'shop_page' or action in {'category_complete', 'category_unavailable', 'logout_account'}) and action != 'waiting':
         result = {
@@ -3561,7 +3574,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'reason': 'cannot continue the shop scan or finalize with an unfinished family recording',
             'executed': False,
             'required_action': 'open_product_detail',
-            'recovery_hint': 'Reopen the original visible family entry card to resume its preserved member collection; do not open an unrelated card, switch category, or finalize. If the frame is uncertain use waiting to refresh it. Reopening does not reset the collected members.',
+            'required_family_entry': {
+                'source_category': str(family_entry.get('source_category') or ''),
+                'product_title': family_entry_title,
+                'price_text': family_entry_price,
+            },
+            'recovery_hint': 'Reopen the visible card from the same family to resume its preserved member collection. A trailing xN quantity and its visible USD price may rotate, so submit the CURRENT visible same-family title and complete price; do not open an unrelated card, switch category, or finalize. If the frame is uncertain use waiting to refresh it. Reopening does not reset the collected members.',
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 _load_current_page_fact(paths), state=state,
                 last_action='family_traversal_exit_blocked', source_category=source_category,
@@ -3834,6 +3852,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             detail_payload = dict(continuable_detail)
             candidate = _bind_product_detail_candidate(paths, capture, detail_payload)
             if candidate:
+                uncertain_family_key = str(continuable_detail.get('_uncertain_family_key') or '').strip()
+                if uncertain_family_key and traversal:
+                    candidate['_uncertain_family_key'] = uncertain_family_key
                 _save_last_product_detail_capture(paths, detail_payload, candidate)
         result = {
             'ok': True, 'status': 'observed', 'run_id': run_id, 'terminal': False,
@@ -3972,9 +3993,43 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             state=state, source_category=source_category, blocker=blocker,
             model_declaration=model_declaration,
         )
+    audit('arsenal_catalog_action_timing', run_id=run_id, action=action,
+          windows_store_action_ms=timings['windows_store_action_ms'],
+          post_action_capture_ms=timings['post_action_capture_ms'],
+          grid_build_ms=timings['grid_build_ms'],
+          grid_build_timing_available=timings['grid_build_ms'] is not None,
+          total_ms=timings['total_ms'])
+    _save_catalog_capture(paths, capture, state=state)
+    action_execution_confirmed = proc.returncode == 0 and _action_result_executed(action_result)
+    refreshed_bound_family_detail = False
+    if action == 'coordinate_click' and page_type == 'product_detail_page' and bound_detail_before_action:
+        # A valid fresh capture may refresh an already-proven detail candidate
+        # even when the click receipt is uncertain.  This preserves the current
+        # family member for model-authored recording without claiming that the
+        # requested click executed or creating new detail-entry provenance.
+        candidate = _bind_product_detail_candidate(paths, capture, bound_detail_before_action)
+        if candidate:
+            if traversal and not action_execution_confirmed:
+                observed_members = traversal.get('observed_members') if isinstance(
+                    traversal.get('observed_members'), list) else []
+                first_member = observed_members[0] if observed_members and isinstance(observed_members[0], dict) else {}
+                uncertain_family_key = _purchase_marker_family_key(
+                    family_entry_title or first_member.get('title'))
+                if uncertain_family_key:
+                    candidate['_uncertain_family_key'] = uncertain_family_key
+            elif action_execution_confirmed:
+                candidate.pop('_uncertain_family_key', None)
+            _save_last_product_detail_capture(paths, bound_detail_before_action, candidate)
+            refreshed_bound_family_detail = bool(traversal and candidate.get('_uncertain_family_key'))
     # A post-action screenshot cannot prove the requested UI input ran. Every
     # non-waiting action requires the worker's explicit executed=true receipt.
     if proc.returncode == 0 and action_result.get('executed') is not True:
+        required_action = 'recording_product' if refreshed_bound_family_detail else 'waiting'
+        recovery_hint = (
+            'The click remains unconfirmed, but the returned valid frame is still bound to the already-proven family detail. Inspect the CURRENT visible member and submit its title and complete USD price with recording_product; duplicate/same-member recording remains rejected. Do not claim that the click executed.'
+            if refreshed_bound_family_detail else
+            'Refresh the current frame and inspect the returned tool result before retrying. Do not treat the screenshot alone as proof that the requested action executed.'
+        )
         result = {
             'ok': False,
             'status': 'store_page_action_execution_unknown',
@@ -3985,20 +4040,13 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'terminal': False,
             'executed': False,
             'reason': 'the current worker result contains no execution evidence; the post-action capture does not prove the action ran',
-            'required_action': 'waiting',
-            'recovery_hint': 'Refresh the current frame and inspect the returned tool result before retrying. Do not treat the screenshot alone as proof that the requested action executed.',
+            'required_action': required_action,
+            'recovery_hint': recovery_hint,
             '_openclaw_tool_result_bridge': bridge_for_capture(capture, state=state, last_action=action, source_category=source_category),
         }
         _append_command_history(paths, command, result, model_declaration=model_declaration)
         write_runner_status(paths['status'], result)
         return result
-    audit('arsenal_catalog_action_timing', run_id=run_id, action=action,
-          windows_store_action_ms=timings['windows_store_action_ms'],
-          post_action_capture_ms=timings['post_action_capture_ms'],
-          grid_build_ms=timings['grid_build_ms'],
-          grid_build_timing_available=timings['grid_build_ms'] is not None,
-          total_ms=timings['total_ms'])
-    _save_catalog_capture(paths, capture, state=state)
     if proc.returncode == 0 and is_required_page_exit:
         state.pop('required_recovery_action', None)
         _save_scan_state(paths, state)
@@ -4033,11 +4081,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             )
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and page_type == 'product_detail_page' and bound_detail_before_action:
-        # Ordinary detail controls (including family navigation) may refresh a
-        # currently proven candidate, but cannot establish entry provenance.
-        candidate = _bind_product_detail_candidate(paths, capture, bound_detail_before_action)
-        if candidate:
-            _save_last_product_detail_capture(paths, bound_detail_before_action, candidate)
+        # Only a confirmed detail-control action contributes navigation-frame
+        # evidence. Candidate refresh already happened above and is deliberately
+        # independent from the click receipt.
         _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
