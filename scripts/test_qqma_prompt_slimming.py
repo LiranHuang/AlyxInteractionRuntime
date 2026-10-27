@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
-from qqa_plugin_sdk import PluginContext
+from qqa_plugin_sdk import PluginContext, PluginServices
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app.openclaw_persistent_backend import (
@@ -14,15 +15,28 @@ from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
 
 
-def _presence_lines(payload: dict, *, current_text: str, slot: str = 'alyx_presence') -> list[str]:
-    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+class _SceneMemory:
+    def __init__(self, scenes: list[dict]) -> None:
+        self.scenes = scenes
+        self.calls: list[tuple[str, str]] = []
+
+    def get_possible_scenes(self, *, user_id: str = '', group_id: str = '') -> list[dict]:
+        self.calls.append((user_id, group_id))
+        return [dict(scene) for scene in self.scenes]
+
+
+def _presence_lines(payload: dict, *, current_text: str, slot: str = 'alyx_presence', memory=None) -> list[str]:
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    identity = payload.get('identity_augmentation') if isinstance(payload.get('identity_augmentation'), dict) else {}
+    plugin = PersonaProgressionPlugin(services=PluginServices(memory=memory)) if memory is not None else PersonaProgressionPlugin()
+    decision = plugin.on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
         '_qqa_internal_payload': {
-            'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),
-            'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
+            'user_id': str(speaker.get('user_id') or payload.get('user_id') or identity.get('user_id') or ''),
+            'group_id': str(speaker.get('group_id') or payload.get('group_id') or ''),
             'current_text': current_text,
             'task_type': str(payload.get('task_type') or ''),
-            'user_profile_context': payload.get('user_profile_context') if isinstance(payload.get('user_profile_context'), dict) else {},
+            'identity_augmentation': identity,
         },
     })).payload['decision']
     fragments = decision['fragments']
@@ -81,11 +95,11 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
         {'number': 1, 'text': '群里正在聊天', 'confidence': 0.95},
         {'number': 2, 'text': '稍后可能看电影', 'confidence': 0.82},
     ]
-    with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
-        'qq_agent_service.app.qqma_memory_v2.build_l1_packet.get_possible_scenes', return_value=scenes,
-    ):
-        ordinary = '\n'.join(_presence_lines(payload, current_text='继续聊吧'))
-        changing = '\n'.join(_presence_lines(payload, current_text='换成衣柜里的备用装'))
+    memory = _SceneMemory(scenes)
+    with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe):
+        ordinary = '\n'.join(_presence_lines(payload, current_text='继续聊吧', memory=memory))
+        changing = '\n'.join(_presence_lines(payload, current_text='换成衣柜里的备用装', memory=memory))
+    assert memory.calls == [('u1', 'g1'), ('u1', 'g1')]
     assert ordinary.count('outfit_1「当前装」') == 1
     assert '备用服装描述' not in ordinary
     assert '衣柜可选: 1套（用户明确换装时提供详情）' in ordinary
@@ -105,7 +119,8 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
 def test_story_state_and_unlock_output_contract_remain_complete() -> None:
     payload = {
         'task_type': 'chat',
-        'user_profile_context': {'affinity': {'status': {
+        'user_id': 'u1',
+        'identity_augmentation': {'user_id': 'u1', 'augmentation': {'affinity': {'status': {
             'level': 'close', 'stage': '亲密', 'score': 79, 'trust_score': 74,
             'tone_rule': '熟悉亲近，任务优先', 'chapter_progress': 59,
             'storyline': {
@@ -117,7 +132,7 @@ def test_story_state_and_unlock_output_contract_remain_complete() -> None:
                     'requirement': '完成一次证明可靠、认真倾听或兑现承诺的互动。',
                 },
             },
-        }}},
+        }}}},
     }
     rendered = '\n'.join(_presence_lines(payload, current_text='今晚一起兑现承诺', slot='relationship'))
     for required in (
@@ -158,12 +173,12 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
         return {
             'task_type': 'chat', 'message_id': '12345', 'current_user_message': '今晚一起兑现承诺',
             'current_speaker': {'user_id': 'u1', 'group_id': group_id, 'nickname': '测试用户', 'roles': ['member']},
-            'user_profile_context': {'user_id': 'u1', 'affinity': affinity},
+            'identity_augmentation': {'user_id': 'u1', 'augmentation': {'affinity': affinity}},
             'reply_delivery': {'direct_bot_mention': bool(group_id)},
         }
 
     with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
-        'qq_agent_service.app.qqma_memory_v2.build_l1_packet.get_possible_scenes', return_value=scenes,
+        'qq_agent_service.app.plugin_service_adapters.MemoryServiceAdapter.get_possible_scenes', return_value=scenes,
     ), patch(
         'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
         return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
@@ -180,7 +195,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
                 'current_text': current['current_user_message'],
                 'current_user_message': current['current_user_message'],
                 'current_speaker': current['current_speaker'],
-                'user_profile_context': current['user_profile_context'],
+                'identity_augmentation': current['identity_augmentation'],
             })
         _message_text_for_payload(group)
         private_message = _message_text_for_payload(private)
@@ -199,9 +214,37 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     assert 'reason:"长期价值"}`' in private_message and 'reason:"长期价值"}}`' not in private_message
 
 
+def test_persona_scene_read_is_memory_service_only_and_fails_closed() -> None:
+    memory = _SceneMemory([{'number': 1, 'text': 'Alyx 在花园里等候', 'confidence': 0.96}])
+    payload = {'current_speaker': {'user_id': 'u-scene', 'group_id': 'g-scene'}}
+    rendered = '\n'.join(_presence_lines(payload, current_text='继续聊吧', memory=memory))
+    assert memory.calls == [('u-scene', 'g-scene')]
+    assert '当前场景: Alyx 在花园里等候 (confidence=0.96)' in rendered
+
+    unavailable = PersonaProgressionPlugin(services=PluginServices(memory=object()))
+    result = unavailable.on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'current_text': '继续聊吧'},
+    })).payload['decision']
+    assert result.get('outcome') == 'available'
+    unavailable_lines = [line for fragment in result.get('fragments', []) for line in fragment.get('lines', [])]
+    assert '当前场景: 未记录' in unavailable_lines
+    assert not any('Alyx 在花园里等候' in line for line in unavailable_lines)
+
+    proactive = PersonaProgressionPlugin(services=PluginServices(memory=memory)).on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'task_type': 'group_proactive_topic'},
+    })).payload['decision']
+    assert proactive == {'outcome': 'available', 'fragments': []}
+    assert memory.calls == [('u-scene', 'g-scene')]
+    source = (Path(__file__).resolve().parents[1] / 'plugins' / 'persona_progression' / 'plugin.py').read_text(encoding='utf-8')
+    assert 'import get_possible_scenes' not in source
+
+
 if __name__ == '__main__':
     test_memory_prompt_drops_ranking_internals_but_keeps_evidence()
     test_fixed_policy_blocks_are_compact_without_contract_loss()
     test_story_state_and_unlock_output_contract_remain_complete()
     test_dynamic_fixed_blocks_stay_within_scene_budgets()
+    test_persona_scene_read_is_memory_service_only_and_fails_closed()
     print('PASS: QQMA prompt slimming preserves memory, scene, moderation, and story contracts')

@@ -52,6 +52,13 @@ class MemoryService(Protocol):
         top_k: int = 5,
     ) -> dict[str, Any]: ...
 
+    def get_possible_scenes(
+        self,
+        *,
+        user_id: str = '',
+        group_id: str = '',
+    ) -> list[dict[str, Any]]: ...
+
     def assemble_front_prompt(
         self,
         *,

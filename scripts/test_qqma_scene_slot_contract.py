@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from qqa_plugin_sdk import PluginContext
+from qqa_plugin_sdk import PluginContext, PluginServices
+from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
@@ -23,7 +24,7 @@ from plugins.persona_progression.wardrobe import (
 
 
 def _presence_fragment(payload: dict, *, current_text: str) -> dict:
-    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+    decision = PersonaProgressionPlugin(services=PluginServices(memory=MemoryServiceAdapter())).on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
         '_qqa_internal_payload': {
             'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),

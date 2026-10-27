@@ -388,8 +388,11 @@ class PersonaProgressionPlugin:
         current_outfit = wardrobe.get('current_outfit') if isinstance(wardrobe.get('current_outfit'), dict) else None
         outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
         try:
-            from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
-            scenes = get_possible_scenes(user_id=user_id, group_id=group_id) if user_id or group_id else []
+            candidate_scenes = self.services.memory_service().get_possible_scenes(
+                user_id=user_id,
+                group_id=group_id,
+            ) if user_id or group_id else []
+            scenes = [dict(scene) for scene in candidate_scenes if isinstance(scene, dict)] if isinstance(candidate_scenes, list) else []
         except Exception:
             scenes = []
         if not user_id and not current_outfit and not outfits and not scenes and not relationship_lines:
