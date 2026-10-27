@@ -3258,6 +3258,28 @@ def test_join_workflows_entry_uses_only_framework_bridge() -> None:
     assert 'doubt_friend_request_setter=_set_doubt_friends_add_request' in app_bridge_source
 
 
+def test_join_workflows_review_uses_only_framework_bridge() -> None:
+    review_source = (ROOT / 'plugins/join_workflows/review.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    for forbidden in (
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+        'from qq_agent_service.app.snowluma_client import',
+        'from qq_agent_service.app.qqbot_transport import',
+    ):
+        assert forbidden not in review_source
+    assert 'cfg = _framework_bridge().runtime_config()' in review_source
+    assert "framework.feature_enabled(gid, 'join_request_review')" in review_source
+    assert "framework.feature_enabled(gid, 'join_request_auto_approve')" in review_source
+    assert '_framework_bridge().review_group_add_request(' in review_source
+    assert 'review.configure_framework_bridge(framework)' in plugin_source
+    assert sdk_source.count('def review_group_add_request(') == 1
+    assert 'group_add_request_reviewer=_review_group_add_request' in app_bridge_source
+    assert app_bridge_source.count("'/set_group_add_request'") == 1
+
+
 
 
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
@@ -3504,6 +3526,7 @@ if __name__ == '__main__':
     test_join_workflows_card_rename_uses_only_framework_bridge()
     test_join_workflows_system_request_poll_uses_only_framework_bridge()
     test_join_workflows_entry_uses_only_framework_bridge()
+    test_join_workflows_review_uses_only_framework_bridge()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()

@@ -49,6 +49,10 @@ class DoubtFriendRequestSetter(Protocol):
     def __call__(self, flag: str, approve: bool) -> dict[str, Any]: ...
 
 
+class GroupAddRequestReviewer(Protocol):
+    def __call__(self, group_id: str, user_id: str, request_id: str, approve: bool, reason: str) -> dict[str, Any]: ...
+
+
 class PersistentQQMASubmitter(Protocol):
     def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
 
@@ -84,6 +88,7 @@ class FrameworkBridge:
     group_member_kicker: GroupMemberKicker | None = None
     friend_request_setter: FriendRequestSetter | None = None
     doubt_friend_request_setter: DoubtFriendRequestSetter | None = None
+    group_add_request_reviewer: GroupAddRequestReviewer | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
@@ -170,6 +175,19 @@ class FrameworkBridge:
         if self.doubt_friend_request_setter is None:
             raise RuntimeError('doubt friend request setter is not configured')
         value = self.doubt_friend_request_setter(str(flag), bool(approve))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def review_group_add_request(self, group_id: str, user_id: str, request_id: str, *, approve: bool, reason: str = '') -> dict[str, Any]:
+        """Submit one group-add review through the configured QQ adapter."""
+        if self.group_add_request_reviewer is None:
+            raise RuntimeError('group add request reviewer is not configured')
+        value = self.group_add_request_reviewer(
+            str(group_id),
+            str(user_id),
+            str(request_id),
+            bool(approve),
+            str(reason),
+        )
         return dict(value) if isinstance(value, dict) else {}
 
     def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:

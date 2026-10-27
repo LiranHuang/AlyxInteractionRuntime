@@ -34,10 +34,11 @@ class JoinWorkflowsPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        from plugins.join_workflows import card_rename, newcomer_followup, welcome
+        from plugins.join_workflows import card_rename, newcomer_followup, review, welcome
         framework = services.framework_bridge()
         card_rename.configure_framework_bridge(framework)
         newcomer_followup.configure_framework_bridge(framework)
+        review.configure_framework_bridge(framework)
         welcome.configure_framework_bridge(framework)
 
     def _workflow_audit(self, event_type: str, details: dict[str, Any]) -> None:

@@ -24,7 +24,7 @@ from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 from plugins.join_workflows import review as m
 
 
-def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=None, group_reply_sender=None) -> FrameworkBridge:
+def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=None, group_reply_sender=None, group_add_request_reviewer=None) -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=Path.cwd(),
@@ -36,7 +36,15 @@ def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=Non
         worker_post_json=lambda *_args: {},
         send_group_text=lambda *_args, **_kwargs: {},
         mark_group_essence=lambda _message_id: {},
+        runtime_config_loader=lambda: {
+            'wotb_identity': {
+                'managed_clan_tags': ['HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'],
+                'division_clan_map': {'V团': ['HHC-V'], 'M团': ['HHC-M'], 'A团': ['HHC-A']},
+            },
+        },
+        feature_enabled_lookup=lambda _group_id, _feature: True,
         leader_or_above_lookup=lambda _user_id: leader,
+        group_add_request_reviewer=group_add_request_reviewer,
         persistent_qqma_submitter=persistent_qqma_submitter,
         group_reply_sender=group_reply_sender,
     )
@@ -129,7 +137,13 @@ def run() -> dict:
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
         client = Client()
-        m.get_snowluma_client = lambda: client
+
+        def group_add_request_reviewer(group_id, user_id, request_id, approve, reason):
+            return client.call_api(
+                '/set_group_add_request',
+                {'flag': str(request_id), 'sub_type': 'add', 'approve': bool(approve), 'reason': str(reason)},
+                timeout=12,
+            )
         m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
         send_calls = []
         bridge_submissions = []
@@ -149,6 +163,7 @@ def run() -> dict:
             leader=True,
             persistent_qqma_submitter=persistent_qqma_submitter,
             group_reply_sender=group_reply_sender,
+            group_add_request_reviewer=group_add_request_reviewer,
         )
         m = _ReviewBridgeHarness(review_module, framework, qqma_state, reply_state)
         m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
@@ -612,7 +627,86 @@ def run() -> dict:
             assert result['manual_review_notice'] == {'sent': False, 'reason': 'group_reply_unavailable'}
             assert not client.approves and not client.rejects
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27)]
+        # 28 The concrete framework adapter alone selects QQBot versus
+        # SnowLuma and preserves the exact review request protocol.
+        def t28():
+            from qq_agent_service.app import framework_bridge as app_bridge
+
+            original_transport = app_bridge.message_transport
+            original_client = app_bridge.get_snowluma_client
+
+            class QQBotClient:
+                def __init__(self):
+                    self.calls = []
+
+                def set_group_add_request(self, group_id, user_id, request_id, *, approve, reason):
+                    self.calls.append((group_id, user_id, request_id, approve, reason))
+                    return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
+
+            class SnowLumaClient:
+                def __init__(self):
+                    self.calls = []
+
+                def call_api(self, path, payload, timeout=12):
+                    self.calls.append((path, dict(payload), timeout))
+                    return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
+
+            qqbot = QQBotClient()
+            snowluma = SnowLumaClient()
+            try:
+                app_bridge.message_transport = lambda *_args, **_kwargs: ('qqbot', qqbot)
+                assert app_bridge._review_group_add_request('g1', 'u1', 'f1', True, 'ok')['ok'] is True
+                assert qqbot.calls == [('g1', 'u1', 'f1', True, 'ok')]
+
+                app_bridge.message_transport = lambda *_args, **_kwargs: ('snowluma', snowluma)
+                app_bridge.get_snowluma_client = lambda: snowluma
+                assert app_bridge._review_group_add_request('g2', 'u2', 'f2', False, 'deny')['ok'] is True
+                assert snowluma.calls == [
+                    ('/set_group_add_request', {'flag': 'f2', 'sub_type': 'add', 'approve': False, 'reason': 'deny'}, 12),
+                ]
+            finally:
+                app_bridge.message_transport = original_transport
+                app_bridge.get_snowluma_client = original_client
+
+        # 29 A missing configured action adapter must terminalize the claimed
+        # request without sending it, then allow a safe retry after wiring is
+        # restored.  Unknown transport failures remain non-retryable.
+        def t29():
+            client.approves.clear()
+            client.rejects.clear()
+            m.wotb_stats.resolve_wotb_player = lambda *a, **k: {
+                'selected': {
+                    'canonical_nickname': 'RetryPlayer',
+                    'clan_tag': 'HHC-V',
+                    'region': 'asia',
+                    'browser_profile': {'clan': {'tag': 'HHC-V'}},
+                },
+            }
+            m.generate_reply_via_persistent_session = lambda *a, **k: {
+                'reply': json.dumps({
+                    'suggested_decision': 'approve', 'confidence': 0.95,
+                    'parsed': {'division_hint': 'V团', 'game_id': 'RetryPlayer'},
+                    'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 RetryPlayer',
+                }, ensure_ascii=False),
+            }
+            missing_action_bridge = _join_request_admin_framework(
+                leader=True,
+                persistent_qqma_submitter=persistent_qqma_submitter,
+                group_reply_sender=group_reply_sender,
+            )
+            event = {'group_id': '111840729', 'user_id': 'u29', 'flag': 'f29', 'comment': 'V团 RetryPlayer'}
+            first = review_module.handle_group_add_request(event, audit=audit, framework=missing_action_bridge)
+            assert first['status'] == 'failed'
+            stored = review_module._load_json(review_module.PROCESSED_PATH, {})
+            assert stored['f29']['status'] == 'failed'
+            assert stored['f29']['action_failure_reason'] == 'framework_bridge_unavailable'
+            assert not client.approves and not client.rejects
+
+            retry = review_module.handle_group_add_request(event, audit=audit, framework=framework)
+            assert retry['status'] == 'approved'
+            assert client.approves and client.approves[-1]['flag'] == 'f29'
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27), ('t28', t28), ('t29', t29)]
         for n, fn in tests:
             test_case(n, fn)
 

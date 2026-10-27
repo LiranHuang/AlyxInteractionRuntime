@@ -14,10 +14,6 @@ from urllib.parse import quote
 
 from qqa_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.qqbot_transport import message_transport
 from plugins.wotb import runtime as wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -27,6 +23,19 @@ PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 HISTORY_PATH = STATE_DIR / 'join_request_history.jsonl'
 PROCESSED_CLAIM_LOCK = threading.Lock()
 MANUAL_REVIEW_NOTIFY_GROUP_ID = '469117293'
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    """Bind the framework facts and outbound adapter used by review policy."""
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('join request review framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
 
 
 def _log(audit, event_type: str, payload: dict[str, Any]) -> None:
@@ -198,7 +207,7 @@ def operator_command(command: str) -> dict[str, Any] | None:
 
 
 def _cfg() -> dict[str, Any]:
-    cfg = load_runtime_config()
+    cfg = _framework_bridge().runtime_config()
     out = (cfg.get('join_request_review') or {}) if isinstance(cfg, dict) else {}
     if not out:
         legacy = (cfg.get('join_request') or {}) if isinstance(cfg, dict) else {}
@@ -229,11 +238,12 @@ def _enabled(group_id: str) -> bool:
     if not bool(c.get('enabled', False)):
         return False
     gid = str(group_id or '').strip()
-    return bool(is_feature_enabled(gid, 'join_request_review') or is_feature_enabled(gid, 'join_request_auto_approve'))
+    framework = _framework_bridge()
+    return bool(framework.feature_enabled(gid, 'join_request_review') or framework.feature_enabled(gid, 'join_request_auto_approve'))
 
 
 def _join_wotb_identity_cfg() -> tuple[set[str], dict[str, str]]:
-    runtime = load_runtime_config()
+    runtime = _framework_bridge().runtime_config()
     cfg = (runtime.get('wotb_identity') or {}) if isinstance(runtime, dict) else {}
     managed = {str(x).strip().upper() for x in list(cfg.get('managed_clan_tags', []) or []) if str(x).strip()}
     mapping: dict[str, str] = {}
@@ -673,7 +683,31 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
     comment_source = 'comment' if event.get('comment') else ('answer' if event.get('answer') else ('reason' if event.get('reason') else ('message' if event.get('message') else 'missing')))
     comment = str(event.get('comment') or event.get('answer') or event.get('reason') or event.get('message') or '').strip()
     _log(audit, 'join_request_review_received', {'group_id': group_id, 'user_id': user_id, 'has_flag': bool(flag), 'comment': comment[:120]})
-    if not _enabled(group_id):
+    if framework is None:
+        _log(audit, 'join_request_review_manual_review', {'group_id': group_id, 'user_id': user_id, 'reason': 'framework_bridge_unavailable'})
+        return {
+            'accepted': True,
+            'handled': True,
+            'status': 'manual_review',
+            'manual_review_notice': {'sent': False, 'reason': 'framework_bridge_unavailable'},
+        }
+    configure_framework_bridge(framework)
+    try:
+        enabled = _enabled(group_id)
+    except RuntimeError as exc:
+        _log(audit, 'join_request_review_manual_review', {
+            'group_id': group_id,
+            'user_id': user_id,
+            'reason': 'framework_bridge_unavailable',
+            'error_type': exc.__class__.__name__,
+        })
+        return {
+            'accepted': True,
+            'handled': True,
+            'status': 'manual_review',
+            'manual_review_notice': {'sent': False, 'reason': 'framework_bridge_unavailable'},
+        }
+    if not enabled:
         _log(audit, 'join_request_review_group_disabled', {'group_id': group_id, 'user_id': user_id})
         return {'accepted': True, 'ignored': True, 'reason': 'join_request_review_disabled'}
     if not flag:
@@ -684,8 +718,16 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
         processed = _load_json(PROCESSED_PATH, {})
         processed = processed if isinstance(processed, dict) else {}
         if flag in processed:
-            _log(audit, 'join_request_review_duplicate_skipped', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'existing_status': str((processed.get(flag) or {}).get('status') or '') if isinstance(processed.get(flag), dict) else ''})
-            return {'accepted': True, 'handled': True, 'status': 'duplicate'}
+            existing = processed.get(flag) if isinstance(processed.get(flag), dict) else {}
+            if (
+                str(existing.get('status') or '') == 'failed'
+                and str(existing.get('action_failure_reason') or '') == 'framework_bridge_unavailable'
+            ):
+                processed.pop(flag, None)
+                _log(audit, 'join_request_review_retry_after_bridge_unavailable', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+            else:
+                _log(audit, 'join_request_review_duplicate_skipped', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'existing_status': str(existing.get('status') or '')})
+                return {'accepted': True, 'handled': True, 'status': 'duplicate'}
         processed[flag] = {
             'group_id': group_id,
             'user_id': user_id,
@@ -855,7 +897,15 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
         }
         if not bool(res.get('ok', False)):
             _log(audit, 'join_request_review_reject_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status_code': int(res.get('status_code') or 0)})
-            processed[flag] = {'group_id': group_id, 'user_id': user_id, 'status': 'failed', 'final_decision': 'auto_reject', 'final_reason': 'reject_api_failed', 'qqma_review': qqma_conclusion}
+            processed[flag] = {
+                'group_id': group_id,
+                'user_id': user_id,
+                'status': 'failed',
+                'final_decision': 'auto_reject',
+                'final_reason': 'reject_api_failed',
+                'action_failure_reason': str(res.get('failure_reason') or ''),
+                'qqma_review': qqma_conclusion,
+            }
             _save_json(PROCESSED_PATH, processed)
             return {'accepted': True, 'handled': True, 'status': 'failed', 'qqma_review': qqma_conclusion, 'final_reason': 'reject_api_failed'}
         processed[flag] = {
@@ -944,7 +994,14 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
     if not bool(res.get('ok', False)):
         _log(audit, 'join_request_review_approve_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status_code': int(res.get('status_code') or 0)})
         processed = processed if isinstance(processed, dict) else {}
-        processed[flag] = {'group_id': group_id, 'user_id': user_id, 'status': 'failed', 'final_decision': 'auto_approve', 'final_reason': 'approve_api_failed'}
+        processed[flag] = {
+            'group_id': group_id,
+            'user_id': user_id,
+            'status': 'failed',
+            'final_decision': 'auto_approve',
+            'final_reason': 'approve_api_failed',
+            'action_failure_reason': str(res.get('failure_reason') or ''),
+        }
         _save_json(PROCESSED_PATH, processed)
         return {'accepted': True, 'handled': True, 'status': 'failed'}
 
@@ -985,21 +1042,19 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
 
 
 def _review_join_request_api(*, group_id: str, user_id: str, request_id: str, approve: bool, reason: str = '') -> dict[str, Any]:
-    transport_name, client = message_transport(
-        group_id,
-        is_group=True,
-        snowluma_client=get_snowluma_client(),
-    )
-    if transport_name == 'qqbot':
-        return client.set_group_add_request(
+    try:
+        result = _framework_bridge().review_group_add_request(
             group_id,
             user_id,
             request_id,
             approve=approve,
             reason=reason,
         )
-    return client.call_api(
-        '/set_group_add_request',
-        {'flag': request_id, 'sub_type': 'add', 'approve': approve, 'reason': reason},
-        timeout=12,
-    )
+    except RuntimeError as exc:
+        failure_reason = 'framework_bridge_unavailable' if str(exc) == 'group add request reviewer is not configured' else 'review_action_runtime_error'
+        return {'ok': False, 'status_code': 0, 'body': {}, 'failure_reason': failure_reason}
+    except Exception:
+        return {'ok': False, 'status_code': 0, 'body': {}, 'failure_reason': 'review_action_exception'}
+    if not isinstance(result, dict):
+        return {'ok': False, 'status_code': 0, 'body': {}, 'failure_reason': 'review_action_invalid_result'}
+    return dict(result)

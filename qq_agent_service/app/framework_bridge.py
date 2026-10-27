@@ -13,6 +13,7 @@ from qq_agent_service.app.group_registry import get_groups_for_feature, is_featu
 from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
 from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
+from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
@@ -78,6 +79,29 @@ def _set_doubt_friends_add_request(flag: str, approve: bool) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _review_group_add_request(group_id: str, user_id: str, request_id: str, approve: bool, reason: str) -> dict[str, Any]:
+    transport_name, client = message_transport(
+        group_id,
+        is_group=True,
+        snowluma_client=get_snowluma_client(),
+    )
+    if transport_name == 'qqbot':
+        value = client.set_group_add_request(
+            group_id,
+            user_id,
+            request_id,
+            approve=bool(approve),
+            reason=str(reason),
+        )
+        return dict(value) if isinstance(value, dict) else {}
+    value = client.call_api(
+        '/set_group_add_request',
+        {'flag': str(request_id), 'sub_type': 'add', 'approve': bool(approve), 'reason': str(reason)},
+        timeout=12,
+    )
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
     try:
         sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
@@ -132,6 +156,7 @@ def build_framework_bridge() -> FrameworkBridge:
         group_member_kicker=_kick_group_member,
         friend_request_setter=_set_friend_add_request,
         doubt_friend_request_setter=_set_doubt_friends_add_request,
+        group_add_request_reviewer=_review_group_add_request,
         persistent_qqma_submitter=generate_reply_via_persistent_session,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
