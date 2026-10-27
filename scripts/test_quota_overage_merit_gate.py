@@ -77,6 +77,7 @@ def test_paid_member_first_daily_chat_carries_the_economy_billing_note():
     assert calls[0]['payload']['qqma_access_context']['wallet_available_after'] == 9
     assert calls[0]['payload']['reply_delivery']['direct_bot_mention'] is True
     assert calls[0]['payload']['billing_note'] == '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'
+    assert calls[0]['payload']['billing_note_delivery_safe'] is True
     assert any(e.get('event_type') == 'qqma_daily_access_charged' for e in events)
     assert not any(e.get('event_type') == 'quota_overage_confirmation_requested' for e in events)
 

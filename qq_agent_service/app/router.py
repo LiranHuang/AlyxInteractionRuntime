@@ -2335,7 +2335,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
             payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
             payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
-            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
             if not quota_allowed:
                 release(conversation_id)
                 return str(quota_reply or ''), audit_events
@@ -2369,6 +2368,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             qqma_delivery_state = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
             payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
+            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
             if not quota_allowed:
                 return str(quota_reply or ''), audit_events
             quota_checked = True
