@@ -243,7 +243,11 @@ def main() -> int:
     args = parser.parse_args()
     for key, value in vars(args).items():
         if isinstance(value, Path):
-            setattr(args, key, value.expanduser().resolve())
+            # Resolving the venv interpreter follows its symlink to the base
+            # Python and drops the venv site-packages. Keep that executable
+            # path lexical; resolve the data paths used for containment checks.
+            normalized = value.expanduser().absolute() if key == "adapter_python" else value.expanduser().resolve()
+            setattr(args, key, normalized)
     if not 0 < args.deadline_seconds <= 900:
         parser.error("deadline-seconds out of range")
     if not 1 <= args.soulx_import_probe_timeout_seconds <= 180:
