@@ -2,7 +2,7 @@
 
 ## 唯一入口
 
-`qq_agent_service/app/wotb_binding.py`
+`plugins/wotb/binding.py`
 
 - `sync_permissions_from_wotb_profile(...)` 是唯一权限同步入口。
 - `_auto_grant_role_after_bind(...)` 仅作为 thin wrapper，内部直接转发到上面函数。
