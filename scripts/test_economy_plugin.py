@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from plugins.economy.plugin import ECONOMY_HANDLER_KEYS, EconomyPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
 from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
@@ -91,6 +91,15 @@ def test_non_at_economy_uses_top_level_plugin_boundary() -> None:
 def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() -> None:
     original_try_handle = merit_system.try_handle
     dispatched: list[tuple[str, str, dict]] = []
+    feature_calls: list[tuple[str, str]] = []
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        feature_enabled_lookup=lambda group_id, feature: feature_calls.append((group_id, feature)) or False,
+    )
 
     def dispatch_named(name: str, content: str, context: dict) -> dict:
         dispatched.append((name, content, dict(context)))
@@ -108,7 +117,7 @@ def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() ->
             '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
             '_qqa_internal_payload': {'content': '我的资产'},
         })
-        result = NonAtBusinessPlugin(config={}, services=PluginServices()).on_message(
+        result = NonAtBusinessPlugin(config={}, services=PluginServices(framework=bridge)).on_message(
             PluginContext.from_legacy('', context)
         )
         assert result.type.value == 'REPLY'
@@ -116,6 +125,7 @@ def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() ->
         assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
         local = decision.get('result')
         assert isinstance(local, dict) and local.get('reply') == 'assets handled: 我的资产'
+        assert feature_calls == [('1072756612', 'chat_gate')]
 
         economy_calls = [call for call in dispatched if call[0] == 'economy']
         assert len(economy_calls) == 1

@@ -38,10 +38,11 @@ class NonAtBusinessPlugin:
         if operation == NON_AT_BUSINESS_INGRESS_OPERATION:
             try:
                 from plugins.non_at_business.runtime import orchestrate_ingress
+                legacy_context = self._legacy_context(context)
                 result = orchestrate_ingress(
                     str(payload.get('content') or context.content or ''),
-                    self._legacy_context(context),
-                    chat_gate_enabled=payload.get('chat_gate_enabled') is True,
+                    legacy_context,
+                    chat_gate_enabled=self.services.framework_bridge().feature_enabled(context.group_id, 'chat_gate'),
                 )
             except Exception as exc:
                 self.services.audit('non_at_business_ingress_orchestration_failed', error_type=exc.__class__.__name__)

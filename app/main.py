@@ -37,7 +37,7 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
+from qq_agent_service.app.group_registry import get_groups_for_feature  # type: ignore
 from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
@@ -99,11 +99,11 @@ def _named_plugin_mapping_decision(
     return dict(decision) if isinstance(decision, dict) else None
 
 
-def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, chat_gate_enabled: bool) -> dict[str, Any] | None:
+def _non_at_business_ingress_decision(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
     decision = _named_plugin_mapping_decision(
         'non_at_business',
         'non_at_business.orchestrate_ingress.v1',
-        {'content': str(content or ''), 'chat_gate_enabled': chat_gate_enabled is True},
+        {'content': str(content or '')},
         content=str(content or ''),
         context=context,
     )
@@ -1019,11 +1019,7 @@ async def snowluma_webhook(request: Request):
             image_tick_owned = str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only)
             if not image_tick_owned:
                 try:
-                    ingress_decision = _non_at_business_ingress_decision(
-                        clean_content,
-                        tm_ctx,
-                        chat_gate_enabled=is_feature_enabled(str(group_id or ''), 'chat_gate'),
-                    )
+                    ingress_decision = _non_at_business_ingress_decision(clean_content, tm_ctx)
                     if isinstance(ingress_decision, dict):
                         kind = str(ingress_decision['kind'])
                         local = ingress_decision['result']

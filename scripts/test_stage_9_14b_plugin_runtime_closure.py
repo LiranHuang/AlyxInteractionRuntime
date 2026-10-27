@@ -2431,24 +2431,49 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
     context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
     original_orchestrate = runtime.orchestrate_ingress
     original_dispatch = main._dispatch_named_plugin
+    bridge_calls: list[tuple[str, str]] = []
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        feature_enabled_lookup=lambda group_id, feature: bridge_calls.append((group_id, feature)) or (group_id == 'g1' and feature == 'chat_gate'),
+    )
     try:
         runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled: (
             {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
             if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
         )
-        plugin = NonAtBusinessPlugin()
+        plugin = NonAtBusinessPlugin(services=PluginServices(framework=bridge))
         result = plugin.on_message(PluginContext(content='注入', extras={
             '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
-            '_qqa_internal_payload': {'content': '注入', 'chat_gate_enabled': True},
+            '_qqa_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
-        main._dispatch_named_plugin = lambda name, content, extras: (
-            plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
+        assert bridge_calls == [('g1', 'chat_gate')]
+        orchestration_calls: list[str] = []
+        runtime.orchestrate_ingress = lambda *_args, **_kwargs: orchestration_calls.append('called') or None
+        unavailable = NonAtBusinessPlugin()
+        assert unavailable.on_message(PluginContext(content='注入', extras={
+            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_qqa_internal_payload': {'content': '注入'},
+            **context,
+        })).to_legacy() is None
+        assert orchestration_calls == []
+        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled: (
+            {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+            if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
         )
-        assert main._non_at_business_ingress_decision('注入', context, chat_gate_enabled=True) == {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+        forwarded_payloads: list[dict] = []
+        main._dispatch_named_plugin = lambda name, content, extras: (
+            forwarded_payloads.append(dict(extras)) or plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
+        )
+        assert main._non_at_business_ingress_decision('注入', context) == {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+        assert forwarded_payloads[-1]['_qqa_internal_payload'] == {'content': '注入'}
         main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': 'true'}}}
-        assert main._non_at_business_ingress_decision('注入', context, chat_gate_enabled=True) is None
+        assert main._non_at_business_ingress_decision('注入', context) is None
     finally:
         runtime.orchestrate_ingress = original_orchestrate
         main._dispatch_named_plugin = original_dispatch
@@ -2461,6 +2486,8 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
     assert 'wotb.priority_handle.v1' not in source
     assert 'niuniu.injection_command_classification.v1' not in source
     assert 'wotb.chat_gate_identity_check.v1' not in source
+    assert 'is_feature_enabled' not in source
+    assert 'chat_gate_enabled' not in source
     for retired_framework_business_literal in (
         'ironblood_farm',
         'wotb_non_at_outbound_prepare',
