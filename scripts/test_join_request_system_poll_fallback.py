@@ -14,7 +14,26 @@ for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT / 'qq_agent_service'))
 
-from qqa_plugin_sdk import PluginContext, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+
+
+def _bridge(client, runtime_config: dict, feature_enabled) -> FrameworkBridge:
+    return FrameworkBridge(
+        feature_config=lambda _feature: {},
+        project_root=ROOT,
+        service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value,
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {},
+        send_group_text=lambda *_args, **_kwargs: {'success': True},
+        mark_group_essence=lambda _message_id: {},
+        runtime_config_loader=lambda: dict(runtime_config),
+        feature_enabled_lookup=feature_enabled,
+        doubt_friend_request_lister=lambda count: client.get_doubt_friends_add_request(count=count),
+        group_system_message_lister=lambda timeout_seconds: client.call_background_api('get_group_system_msg', {}, timeout=timeout_seconds),
+    )
 
 
 def run() -> dict:
@@ -28,29 +47,43 @@ def run() -> dict:
     stale_request_id = int((time.time() - 14 * 24 * 60 * 60) * 1_000_000)
 
     class Client:
+        def get_doubt_friends_add_request(self, count: int) -> dict:
+            assert count == 20
+            return {'ok': True, 'status_code': 200, 'body': {'data': [{'flag': 'friend-1', 'user_id': 'u1'}]}}
+
         def call_background_api(self, action: str, payload: dict, timeout: int = 12) -> dict:
             assert action == 'get_group_system_msg'
+            assert timeout == 12
             return {'ok': True, 'status_code': 200, 'body': {'status': 'ok', 'retcode': 0, 'data': {'join_requests': [
                 {'request_id': fresh_request_id, 'invitor_uin': 2598066179, 'group_id': 111840729, 'message': '问题：所在分团+游戏昵称\n答案：hhc goddeity', 'checked': False, 'requester_nick': '探路者'},
                 {'request_id': 1779000000000, 'invitor_uin': 743269882, 'group_id': 894271601, 'message': '答案：old checked request', 'checked': True},
                 {'request_id': stale_request_id, 'invitor_uin': 2922134687, 'group_id': 111840729, 'message': '问题：所在分团+游戏昵称\n答案：HHC\nm1z_1m', 'checked': False},
             ]}}}
 
-    original_client = poll_module.get_snowluma_client
-    original_enabled = poll_module.is_feature_enabled
     original_status = review.processed_status
     original_cleanup = review.cleanup_state
     try:
-        poll_module.get_snowluma_client = lambda: Client()
-        poll_module.is_feature_enabled = lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'}
+        client = Client()
+        runtime_config = {'join_request_review': {'enabled': True}}
+        bridge = _bridge(
+            client,
+            runtime_config,
+            lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'},
+        )
         review.processed_status = lambda _flag: ''
-        plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(logger=lambda event, payload: logs.append((str(event), dict(payload)))))
+        plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(framework=bridge, logger=lambda event, payload: logs.append((str(event), dict(payload)))))
+        plugin.setup(plugin.services)
 
         def decision(event: dict, *, audit) -> dict:
             handled.append(dict(event))
             return {'accepted': True, 'handled': True, 'status': 'approved'}
 
         plugin.handle_group_add_request = decision
+        friend_calls: list[dict] = []
+        plugin.approve_friend_request = lambda event, source: friend_calls.append({'event': dict(event), 'source': source}) or {'outcome': 'processed', 'result': {'status': 'approved'}}
+        friend = plugin._system_request_poller.poll_doubt_friend_once()
+        assert friend == {'ok': True, 'polled': 1, 'handled': 1, 'skipped': 0}, friend
+        assert friend_calls == [{'event': {'flag': 'friend-1', 'user_id': 'u1', 'verification': '', 'nickname': '', 'source': 'doubt_poll'}, 'source': 'doubt_friend_request'}], friend_calls
         result = plugin._system_request_poller.poll_group_join_once()
         assert result == {'ok': True, 'polled': 3, 'handled': 1, 'skipped': 2}, result
         assert len(handled) == 1, handled
@@ -85,25 +118,32 @@ def run() -> dict:
             def wait(self, seconds: int) -> None:
                 self.waits.append(int(seconds))
 
-        original_runtime_config = poll_module.load_runtime_config
+        scheduler = poll_module.SystemRequestPoller(plugin)
         try:
-            scheduler = poll_module.SystemRequestPoller(plugin)
             scheduler._stop = StopAfterTwoPolls()
             dispatch_order: list[str] = []
             review.cleanup_state = lambda: dispatch_order.append('cleanup') or {'removed_processed': 2, 'removed_pending': 3}
             scheduler.poll_doubt_friend_once = lambda: dispatch_order.append('friend') or {'ok': True}
-            poll_module.load_runtime_config = lambda: {'join_request_review': {'enabled': True}}
             review.processed_status = lambda _flag: ''
 
-            def fail_scheduled_review(_event: dict, *, audit) -> dict:
-                dispatch_order.append('join')
-                raise RuntimeError('review_transport_failed')
-
             lifecycle_log_start = len(logs)
-            plugin.handle_group_add_request = fail_scheduled_review
+            class BrokenGroupClient(Client):
+                def call_background_api(self, action: str, payload: dict, timeout: int = 12) -> dict:
+                    assert action == 'get_group_system_msg' and timeout == 12
+                    dispatch_order.append('join')
+                    raise ConnectionError('system-message source unavailable')
+
+            plugin.services.framework = _bridge(
+                BrokenGroupClient(),
+                runtime_config,
+                lambda group_id, feature: str(group_id) == '111840729' and feature in {'join_request_review', 'join_request_auto_approve'},
+            )
+            handled_before = len(handled)
+            plugin.handle_group_add_request = lambda event, *, audit: handled.append(dict(event)) or {'accepted': True, 'handled': True}
             scheduler._run()
             assert dispatch_order == ['cleanup', 'friend', 'cleanup', 'join'], dispatch_order
             assert scheduler._stop.waits == [30, 60], scheduler._stop.waits
+            assert len(handled) == handled_before, handled
             lifecycle_logs = logs[lifecycle_log_start:]
             assert any(event == 'system_request_poll_error' and payload.get('kind') == 'join' for event, payload in lifecycle_logs), lifecycle_logs
             assert sum(event == 'join_workflows_state_maintenance_completed' for event, _payload in lifecycle_logs) == 2, lifecycle_logs
@@ -129,7 +169,7 @@ def run() -> dict:
             assert dispatch_order[-1] == 'friend_after_cleanup_failure', dispatch_order
             assert any(event == 'join_workflows_state_maintenance_failed' and payload.get('error_type') == 'RuntimeError' for event, payload in lifecycle_logs), lifecycle_logs
         finally:
-            poll_module.load_runtime_config = original_runtime_config
+            pass
 
         class Poller:
             def start(self) -> str:
@@ -157,8 +197,6 @@ def run() -> dict:
         out['tests_failed'] += 1
         out['failed_tests'].append({'name': 'system_poll_plugin_ownership', 'error': str(exc)})
     finally:
-        poll_module.get_snowluma_client = original_client
-        poll_module.is_feature_enabled = original_enabled
         review.processed_status = original_status
         review.cleanup_state = original_cleanup
     return out

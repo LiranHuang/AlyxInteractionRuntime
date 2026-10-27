@@ -3213,6 +3213,30 @@ def test_join_workflows_card_rename_uses_only_framework_bridge() -> None:
     assert app_bridge_source.count("'/set_group_card'") == 1
 
 
+def test_join_workflows_system_request_poll_uses_only_framework_bridge() -> None:
+    poll_source = (ROOT / 'plugins/join_workflows/system_request_poll.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    for forbidden in (
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+        'from qq_agent_service.app.snowluma_client import',
+    ):
+        assert forbidden not in poll_source
+    assert 'return self._plugin.services.framework_bridge()' in poll_source
+    assert 'self._framework().list_doubt_friend_requests(20)' in poll_source
+    assert 'self._framework().list_group_system_messages(timeout_seconds=12)' in poll_source
+    assert "self._framework().feature_enabled(group_id, 'join_request_review')" in poll_source
+    assert "self._framework().feature_enabled(group_id, 'join_request_auto_approve')" in poll_source
+    assert 'config = self._framework().runtime_config()' in poll_source
+    assert 'review.processed_status' in poll_source and 'review.cleanup_state' in poll_source
+    assert sdk_source.count('def list_doubt_friend_requests(') == 1
+    assert sdk_source.count('def list_group_system_messages(') == 1
+    assert 'doubt_friend_request_lister=_list_doubt_friend_requests' in app_bridge_source
+    assert 'group_system_message_lister=_list_group_system_messages' in app_bridge_source
+    assert app_bridge_source.count("'get_group_system_msg'") == 1
+
+
 
 
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
@@ -3457,6 +3481,7 @@ if __name__ == '__main__':
     test_join_workflows_owns_newcomer_followup_operations()
     test_join_workflows_welcome_and_followup_use_only_framework_bridge()
     test_join_workflows_card_rename_uses_only_framework_bridge()
+    test_join_workflows_system_request_poll_uses_only_framework_bridge()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()

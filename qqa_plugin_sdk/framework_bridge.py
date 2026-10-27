@@ -29,6 +29,14 @@ class GroupCardSetter(Protocol):
     def __call__(self, group_id: str, user_id: str, card: str, timeout_seconds: int) -> dict[str, Any]: ...
 
 
+class DoubtFriendRequestLister(Protocol):
+    def __call__(self, count: int) -> dict[str, Any]: ...
+
+
+class GroupSystemMessageLister(Protocol):
+    def __call__(self, timeout_seconds: int) -> dict[str, Any]: ...
+
+
 class PersistentQQMASubmitter(Protocol):
     def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
 
@@ -59,6 +67,8 @@ class FrameworkBridge:
     system_master_lookup: UserRoleFact | None = None
     group_member_info_lookup: GroupMemberInfoFact | None = None
     group_card_setter: GroupCardSetter | None = None
+    doubt_friend_request_lister: DoubtFriendRequestLister | None = None
+    group_system_message_lister: GroupSystemMessageLister | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
@@ -115,6 +125,18 @@ class FrameworkBridge:
         if self.group_card_setter is None:
             raise RuntimeError('group card setter is not configured')
         value = self.group_card_setter(str(group_id), str(user_id), str(card), int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def list_doubt_friend_requests(self, count: int) -> dict[str, Any]:
+        if self.doubt_friend_request_lister is None:
+            raise RuntimeError('doubt friend request lister is not configured')
+        value = self.doubt_friend_request_lister(int(count))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def list_group_system_messages(self, *, timeout_seconds: int = 12) -> dict[str, Any]:
+        if self.group_system_message_lister is None:
+            raise RuntimeError('group system message lister is not configured')
+        value = self.group_system_message_lister(int(timeout_seconds))
         return dict(value) if isinstance(value, dict) else {}
 
     def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:

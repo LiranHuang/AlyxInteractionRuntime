@@ -4,9 +4,6 @@ import threading
 import time
 from typing import Any, TYPE_CHECKING
 
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.join_workflows import review
 
 if TYPE_CHECKING:
@@ -90,8 +87,11 @@ class SystemRequestPoller:
     def _audit(self, event_type: str, **details: Any) -> None:
         self._plugin.services.audit(event_type, **details)
 
+    def _framework(self):
+        return self._plugin.services.framework_bridge()
+
     def poll_doubt_friend_once(self) -> dict[str, Any]:
-        response = get_snowluma_client().get_doubt_friends_add_request(count=20)
+        response = self._framework().list_doubt_friend_requests(20)
         body = response.get('body') if isinstance(response.get('body'), dict) else {}
         if not bool(response.get('ok', False)):
             self._audit('friend_request_system_poll_failed', status_code=int(response.get('status_code') or 0), message=str(body.get('message') or body.get('wording') or '')[:160])
@@ -118,7 +118,7 @@ class SystemRequestPoller:
         return {'ok': True, 'polled': len(rows), 'handled': handled, 'skipped': skipped}
 
     def poll_group_join_once(self) -> dict[str, Any]:
-        response = get_snowluma_client().call_background_api('get_group_system_msg', {}, timeout=12)
+        response = self._framework().list_group_system_messages(timeout_seconds=12)
         body = response.get('body') if isinstance(response.get('body'), dict) else {}
         if not bool(response.get('ok', False)):
             self._audit('join_request_system_poll_failed', status_code=int(response.get('status_code') or 0), message=str(body.get('message') or body.get('wording') or '')[:160])
@@ -147,7 +147,10 @@ class SystemRequestPoller:
                 self._audit('join_request_system_poll_row_skipped', reason='missing_required_fields', row_keys=sorted(str(key) for key in row.keys())[:20])
                 continue
             group_id, user_id, flag = str(event['group_id']), str(event['user_id']), str(event['flag'])
-            if not (is_feature_enabled(group_id, 'join_request_review') or is_feature_enabled(group_id, 'join_request_auto_approve')):
+            if not (
+                self._framework().feature_enabled(group_id, 'join_request_review')
+                or self._framework().feature_enabled(group_id, 'join_request_auto_approve')
+            ):
                 skipped += 1
                 self._audit('join_request_system_poll_group_disabled', group_id=group_id, user_id=user_id, flag=flag)
                 continue
@@ -174,7 +177,7 @@ class SystemRequestPoller:
             kind = 'join' if poll_join_next else 'friend'
             try:
                 if kind == 'join':
-                    config = load_runtime_config()
+                    config = self._framework().runtime_config()
                     enabled = bool((config.get('join_request_review') or {}).get('enabled', False)) if isinstance(config, dict) else False
                     result = self.poll_group_join_once() if enabled else {'ok': True, 'polled': 0, 'handled': 0}
                 else:
