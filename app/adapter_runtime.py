@@ -8,10 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import os
+import re
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
 import yaml
+
+
+_HTTP_FIELD_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,11 +107,11 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     enabled = auth_config.get('enabled')
     if not isinstance(enabled, bool):
         raise RuntimeError('adapter_runtime_snowluma_auth_enabled_invalid')
-    header_name = str(auth_config.get('header_name') or '').strip()
-    if not header_name:
+    header_name = auth_config.get('header_name')
+    if not isinstance(header_name, str) or not _HTTP_FIELD_NAME_RE.fullmatch(header_name):
         raise RuntimeError('adapter_runtime_snowluma_auth_header_invalid')
-    token = str(auth_config.get('token') or '')
-    if enabled and not token:
+    token = auth_config.get('token')
+    if not isinstance(token, str) or (enabled and not token.strip()):
         raise RuntimeError('adapter_runtime_snowluma_auth_token_invalid')
     return QQAdapterRuntime(
         provider_id='snowluma',
