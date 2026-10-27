@@ -69,10 +69,6 @@ class MessageDeleter(Protocol):
     def __call__(self, message_id: str, group_id: str, user_id: str) -> dict[str, Any]: ...
 
 
-class AclRoleSummaryReader(Protocol):
-    def __call__(self, filter_key: str | None) -> str: ...
-
-
 class AclRoleMembersLookup(Protocol):
     def __call__(self, role: str) -> list[str]: ...
 
@@ -121,7 +117,6 @@ class FrameworkBridge:
     image_segment_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     message_deleter: MessageDeleter | None = None
     beijing_iso_factory: Callable[[], str] | None = None
-    acl_role_summary_reader: AclRoleSummaryReader | None = None
     acl_role_members_lookup: AclRoleMembersLookup | None = None
     acl_role_granter: AclRoleMutator | None = None
     acl_role_revoker: AclRoleMutator | None = None
@@ -299,11 +294,6 @@ class FrameworkBridge:
         if self.beijing_iso_factory is None:
             raise RuntimeError('beijing ISO clock is not configured')
         return str(self.beijing_iso_factory() or '')
-
-    def acl_role_summary(self, filter_key: str | None = None) -> str:
-        if self.acl_role_summary_reader is None:
-            raise RuntimeError('ACL role summary reader is not configured')
-        return str(self.acl_role_summary_reader(str(filter_key) if filter_key else None) or '')
 
     def acl_role_members(self, role: str) -> list[str]:
         if self.acl_role_members_lookup is None:

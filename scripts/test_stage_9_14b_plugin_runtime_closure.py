@@ -137,6 +137,22 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     assert 'parse_acl_command(content)' not in source
 
 
+def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:
+    core = (ROOT / 'qq_agent_service/app/acl.py').read_text(encoding='utf-8')
+    sdk_bridge = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    acl_admin = (ROOT / 'plugins/acl_admin/plugin.py').read_text(encoding='utf-8')
+    for retired in ('def acl_summary(', 'get_wotb_bindings_path', '_load_global_wotb_bindings', '_division_alias', '_clan_from_binding'):
+        assert retired not in core
+    assert 'AclRoleSummaryReader' not in sdk_bridge
+    assert 'acl_role_summary_reader' not in sdk_bridge
+    assert 'def acl_role_summary(' not in sdk_bridge
+    assert 'acl_summary' not in app_bridge
+    assert 'acl_role_summary_reader' not in app_bridge
+    assert "plugin_service('wotb')" in acl_admin
+    assert 'qq_agent_service.app' not in acl_admin
+
+
 def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
     source = (ROOT / 'plugins/startup_wake_notice/runtime.py').read_text(encoding='utf-8')
     for forbidden in (

@@ -12,6 +12,10 @@ from plugins.acl_admin.plugin import (
 from plugins.non_at_business import runtime as non_at
 from qq_agent_service.app import router
 from qqa_plugin_sdk import PluginContext
+from qqa_core import PluginRuntime
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class Patch:
@@ -106,9 +110,19 @@ def test_non_at_reuses_named_acl_operation_for_list_only() -> None:
     assert non_at._acl_admin_try_handle('普通聊天', {'user_id': 'u1', 'scene': 'group', '_plugin_dispatch_named': lambda *_args: {'decision': {'outcome': 'failed', 'error': 'unavailable'}}}) is None
 
 
+def test_configured_acl_admin_target_load_has_no_wotb_dependency() -> None:
+    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
+    host = runtime.host()
+    manifest = next(item for item in host.manifests if item.name == 'acl_admin')
+    assert manifest.depends_on == []
+    assert host.get_plugin('acl_admin') is not None
+    assert all(item.name != 'wotb' for item in host.plugins)
+
+
 if __name__ == '__main__':
     test_classifier_is_side_effect_free_and_strict()
     test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed()
     test_router_command_receipt_is_typed_and_unavailable_is_terminal()
     test_non_at_reuses_named_acl_operation_for_list_only()
+    test_configured_acl_admin_target_load_has_no_wotb_dependency()
     print('OK: ACL administration plugin boundary')

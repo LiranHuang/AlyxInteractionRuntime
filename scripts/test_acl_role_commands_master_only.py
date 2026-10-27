@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import json
+import tempfile
 from pathlib import Path
 
 from plugins.acl_admin import plugin as acl_admin
@@ -8,7 +10,7 @@ from qq_agent_service.app import acl
 from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
-def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant=lambda _user_id, _role: None, revoke=lambda _user_id, _role: None) -> acl_admin.AclAdminPlugin:
+def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant=lambda _user_id, _role: None, revoke=lambda _user_id, _role: None, service_lookup=None) -> acl_admin.AclAdminPlugin:
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=Path('.'), service_root=Path('.'),
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
@@ -17,7 +19,7 @@ def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant
         system_master_lookup=is_master, acl_role_members_lookup=members,
         acl_role_granter=grant, acl_role_revoker=revoke,
     )
-    return acl_admin.AclAdminPlugin(services=PluginServices(framework=bridge))
+    return acl_admin.AclAdminPlugin(services=PluginServices(framework=bridge, service_lookup=service_lookup))
 
 
 def _handle(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
@@ -63,8 +65,91 @@ def test_missing_duplicate_and_system_master_target_are_denied_without_writes() 
     assert writes == []
 
 
+def test_role_members_exposes_normalized_masters_in_primary_order() -> None:
+    previous_path = acl.ACL_PATH
+    with tempfile.TemporaryDirectory() as temp_dir:
+        acl.ACL_PATH = Path(temp_dir) / 'acl.json'
+        try:
+            acl.ACL_PATH.write_text(json.dumps({
+                'master': 'primary',
+                'masters': ['secondary', 'primary', 'secondary'],
+                'roles': {'leaders': ['leader'], 'deputies': ['deputy']},
+            }), encoding='utf-8')
+            assert acl.role_members('system_master') == ['primary', 'secondary']
+            assert acl.role_members('master') == ['primary', 'secondary']
+            assert acl.role_members('leader') == ['leader']
+            assert acl.role_members('deputy') == ['deputy']
+        finally:
+            acl.ACL_PATH = previous_path
+
+
+def test_acl_list_uses_optional_wotb_presentation_without_expanding_masters() -> None:
+    class WotbService:
+        def __init__(self) -> None:
+            self.rows = {
+                'primary': {'nickname': 'Primary', 'division': 'HHC-A'},
+                'secondary': {'nickname': 'Secondary', 'division': 'HHC-B'},
+                'leader-a': {'nickname': 'Leader A', 'division': 'HHC-A', 'region': 'asia', 'account_id': 'same'},
+                'leader-duplicate': {'nickname': 'Leader duplicate', 'division': 'HHC-A', 'region': 'asia', 'account_id': 'same'},
+                'leader-b': {'nickname': 'Leader B', 'division': 'HHC-B'},
+                'deputy-a': {'nickname': 'Deputy A', 'division': 'HHC-A'},
+            }
+
+        def binding_for_user(self, user_id: str):
+            return self.rows.get(str(user_id))
+
+    members = {
+        'system_master': ['primary', 'secondary'],
+        'leader': ['leader-a', 'leader-duplicate', 'leader-b'],
+        'deputy': ['deputy-a', 'unbound'],
+    }
+    plugin = _plugin(members=lambda role: list(members.get(role, [])), service_lookup=lambda name: WotbService() if name == 'wotb' else None)
+    reply = _handle(plugin, {'content': '干部列表'})['reply']
+    assert '【System Master｜1】\n• Primary｜HHC-A' in reply
+    assert 'Secondary' not in reply
+    assert '【团长｜2】\n• Leader A｜HHC-A\n• Leader B｜HHC-B' in reply
+    assert 'Leader duplicate' not in reply
+    assert '【副团长｜2】\n• Deputy A｜HHC-A\n• 未绑定｜QQ unbound' in reply
+
+    filtered = _handle(plugin, {'content': '干部列表 A'})['reply']
+    assert 'System Master' not in filtered
+    assert '【团长｜1】\n• Leader A｜HHC-A' in filtered
+    assert 'Leader B' not in filtered
+    assert '【副团长｜1】\n• Deputy A｜HHC-A' in filtered
+
+
+def test_acl_list_and_mutation_degrade_safely_when_wotb_is_unavailable_or_malformed() -> None:
+    members = {'system_master': ['primary'], 'leader': ['leader'], 'deputy': []}
+    for lookup in (
+        None,
+        lambda _name: None,
+        lambda _name: object(),
+        lambda _name: type('BrokenWotb', (), {'binding_for_user': lambda _self, _user_id: ['not-a-mapping']})(),
+        lambda _name: type('FailingWotb', (), {'binding_for_user': lambda _self, _user_id: (_ for _ in ()).throw(RuntimeError('unavailable'))})(),
+    ):
+        plugin = _plugin(members=lambda role: list(members.get(role, [])), service_lookup=lookup)
+        decision = _handle(plugin, {'content': '干部列表'})
+        assert decision['outcome'] == 'handled'
+        assert '• 未绑定｜QQ primary' in decision['reply']
+        assert '• 未绑定｜QQ leader' in decision['reply']
+
+    writes: list[tuple[str, str]] = []
+    plugin = _plugin(
+        is_master=lambda user_id: str(user_id) == 'primary',
+        members=lambda _role: [],
+        grant=lambda target, role: writes.append((str(target), str(role))),
+        service_lookup=lambda _name: None,
+    )
+    decision = _handle(plugin, {'content': '授权团长 123456', 'actor_user_id': 'primary'})
+    assert decision['reply'] == '授权团长成功喵。'
+    assert writes == [('123456', 'leader')]
+
+
 if __name__ == '__main__':
     test_legacy_self_service_acl_commands_are_not_parsed()
     test_non_master_cannot_use_invite_code_to_grant_role()
     test_missing_duplicate_and_system_master_target_are_denied_without_writes()
+    test_role_members_exposes_normalized_masters_in_primary_order()
+    test_acl_list_uses_optional_wotb_presentation_without_expanding_masters()
+    test_acl_list_and_mutation_degrade_safely_when_wotb_is_unavailable_or_malformed()
     print('OK: ACL role commands are system-master only')

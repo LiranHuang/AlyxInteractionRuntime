@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -70,6 +71,53 @@ def _event(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {'event_type': event_type, 'payload': payload}
 
 
+def _division_alias(value: str | None) -> str | None:
+    key = str(value or '').strip().upper()
+    if not key:
+        return None
+    aliases = {
+        '总部': 'HHC',
+        'HHC': 'HHC',
+        'A团': 'HHC-A', 'A': 'HHC-A', 'HHC-A': 'HHC-A',
+        'B团': 'HHC-B', 'B': 'HHC-B', 'HHC-B': 'HHC-B',
+        'C团': 'HHC-C', 'C': 'HHC-C', 'HHC-C': 'HHC-C',
+        'K团': 'HHC-K', 'K': 'HHC-K', 'HHC-K': 'HHC-K',
+        'L团': 'HHC-L', 'L': 'HHC-L', 'HHC-L': 'HHC-L',
+        'M团': 'HHC-M', 'M': 'HHC-M', 'HHC-M': 'HHC-M',
+        'R团': 'HHC-R', 'R': 'HHC-R', 'HHC-R': 'HHC-R',
+        'S团': 'HHC-S', 'S': 'HHC-S', 'HHC-S': 'HHC-S',
+        'U团': 'HHC-U', 'U': 'HHC-U', 'HHC-U': 'HHC-U',
+        'V团': 'HHC-V', 'V': 'HHC-V', 'HHC-V': 'HHC-V',
+        'HCSR': 'HCSR',
+    }
+    return aliases.get(key)
+
+
+def _clan_from_binding(row: Mapping[str, Any] | None) -> str:
+    if not isinstance(row, Mapping):
+        return ''
+    clan = row.get('clan') if isinstance(row.get('clan'), Mapping) else {}
+    for value in (clan.get('clan_tag'), row.get('clan_tag'), row.get('division'), row.get('qq_display_name')):
+        text = str(value or '').strip()
+        if not text:
+            continue
+        if text.upper().startswith(('HHC', 'HCSR')):
+            return text.upper().split()[0]
+        mapped = _division_alias(text.split()[0])
+        if mapped:
+            return mapped
+    return '暂无分团'
+
+
+def _display_name(row: Mapping[str, Any] | None, user_id: str) -> str:
+    if isinstance(row, Mapping):
+        for key in ('nickname', 'game_id', 'account_name', 'name'):
+            value = str(row.get(key) or '').strip()
+            if value:
+                return value
+    return f'未绑定｜QQ {user_id}'
+
+
 class AclAdminPlugin:
     """Expose user-facing role commands without duplicating canonical ACL state."""
 
@@ -87,6 +135,58 @@ class AclAdminPlugin:
         action, _target = _parse_acl_command(str(payload.get('content') or ''))
         return {'outcome': 'recognized' if action else 'pass'}
 
+    def _wotb_binding_for_user(self, user_id: str) -> dict[str, Any] | None:
+        """Use the enabled WoTB plugin only to enrich ACL-list presentation."""
+        try:
+            service = self.services.plugin_service('wotb')
+            lookup = getattr(service, 'binding_for_user', None)
+            value = lookup(str(user_id)) if callable(lookup) else None
+            return dict(value) if isinstance(value, Mapping) else None
+        except Exception:
+            return None
+
+    def _acl_list(self, framework, filter_key: str | None) -> str:
+        wanted_clan = _division_alias(filter_key)
+
+        def _fmt(values: list[str]) -> tuple[str, int]:
+            rows: list[str] = []
+            seen_accounts: set[str] = set()
+            for value in values:
+                row = self._wotb_binding_for_user(value)
+                clan = _clan_from_binding(row)
+                if wanted_clan and clan != wanted_clan:
+                    continue
+                if isinstance(row, Mapping):
+                    server = str(row.get('region') or row.get('server') or '').strip().lower()
+                    account_id = str(row.get('account_id') or '').strip()
+                    account_key = f'{server}:{account_id}' if server and account_id else ''
+                    if account_key and account_key in seen_accounts:
+                        continue
+                    if account_key:
+                        seen_accounts.add(account_key)
+                rows.append(f'• {_display_name(row, value)}｜{clan}' if isinstance(row, Mapping) else f'• 未绑定｜QQ {value}')
+            if not rows:
+                return '无', 0
+            return '\n'.join(rows), len(rows)
+
+        masters = framework.acl_role_members('system_master')
+        master = masters[0] if masters else ''
+        leader_text, leader_count = _fmt(framework.acl_role_members('leader'))
+        deputy_text, deputy_count = _fmt(framework.acl_role_members('deputy'))
+        suffix = f'｜{wanted_clan}' if wanted_clan else ''
+        if filter_key and not wanted_clan:
+            suffix = f'｜筛选未识别:{str(filter_key).strip()}'
+
+        sections: list[str] = []
+        if not wanted_clan:
+            master_text, master_count = _fmt([master] if master else [])
+            sections.append(f'【System Master｜{master_count}】\n{master_text}')
+        sections.extend([
+            f'【团长｜{leader_count}】\n{leader_text}',
+            f'【副团长｜{deputy_count}】\n{deputy_text}',
+        ])
+        return (f'Alyx 权限列表喵{suffix}：\n\n' + '\n\n'.join(sections))[:1400]
+
     def _handle(self, payload: dict[str, Any]) -> dict[str, Any]:
         action, parsed_target = _parse_acl_command(str(payload.get('content') or ''))
         if not action or not _allowed_action(payload, action):
@@ -95,7 +195,7 @@ class AclAdminPlugin:
         framework = self.services.framework_bridge()
         target = _command_target(payload, parsed_target)
         if action == 'list':
-            return {'outcome': 'handled', 'reply': framework.acl_role_summary(target), 'audit_events': []}
+            return {'outcome': 'handled', 'reply': self._acl_list(framework, target), 'audit_events': []}
 
         role = 'leader' if action in {'grant_leader', 'revoke_leader'} else 'deputy'
         auth_action = 'grant' if action.startswith('grant') else 'revoke'
