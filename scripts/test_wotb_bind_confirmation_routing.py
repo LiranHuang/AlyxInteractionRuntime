@@ -31,6 +31,9 @@ def _chat_gate_bypass(plugin: WotbPlugin, text: str, *, help_command: object = F
 
 
 def main() -> None:
+    assert wotb_stats.fetch_player_profile_frontend.__module__ == 'plugins.wotb.frontend_realtime'  # noqa: SLF001
+    assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_frontend_realtime.py').exists()
+
     formatter_module_path = Path(wotb_stats.wotb_formatter.__file__).resolve()  # noqa: SLF001
     assert formatter_module_path == ROOT / 'plugins' / 'wotb' / 'formatter.py'
     assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_formatter.py').exists()

@@ -28,7 +28,7 @@ from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
 from qq_agent_service.app import wotb_resolver
 from qq_agent_service.app import wotb_binding
-from qq_agent_service.app.wotb_frontend_realtime import fetch_frontend_last_battle_quick, fetch_player_profile_frontend
+from plugins.wotb.frontend_realtime import fetch_frontend_last_battle_quick, fetch_player_profile_frontend
 from plugins.group_card_audit.runtime import parse_group_card
 from qq_agent_service.app.wotb_blitzstars_client import (
     BlitzStarsClient,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.app import wotb_frontend_realtime
+from plugins.wotb import frontend_realtime as wotb_frontend_realtime
 from qq_agent_service.app import wotb_binding
 from qq_agent_service.app.wotb_blitzstars_client import BlitzStarsClient, BlitzStarsUnavailable
 from plugins.wotb import runtime as wotb_stats
