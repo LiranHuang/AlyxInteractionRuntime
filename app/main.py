@@ -37,7 +37,6 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.group_registry import get_groups_for_feature  # type: ignore
 from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
@@ -1291,7 +1290,6 @@ async def admin_config(request: Request):
         'private_allowed_users': acl.get('private_allowed_users', []),
         'rate_limit': CFG.get('rate_limit', {}),
         'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
-        'weekly_report_target_groups': get_groups_for_feature('weekly_report'),
         'admin_enabled': admin_enabled(),
     }
 

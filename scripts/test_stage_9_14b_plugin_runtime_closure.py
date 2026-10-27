@@ -1853,6 +1853,16 @@ def test_group_memory_capture_is_a_manifest_declared_admitted_action() -> None:
     assert 'operation: memory.group_capture.v1' in config
 
 
+def test_admin_config_does_not_project_weekly_plugin_scope() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    route = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_config')
+    result = next(node.value for node in route.body if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict))
+    keys = {str(key.value) for key in result.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+    assert keys == {'allowed_groups', 'private_allowed_users', 'rate_limit', 'backend_mode', 'admin_enabled'}
+    assert 'weekly_report_target_groups' not in source
+    assert 'get_groups_for_feature' not in source
+
+
 def test_admin_knowledge_uses_native_read_only_snapshot_owner() -> None:
     from app import main
     from qq_agent_service.app import knowledge_base
@@ -3623,6 +3633,7 @@ if __name__ == '__main__':
     test_moderation_group_recall_transport_is_framework_bridge_owned()
     test_moderation_user_poke_reply_is_plugin_owned()
     test_group_memory_capture_is_a_manifest_declared_admitted_action()
+    test_admin_config_does_not_project_weekly_plugin_scope()
     test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
     test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
