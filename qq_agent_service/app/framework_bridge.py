@@ -59,6 +59,25 @@ def _list_group_system_messages(timeout_seconds: int) -> dict[str, Any]:
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _kick_group_member(group_id: str, user_id: str, reject_add_request: bool, timeout_seconds: int) -> dict[str, Any]:
+    value = get_snowluma_client().call_api(
+        'set_group_kick',
+        {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': bool(reject_add_request)},
+        timeout=int(timeout_seconds),
+    )
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _set_friend_add_request(flag: str, approve: bool, remark: str) -> dict[str, Any]:
+    value = get_snowluma_client().set_friend_add_request(flag, approve=bool(approve), remark=str(remark))
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _set_doubt_friends_add_request(flag: str, approve: bool) -> dict[str, Any]:
+    value = get_snowluma_client().set_doubt_friends_add_request(flag, approve=bool(approve))
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
     try:
         sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
@@ -110,6 +129,9 @@ def build_framework_bridge() -> FrameworkBridge:
         group_card_setter=_set_group_card,
         doubt_friend_request_lister=_list_doubt_friend_requests,
         group_system_message_lister=_list_group_system_messages,
+        group_member_kicker=_kick_group_member,
+        friend_request_setter=_set_friend_add_request,
+        doubt_friend_request_setter=_set_doubt_friends_add_request,
         persistent_qqma_submitter=generate_reply_via_persistent_session,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,

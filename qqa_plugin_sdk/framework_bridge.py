@@ -37,6 +37,18 @@ class GroupSystemMessageLister(Protocol):
     def __call__(self, timeout_seconds: int) -> dict[str, Any]: ...
 
 
+class GroupMemberKicker(Protocol):
+    def __call__(self, group_id: str, user_id: str, reject_add_request: bool, timeout_seconds: int) -> dict[str, Any]: ...
+
+
+class FriendRequestSetter(Protocol):
+    def __call__(self, flag: str, approve: bool, remark: str) -> dict[str, Any]: ...
+
+
+class DoubtFriendRequestSetter(Protocol):
+    def __call__(self, flag: str, approve: bool) -> dict[str, Any]: ...
+
+
 class PersistentQQMASubmitter(Protocol):
     def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
 
@@ -69,6 +81,9 @@ class FrameworkBridge:
     group_card_setter: GroupCardSetter | None = None
     doubt_friend_request_lister: DoubtFriendRequestLister | None = None
     group_system_message_lister: GroupSystemMessageLister | None = None
+    group_member_kicker: GroupMemberKicker | None = None
+    friend_request_setter: FriendRequestSetter | None = None
+    doubt_friend_request_setter: DoubtFriendRequestSetter | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
@@ -137,6 +152,24 @@ class FrameworkBridge:
         if self.group_system_message_lister is None:
             raise RuntimeError('group system message lister is not configured')
         value = self.group_system_message_lister(int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def kick_group_member(self, group_id: str, user_id: str, *, reject_add_request: bool, timeout_seconds: int = 12) -> dict[str, Any]:
+        if self.group_member_kicker is None:
+            raise RuntimeError('group member kicker is not configured')
+        value = self.group_member_kicker(str(group_id), str(user_id), bool(reject_add_request), int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def set_friend_add_request(self, flag: str, *, approve: bool, remark: str) -> dict[str, Any]:
+        if self.friend_request_setter is None:
+            raise RuntimeError('friend request setter is not configured')
+        value = self.friend_request_setter(str(flag), bool(approve), str(remark))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def set_doubt_friends_add_request(self, flag: str, *, approve: bool) -> dict[str, Any]:
+        if self.doubt_friend_request_setter is None:
+            raise RuntimeError('doubt friend request setter is not configured')
+        value = self.doubt_friend_request_setter(str(flag), bool(approve))
         return dict(value) if isinstance(value, dict) else {}
 
     def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:

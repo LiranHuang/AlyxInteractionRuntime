@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from app.main import _is_system_event_ignored_for_chat
-from plugins.join_workflows import plugin as join_workflows_plugin
 from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION, JoinWorkflowsPlugin
-from qqa_plugin_sdk import PluginContext, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def assert_ignored(body: dict, expected_prefix: str) -> None:
@@ -20,19 +19,23 @@ def assert_not_ignored(body: dict) -> None:
 def assert_main_group_invite_guard() -> None:
     calls: list[tuple[str, dict, int]] = []
     downstream: list[dict] = []
-    plugin = JoinWorkflowsPlugin(services=PluginServices())
+    runtime_config = {'staging': {'outbound_dry_run': False}}
 
     class FakeSnowlumaClient:
         def call_api(self, api: str, params: dict, timeout: int = 0) -> dict:
             calls.append((api, dict(params), timeout))
             return {'ok': True, 'status_code': 200}
 
-    orig_client = join_workflows_plugin.get_snowluma_client
-    orig_dry_run = join_workflows_plugin._outbound_dry_run
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=__import__('pathlib').Path('.'), service_root=__import__('pathlib').Path('.'),
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None, preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value, worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {}, mark_group_essence=lambda _message_id: {},
+        runtime_config_loader=lambda: runtime_config,
+        group_member_kicker=lambda group_id, user_id, reject_add_request, timeout_seconds: calls.append(('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': reject_add_request}, timeout_seconds)) or {'ok': True, 'status_code': 200},
+    )
+    plugin = JoinWorkflowsPlugin(services=PluginServices(framework=bridge))
     orig_downstream = plugin.handle_group_increase
     try:
-        join_workflows_plugin.get_snowluma_client = lambda: FakeSnowlumaClient()
-        join_workflows_plugin._outbound_dry_run = lambda: False
         plugin.handle_group_increase = lambda event, *, audit: downstream.append(dict(event)) or {'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
         result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
@@ -94,7 +97,7 @@ def assert_main_group_invite_guard() -> None:
         })).to_legacy()
         assert isinstance(external, dict) and external['decision']['body']['rename_result'] == {'handled': True}, external
         assert not calls, calls
-        join_workflows_plugin._outbound_dry_run = lambda: True
+        runtime_config['staging']['outbound_dry_run'] = True
         dry_run = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
             '_qqa_internal_payload': {'hook': 'notice.group_increase', 'transport': 'snowluma', 'event': {'group_id': '111840729', 'user_id': '2598066179', 'sub_type': 'invite', 'operator_id': '123456789'}},
@@ -102,8 +105,6 @@ def assert_main_group_invite_guard() -> None:
         assert isinstance(dry_run, dict) and dry_run['decision']['body']['invite_guard_result'].get('status') == 'dry_run_kicked_unauthorized_inviter', dry_run
         assert not calls, calls
     finally:
-        join_workflows_plugin.get_snowluma_client = orig_client
-        join_workflows_plugin._outbound_dry_run = orig_dry_run
         plugin.handle_group_increase = orig_downstream
 
 

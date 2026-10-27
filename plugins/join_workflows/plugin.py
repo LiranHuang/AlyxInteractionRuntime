@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
 JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION = 'join_workflows.group_add_request.v1'
@@ -17,8 +15,8 @@ MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
 
-def _outbound_dry_run() -> bool:
-    config = load_runtime_config()
+def _outbound_dry_run(framework) -> bool:
+    config = framework.runtime_config()
     return bool((config.get('staging', {}) or {}).get('outbound_dry_run', False) or (config.get('outbound', {}) or {}).get('dry_run', False))
 
 
@@ -103,11 +101,11 @@ class JoinWorkflowsPlugin:
             return {'handled': False, 'status': 'allowed_inviter', 'operator_id': operator_id}
 
         audit('main_group_invite_guard_kick_started', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
-        if _outbound_dry_run():
+        if _outbound_dry_run(self.services.framework_bridge()):
             audit('main_group_invite_guard_kick_dry_run', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id})
             return {'handled': True, 'status': 'dry_run_kicked_unauthorized_inviter', 'operator_id': operator_id, 'success': True}
         try:
-            result = get_snowluma_client().call_api('set_group_kick', {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': False}, timeout=12)
+            result = self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)
         except Exception as exc:
             audit('main_group_invite_guard_kick_failed', {'group_id': group_id, 'user_id': user_id, 'operator_id': operator_id, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
             return {'handled': True, 'status': 'kick_failed', 'operator_id': operator_id, 'success': False, 'error': exc.__class__.__name__}
@@ -220,8 +218,8 @@ class JoinWorkflowsPlugin:
             self.services.audit('friend_request_auto_approve_failed', source=source, user_id=user_id, reason='missing_flag')
             return {'outcome': 'processed', 'result': {'accepted': True, 'handled': True, 'status': 'failed', 'reason': 'missing_flag'}}
         try:
-            client = get_snowluma_client()
-            result = client.set_doubt_friends_add_request(flag, approve=True) if channel == 'doubt_friend_request' else client.set_friend_add_request(flag, approve=True, remark='')
+            framework = self.services.framework_bridge()
+            result = framework.set_doubt_friends_add_request(flag, approve=True) if channel == 'doubt_friend_request' else framework.set_friend_add_request(flag, approve=True, remark='')
             if not isinstance(result, dict):
                 raise TypeError('friend_request_approval_result_invalid')
         except Exception as exc:

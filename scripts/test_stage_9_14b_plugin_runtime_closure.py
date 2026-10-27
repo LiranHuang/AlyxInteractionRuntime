@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qqa_core import PluginHost, PluginRuntime
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
 
 
 def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
@@ -3017,7 +3017,6 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
     from qqa_core.plugin_host import PluginHost
     from plugins.join_workflows.plugin import JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION, JoinWorkflowsPlugin
 
-    plugin = JoinWorkflowsPlugin()
     calls: list[tuple[str, str, dict]] = []
 
     class Client:
@@ -3029,11 +3028,16 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
             calls.append(('doubt', str(flag), {'approve': approve}))
             return {'ok': True}
 
-    import plugins.join_workflows.plugin as plugin_module
-    original_client = plugin_module.get_snowluma_client
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None, preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value, worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {}, mark_group_essence=lambda _message_id: {},
+        friend_request_setter=lambda flag, approve, remark: Client().set_friend_add_request(flag, approve=approve, remark=remark),
+        doubt_friend_request_setter=lambda flag, approve: Client().set_doubt_friends_add_request(flag, approve=approve),
+    )
+    plugin = JoinWorkflowsPlugin(services=PluginServices(framework=bridge))
     original_runtime = main.plugin_runtime
     try:
-        plugin_module.get_snowluma_client = lambda: Client()
         result = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
             '_qqa_internal_payload': {'event': {'flag': 'friend-1'}, 'hook': 'request.friend', 'transport': 'qqbot'},
@@ -3069,7 +3073,6 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
         }
         assert calls[-1] == ('friend', 'friend-2', {'approve': True, 'remark': ''})
     finally:
-        plugin_module.get_snowluma_client = original_client
         main.plugin_runtime = original_runtime
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
@@ -3235,6 +3238,24 @@ def test_join_workflows_system_request_poll_uses_only_framework_bridge() -> None
     assert 'doubt_friend_request_lister=_list_doubt_friend_requests' in app_bridge_source
     assert 'group_system_message_lister=_list_group_system_messages' in app_bridge_source
     assert app_bridge_source.count("'get_group_system_msg'") == 1
+
+
+def test_join_workflows_entry_uses_only_framework_bridge() -> None:
+    plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.config_service import' not in plugin_source
+    assert 'from qq_agent_service.app.snowluma_client import' not in plugin_source
+    assert 'config = framework.runtime_config()' in plugin_source
+    assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
+    assert 'framework.set_doubt_friends_add_request(flag, approve=True)' in plugin_source
+    assert "framework.set_friend_add_request(flag, approve=True, remark='')" in plugin_source
+    for method in ('kick_group_member', 'set_friend_add_request', 'set_doubt_friends_add_request'):
+        assert sdk_source.count(f'def {method}(') == 1
+    assert "'set_group_kick'" in app_bridge_source
+    assert 'group_member_kicker=_kick_group_member' in app_bridge_source
+    assert 'friend_request_setter=_set_friend_add_request' in app_bridge_source
+    assert 'doubt_friend_request_setter=_set_doubt_friends_add_request' in app_bridge_source
 
 
 
@@ -3482,6 +3503,7 @@ if __name__ == '__main__':
     test_join_workflows_welcome_and_followup_use_only_framework_bridge()
     test_join_workflows_card_rename_uses_only_framework_bridge()
     test_join_workflows_system_request_poll_uses_only_framework_bridge()
+    test_join_workflows_entry_uses_only_framework_bridge()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()
