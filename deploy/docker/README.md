@@ -1,0 +1,65 @@
+# AIR Docker baseline
+
+This is the supported first container topology for **Alyx Interaction Runtime**:
+SnowLuma inbound/outbound with an independently operated external OpenClaw
+Gateway for each AIR instance.
+
+It starts two containers from one pinned image:
+
+- `qqa` exposes port `18910` and hosts the Alyx QQ Adapter, Alyx Session Runtime,
+  and Alyx Plugin Runtime.
+- `worker` is private to the Compose network on port `18916` and connects to the
+  external OpenClaw Gateway.
+
+The package does not deploy or configure OpenClaw Gateway, NapCat, Codex,
+DeepSeek harness, WorkBuddy, or a generic API provider. Those selections remain
+governed by `release/alyx-runtime/capabilities.yaml`.
+
+## Instance isolation
+
+One AIR deployment handles one SnowLuma account configuration. Its Compose
+project name, host port, runtime-config root, OpenClaw config mount, Gateway
+URL/token, QQA state, logs, and media must be exclusive to that instance.
+Compose derives its container, network, and named-volume names from the
+required `ALYX_INSTANCE` project name, so two instances may share an image tag
+but must use different instance names and host ports.
+
+AIR currently does **not** support several instances sharing one external
+OpenClaw Gateway/session-state domain: their active-agent session namespaces
+can collide. Give every instance its own Gateway configuration and state domain
+until a separately validated session-namespace migration exists.
+
+## Configure
+
+Copy `air.env.example` to a separately named environment file such as
+`.env.air-alpha`, then replace every `replace-with` value. Supply a real
+external runtime-config root containing `alyx-runtime.runtime-config.yaml`,
+`alyx-runtime.bridge.yaml`, and `snowluma.yaml`; mount the instance's writable
+OpenClaw configuration directory containing `openclaw.json`; and inject that
+instance's Gateway token through a secret manager or deployment environment.
+Do not commit any environment file, runtime state, media, or OpenClaw
+configuration.
+
+The runtime configuration must set `persistent_backend.worker_url` and the
+mirror worker URL to `http://worker:18916`. It must contain an explicit ACL and
+SnowLuma account configuration. The checked-in release templates are deliberately
+incomplete and are suitable only for `docker compose config`, not for production.
+
+## Validate and run
+
+```bash
+docker compose --env-file .env.air-alpha config
+docker compose --env-file .env.air-alpha build
+docker compose --env-file .env.air-alpha up -d
+docker compose --env-file .env.air-alpha ps
+curl http://127.0.0.1:18910/health
+```
+
+The worker fails closed when its OpenClaw config mount, gateway URL, gateway
+token, or pinned OpenClaw distribution is absent. QQA fails closed when its
+external runtime, bridge, SnowLuma, or OpenClaw config file is absent.
+
+For a second SnowLuma account, use a different environment file with a
+different `ALYX_INSTANCE`, `ALYX_QQA_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
+`ALYX_OPENCLAW_CONFIG_HOST`, `QQAGENT_GATEWAY_URL`, gateway token, and Gateway
+state domain. Start it with the same commands and its own environment file.

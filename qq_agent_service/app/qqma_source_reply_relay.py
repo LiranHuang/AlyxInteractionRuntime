@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any
 
 from qq_agent_service.app.config_service import get_active_chat_agent_id
@@ -24,11 +25,36 @@ def _normalized_payload(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _source_reply_target(worker_url: str) -> str:
+    """Return the sole permitted local or Compose-internal relay target."""
+    try:
+        parsed = urlsplit(str(worker_url or '').strip())
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError('worker_url_not_allowed') from exc
+    host = str(parsed.hostname or '').lower()
+    if (
+        parsed.scheme != 'http'
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {'', '/'}
+        or port is None
+    ):
+        raise ValueError('worker_url_not_allowed')
+    allowed = (
+        (host == '127.0.0.1' and 1 <= port <= 65535)
+        or (host == 'worker' and port == 18916)
+    )
+    if not allowed:
+        raise ValueError('worker_url_not_allowed')
+    return f'http://{host}:{port}/source-reply-event'
+
+
 def forward_source_reply_event(body: dict[str, Any], worker_url: str) -> dict[str, Any]:
     payload = _normalized_payload(body)
-    target = f"{str(worker_url or '').rstrip('/')}/source-reply-event"
-    if not target.startswith('http://127.0.0.1:'):
-        raise ValueError('worker_url_must_be_loopback')
+    target = _source_reply_target(worker_url)
     request = urllib.request.Request(
         target,
         data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),

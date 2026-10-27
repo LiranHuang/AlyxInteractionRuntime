@@ -1,0 +1,66 @@
+name: ${ALYX_INSTANCE:?set ALYX_INSTANCE to a unique AIR deployment name}
+
+services:
+  qqa:
+    build:
+      context: .
+      args:
+        OPENCLAW_VERSION: ${ALYX_OPENCLAW_VERSION:-2026.10.5}
+    image: alyx-interaction-runtime:${ALYX_IMAGE_TAG:-local}
+    command: ["qqa"]
+    environment:
+      ALYX_RUNTIME_ROOT: /run/alyx/runtime
+      OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
+      OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
+      OPENCLAW_WORKSPACE_ROOT: /opt
+    volumes:
+      - ${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/run/alyx/runtime:ro
+      - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:rw
+      - alyx-state:/opt/alyx/qq_agent_service/state
+      - alyx-logs:/opt/alyx/qq_agent_service/logs
+      - alyx-openclaw-media:/var/lib/alyx/openclaw/media
+    ports:
+      - "${ALYX_QQA_PORT:-18910}:18910"
+    networks: [alyx_internal]
+    depends_on:
+      worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18910/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    build:
+      context: .
+      args:
+        OPENCLAW_VERSION: ${ALYX_OPENCLAW_VERSION:-2026.10.5}
+    image: alyx-interaction-runtime:${ALYX_IMAGE_TAG:-local}
+    command: ["worker"]
+    environment:
+      OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
+      OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
+      QQAGENT_GATEWAY_URL: ${QQAGENT_GATEWAY_URL:?set QQAGENT_GATEWAY_URL}
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
+      QQAGENT_WORKER_HOST: 0.0.0.0
+      QQAGENT_WORKER_PORT: 18916
+      QQAGENT_WORKER_SESSION_KEY: ${QQAGENT_WORKER_SESSION_KEY:?set QQAGENT_WORKER_SESSION_KEY}
+    volumes:
+      - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:rw
+      - alyx-openclaw-media:/var/lib/alyx/openclaw/media
+    networks: [alyx_internal]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18916/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+
+networks:
+  alyx_internal:
+    driver: bridge
+
+volumes:
+  alyx-state: {}
+  alyx-logs: {}
+  alyx-openclaw-media: {}

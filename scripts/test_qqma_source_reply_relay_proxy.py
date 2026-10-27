@@ -22,12 +22,14 @@ class _Response:
 
 
 def main() -> None:
-    captured = {}
+    captured = []
 
     def fake_urlopen(request, timeout):
-        captured['url'] = request.full_url
-        captured['payload'] = json.loads(request.data.decode('utf-8'))
-        captured['timeout'] = timeout
+        captured.append({
+            'url': request.full_url,
+            'payload': json.loads(request.data.decode('utf-8')),
+            'timeout': timeout,
+        })
         return _Response({'ok': True, 'duplicate': False})
 
     payload = {
@@ -40,12 +42,44 @@ def main() -> None:
     }
     with mock.patch('urllib.request.urlopen', side_effect=fake_urlopen):
         result = forward_source_reply_event(payload, 'http://127.0.0.1:18916')
+        compose_result = forward_source_reply_event(payload, 'http://worker:18916')
     assert result['ok'] is True
-    assert captured == {
-        'url': 'http://127.0.0.1:18916/source-reply-event',
-        'payload': payload,
-        'timeout': 3,
-    }
+    assert compose_result['ok'] is True
+    assert captured == [
+        {
+            'url': 'http://127.0.0.1:18916/source-reply-event',
+            'payload': payload,
+            'timeout': 3,
+        },
+        {
+            'url': 'http://worker:18916/source-reply-event',
+            'payload': payload,
+            'timeout': 3,
+        },
+    ]
+
+    rejected_worker_urls = [
+        'https://worker:18916',
+        'http://worker',
+        'http://worker:18917',
+        'http://worker.evil:18916',
+        'http://localhost:18916',
+        'http://[::1]:18916',
+        'http://127.0.0.1.evil:18916',
+        'http://127.0.0.1@evil:18916',
+        'http://worker:18916/other',
+        'http://worker:18916?target=other',
+        'http://worker:18916#other',
+    ]
+    with mock.patch('urllib.request.urlopen') as blocked_urlopen:
+        for worker_url in rejected_worker_urls:
+            try:
+                forward_source_reply_event(payload, worker_url)
+            except ValueError as exc:
+                assert str(exc) == 'worker_url_not_allowed'
+            else:
+                raise AssertionError(f'unsafe worker URL accepted: {worker_url}')
+        blocked_urlopen.assert_not_called()
 
     for invalid in [
         {**payload, 'session_key': 'agent:main:conv:test'},
@@ -59,7 +93,7 @@ def main() -> None:
         else:
             raise AssertionError(f'invalid payload accepted: {invalid.keys()}')
 
-    print(json.dumps({'ok': True, 'proxy_url': captured['url']}, ensure_ascii=False))
+    print(json.dumps({'ok': True, 'proxy_urls': [item['url'] for item in captured]}, ensure_ascii=False))
 
 
 if __name__ == '__main__':

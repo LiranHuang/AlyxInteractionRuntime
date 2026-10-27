@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> None:
+    dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
+    compose = (ROOT / 'compose.yaml').read_text(encoding='utf-8')
+    entrypoint = (ROOT / 'deploy' / 'docker' / 'entrypoint.sh').read_text(encoding='utf-8')
+    example = (ROOT / 'deploy' / 'docker' / 'air.env.example').read_text(encoding='utf-8')
+    normalized_example = ' '.join(example.replace('#', ' ').split())
+
+    assert 'node:24.18.0-bookworm-slim' in dockerfile
+    assert 'openclaw@${OPENCLAW_VERSION}' in dockerfile
+    assert 'QQAGENT_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist' in dockerfile
+    assert 'name: ${ALYX_INSTANCE:?set ALYX_INSTANCE to a unique AIR deployment name}' in compose
+    assert 'worker:' in compose and 'qqa:' in compose
+    assert 'container_name:' not in compose
+    assert 'http://worker:18916' not in compose  # The selected runtime config owns this value.
+    assert '18910}:18910' in compose
+    assert '18916}:18916' not in compose
+    assert 'OPENCLAW_WORKSPACE_ROOT: /opt' in compose
+    assert 'QQAGENT_WORKSPACE_ROOT' not in compose
+    assert 'QQAGENT_GATEWAY_URL' in compose
+    assert 'OPENCLAW_GATEWAY_TOKEN' in compose
+    assert 'QQAGENT_WORKER_SESSION_KEY: ${QQAGENT_WORKER_SESSION_KEY:?set QQAGENT_WORKER_SESSION_KEY}' in compose
+    assert 'ALYX_RUNTIME_ROOT_HOST' in compose
+    assert 'ALYX_OPENCLAW_CONFIG_HOST' in compose
+    assert 'external: true' not in compose
+    assert 'name:' not in compose.split('volumes:', 1)[1]
+    assert 'gateway_token_required' in entrypoint
+    assert 'openclaw_dist_required' in entrypoint
+    assert 'replace-with-secret-store-value' in example
+    assert 'ALYX_INSTANCE=replace-with-unique-air-instance-name' in example
+    assert 'ALYX_RUNTIME_ROOT_HOST=/replace-with/this-instance/runtime' in example
+    assert 'ALYX_OPENCLAW_CONFIG_HOST=/replace-with/this-instance/openclaw-config' in example
+    assert 'one independently operated external OpenClaw Gateway/config/state domain per AIR instance only' in normalized_example
+    assert 'One AIR deployment handles one SnowLuma account configuration.' in (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
+    assert 'does **not** support several instances sharing one external' in (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
+    for forbidden in ('/home/leon', '/mnt/d', '.openclaw/openclaw.json'):
+        assert forbidden not in dockerfile
+        assert forbidden not in compose
+    assert not (ROOT / '.dockerignore').read_text(encoding='utf-8').count('.openclaw') == 0
+    print('OK: AIR Docker contract is pinned, fail-closed, and multi-instance isolated')
+
+
+if __name__ == '__main__':
+    main()
