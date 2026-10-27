@@ -93,6 +93,9 @@ class NapCatClient:
     def get_msg(self, message_id: str | int) -> dict[str, Any]:
         return self.call_api('get_msg', {'message_id': int(message_id)})
 
+    def get_file(self, file_id: str) -> dict[str, Any]:
+        return self.call_api('get_file', {'file_id': str(file_id or '')})
+
     def send_poke(self, user_id: str | int, group_id: str | int | None = None) -> dict[str, Any]:
         return self.call_api('group_poke' if group_id else 'send_poke', {'group_id': int(group_id), 'user_id': int(user_id)} if group_id else {'user_id': int(user_id)}, 5)
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
@@ -23,6 +24,25 @@ def build_napcat_action_dispatcher(client: Any) -> Callable[[str, Mapping[str, A
         if action == 'upload_private_file': return client.call_api('upload_private_file', {'user_id': int(target), 'file': str(payload.get('file_ref') or ''), 'name': str(payload.get('name') or '')})
         if action == 'onebot_call': return client.call_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), int(payload.get('timeout') or 12))
         if action == 'onebot_background_call': return client.call_background_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), int(payload.get('timeout') or 12))
+        if action == 'get_message': return client.call_api('get_msg', {'message_id': int(payload.get('message_id') or 0)}, int(payload.get('timeout') or 15))
+        if action == 'group_member_identity':
+            response = client.call_api('get_group_member_info', {'group_id': int(payload.get('group_id') or 0), 'user_id': int(payload.get('user_id') or 0), 'no_cache': bool(payload.get('no_cache', False))})
+            body = response.get('body') if isinstance(response, Mapping) and isinstance(response.get('body'), Mapping) else {}
+            data = body.get('data') if isinstance(body.get('data'), Mapping) else {}
+            return {'ok': bool(response.get('ok')) and bool(data), 'group_id': str(payload.get('group_id') or ''), 'user_id': str(payload.get('user_id') or ''), 'card': str(data.get('card') or data.get('card_name') or ''), 'nickname': str(data.get('nickname') or data.get('nick') or data.get('user_name') or ''), 'title': str(data.get('title') or data.get('special_title') or ''), 'special_title': str(data.get('title') or data.get('special_title') or ''), 'role': str(data.get('role') or ''), 'source': 'napcat.get_group_member_info', 'error': '' if bool(response.get('ok')) else str(response.get('error') or 'napcat_api_failed')}
+        if action == 'resolve_inbound_file':
+            response = client.get_file(str(payload.get('file_id') or ''))
+            body = response.get('body') if isinstance(response, Mapping) and isinstance(response.get('body'), Mapping) else {}
+            data = body.get('data') if isinstance(body.get('data'), Mapping) else {}
+            source = str(data.get('file') or data.get('url') or '').strip()
+            if not bool(response.get('ok')) or not source:
+                return {'ok': False, 'error': 'napcat_file_unavailable', 'body': body}
+            if source.startswith(('http://', 'https://')):
+                return {'ok': True, 'source_kind': 'url', 'source': source, 'file_name': str(data.get('file_name') or payload.get('name') or '')}
+            source_path = Path(source)
+            if source_path.exists() and source_path.is_file():
+                return {'ok': True, 'source_kind': 'host_file', 'source': str(source_path.resolve()), 'file_name': str(data.get('file_name') or payload.get('name') or '')}
+            return {'ok': False, 'error': 'napcat_file_not_host_readable', 'body': body}
         if action == 'typing': return client.call_api('set_input_status', {'user_id': int(target), 'event_type': int(payload.get('event_type') or 1)}, 3)
         if action == 'poke': return client.send_poke(target, group_id=payload.get('group_id'))
         if action == 'delete_message': return client.delete_msg(str(payload.get('message_id') or ''))

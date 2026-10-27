@@ -12,12 +12,11 @@ import urllib.request
 import urllib.error
 import uuid
 import hashlib
-import subprocess
 import threading
 import yaml
 from typing import Any
 
-from app.adapter_runtime import active_qq_adapter_client
+from app.adapter_runtime import active_qq_adapter_runtime
 from qq_agent_service.app.acl import extract_acl_target_from_segments, has_access, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
@@ -592,7 +591,7 @@ def _read_group_member_identity_for_prompt(
             }})
         return identity
     try:
-        identity = active_qq_adapter_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
+        identity = active_qq_adapter_runtime().perform_action('group_member_identity', group_id=str(group_id or ''), user_id=str(user_id or ''), no_cache=False)
     except Exception as exc:
         if audit_events is not None:
             audit_events.append({'event_type': 'snowluma_group_member_identity_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'route': route, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:200]}})
@@ -1596,7 +1595,9 @@ def _onebot_message_id_int(value: str) -> int | None:
 
 
 def _call_selected_adapter(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    result = active_qq_adapter_client().call_api(path, payload, timeout=15)
+    if str(path or '').strip().lstrip('/') != 'get_msg':
+        return None
+    result = active_qq_adapter_runtime().perform_action('get_message', message_id=str(payload.get('message_id') or ''), timeout=15)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
@@ -1733,32 +1734,20 @@ def _download_inbound_text_file(url: str, name: str, message_id: str, index: int
 
 
 def _selected_adapter_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
-    res = active_qq_adapter_client().get_file(file_id)
-    if not bool(res.get('ok')):
-        raise ValueError('adapter_get_file_failed')
-    data = ((res.get('body') or {}) if isinstance(res.get('body'), dict) else {}).get('data', {})
-    data = data if isinstance(data, dict) else {}
-    source = str(data.get('file') or data.get('url') or '').strip()
-    file_name = str(data.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
-    if not source:
-        raise ValueError('adapter_get_file_empty')
-    if source.startswith(('http://', 'https://')):
+    destination = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(name, message_id, index)
+    receipt = active_qq_adapter_runtime().perform_action('resolve_inbound_file', file_id=str(file_id or ''), name=str(name or ''), message_id=str(message_id or ''), index=int(index), destination=str(destination))
+    if not bool(receipt.get('ok')):
+        raise ValueError(str(receipt.get('error') or 'adapter_get_file_failed'))
+    source_kind = str(receipt.get('source_kind') or '')
+    source = str(receipt.get('source') or '').strip()
+    file_name = str(receipt.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
+    if source_kind == 'url' and source.startswith(('http://', 'https://')):
         path, _ = _download_inbound_text_file(source, file_name, message_id, index)
         return path
-    local_source = Path(source)
-    if local_source.exists() and local_source.is_file():
+    local_source = Path(source).resolve()
+    if source_kind == 'host_file' and local_source.exists() and local_source.is_file():
         return local_source.resolve()
-    QQ_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(file_name, message_id, index)
-    result = subprocess.run(
-        ['docker', 'cp', f'snowluma:{source}', str(out_path)],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    if result.returncode != 0:
-        raise ValueError('docker_cp_failed')
-    return out_path.resolve()
+    raise ValueError('adapter_file_not_host_readable')
 
 
 def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] | None, message_id: str) -> tuple[list[dict], list[dict]]:

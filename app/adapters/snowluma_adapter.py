@@ -4,6 +4,8 @@ from typing import Any, Callable, Mapping
 import asyncio
 import os
 import re
+import subprocess
+from pathlib import Path
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
 
@@ -38,6 +40,29 @@ def build_snowluma_action_dispatcher(client: Any) -> Callable[[str, Mapping[str,
         if action == 'upload_private_file': return client.upload_private_file(target, str(payload.get('file_ref') or ''), str(payload.get('name') or ''))
         if action == 'onebot_call': return client.call_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), timeout=int(payload.get('timeout') or 12), expected_generation=generation)
         if action == 'onebot_background_call': return client.call_background_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), timeout=int(payload.get('timeout') or 12))
+        if action == 'get_message': return client.call_api('/get_msg', {'message_id': int(payload.get('message_id') or 0)}, timeout=int(payload.get('timeout') or 15), expected_generation=generation)
+        if action == 'group_member_identity': return client.get_group_member_identity(str(payload.get('group_id') or ''), str(payload.get('user_id') or ''), no_cache=bool(payload.get('no_cache', False)))
+        if action == 'resolve_inbound_file':
+            response = client.get_file(str(payload.get('file_id') or ''))
+            data = response.get('body', {}).get('data', {}) if isinstance(response, Mapping) and isinstance(response.get('body'), Mapping) else {}
+            source = str(data.get('file') or data.get('url') or '').strip() if isinstance(data, Mapping) else ''
+            file_name = str(data.get('file_name') or payload.get('name') or Path(source).name).strip()
+            if not bool(response.get('ok')) or not source:
+                return {'ok': False, 'error': 'snowluma_file_unavailable', 'body': response.get('body', {}) if isinstance(response, Mapping) else {}}
+            if source.startswith(('http://', 'https://')):
+                return {'ok': True, 'source_kind': 'url', 'source': source, 'file_name': file_name}
+            source_path = Path(source)
+            if source_path.exists() and source_path.is_file():
+                return {'ok': True, 'source_kind': 'host_file', 'source': str(source_path.resolve()), 'file_name': file_name}
+            destination_text = str(payload.get('destination') or '').strip()
+            if not destination_text:
+                return {'ok': False, 'error': 'snowluma_file_destination_required'}
+            destination = Path(destination_text).resolve()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            copied = subprocess.run(['docker', 'cp', f'snowluma:{source}', str(destination)], capture_output=True, text=True, timeout=15)
+            if copied.returncode != 0 or not destination.exists() or not destination.is_file():
+                return {'ok': False, 'error': 'snowluma_file_materialization_failed'}
+            return {'ok': True, 'source_kind': 'host_file', 'source': str(destination.resolve()), 'file_name': file_name}
         if action == 'typing': return client.set_input_status(target, event_type=int(payload.get('event_type') or 1))
         if action == 'poke': return client.send_poke(target, group_id=payload.get('group_id'))
         if action == 'delete_message': return client.delete_msg(str(payload.get('message_id') or ''))
