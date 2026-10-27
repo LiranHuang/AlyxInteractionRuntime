@@ -477,7 +477,7 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
 
 def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     active_recent = _recent('1072756612')
-    active_recent['batch_id'] = 'qqma-g20-1072756612-test-2'
+    active_recent['batch_id'] = 'qqma-g10-1072756612-test-2'
     active_recent['batch_message_ids'] = ['9001', '9002']
     active = scheduler._topic_payload('1072756612', active_recent)
     active_again = scheduler._topic_payload('1072756612', active_recent)
@@ -495,7 +495,7 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     assert 'action_weights' not in active_topic
 
     observe_recent = _recent('1072756612')
-    observe_recent['batch_id'] = 'qqma-g20-1072756612-test-0'
+    observe_recent['batch_id'] = 'qqma-g10-1072756612-test-0'
     observe_recent['batch_message_ids'] = ['9001', '9002']
     observe = scheduler._topic_payload('1072756612', observe_recent)
     observe_topic = observe['group_proactive_topic']

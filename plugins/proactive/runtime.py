@@ -53,7 +53,7 @@ L1_RECENT_CANDIDATE_LIMIT = 24
 L1_RECENT_MIN_USER_MESSAGES = 1
 L1_RECENT_INGRESS_TRIGGER_MESSAGES = 5
 L1_INGRESS_DEDUPE_HISTORY_LIMIT = 256
-GROUP_TICK_BATCH_SIZE = 20
+GROUP_TICK_BATCH_SIZE = 10
 GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = PROACTIVE_TICK_WINDOW_SECONDS
 GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_3m'
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
@@ -751,7 +751,7 @@ def _group_batch_state(data: dict[str, Any]) -> dict[str, Any]:
 
 def _batch_id(group_id: str, ids: list[str]) -> str:
     digest = hashlib.sha256('|'.join([group_id, *ids]).encode()).hexdigest()[:20]
-    return f'qqma-g20-{_safe_id(group_id)}-{digest}'
+    return f'qqma-g10-{_safe_id(group_id)}-{digest}'
 
 def _recorded_at_seconds(value: Any) -> float:
     try:
@@ -880,7 +880,7 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
         started_at, deadline_at = _pending_window_metadata(group)
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
             rows = pending[:GROUP_TICK_BATCH_SIZE]; pending = pending[GROUP_TICK_BATCH_SIZE:]
-            batch = _sealed_batch(gid, rows, seal_reason='count_20', sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
+            batch = _sealed_batch(gid, rows, seal_reason='count_10', sealed_at=now, window_started_at=started_at, window_deadline_at=deadline_at)
             sealed.append(batch); count_sealed.append(batch)
             if pending:
                 started_at = _recorded_at_seconds((pending[0] if isinstance(pending[0], dict) else {}).get('recorded_at')) or now
@@ -1013,16 +1013,16 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
             if not claim_sides:
                 batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
             try:
-                ret = _submit_payload(_topic_payload(gid, _batch_recent_context(batch)), source='qqma_group_tick20_batch')
+                ret = _submit_payload(_topic_payload(gid, _batch_recent_context(batch)), source='qqma_group_tick10_batch')
                 if not ret.get('submitted'):
                     raise RuntimeError(str(ret.get('reason') or 'submit_failed'))
                 batch['tick_status'], batch['tick_result'] = 'succeeded', ret
                 batch.pop('next_tick_attempt_at', None); batch.pop('tick_claim_expires_at', None)
-                audit('qqma_group_tick20_tick_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), first_message_id=batch.get('first_message_id'), last_message_id=batch.get('last_message_id'), message_ids=batch.get('message_ids'), attempts=batch.get('tick_attempts'))
+                audit('qqma_group_tick10_tick_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), first_message_id=batch.get('first_message_id'), last_message_id=batch.get('last_message_id'), message_ids=batch.get('message_ids'), attempts=batch.get('tick_attempts'))
             except Exception as exc:
                 batch['tick_status'], batch['tick_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
                 batch.pop('tick_claim_expires_at', None); _schedule_batch_retry(batch, 'tick', now)
-                audit('qqma_group_tick20_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
+                audit('qqma_group_tick10_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
             if claim_sides:
                 _persist_batch_side(batch, 'tick')
         if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now) and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
@@ -1034,11 +1034,11 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                     raise RuntimeError(str(result.get('reason') or 'l2_failed'))
                 batch['l2_status'], batch['l2_result'] = 'succeeded', result
                 batch.pop('next_l2_attempt_at', None); batch.pop('l2_claim_expires_at', None)
-                audit('qqma_group_tick20_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
+                audit('qqma_group_tick10_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
             except Exception as exc:
                 batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
                 batch.pop('l2_claim_expires_at', None); _schedule_batch_retry(batch, 'l2', now)
-                audit('qqma_group_tick20_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
+                audit('qqma_group_tick10_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
             if claim_sides:
                 _persist_batch_side(batch, 'l2')
         processed += 1
