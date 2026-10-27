@@ -31,6 +31,10 @@ def _chat_gate_bypass(plugin: WotbPlugin, text: str, *, help_command: object = F
 
 
 def main() -> None:
+    pending_module_path = Path(wotb_stats.wotb_pending.__file__).resolve()  # noqa: SLF001
+    assert pending_module_path == ROOT / 'plugins' / 'wotb' / 'pending.py'
+    assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_pending.py').exists()
+
     plugin = WotbPlugin()
     normal_chat = '可是军团群就是我的家，群友都是我的家人怎么办'
     assert not wotb_stats._is_auto_bind_confirmation_text(normal_chat)  # noqa: SLF001
