@@ -61,6 +61,16 @@ class ProfileService(Protocol):
         message_preview: str = '',
     ) -> dict[str, Any]: ...
 
+    def update_wotb_binding_projection(
+        self,
+        *,
+        user_id: str,
+        bound_nickname: str,
+        server: str,
+        clan_tag: str,
+        group_id: str | None,
+    ) -> dict[str, Any]: ...
+
     def build_qqma_identity_augmentation(
         self,
         *,

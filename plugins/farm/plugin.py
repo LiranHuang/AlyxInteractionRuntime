@@ -16,10 +16,19 @@ class FarmPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self._configure_optional_wotb_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         ironblood_farm.configure_framework_bridge(services.framework_bridge())
+        self._configure_optional_wotb_service()
+
+    def _configure_optional_wotb_service(self) -> None:
+        try:
+            service = self.services.plugin_service('wotb')
+        except Exception:
+            service = None
+        ironblood_farm.configure_wotb_service(service)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()

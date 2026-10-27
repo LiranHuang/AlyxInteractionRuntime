@@ -431,10 +431,19 @@ class ArsenalPlugin:
         self.config = config or {}
         self.services = services or PluginServices()
         self.service = ArsenalRouteService(self.services)
+        self._configure_optional_wotb_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         self.service.setup(services)
+        self._configure_optional_wotb_service()
+
+    def _configure_optional_wotb_service(self) -> None:
+        try:
+            service = self.services.plugin_service('wotb')
+        except Exception:
+            service = None
+        ironblood_arsenal.configure_wotb_service(service)
 
     async def on_async_operation(self, context: PluginContext) -> PluginResult:
         """Own awaited lifecycle operations without changing synchronous dispatch."""

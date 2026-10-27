@@ -531,14 +531,11 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
     if cleared:
         _log('wotb_auto_bind_pending_cleared_after_bind', {'group_id': str(context.get('group_id') or ''), 'target_user_id': user_id, 'actor_user_id': str(context.get('user_id') or ''), 'cleared_count': cleared})
     try:
-        from qq_agent_service.app.user_profile_service import update_user_wotb_binding
-        update_user_wotb_binding(
-            str(user_id),
-            {
-                'bound_nickname': str(bucket[user_id].get('nickname') or ''),
-                'server': str(bucket[user_id].get('region') or ''),
-                'clan_tag': str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''),
-            },
+        update_wotb_binding_projection(
+            user_id=str(user_id),
+            bound_nickname=str(bucket[user_id].get('nickname') or ''),
+            server=str(bucket[user_id].get('region') or ''),
+            clan_tag=str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''),
             group_id=str(context.get('group_id') or ''),
         )
     except Exception:
@@ -839,8 +836,13 @@ def _unbind_target(context: dict[str, Any], target_user_id: str) -> tuple[bool, 
         bucket.pop(uid, None)
         _save_bindings(bindings)
         try:
-            from qq_agent_service.app.user_profile_service import update_user_wotb_binding
-            update_user_wotb_binding(uid, {'bound_nickname': '', 'server': '', 'clan_tag': ''}, group_id=str(context.get('group_id') or ''))
+            update_wotb_binding_projection(
+                user_id=uid,
+                bound_nickname='',
+                server='',
+                clan_tag='',
+                group_id=str(context.get('group_id') or ''),
+            )
         except Exception:
             pass
     _clear_user_pending(context, uid)

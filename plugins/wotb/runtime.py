@@ -131,12 +131,37 @@ CARD_ID_STOPWORDS = {'hhc', 'asia', 'eu', 'na', 'ru', 'vip', 'lv100', 'lv99', 'l
 _REALTIME_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, Future] = {}
+_PROFILE_SERVICE: Any | None = None
 _FRONTEND_TIMEOUT_BASIC_MS = 7000
 _FRONTEND_TIMEOUT_DETAIL_MS = 10000
 _API_TIMEOUT_MS = 20000
 _TOTAL_TIMEOUT_BASIC_MS = 25000
 WOTB_QUERY_PURPOSE_DAILY_FAST = 'daily_fast'
 WOTB_QUERY_PURPOSE_JOIN_REVIEW_AUTHORITATIVE = 'join_review_authoritative'
+
+
+def configure_profile_service(profile_service: Any | None) -> None:
+    global _PROFILE_SERVICE
+    _PROFILE_SERVICE = profile_service
+
+
+def update_wotb_binding_projection(
+    *,
+    user_id: str,
+    bound_nickname: str,
+    server: str,
+    clan_tag: str,
+    group_id: str | None,
+) -> dict[str, Any]:
+    if _PROFILE_SERVICE is None:
+        raise RuntimeError('wotb profile service is not configured')
+    return _PROFILE_SERVICE.update_wotb_binding_projection(
+        user_id=user_id,
+        bound_nickname=bound_nickname,
+        server=server,
+        clan_tag=clan_tag,
+        group_id=group_id,
+    )
 
 
 def _normalize_profile_query_purpose(purpose: str | None) -> str:

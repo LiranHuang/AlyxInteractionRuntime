@@ -300,6 +300,26 @@ class ProfileServiceAdapter:
             message_preview=message_preview,
         )
 
+    def update_wotb_binding_projection(
+        self,
+        *,
+        user_id: str,
+        bound_nickname: str,
+        server: str,
+        clan_tag: str,
+        group_id: str | None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import update_user_wotb_binding
+        return update_user_wotb_binding(
+            user_id,
+            {
+                'bound_nickname': bound_nickname,
+                'server': server,
+                'clan_tag': clan_tag,
+            },
+            group_id=group_id,
+        )
+
     def build_qqma_identity_augmentation(
         self,
         *,

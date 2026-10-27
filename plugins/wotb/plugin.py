@@ -43,6 +43,17 @@ class WotbRouteService:
         item = bucket.get(uid) if isinstance(bucket, dict) else None
         return item if isinstance(item, dict) else None
 
+    def clan_member_role(
+        self,
+        server: str,
+        clan_id_or_tag: int | str | None,
+        player_id_or_nickname: int | str,
+    ) -> dict[str, Any]:
+        return wotb_runtime.fetch_clan_member_role(server, clan_id_or_tag, player_id_or_nickname)
+
+    def bind_entry(self, context: dict[str, Any]) -> str | dict[str, Any] | None:
+        return wotb_runtime.try_handle('绑定WOTB账号', dict(context) if isinstance(context, dict) else {})
+
     def is_identity_bypass_command_text(self, text: str) -> bool:
         return bool(wotb_runtime.is_identity_bypass_command_text(text))
 
@@ -91,12 +102,21 @@ class WotbPlugin:
         self.config = config or {}
         self.services = services or PluginServices()
         self.service = WotbRouteService(self.services)
+        self._configure_runtime_services()
         self._apply_runtime_config()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         self.service = WotbRouteService(self.services)
+        self._configure_runtime_services()
         self._apply_runtime_config()
+
+    def _configure_runtime_services(self) -> None:
+        try:
+            profile_service = self.services.profile_service()
+        except Exception:
+            profile_service = None
+        wotb_runtime.configure_profile_service(profile_service)
 
     def _apply_runtime_config(self) -> None:
         raw_provider = str(self.config.get('query_provider') or 'api_only')

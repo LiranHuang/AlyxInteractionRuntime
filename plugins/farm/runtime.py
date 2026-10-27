@@ -22,16 +22,21 @@ from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from qq_agent_service.app.user_profile_service import load_user_profile
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
-from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_WOTB_SERVICE: Any | None = None
 
 
 def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
     global _FRAMEWORK_BRIDGE
     _FRAMEWORK_BRIDGE = bridge
+
+
+def configure_wotb_service(service: Any | None) -> None:
+    global _WOTB_SERVICE
+    _WOTB_SERVICE = service
 
 
 def _framework_bridge() -> FrameworkBridge:
@@ -5082,7 +5087,9 @@ def _subgroup_from_binding_realtime(row: dict[str, Any]) -> str:
     if not target:
         return ''
     try:
-        info = fetch_clan_member_role(server, None, target)
+        if _WOTB_SERVICE is None:
+            return ''
+        info = _WOTB_SERVICE.clan_member_role(server, None, target)
     except Exception:
         return ''
     if not isinstance(info, dict):

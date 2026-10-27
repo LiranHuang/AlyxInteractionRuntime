@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, qqma_recharge_queue, qqma_recharge_session_lifecycle, wotb_binding
+from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, qqma_recharge_queue, qqma_recharge_session_lifecycle
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
@@ -22,6 +22,12 @@ MERIT_RECHARGE_CNY_OPTIONS = (5, 10, 20, 50, 100)
 GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
 QQA_FRONTEND_RECHARGE_FLOW_MODE = qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+_WOTB_SERVICE: Any | None = None
+
+
+def configure_wotb_service(service: Any | None) -> None:
+    global _WOTB_SERVICE
+    _WOTB_SERVICE = service
 
 
 def _frontend_recharge_flow_mode() -> str:
@@ -599,9 +605,10 @@ def _redeem_gift_code(user_id: str, raw_code: str) -> dict[str, Any]:
 
 
 def _wotb_bind_entry(ctx: dict[str, Any]) -> dict[str, Any]:
-    from plugins.wotb import runtime as wotb_stats
-
-    result = wotb_stats.try_handle('绑定WOTB账号', ctx)
+    try:
+        result = _WOTB_SERVICE.bind_entry(ctx) if _WOTB_SERVICE is not None else None
+    except Exception:
+        result = None
     if isinstance(result, dict):
         return result
     if isinstance(result, str) and result.strip():
@@ -652,7 +659,10 @@ def _main_menu_response(user_id: str) -> dict[str, Any]:
 
 
 def _has_wotb_binding(ctx: dict[str, Any], user_id: str) -> bool:
-    return bool(wotb_binding.has_user_binding(ctx, user_id))
+    try:
+        return isinstance(_WOTB_SERVICE.binding_for_user(str(user_id or '')), dict) if _WOTB_SERVICE is not None else False
+    except Exception:
+        return False
 
 
 def _has_merit_account(user_id: str) -> bool:
