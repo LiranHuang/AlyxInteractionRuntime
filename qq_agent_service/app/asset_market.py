@@ -193,8 +193,8 @@ def purchase(user_id: str, product_name: str, *, count: int = 1) -> tuple[dict[s
     reason = f"商店购买：{product['store']} {product['name']}×{qty}"
     if str(product.get('kind') or '') == 'palou':
         try:
-            from qq_agent_service.app.router import _request_plugin_decision
-            decision = _request_plugin_decision('pocket_palou', 'pocket_palou.purchase_spend.v1', {'user_id': str(user_id or ''), 'amount': price, 'reason': reason})
+            from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+            decision = request_plugin_decision('pocket_palou', 'pocket_palou.purchase_spend.v1', {'user_id': str(user_id or ''), 'amount': price, 'reason': reason})
             if not isinstance(decision, dict):
                 raise RuntimeError('pocket_palou_plugin_unavailable')
             if decision.get('ok') is False and isinstance(decision.get('error'), str) and decision['error']:
