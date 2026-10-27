@@ -918,7 +918,6 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_recent = mirror.get_group_recent_context
     old_apply = persona_progression.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
@@ -935,7 +934,6 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
                 'quote_from_metadata_message_id': True,
             },
         }
-        mirror.get_group_recent_context = lambda group_id, limit=120: {'entries': []}
         persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -944,7 +942,6 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        mirror.get_group_recent_context = old_recent
         persona_progression.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
@@ -968,7 +965,6 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_recent = mirror.get_group_recent_context
     old_apply = persona_progression.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
@@ -981,7 +977,6 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
             'inbound_message_id': '999999',
             'reply_delivery': {},
         }
-        mirror.get_group_recent_context = lambda group_id, limit=120: (_ for _ in ()).throw(AssertionError('quote routing must not look up latest message by user_id'))
         persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -990,7 +985,6 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        mirror.get_group_recent_context = old_recent
         persona_progression.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
@@ -1308,8 +1302,8 @@ def test_mirror_suppresses_expired_proactive_topic_final_before_delivery():
     assert calls['complete'] == [('group:123', ('run-topic',))]
 
 
-def test_mirror_suppresses_proactive_topic_final_for_already_answered_source_message():
-    calls = {'send': [], 'cursor': [], 'complete': [], 'affinity': []}
+def test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_once():
+    calls = {'send': [], 'cursor': [], 'complete': [], 'affinity': [], 'moderation': []}
     route = {
         'route_key': 'group:123',
         'session_id': 'sess1',
@@ -1322,7 +1316,7 @@ def test_mirror_suppresses_proactive_topic_final_for_already_answered_source_mes
         'id': 'out-topic-answered-source',
         'run_id': 'run-topic',
         'timestamp_ms': 200,
-        'text': '{"user_id":"10001","message_id":"555002","reply":"这条已经答过就不能再 tick 回复","safety":"ok","reason":"topic","affinity":{"delta":1,"confidence":0.9,"reason_tag":"topic","reason":"late"}}',
+        'text': '{"user_id":"10001","message_id":"555002","reply":"后面有别的回复也不能吞掉这条 tick","safety":"ok","reason":"topic","affinity":{"delta":1,"confidence":0.9,"reason_tag":"topic","reason":"valid"},"moderation_actions":[{"action":"mute","target_user_id":"10001","duration_seconds":60,"reason":"direct insult"}]}',
     }
     old_active = mirror.active_routes
     old_post = mirror._post_json
@@ -1330,8 +1324,11 @@ def test_mirror_suppresses_proactive_topic_final_for_already_answered_source_mes
     old_apply = persona_progression.apply_affinity_delta
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
-    old_complete = mirror.complete_route_runs
-    old_recent = mirror.get_group_recent_context
+    old_complete_terminal = mirror._complete_terminal_route_runs
+    old_moderation = mirror._moderation_event_results
+    old_time = mirror.time.time
+    had_recent_context_reader = hasattr(mirror, 'get_group_recent_context')
+    old_recent_context_reader = getattr(mirror, 'get_group_recent_context', None)
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
@@ -1349,16 +1346,22 @@ def test_mirror_suppresses_proactive_topic_final_for_already_answered_source_mes
         }
         mirror.get_group_recent_context = lambda group_id, limit=120: {
             'entries': [
-                {'role': 'user', 'message_id': '555002', 'user_id': '10001', 'text': '排位亚一有含金量吗'},
-                {'role': 'assistant', 'user_id': '2267236706', 'text': '有，亚服能打到排位亚一肯定有含金量喵。'},
-                {'role': 'user', 'message_id': '555003', 'user_id': '10002', 'text': '有挂'},
+                {'role': 'user', 'message_id': '555002', 'user_id': '10001', 'text': '原话题'},
+                {'role': 'assistant', 'user_id': '2267236706', 'text': '无关的后续回复'},
+                {'role': 'user', 'message_id': '555003', 'user_id': '10002', 'text': '后续群消息'},
             ]
         }
         persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
-        mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
-        mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
+        def fake_cursor(route_key, output_id, timestamp_ms):
+            calls['cursor'].append((route_key, output_id, timestamp_ms))
+            route.setdefault('last_seen_output_ids', []).append(output_id)
+        mirror.update_route_cursor = fake_cursor
+        mirror._complete_terminal_route_runs = lambda route_key, run_ids, **kwargs: calls['complete'].append((route_key, tuple(run_ids), kwargs))
+        mirror._moderation_event_results = lambda actions, **kwargs: calls['moderation'].append((actions, kwargs)) or [{'ok': True}]
+        mirror.time.time = lambda: 0.2
         delivered = mirror.scan_once(worker_url='http://worker')
+        delivered += mirror.scan_once(worker_url='http://worker')
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
@@ -1366,13 +1369,30 @@ def test_mirror_suppresses_proactive_topic_final_for_already_answered_source_mes
         persona_progression.apply_affinity_delta = old_apply
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
-        mirror.complete_route_runs = old_complete
-        mirror.get_group_recent_context = old_recent
-    assert delivered == 0
-    assert calls['send'] == []
-    assert calls['affinity'] == []
-    assert calls['cursor'] == [('group:123', 'out-topic-answered-source', 200)]
-    assert calls['complete'] == [('group:123', ('run-topic',))]
+        mirror._complete_terminal_route_runs = old_complete_terminal
+        mirror._moderation_event_results = old_moderation
+        mirror.time.time = old_time
+        if had_recent_context_reader:
+            mirror.get_group_recent_context = old_recent_context_reader
+        else:
+            delattr(mirror, 'get_group_recent_context')
+    assert delivered == 1, (delivered, calls, route)
+    assert [call[1] for call in calls['send']] == ['后面有别的回复也不能吞掉这条 tick']
+    assert len(calls['affinity']) == 1
+    assert len(calls['moderation']) == 1
+    assert calls['moderation'][0][0] == [{'action': 'mute', 'target_user_id': '10001', 'duration_seconds': 60, 'reason': 'direct insult'}]
+    assert calls['cursor'] == [
+        ('group:123', 'out-topic-answered-source', 200),
+        ('group:123', 'out-topic-answered-source', 200),
+    ]
+    assert calls['complete'] == [('group:123', ('run-topic',), {'status': 'final_delivered', 'output_id': 'out-topic-answered-source'})]
+
+
+def test_mirror_has_no_contextual_proactive_source_answer_suppression_owner():
+    source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
+    assert '_group_message_has_later_assistant_reply' not in source
+    assert 'answered_source_suppressed' not in source
+    assert 'qqma_mirror_proactive_topic_answered_source_suppressed' not in source
 
 
 def test_mirror_suppresses_final_only_image_interim_outputs():
@@ -1748,7 +1768,8 @@ if __name__ == '__main__':
     test_mirror_final_reply_only_interim_does_not_advance_timestamp_cursor()
     test_mirror_pending_route_polls_enough_outputs_to_reach_final_after_tool_noise()
     test_mirror_suppresses_expired_proactive_topic_final_before_delivery()
-    test_mirror_suppresses_proactive_topic_final_for_already_answered_source_message()
+    test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_once()
+    test_mirror_has_no_contextual_proactive_source_answer_suppression_owner()
     test_mirror_suppresses_final_only_image_interim_outputs()
     test_mirror_sends_clean_reply_when_media_precedes_json_shell()
     test_group_media_send_failure_releases_delivery_signature()
