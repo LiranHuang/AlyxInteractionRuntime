@@ -188,6 +188,8 @@ def main() -> None:
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "30001"\n', encoding='utf-8')
         (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "not-a-qq"\n  onebot_base: http://napcat\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_incomplete')
+        (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: ""\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_incomplete')
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
         alpha, beta = base / 'alpha', base / 'beta'

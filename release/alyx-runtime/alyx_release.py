@@ -396,6 +396,7 @@ def _validated_deploy_instance(
         if (
             not self_id.isdigit()
             or not str(adapter.get('onebot_base') or '').strip().startswith(('http://', 'https://'))
+            or not str(adapter.get('access_token') or '').strip()
             or auth.get('enabled') is not True
             or not str(auth.get('header_name') or '').strip()
             or not str(auth.get('token') or '').strip()
