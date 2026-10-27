@@ -210,6 +210,16 @@ def test_team_match_segments_are_framework_bridge_owned() -> None:
     assert 'team_match.configure_framework_bridge(services.framework_bridge())' in plugin_source
 
 
+def test_alyx_daily_welfare_group_reply_is_framework_bridge_owned() -> None:
+    runtime_source = (ROOT / 'plugins/alyx_daily_welfare/runtime.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/alyx_daily_welfare/plugin.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'def configure_framework_bridge(' in runtime_source
+    assert 'return _framework_bridge().send_group_reply(*args, **kwargs)' in runtime_source
+    assert runtime_source.count('sent = send_group_reply(') == 1
+    assert 'runtime.configure_framework_bridge(services.framework_bridge())' in plugin_source
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -3344,6 +3354,7 @@ if __name__ == '__main__':
     test_pocket_palou_outbound_senders_are_framework_bridge_owned()
     test_deer_calendar_segments_are_framework_bridge_owned()
     test_team_match_segments_are_framework_bridge_owned()
+    test_alyx_daily_welfare_group_reply_is_framework_bridge_owned()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

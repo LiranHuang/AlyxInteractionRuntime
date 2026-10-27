@@ -22,6 +22,7 @@ class AlyxDailyWelfarePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        runtime.configure_framework_bridge(services.framework_bridge())
         runtime.configure(
             self.config,
             state_dir=services.state_dir,

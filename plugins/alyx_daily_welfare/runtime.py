@@ -12,10 +12,10 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from qqa_plugin_sdk import FrameworkBridge
 from qq_agent_service.app.audit_logger import audit, safe_group_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_persistent_backend_config
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.outbound_service import send_group_reply
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 
@@ -33,6 +33,7 @@ _MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
 _WAI_PROMPT_LINE = re.compile(r'^WAI_PROMPT:(.+)$', re.MULTILINE)
 _WAI_SERVICE: Any | None = None
 _WAI_SERVICE_PROVIDER: Callable[[], Any] | None = None
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 _ENCOURAGEMENT_RE = re.compile(r'加油|稳稳(?:拿下|向前|推进)|继续努力|坚持住|冲(?:呀|鸭|一把|起来)|祝(?:愿)?|别忘|记得')
 _AUDIENCE_RE = re.compile(r'团友|大家|各位|你们?|我们|小伙伴|车长|正在[^，。！？]{0,12}的(?:人|朋友|团友|大家)')
 _DANGLING_OPEN_RE = re.compile(r'^(?:团友们?|大家)?(?:刚才|练完|忙完|打完|看完|又|还在|这样)')
@@ -40,6 +41,21 @@ _DANGLING_OPEN_RE = re.compile(r'^(?:团友们?|大家)?(?:刚才|练完|忙完|
 
 class WelfareDependencyUnavailable(RuntimeError):
     """A process-local plugin dependency has not been rebuilt yet."""
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('alyx daily welfare framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_reply(*args, **kwargs)
 
 
 def configure(

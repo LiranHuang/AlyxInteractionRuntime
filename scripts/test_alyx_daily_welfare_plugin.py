@@ -8,7 +8,7 @@ from pathlib import Path
 
 from plugins.alyx_daily_welfare import runtime
 from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION, AlyxDailyWelfarePlugin
-from qqa_plugin_sdk import PluginContext
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 class Patch:
@@ -34,6 +34,23 @@ def _cfg() -> dict:
         'generation_timeout_seconds': 240,
         'dedicated_session_suffix': 'alyx-daily-welfare',
     }
+
+
+def _services(group_reply_sender=None, service_lookup=None) -> PluginServices:
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {},
+        project_root=Path(__file__).resolve().parents[1],
+        service_root=runtime.SERVICE_ROOT,
+        session_key=lambda value: value,
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {},
+        send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        group_reply_sender=group_reply_sender,
+    )
+    return PluginServices(framework=bridge, service_lookup=service_lookup)
 
 
 def test_whitelist_and_morning_evening_slots_claim_once() -> None:
@@ -88,7 +105,7 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
 
 
 def test_execute_submits_validated_media_and_group_caption() -> None:
-    sent: list[tuple[str, str]] = []
+    sent: list[tuple[str, str, dict]] = []
     requests: list[dict] = []
     runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
@@ -102,18 +119,54 @@ def test_execute_submits_validated_media_and_group_caption() -> None:
                 return {'media_path': str(image), 'prompt_id': 'wai-1'}
 
         expected = f'早上好，团友们今天也稳稳向前走喵。\nMEDIA:{image}'
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
-            stack.enter_context(Patch(runtime, '_wait_for_generation_plan', lambda result, timeout_seconds: plan))
-            stack.enter_context(Patch(runtime, '_WAI_SERVICE', FakeWAI()))
-            stack.enter_context(Patch(runtime, 'send_group_reply', lambda group_id, text, **kwargs: sent.append((group_id, text)) or {'success': True, 'message_id': '9001'}))
-            result = runtime._execute({'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
+        old_bridge = runtime._FRAMEWORK_BRIDGE
+        old_wai_service = runtime._WAI_SERVICE
+        old_wai_service_provider = runtime._WAI_SERVICE_PROVIDER
+
+        def sender(group_id, text, **kwargs):
+            sent.append((group_id, text, kwargs))
+            return {'success': True, 'message_id': '9001'}
+
+        try:
+            with contextlib.ExitStack() as stack:
+                AlyxDailyWelfarePlugin(config=_cfg()).setup(_services(sender, lambda name: FakeWAI() if name == 'comfyui_wai' else None))
+                stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
+                stack.enter_context(Patch(runtime, '_wait_for_generation_plan', lambda result, timeout_seconds: plan))
+                result = runtime._execute({'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
+        finally:
+            runtime.configure_framework_bridge(old_bridge)
+            runtime._WAI_SERVICE = old_wai_service
+            runtime._WAI_SERVICE_PROVIDER = old_wai_service_provider
     assert result['sent'] is True
     assert result['wai_prompt_id'] == 'wai-1'
     assert requests[0]['contract'] == 'alyx_daily_welfare'
     assert requests[0]['profile'] == 'alyx_sfw'
     assert requests[0]['prompt'] == 'adult Alyx by the sunny window'
-    assert sent == [('111840729', expected)]
+    assert sent == [(
+        '111840729',
+        expected,
+        {
+            'source': 'alyx_daily_welfare',
+            'context': {'job_key': 'k', 'slot': 'morning', 'run_id': 'run-1'},
+            'dedupe_ttl_seconds': 86400,
+            'mention_user_ids': None,
+            'mention_sender': False,
+        },
+    )]
+
+
+def test_group_reply_requires_configured_framework_bridge() -> None:
+    old_bridge = runtime._FRAMEWORK_BRIDGE
+    try:
+        runtime.configure_framework_bridge(None)
+        try:
+            runtime.send_group_reply('111840729', 'must fail closed', source='test', context={}, dedupe_ttl_seconds=1)
+        except RuntimeError as exc:
+            assert str(exc) == 'alyx daily welfare framework bridge is not configured'
+        else:
+            raise AssertionError('missing welfare framework bridge must fail closed')
+    finally:
+        runtime.configure_framework_bridge(old_bridge)
 
 
 def test_wai_service_provider_is_resolved_for_each_execution() -> None:
