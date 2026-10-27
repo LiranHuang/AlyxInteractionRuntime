@@ -56,6 +56,12 @@ class FrameworkBridge:
     group_member_info_lookup: GroupMemberInfoFact | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     group_reply_sender: GroupReplySender | None = None
+    persistent_worker_health_probe: Callable[[str, int], dict[str, Any]] | None = None
+    existing_persistent_session_model_pinner: Callable[[str, str, str], dict[str, Any]] | None = None
+    group_image_sender: Callable[..., dict[str, Any]] | None = None
+    group_segments_sender: Callable[..., dict[str, Any]] | None = None
+    group_mixed_text_image_sender: Callable[..., dict[str, Any]] | None = None
+    image_segment_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -117,3 +123,39 @@ class FrameworkBridge:
             mention_sender=bool(mention_sender),
         )
         return dict(value) if isinstance(value, dict) else {}
+
+    def probe_persistent_worker(self, worker_url: str, *, timeout_seconds: int = 5) -> dict[str, Any]:
+        if self.persistent_worker_health_probe is None:
+            raise RuntimeError('persistent worker health probe is not configured')
+        value = self.persistent_worker_health_probe(str(worker_url), int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def pin_existing_persistent_session_model(self, session_key: str, model: str, provider: str) -> dict[str, Any]:
+        if self.existing_persistent_session_model_pinner is None:
+            raise RuntimeError('persistent session model pinner is not configured')
+        value = self.existing_persistent_session_model_pinner(str(session_key), str(model), str(provider))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def send_group_image(self, group_id: str, image_url_or_path: str, **kwargs: Any) -> dict[str, Any]:
+        if self.group_image_sender is None:
+            raise RuntimeError('group image sender is not configured')
+        value = self.group_image_sender(str(group_id), str(image_url_or_path), **kwargs)
+        return dict(value) if isinstance(value, dict) else {}
+
+    def send_group_segments(self, group_id: str, segments: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        if self.group_segments_sender is None:
+            raise RuntimeError('group segments sender is not configured')
+        value = self.group_segments_sender(str(group_id), list(segments), **kwargs)
+        return dict(value) if isinstance(value, dict) else {}
+
+    def send_group_mixed_text_image(self, group_id: str, text: str, image_url_or_path: str, **kwargs: Any) -> dict[str, Any]:
+        if self.group_mixed_text_image_sender is None:
+            raise RuntimeError('group mixed text/image sender is not configured')
+        value = self.group_mixed_text_image_sender(str(group_id), str(text), str(image_url_or_path), **kwargs)
+        return dict(value) if isinstance(value, dict) else {}
+
+    def build_image_segment(self, image_url_or_path: str, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        if self.image_segment_builder is None:
+            raise RuntimeError('image segment builder is not configured')
+        segment, metadata = self.image_segment_builder(str(image_url_or_path), **kwargs)
+        return (dict(segment) if isinstance(segment, dict) else {}, dict(metadata) if isinstance(metadata, dict) else {})

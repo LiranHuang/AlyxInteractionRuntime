@@ -35,6 +35,8 @@ class ReplyPlugin:
 def test_framework_bridge_exposes_persistent_qqma_and_group_reply_capabilities():
     submissions = []
     replies = []
+    worker_probes = []
+    session_pins = []
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=ROOT,
@@ -48,6 +50,12 @@ def test_framework_bridge_exposes_persistent_qqma_and_group_reply_capabilities()
         mark_group_essence=lambda _message_id: {},
         persistent_qqma_submitter=lambda payload, timeout_seconds: submissions.append((payload, timeout_seconds)) or {'reply': 'ok'},
         group_reply_sender=lambda group_id, text, **kwargs: replies.append((group_id, text, kwargs)) or {'success': True},
+        persistent_worker_health_probe=lambda url, timeout_seconds: worker_probes.append((url, timeout_seconds)) or {'reachable': True, 'gateway_client_ready': True},
+        existing_persistent_session_model_pinner=lambda session_key, model, provider: session_pins.append((session_key, model, provider)) or {'ok': True, 'session_key': session_key},
+        group_image_sender=lambda group_id, image, **kwargs: {'success': True, 'group_id': group_id, 'image': image},
+        group_segments_sender=lambda group_id, segments, **kwargs: {'success': True, 'group_id': group_id, 'segments': segments},
+        group_mixed_text_image_sender=lambda group_id, text, image, **kwargs: {'success': True, 'group_id': group_id, 'text': text, 'image': image},
+        image_segment_builder=lambda image, **kwargs: ({'type': 'image', 'data': {'file': image}}, {'image_payload_type': 'file'}),
     )
     assert bridge.submit_persistent_qqma({'task': 'review'}, 45) == {'reply': 'ok'}
     assert submissions == [({'task': 'review'}, 45)]
@@ -56,6 +64,14 @@ def test_framework_bridge_exposes_persistent_qqma_and_group_reply_capabilities()
         '469117293', 'manual review',
         {'source': 'join_request_qqma_manual_review', 'context': {'flag': 'f1'}, 'dedupe_ttl_seconds': 21600, 'mention_user_ids': None, 'mention_sender': False},
     )]
+    assert bridge.probe_persistent_worker('http://127.0.0.1:18916', timeout_seconds=5)['reachable'] is True
+    assert worker_probes == [('http://127.0.0.1:18916', 5)]
+    assert bridge.pin_existing_persistent_session_model('agent:test', 'model-x', 'provider-x')['ok'] is True
+    assert session_pins == [('agent:test', 'model-x', 'provider-x')]
+    assert bridge.send_group_image('g1', 'file://image.png')['success'] is True
+    assert bridge.send_group_segments('g1', [{'type': 'text', 'data': {'text': 'ok'}}])['success'] is True
+    assert bridge.send_group_mixed_text_image('g1', 'text', 'file://image.png')['success'] is True
+    assert bridge.build_image_segment('file://image.png')[1]['image_payload_type'] == 'file'
 
 
 def test_dispatcher_orders_plugins_and_stops_on_reply():

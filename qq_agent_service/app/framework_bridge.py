@@ -11,8 +11,8 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
-from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
-from qq_agent_service.app.outbound_service import send_group_reply, send_group_text
+from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
+from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
@@ -40,6 +40,29 @@ def _group_member_info(group_id: str, user_id: str, refresh: bool) -> dict[str, 
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
+    try:
+        sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'ok': False, 'reason': 'session_store_missing'}
+    except Exception as exc:
+        return {'ok': False, 'reason': f'session_store_error:{exc.__class__.__name__}'}
+    if not isinstance(sessions, dict):
+        return {'ok': False, 'reason': 'session_store_invalid'}
+    entry = sessions.get(str(session_key))
+    if not isinstance(entry, dict):
+        return {'ok': False, 'reason': 'session_not_initialized', 'session_key': str(session_key)}
+    before = {key: entry.get(key) for key in ('model', 'modelProvider', 'modelOverride')}
+    entry.update({'model': str(model), 'modelProvider': str(provider), 'modelOverride': str(model)})
+    after = {key: entry.get(key) for key in ('model', 'modelProvider', 'modelOverride')}
+    if before != after:
+        try:
+            OPENCLAW_QQMA_SESSIONS_PATH.write_text(json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        except Exception as exc:
+            return {'ok': False, 'reason': f'session_pin_error:{exc.__class__.__name__}'}
+    return {'ok': True, 'session_key': str(session_key), 'changed': before != after, **after}
+
+
 def build_framework_bridge() -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=_feature_config,
@@ -61,4 +84,10 @@ def build_framework_bridge() -> FrameworkBridge:
         group_member_info_lookup=_group_member_info,
         persistent_qqma_submitter=generate_reply_via_persistent_session,
         group_reply_sender=send_group_reply,
+        persistent_worker_health_probe=_probe_worker_health,
+        existing_persistent_session_model_pinner=_pin_existing_persistent_session_model,
+        group_image_sender=send_group_image,
+        group_segments_sender=send_group_segments,
+        group_mixed_text_image_sender=send_group_mixed_text_image,
+        image_segment_builder=build_image_segment,
     )

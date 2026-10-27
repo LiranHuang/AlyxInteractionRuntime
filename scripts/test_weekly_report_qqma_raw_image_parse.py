@@ -7,7 +7,21 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw
 
+from qqa_plugin_sdk import FrameworkBridge
+from qq_agent_service.app import framework_bridge as app_framework_bridge
 from plugins.weekly_legion_report import runtime as weekly
+
+
+def _framework_bridge(*, session_pinner=None, worker_probe=None) -> FrameworkBridge:
+    return FrameworkBridge(
+        feature_config=lambda _feature: {}, project_root=Path.cwd(), service_root=Path.cwd(),
+        session_key=lambda value: value, audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        existing_persistent_session_model_pinner=session_pinner,
+        persistent_worker_health_probe=worker_probe,
+    )
 
 
 def test_weekly_qqma_session_key_matches_worker_lowercase_canonical_form():
@@ -876,29 +890,49 @@ def test_weekly_explicit_upload_still_prompts_for_missing_image():
 
 
 def test_weekly_qqma_session_model_is_pinned_to_5_5():
-    with tempfile.TemporaryDirectory() as td:
-        sessions_path = Path(td) / 'sessions.json'
-        sessions_path.write_text(json.dumps({
-            weekly.WEEKLY_QQMA_SESSION_KEY: {
-                'model': 'gpt-5.5',
-                'modelProvider': 'openai',
-                'modelOverride': None,
+    calls = []
+    original_bridge = weekly._FRAMEWORK_BRIDGE
+    try:
+        weekly.configure_framework_bridge(_framework_bridge(
+            session_pinner=lambda session_key, model, provider: calls.append((session_key, model, provider)) or {
+                'ok': True, 'changed': True, 'session_key': session_key,
+                'model': model, 'modelProvider': provider, 'modelOverride': model,
             },
-        }, ensure_ascii=False), encoding='utf-8')
-        original_sessions_path = weekly.OPENCLAW_QQMA_SESSIONS_PATH
-        try:
-            weekly.OPENCLAW_QQMA_SESSIONS_PATH = sessions_path
-            result = weekly._ensure_weekly_qqma_session_model()
-            entry = json.loads(sessions_path.read_text(encoding='utf-8'))[weekly.WEEKLY_QQMA_SESSION_KEY]
-        finally:
-            weekly.OPENCLAW_QQMA_SESSIONS_PATH = original_sessions_path
+        ))
+        result = weekly._ensure_weekly_qqma_session_model()
+    finally:
+        weekly.configure_framework_bridge(original_bridge)
 
     assert result['ok'] is True
     assert result['model'] == 'gpt-5.5'
-    assert entry['model'] == 'gpt-5.5'
-    assert entry['modelProvider'] == 'openai'
-    assert entry['modelOverride'] == 'gpt-5.5'
-    assert 'gpt-5.4-mini' not in json.dumps(entry, ensure_ascii=False)
+    assert result['modelProvider'] == 'openai'
+    assert result['modelOverride'] == 'gpt-5.5'
+    assert calls == [(weekly.WEEKLY_QQMA_SESSION_KEY, 'gpt-5.5', 'openai')]
+
+
+def test_air_session_pinner_updates_only_an_existing_session_without_global_model_change():
+    with tempfile.TemporaryDirectory() as td:
+        sessions_path = Path(td) / 'sessions.json'
+        sessions_path.write_text(json.dumps({
+            'agent:primary': {'model': 'primary-old', 'modelProvider': 'primary-provider'},
+            'agent:weekly': {'model': 'weekly-old', 'modelProvider': 'old-provider', 'modelOverride': None},
+        }, ensure_ascii=False), encoding='utf-8')
+        original = app_framework_bridge.OPENCLAW_QQMA_SESSIONS_PATH
+        try:
+            app_framework_bridge.OPENCLAW_QQMA_SESSIONS_PATH = sessions_path
+            result = app_framework_bridge._pin_existing_persistent_session_model('agent:weekly', 'weekly-new', 'weekly-provider')
+            missing = app_framework_bridge._pin_existing_persistent_session_model('agent:missing', 'x', 'provider')
+        finally:
+            app_framework_bridge.OPENCLAW_QQMA_SESSIONS_PATH = original
+        sessions = json.loads(sessions_path.read_text(encoding='utf-8'))
+    assert result == {
+        'ok': True, 'session_key': 'agent:weekly', 'changed': True,
+        'model': 'weekly-new', 'modelProvider': 'weekly-provider', 'modelOverride': 'weekly-new',
+    }
+    assert sessions['agent:primary'] == {'model': 'primary-old', 'modelProvider': 'primary-provider'}
+    assert sessions['agent:weekly']['model'] == 'weekly-new'
+    assert missing == {'ok': False, 'reason': 'session_not_initialized', 'session_key': 'agent:missing'}
+    assert 'agent:missing' not in sessions
 
 
 def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
@@ -1111,17 +1145,18 @@ def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
 
 
 def test_weekly_gateway_preflight_classifies_unavailable_and_transport_errors():
-    original_probe = weekly._probe_worker_health
+    original_bridge = weekly._FRAMEWORK_BRIDGE
     original_generate = weekly.generate_model_reply
     generate_calls = []
     try:
         weekly.generate_model_reply = lambda *args, **kwargs: generate_calls.append((args, kwargs)) or {'reply': '{}'}
-        weekly._probe_worker_health = lambda *args, **kwargs: {
+        health = {
             'reachable': True,
             'gateway_client_ready': False,
             'status': 'degraded',
             'last_error': 'gateway connection refused',
         }
+        weekly.configure_framework_bridge(_framework_bridge(worker_probe=lambda *_args, **_kwargs: dict(health)))
         unavailable = weekly._weekly_gateway_preflight()
         assert unavailable['error_type'] == 'upstream_unavailable'
         blocked = weekly._request_qqma_weekly_summary(
@@ -1131,18 +1166,18 @@ def test_weekly_gateway_preflight_classifies_unavailable_and_transport_errors():
         assert blocked['error_type'] == 'upstream_unavailable'
         assert blocked['raw']['failed_required_sections'] == ['upstream_unavailable']
 
-        weekly._probe_worker_health = lambda *args, **kwargs: {
+        health.update({
             'reachable': False,
             'gateway_client_ready': False,
             'status': 'error',
             'last_error': 'ConnectionRefusedError: worker unavailable',
-        }
+        })
         transport = weekly._weekly_gateway_preflight()
         assert transport['error_type'] == 'transport_error'
         assert weekly._weekly_upstream_error_type({'reason': 'transport_error'}) == 'transport_error'
         assert generate_calls == []
     finally:
-        weekly._probe_worker_health = original_probe
+        weekly.configure_framework_bridge(original_bridge)
         weekly.generate_model_reply = original_generate
 
 

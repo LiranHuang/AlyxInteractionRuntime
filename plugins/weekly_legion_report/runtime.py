@@ -22,14 +22,14 @@ from functools import lru_cache
 
 import httpx
 
+from qqa_plugin_sdk import FrameworkBridge
+
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.audit_logger import safe_user_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
-from qq_agent_service.app.outbound_service import send_group_text, send_group_image, send_group_segments, send_group_mixed_text_image, build_image_segment
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -48,6 +48,7 @@ WEEKLY_ALYX_COMMENTARY_IMAGE = WEEKLY_REPORT_ASSET_ROOT / 'alyx_weekly_commentar
 WEEKLY_ALYX_REFERENCE_IMAGE = WEEKLY_ALYX_HERO_IMAGE
 WEEKLY_ALYX_FALLBACK_IMAGE = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/avatars/Alyx.png')
 _WAI_SERVICE: Any | None = None
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 WEEKLY_HEADER_ASSET_BY_KEY = {
     'stats': 'section_header_progress.png',
     'weekly_heat': 'section_header_topics.png',
@@ -66,6 +67,37 @@ def configure_wai_service(service: Any | None) -> None:
     """Bind the plugin-owned WAI service; this runtime never submits ComfyUI itself."""
     global _WAI_SERVICE
     _WAI_SERVICE = service
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('weekly legion report framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_text(*args, **kwargs)
+
+
+def send_group_image(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_image(*args, **kwargs)
+
+
+def send_group_segments(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_segments(*args, **kwargs)
+
+
+def send_group_mixed_text_image(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_mixed_text_image(*args, **kwargs)
+
+
+def build_image_segment(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    return _framework_bridge().build_image_segment(*args, **kwargs)
 
 
 WEEKLY_SECTION_PANEL_ASSETS = {
@@ -315,41 +347,28 @@ def _weekly_qqma_session_key(kind: str, *, week_id: str = '', section: str = '',
 
 
 def _ensure_weekly_qqma_session_model(session_key: str = WEEKLY_QQMA_SESSION_KEY) -> dict[str, Any]:
-    try:
-        sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return {'ok': False, 'reason': 'weekly_qqma_session_store_missing'}
-    except Exception as exc:
-        return {'ok': False, 'reason': f'weekly_qqma_session_store_error:{exc.__class__.__name__}'}
-    if not isinstance(sessions, dict):
-        return {'ok': False, 'reason': 'weekly_qqma_session_store_invalid'}
     target_session_key = str(session_key or WEEKLY_QQMA_SESSION_KEY)
-    entry = sessions.get(target_session_key)
-    if not isinstance(entry, dict):
-        return {'ok': False, 'reason': 'weekly_qqma_session_not_initialized', 'session_key': target_session_key}
-    before = {
-        'model': entry.get('model'),
-        'modelProvider': entry.get('modelProvider'),
-        'modelOverride': entry.get('modelOverride'),
-    }
-    entry['model'] = WEEKLY_QQMA_MODEL
-    entry['modelProvider'] = WEEKLY_QQMA_MODEL_PROVIDER
-    entry['modelOverride'] = WEEKLY_QQMA_MODEL
-    sessions[target_session_key] = entry
-    after = {
-        'model': entry.get('model'),
-        'modelProvider': entry.get('modelProvider'),
-        'modelOverride': entry.get('modelOverride'),
-    }
-    if before != after:
-        try:
-            OPENCLAW_QQMA_SESSIONS_PATH.write_text(
-                json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + '\n',
-                encoding='utf-8',
-            )
-        except Exception as exc:
-            return {'ok': False, 'reason': f'weekly_qqma_session_pin_error:{exc.__class__.__name__}'}
-        _log('weekly_qqma_session_model_pinned', {'session_key': target_session_key, 'before': before, 'after': after})
+    try:
+        result = _framework_bridge().pin_existing_persistent_session_model(target_session_key, WEEKLY_QQMA_MODEL, WEEKLY_QQMA_MODEL_PROVIDER)
+    except Exception as exc:
+        return {'ok': False, 'reason': f'weekly_qqma_session_pin_error:{exc.__class__.__name__}'}
+    if not bool(result.get('ok')):
+        reason = str(result.get('reason') or '')
+        mapping = {
+            'session_store_missing': 'weekly_qqma_session_store_missing',
+            'session_store_invalid': 'weekly_qqma_session_store_invalid',
+            'session_not_initialized': 'weekly_qqma_session_not_initialized',
+        }
+        if reason.startswith('session_store_error:'):
+            reason = f'weekly_qqma_session_store_error:{reason.split(":", 1)[1]}'
+        elif reason.startswith('session_pin_error:'):
+            reason = f'weekly_qqma_session_pin_error:{reason.split(":", 1)[1]}'
+        else:
+            reason = mapping.get(reason, f'weekly_qqma_session_pin_error:{reason or "unknown"}')
+        return {'ok': False, 'reason': reason, 'session_key': target_session_key}
+    after = {key: result.get(key) for key in ('model', 'modelProvider', 'modelOverride')}
+    if bool(result.get('changed')):
+        _log('weekly_qqma_session_model_pinned', {'session_key': target_session_key, 'after': after})
     return {'ok': True, 'session_key': target_session_key, **after}
 
 
@@ -1205,7 +1224,7 @@ _WEEKLY_UPSTREAM_ERROR_TYPES = {'upstream_unavailable', 'transport_error'}
 def _weekly_gateway_preflight() -> dict[str, Any]:
     worker_url = _weekly_persistent_worker_url()
     try:
-        health = _probe_worker_health(worker_url, timeout_seconds=5)
+        health = _framework_bridge().probe_persistent_worker(worker_url, timeout_seconds=5)
     except Exception as exc:
         return {
             'ok': False,
