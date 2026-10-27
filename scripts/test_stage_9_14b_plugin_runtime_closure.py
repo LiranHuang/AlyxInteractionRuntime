@@ -3192,6 +3192,27 @@ def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None
     assert 'welcome.configure_framework_bridge(framework)' in plugin_source
 
 
+def test_join_workflows_card_rename_uses_only_framework_bridge() -> None:
+    card_source = (ROOT / 'plugins/join_workflows/card_rename.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    for forbidden in (
+        'from qq_agent_service.app.config_service import',
+        'from qq_agent_service.app.group_registry import',
+        'from qq_agent_service.app.snowluma_client import',
+    ):
+        assert forbidden not in card_source
+    assert 'cfg = _framework_bridge().runtime_config()' in card_source
+    assert "_framework_bridge().feature_enabled(gid, 'join_card_rename')" in card_source
+    assert "_framework_bridge().feature_enabled(gid, 'join_request_auto_approve')" in card_source
+    assert "_framework_bridge().set_group_card(group_id, user_id, card, timeout_seconds=12)" in card_source
+    assert 'card_rename.configure_framework_bridge(framework)' in plugin_source
+    assert sdk_source.count('def set_group_card(') == 1
+    assert 'group_card_setter=_set_group_card' in app_bridge_source
+    assert app_bridge_source.count("'/set_group_card'") == 1
+
+
 
 
 def test_session_mirror_uses_typed_moderation_event_results() -> None:
@@ -3435,6 +3456,7 @@ if __name__ == '__main__':
     test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
     test_join_workflows_owns_newcomer_followup_operations()
     test_join_workflows_welcome_and_followup_use_only_framework_bridge()
+    test_join_workflows_card_rename_uses_only_framework_bridge()
     test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
     test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
     test_session_mirror_uses_typed_moderation_event_results()

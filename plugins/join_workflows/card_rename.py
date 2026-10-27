@@ -5,13 +5,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from qqa_plugin_sdk import FrameworkBridge
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_DIR = SERVICE_ROOT / 'state/join_request'
 PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('join workflows card rename framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -29,7 +39,7 @@ def _save_json(path: Path, data: Any) -> None:
 
 
 def _cfg() -> dict[str, Any]:
-    cfg = load_runtime_config()
+    cfg = _framework_bridge().runtime_config()
     out = (cfg.get('join_card_rename') or {}) if isinstance(cfg, dict) else {}
     if not out:
         legacy = (cfg.get('join_request') or {}) if isinstance(cfg, dict) else {}
@@ -46,7 +56,10 @@ def _enabled(group_id: str) -> bool:
     if not bool(c.get('enabled', False)):
         return False
     gid = str(group_id or '').strip()
-    return bool(is_feature_enabled(gid, 'join_card_rename') or is_feature_enabled(gid, 'join_request_auto_approve'))
+    return bool(
+        _framework_bridge().feature_enabled(gid, 'join_card_rename')
+        or _framework_bridge().feature_enabled(gid, 'join_request_auto_approve')
+    )
 
 
 def handle_group_increase(event: dict[str, Any], *, audit) -> dict[str, Any]:
@@ -74,8 +87,7 @@ def handle_group_increase(event: dict[str, Any], *, audit) -> dict[str, Any]:
         return {'handled': True, 'matched_pending': True, 'card_update_attempted': False, 'card_update_success': False, 'new_card': card, 'join_request_comment': join_request_comment, 'join_request_answer': join_request_answer, 'error': ''}
 
     audit('join_card_rename_started', {'group_id': group_id, 'user_id': user_id, 'new_card': card})
-    client = get_snowluma_client()
-    res = client.call_api('/set_group_card', {'group_id': int(group_id), 'user_id': int(user_id), 'card': card}, timeout=12)
+    res = _framework_bridge().set_group_card(group_id, user_id, card, timeout_seconds=12)
     ok = bool(res.get('ok', False))
     if ok:
         audit('join_card_rename_success', {'group_id': group_id, 'user_id': user_id, 'new_card': card})

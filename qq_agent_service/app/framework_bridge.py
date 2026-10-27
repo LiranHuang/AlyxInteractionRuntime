@@ -40,6 +40,15 @@ def _group_member_info(group_id: str, user_id: str, refresh: bool) -> dict[str, 
     return dict(value) if isinstance(value, dict) else {}
 
 
+def _set_group_card(group_id: str, user_id: str, card: str, timeout_seconds: int) -> dict[str, Any]:
+    value = get_snowluma_client().call_api(
+        '/set_group_card',
+        {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card)},
+        timeout=int(timeout_seconds),
+    )
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
     try:
         sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
@@ -88,6 +97,7 @@ def build_framework_bridge() -> FrameworkBridge:
         leader_or_above_lookup=is_leader_or_above,
         system_master_lookup=is_system_master,
         group_member_info_lookup=_group_member_info,
+        group_card_setter=_set_group_card,
         persistent_qqma_submitter=generate_reply_via_persistent_session,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,

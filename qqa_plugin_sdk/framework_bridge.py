@@ -25,6 +25,10 @@ class GroupMemberInfoFact(Protocol):
     def __call__(self, group_id: str, user_id: str, refresh: bool) -> dict[str, Any]: ...
 
 
+class GroupCardSetter(Protocol):
+    def __call__(self, group_id: str, user_id: str, card: str, timeout_seconds: int) -> dict[str, Any]: ...
+
+
 class PersistentQQMASubmitter(Protocol):
     def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
 
@@ -54,6 +58,7 @@ class FrameworkBridge:
     leader_or_above_lookup: UserRoleFact | None = None
     system_master_lookup: UserRoleFact | None = None
     group_member_info_lookup: GroupMemberInfoFact | None = None
+    group_card_setter: GroupCardSetter | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
@@ -103,6 +108,13 @@ class FrameworkBridge:
         if self.group_member_info_lookup is None:
             raise RuntimeError('group member info lookup is not configured')
         value = self.group_member_info_lookup(str(group_id), str(user_id), bool(refresh))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def set_group_card(self, group_id: str, user_id: str, card: str, *, timeout_seconds: int = 12) -> dict[str, Any]:
+        """Update a member card through the configured QQ transport adapter."""
+        if self.group_card_setter is None:
+            raise RuntimeError('group card setter is not configured')
+        value = self.group_card_setter(str(group_id), str(user_id), str(card), int(timeout_seconds))
         return dict(value) if isinstance(value, dict) else {}
 
     def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
