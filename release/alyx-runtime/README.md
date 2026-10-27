@@ -66,3 +66,17 @@ python release/alyx-runtime/alyx_release.py \
 The second command is a planning artifact, not deployment: the plan records
 the required integration work and refuses `--mode deploy` until the selected
 capabilities have real adapters and acceptance evidence.
+
+## Provision one external instance
+
+Only the implemented `snowluma + openclaw` pair can be provisioned. The
+PowerShell and Bash wrappers call the same Python owner and create a **new**
+external directory containing operator templates; they do not start Docker,
+log in, contact a provider, or write credentials.
+
+```powershell
+./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --qqa-port 18910
+```
+
+Complete the generated `runtime/` files, OpenClaw configuration, and
+`compose.env` outside Git before following the Docker guide manually.

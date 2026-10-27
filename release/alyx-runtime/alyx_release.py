@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
+import shutil
 from typing import Any
 
 import yaml
@@ -34,6 +35,7 @@ _MATURITY_VALUES = {'implemented', 'planned', 'experimental'}
 _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
+_INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
 
 
 class ReleaseContractError(ValueError):
@@ -186,17 +188,96 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
     }
 
 
+def provision_instance(
+    capabilities: dict[str, Any], *, inbound_id: str, llm_id: str,
+    instance_name: str, instance_root: Path, qqa_port: int,
+) -> dict[str, Any]:
+    """Create an external, operator-completed AIR instance skeleton only."""
+    if inbound_id != 'snowluma' or llm_id != 'openclaw':
+        raise ReleaseContractError('selection_not_production_deployable')
+    plan = build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
+    if not _INSTANCE_NAME_RE.fullmatch(instance_name):
+        raise ReleaseContractError('invalid_instance_name')
+    if not 1 <= int(qqa_port) <= 65535:
+        raise ReleaseContractError('invalid_qqa_port')
+    raw_root = str(instance_root)
+    if any(char in raw_root for char in ('\r', '\n', '$', '"', "'", '#', '=', ' ', '\t')):
+        raise ReleaseContractError('invalid_instance_root')
+    requested = instance_root.expanduser()
+    if requested.exists() or requested.is_symlink():
+        raise ReleaseContractError('instance_root_exists')
+    target = requested.resolve()
+    repository_root = BUNDLE_ROOT.parents[1].resolve()
+    if target == repository_root or repository_root in target.parents:
+        raise ReleaseContractError('instance_root_inside_repository')
+    if any(char in str(target) for char in ('\r', '\n', '$', '"', "'", '#', '=', ' ', '\t')):
+        raise ReleaseContractError('invalid_instance_root')
+    created = False
+    try:
+        target.mkdir(parents=True, exist_ok=False)
+        created = True
+        runtime_root = target / 'runtime'
+        runtime_root.mkdir()
+        (target / 'openclaw').mkdir()
+        rendered = render_release_plan(plan, runtime_root)
+        environment = '\n'.join((
+            f'ALYX_INSTANCE={instance_name}',
+            f'ALYX_QQA_PORT={int(qqa_port)}',
+            f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
+            f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
+            'QQAGENT_GATEWAY_URL=replace-with-instance-gateway-url',
+            'OPENCLAW_GATEWAY_TOKEN=replace-with-secret-store-value',
+            'QQAGENT_WORKER_SESSION_KEY=replace-with-instance-session-key',
+            'ALYX_IMAGE_TAG=local',
+            'ALYX_OPENCLAW_VERSION=2026.10.5',
+            '',
+        ))
+        env_path = target / 'compose.env'
+        env_path.write_text(environment, encoding='utf-8')
+        (target / 'NEXT_STEPS.txt').write_text(
+            'This is provisioned external instance input, not a deployed service.\n'
+            'Fill runtime/snowluma.yaml, runtime/alyx-runtime.runtime-config.yaml,\n'
+            'runtime/plugins.yaml, openclaw/openclaw.json and compose.env outside Git.\n'
+            'Then follow deploy/docker/README.md manually.\n', encoding='utf-8')
+    except Exception:
+        if created and target.exists():
+            shutil.rmtree(target)
+        raise
+    return {
+        'provisioned': True, 'deployed': False,
+        'selection': {'inbound': inbound_id, 'llm': llm_id}, 'instance_name': instance_name,
+        'instance_root': str(target), 'runtime_root': str(runtime_root),
+        'openclaw_root': str(target / 'openclaw'), 'environment': str(env_path),
+        'runtime_files': {name: str(path) for name, path in rendered.items() if name.endswith('config') or name == 'plugin_config'},
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Render a secret-free Alyx Runtime release plan; no deployment is performed.')
     parser.add_argument('--inbound', required=True)
     parser.add_argument('--llm', required=True)
     parser.add_argument('--mode', choices=sorted(_PLAN_MODES), default='plan')
     parser.add_argument('--persona-path')
-    parser.add_argument('--output-root', type=Path, required=True)
+    parser.add_argument('--output-root', type=Path)
+    parser.add_argument('--provision-instance-root', type=Path)
+    parser.add_argument('--instance-name')
+    parser.add_argument('--qqa-port', type=int)
     args = parser.parse_args()
     try:
+        capabilities = load_capabilities()
+        if args.provision_instance_root is not None:
+            if not args.instance_name or args.qqa_port is None:
+                raise ReleaseContractError('instance_name_and_qqa_port_required')
+            receipt = provision_instance(
+                capabilities, inbound_id=str(args.inbound), llm_id=str(args.llm),
+                instance_name=str(args.instance_name), instance_root=args.provision_instance_root, qqa_port=int(args.qqa_port),
+            )
+            print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
+            return 0
+        if args.output_root is None:
+            raise ReleaseContractError('output_root_required')
         plan = build_release_plan(
-            load_capabilities(),
+            capabilities,
             inbound_id=str(args.inbound),
             llm_id=str(args.llm),
             mode=str(args.mode),

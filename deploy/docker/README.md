@@ -34,7 +34,7 @@ until a separately validated session-namespace migration exists.
 Copy `air.env.example` to a separately named environment file such as
 `.env.air-alpha`, then replace every `replace-with` value. Supply a real
 external runtime-config root containing `alyx-runtime.runtime-config.yaml`,
-`alyx-runtime.bridge.yaml`, and `snowluma.yaml`; mount the instance's writable
+`alyx-runtime.bridge.yaml`, `snowluma.yaml`, and `plugins.yaml`; mount the instance's writable
 OpenClaw configuration directory containing `openclaw.json`; and inject that
 instance's Gateway token through a secret manager or deployment environment.
 Do not commit any environment file, runtime state, media, or OpenClaw
@@ -44,6 +44,8 @@ The runtime configuration must set `persistent_backend.worker_url` and the
 mirror worker URL to `http://worker:18916`. It must contain an explicit ACL and
 SnowLuma account configuration. The checked-in release templates are deliberately
 incomplete and are suitable only for `docker compose config`, not for production.
+The release-local provisioning wrappers only create external operator templates;
+they never invoke Docker, log in, contact a provider, or start a service.
 
 ## Validate and run
 
