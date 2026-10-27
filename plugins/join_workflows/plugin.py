@@ -198,7 +198,12 @@ class JoinWorkflowsPlugin:
 
     def handle_group_add_request(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
         from plugins.join_workflows import review
-        return review.handle_group_add_request(event, audit=audit, framework=self.services.framework_bridge())
+        try:
+            framework = self.services.framework_bridge()
+        except RuntimeError as exc:
+            self.services.audit('join_workflows_framework_bridge_unavailable', error_type=exc.__class__.__name__)
+            framework = None
+        return review.handle_group_add_request(event, audit=audit, framework=framework)
 
     def approve_friend_request(self, event: dict[str, Any], channel: str) -> dict[str, Any]:
         flag = str(event.get('flag') or '').strip()

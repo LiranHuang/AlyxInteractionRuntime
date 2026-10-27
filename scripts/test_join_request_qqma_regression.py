@@ -20,7 +20,7 @@ if 'httpx' not in sys.modules:
     sys.modules['httpx'] = fake
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 from plugins.join_workflows import review as m
 
 
@@ -42,7 +42,35 @@ def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=Non
     )
 
 
+class _ReviewBridgeHarness:
+    """Keeps retired QQMA/outbound test seams outside the review module."""
+
+    def __init__(self, module, framework, qqma_state, reply_state) -> None:
+        object.__setattr__(self, '_module', module)
+        object.__setattr__(self, '_framework', framework)
+        object.__setattr__(self, '_qqma_state', qqma_state)
+        object.__setattr__(self, '_reply_state', reply_state)
+
+    def __getattr__(self, name):
+        if name == 'generate_reply_via_persistent_session':
+            return self._qqma_state['handler']
+        if name == 'send_group_reply':
+            return self._reply_state['handler']
+        if name == 'handle_group_add_request':
+            return lambda event, *, audit: self._module.handle_group_add_request(event, audit=audit, framework=self._framework)
+        return getattr(self._module, name)
+
+    def __setattr__(self, name, value) -> None:
+        if name == 'generate_reply_via_persistent_session':
+            self._qqma_state['handler'] = value
+        elif name == 'send_group_reply':
+            self._reply_state['handler'] = value
+        else:
+            setattr(self._module, name, value)
+
+
 def run() -> dict:
+    global m
     out = {
         'join_request_qqma_regression_added': True,
         'tests_passed': 0,
@@ -57,6 +85,7 @@ def run() -> dict:
     }
 
     logs: list[tuple[str, dict]] = []
+    review_module = m
 
     def audit(evt, payload):
         logs.append((str(evt), dict(payload or {})))
@@ -102,28 +131,29 @@ def run() -> dict:
         client = Client()
         m.get_snowluma_client = lambda: client
         m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
-        m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
         send_calls = []
-        m.send_group_reply = lambda group_id, text, **kwargs: send_calls.append((str(group_id), str(text), dict(kwargs))) or {'success': True}
-        m.generate_reply_via_persistent_session = lambda *_args, **_kwargs: {'reply': ''}
         bridge_submissions = []
         bridge_replies = []
+        qqma_state = {'handler': lambda *_args, **_kwargs: {'reply': ''}}
+        reply_state = {'handler': lambda _group_id, _text, **_kwargs: {'success': True}}
 
         def persistent_qqma_submitter(payload, timeout_seconds):
             bridge_submissions.append((dict(payload), int(timeout_seconds)))
-            return m.generate_reply_via_persistent_session(payload, timeout_seconds)
+            return qqma_state['handler'](payload, timeout_seconds)
 
         def group_reply_sender(group_id, text, **kwargs):
             bridge_replies.append((str(group_id), str(text), dict(kwargs)))
-            return m.send_group_reply(group_id, text, **kwargs)
+            return reply_state['handler'](group_id, text, **kwargs)
 
         framework = _join_request_admin_framework(
             leader=True,
             persistent_qqma_submitter=persistent_qqma_submitter,
             group_reply_sender=group_reply_sender,
         )
-        review_handle_group_add_request = m.handle_group_add_request
-        m.handle_group_add_request = lambda event, *, audit: review_handle_group_add_request(event, audit=audit, framework=framework)
+        m = _ReviewBridgeHarness(review_module, framework, qqma_state, reply_state)
+        m.wotb_stats._join_wotb_identity_cfg = lambda: ({'HHC', 'HHC-A', 'HHC-B', 'HHC-C', 'HHC-K', 'HHC-L', 'HHC-M', 'HHC-V', 'HCSR'}, {'HHC-V': 'V团', 'HHC-M': 'M团', 'HHC-A': 'A团'})
+        m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
+        m.send_group_reply = lambda group_id, text, **kwargs: send_calls.append((str(group_id), str(text), dict(kwargs))) or {'success': True}
 
         def test_case(name, fn):
             try:
@@ -546,7 +576,43 @@ def run() -> dict:
             remaining_pending = m._load_json(m.PENDING_CARD_PATH, {})
             assert set(remaining_pending) == {'active'}, remaining_pending
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25)]
+        # 26 absent bridge capabilities must leave the request in manual review,
+        # rather than falling through the generic unavailable-hook response.
+        def t26():
+            from plugins.join_workflows.plugin import JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION, JoinWorkflowsPlugin
+
+            client.approves.clear()
+            client.rejects.clear()
+            review_module.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
+            plugin = JoinWorkflowsPlugin(services=PluginServices())
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
+                '_qqa_internal_payload': {'hook': 'request.group_add', 'event': {
+                    'group_id': '111840729', 'user_id': 'u26', 'flag': 'f26', 'comment': 'V团 userx',
+                }},
+            })).to_legacy()
+            body = result['decision']['body']
+            assert body['accepted'] is True and body['handled'] is True
+            assert body['status'] == 'manual_review'
+            assert body['manual_review_notice'] == {'sent': False, 'reason': 'framework_bridge_unavailable'}
+            assert not client.approves and not client.rejects
+
+        # 27 A configured bridge that lacks either delivery capability must
+        # likewise preserve the manual-review decision and report no delivery.
+        def t27():
+            client.approves.clear()
+            client.rejects.clear()
+            review_module.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
+            result = review_module.handle_group_add_request(
+                {'group_id': '111840729', 'user_id': 'u27', 'flag': 'f27', 'comment': 'V团 userx'},
+                audit=audit,
+                framework=_join_request_admin_framework(leader=True),
+            )
+            assert result['status'] == 'manual_review'
+            assert result['manual_review_notice'] == {'sent': False, 'reason': 'group_reply_unavailable'}
+            assert not client.approves and not client.rejects
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27)]
         for n, fn in tests:
             test_case(n, fn)
 
@@ -555,6 +621,7 @@ def run() -> dict:
         out['qqma_invalid_json_handled'] = ('t6' not in [f['name'] for f in out['failed_tests']])
         out['qqma_failure_handled'] = ('t7' not in [f['name'] for f in out['failed_tests']])
 
+    m = review_module
     return out
 
 

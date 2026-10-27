@@ -370,7 +370,7 @@ def _division_from_hint_or_clan(hint: str, clan: str, tag_to_div: dict[str, str]
     return ''
 
 
-def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBridge, group_id: str, user_id: str, flag: str) -> dict[str, Any]:
+def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBridge | None, group_id: str, user_id: str, flag: str) -> dict[str, Any]:
     _log(audit, 'join_request_qqma_review_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': bool(payload.get('is_core_strict_group', False))})
     ask = {
         'task_type': 'join_request_review',
@@ -393,6 +393,9 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBri
         'disable_route_polling': True,
         '_ingress_started_at': time.time(),
     }
+    if framework is None:
+        _log(audit, 'join_request_qqma_review_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'error': 'framework_bridge_unavailable'})
+        return {}
     try:
         result = framework.submit_persistent_qqma(ask, 45)
         text = str(result.get('reply') or '').strip()
@@ -455,7 +458,7 @@ def _manual_review_notice_text(*, group_id: str, user_id: str, flag: str, commen
     return '\n'.join(lines)
 
 
-def _notify_qqma_manual_review(*, audit, framework: FrameworkBridge, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> dict[str, Any]:
+def _notify_qqma_manual_review(*, audit, framework: FrameworkBridge | None, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> dict[str, Any]:
     if not _qqma_manual_review_notice_required(qqma_review, final_reason=final_reason):
         return {'sent': False, 'reason': 'qqma_decision_not_manual_review'}
     text = _manual_review_notice_text(
@@ -468,13 +471,20 @@ def _notify_qqma_manual_review(*, audit, framework: FrameworkBridge, group_id: s
         qqma_review=qqma_review,
         final_reason=final_reason,
     )
-    sent = framework.send_group_reply(
-        MANUAL_REVIEW_NOTIFY_GROUP_ID,
-        text,
-        source='join_request_qqma_manual_review',
-        context={'source_group_id': group_id, 'join_user_id': user_id, 'flag': flag, 'final_reason': final_reason},
-        dedupe_ttl_seconds=6 * 60 * 60,
-    )
+    if framework is None:
+        _log(audit, 'join_request_qqma_manual_review_notice_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': 'framework_bridge_unavailable'})
+        return {'sent': False, 'reason': 'framework_bridge_unavailable'}
+    try:
+        sent = framework.send_group_reply(
+            MANUAL_REVIEW_NOTIFY_GROUP_ID,
+            text,
+            source='join_request_qqma_manual_review',
+            context={'source_group_id': group_id, 'join_user_id': user_id, 'flag': flag, 'final_reason': final_reason},
+            dedupe_ttl_seconds=6 * 60 * 60,
+        )
+    except Exception as exc:
+        _log(audit, 'join_request_qqma_manual_review_notice_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': 'group_reply_unavailable', 'error': str(exc)[:180]})
+        return {'sent': False, 'reason': 'group_reply_unavailable'}
     result = {'sent': bool(sent.get('success')), 'group_id': MANUAL_REVIEW_NOTIFY_GROUP_ID, 'send_result': sent}
     _log(audit, 'join_request_qqma_manual_review_notice_sent', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'notify_group_id': MANUAL_REVIEW_NOTIFY_GROUP_ID, 'sent': bool(result.get('sent')), 'final_reason': final_reason})
     return result
@@ -656,7 +666,7 @@ def _core_unmanaged_clan_reject_reason(*, is_core: bool, division: str, game_id:
     return f'主群要求游戏ID在受管理军团内；{nickname} 当前未验证到军团，请先加入对应分团后再申请。'
 
 
-def handle_group_add_request(event: dict[str, Any], *, audit, framework: FrameworkBridge) -> dict[str, Any]:
+def handle_group_add_request(event: dict[str, Any], *, audit, framework: FrameworkBridge | None) -> dict[str, Any]:
     group_id = str(event.get('group_id') or '')
     user_id = str(event.get('user_id') or '')
     flag = str(event.get('flag') or '')
