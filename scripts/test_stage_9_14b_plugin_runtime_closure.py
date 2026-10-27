@@ -2767,7 +2767,7 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
     members = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'group_card_audit.list_members.v1', '_qqa_internal_payload': {'group_id': 'g1', 'refresh': True}})).to_legacy()
     assert isinstance(parsed, dict) and parsed['decision']['parsed']['game_id'] == 'card'
     assert isinstance(members, dict) and members['decision'] == {'members': [{'user_id': 'g1'}], 'error': ''}
-    source = (ROOT / 'qq_agent_service/app/group_identity_gate.py').read_text(encoding='utf-8')
+    source = (ROOT / 'plugins/wotb/group_identity_gate.py').read_text(encoding='utf-8')
     assert "_plugin_service('group_card_audit')" not in source
     assert '.parse_group_card(' not in source and '.list_group_members(' not in source
     assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
@@ -2880,7 +2880,7 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         ROOT / 'qq_agent_service/app/router.py',
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
-        ROOT / 'qq_agent_service/app/group_identity_gate.py',
+        ROOT / 'plugins/wotb/group_identity_gate.py',
         ROOT / 'qq_agent_service/app/manager_core.py',
         ROOT / 'qq_agent_service/app/reply_normalizer.py',
         ROOT / 'plugins/non_at_business/runtime.py',

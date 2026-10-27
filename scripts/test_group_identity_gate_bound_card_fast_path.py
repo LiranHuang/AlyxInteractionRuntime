@@ -2,13 +2,36 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app import group_identity_gate as gate  # noqa: E402
+_RUNTIME = tempfile.TemporaryDirectory()
+_RUNTIME_PATH = Path(_RUNTIME.name)
+_RUNTIME_ROOT = _RUNTIME_PATH / 'runtime'
+_RUNTIME_ROOT.mkdir()
+for _name, _text in {
+    'alyx-runtime.runtime-config.yaml': (
+        'safe_root: .\nacl: {allowed_groups: []}\n'
+        'agent_runtime: {active_agent_id: qqmanageragent}\n'
+        f'external_dependencies: {{qqmanageragent: {{wotb_state_root: "{(_RUNTIME_PATH / "wotb").as_posix()}"}}}}\n'
+    ),
+    'alyx-runtime.bridge.yaml': 'trigger: {self_id: ""}\n',
+    'snowluma.yaml': 'snowluma: {}\n',
+    'plugins.yaml': 'plugins: []\n',
+}.items():
+    (_RUNTIME_ROOT / _name).write_text(_text, encoding='utf-8')
+_OPENCLAW_CONFIG = _RUNTIME_PATH / 'openclaw.json'
+_OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN = _RUNTIME_PATH / 'openclaw'
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT), 'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG), 'OPENCLAW_BIN': str(_OPENCLAW_BIN)})
+
+from plugins.wotb import group_identity_gate as gate  # noqa: E402
 
 
 def main() -> None:

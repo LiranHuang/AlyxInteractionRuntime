@@ -4,7 +4,7 @@ import copy
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.group_identity_gate import build_group_card_identity_index
+from plugins.wotb.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
 
 

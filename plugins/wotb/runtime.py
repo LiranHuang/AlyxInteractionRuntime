@@ -18,7 +18,7 @@ from typing import Any
 
 from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
 from qq_agent_service.app.config_service import get_qqmanager_wotb_state_root, get_wotb_bindings_path
-from qq_agent_service.app.group_identity_gate import build_group_card_identity_index, identity_gate_check
+from plugins.wotb.group_identity_gate import build_group_card_identity_index, identity_gate_check
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.time_service import beijing_date_str
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
