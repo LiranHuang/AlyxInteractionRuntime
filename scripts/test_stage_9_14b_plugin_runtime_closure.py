@@ -529,7 +529,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
     by_name = {entry['name']: entry for entry in plugins}
     expected_scope = {'default': 'enabled', 'enabled_groups': [], 'disabled_groups': []}
     expected_names = {
-        'wotb', 'comfyui_wai', 'acestep_singing', 'cosyvoice_tts',
+        'wotb', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
         'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
         'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
@@ -537,7 +537,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
     for priority, expected_names in {
         44: ('title', 'comfyui_wai'),
-        45: ('acestep_singing', 'cosyvoice_tts', 'weekly_legion_report'),
+        45: ('soulx_singing', 'cosyvoice_tts', 'weekly_legion_report'),
         46: ('multimodal_companion', 'meme_learning'),
         59: ('proactive', 'alyx_daily_welfare'),
         60: ('persona_progression', 'moderation'),
@@ -914,8 +914,7 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     plugin.service.match_explicit_product_names = lambda text, user_id: [{'name': text, 'user_id': user_id}, 'invalid']
     plugin.service.is_passthrough_chat = lambda user_id: user_id == 'chat-user'
     plugin.service.private_main_menu = lambda user_id: {'reply': f'menu:{user_id}', 'auto_chat': {'activated': True}}
-    cases = [
-        ('arsenal.explicit_product_match.v1', {'text': '进阶战令', 'user_id': 'u1'}, {'products': [{'name': '进阶战令', 'user_id': 'u1'}]}),
+    cases = [        ('arsenal.explicit_product_match.v1', {'text': '进阶战令', 'user_id': 'u1'}, {'products': [{'name': '进阶战令', 'user_id': 'u1'}]}),
         ('arsenal.private_passthrough_classification.v1', {'user_id': 'chat-user'}, {'passthrough': True}),
         ('arsenal.private_main_menu.v1', {'user_id': 'u1'}, {'menu': {'reply': 'menu:u1', 'auto_chat': {'activated': True}}}),
     ]
@@ -1797,8 +1796,7 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
             assert decision['body']['target_group_recall']['handled'] is True
             assert calls == [('m1', {'group_id': '111840729', 'user_id': '1736651719'})]
             unlock = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
-                '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
+                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,                '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
             })).to_legacy()
             assert isinstance(unlock, dict) and unlock['decision'] == {'outcome': 'pass'}
     finally:
@@ -2577,7 +2575,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
 
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     from qq_agent_service.app import router
-    from plugins.acestep_singing.plugin import AceStepSingingPlugin
+    from plugins.soulx_singing.plugin import SoulXSingingPlugin
     from plugins.comfyui_wai.plugin import ComfyUIWAIPlugin
     from plugins.cosyvoice_tts.plugin import CosyVoiceTTSPlugin
 
@@ -2585,7 +2583,7 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     cases = (
         (ComfyUIWAIPlugin(), 'comfyui_wai.generate.v1'),
         (CosyVoiceTTSPlugin(), 'cosyvoice_tts.generate.v1'),
-        (AceStepSingingPlugin(), 'acestep_singing.generate.v1'),
+        (SoulXSingingPlugin(), 'soulx_singing.generate.v1'),
     )
     for plugin, operation in cases:
         seen: list[dict] = []
@@ -2624,7 +2622,7 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert 'ComfyUIWAIError' not in main_source
     assert 'CosyVoiceTTSError' not in main_source
-    assert 'AceStepSingingError' not in main_source
+    assert 'SoulXSingingError' not in main_source
     comfy_http = ComfyUIWAIPlugin()
     comfy_http.service.generate = lambda _request: {'media_path': '/tmp/comfy.png', 'ok': True}
     http_result = comfy_http.on_message(PluginContext(content='', extras={
@@ -2659,10 +2657,10 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_failed', 'status': 502, 'detail': 'cosyvoice_tts_generation_failed',
     }
-    singing_http = AceStepSingingPlugin()
+    singing_http = SoulXSingingPlugin()
     singing_http.service.generate = lambda _request: {'audio_path': '/tmp/singing.wav', 'ok': True}
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
         '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
@@ -2670,7 +2668,7 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     }
     singing_http.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('invalid request'))
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
         '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
@@ -2678,19 +2676,19 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     }
     singing_http.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
         '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
-        'outcome': 'http_failed', 'status': 502, 'detail': 'acestep_singing_generation_failed',
+        'outcome': 'http_failed', 'status': 502, 'detail': 'soulx_singing_generation_failed',
     }
     singing_http.service.generate = lambda _request: 'malformed result'
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'acestep_singing.http_generate.v1',
+        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
         '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
-        'outcome': 'http_failed', 'status': 502, 'detail': 'acestep_singing_generation_failed',
+        'outcome': 'http_failed', 'status': 502, 'detail': 'soulx_singing_generation_failed',
     }
 
 
@@ -2775,7 +2773,7 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
     assert 'def internal_singing_generate' not in source
     assert 'def _media_generation_decision(' not in source
     assert "_media_generation_decision('cosyvoice_tts'" not in source
-    assert "_media_generation_decision('acestep_singing'" not in source
+    assert "_media_generation_decision('soulx_singing'" not in source
 
 
 def test_group_card_audit_operations_are_plugin_owned() -> None:
@@ -2916,7 +2914,7 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         ]
         direct_plugin_imports = [name for name in imports if name.startswith(forbidden)]
         typed_error_imports = {
-            'plugins.comfyui_wai.plugin', 'plugins.cosyvoice_tts.plugin', 'plugins.acestep_singing.plugin',
+            'plugins.comfyui_wai.plugin', 'plugins.cosyvoice_tts.plugin', 'plugins.soulx_singing.plugin',
         }
         assert not [name for name in direct_plugin_imports if name not in typed_error_imports], path
         if path in {ROOT / 'app/main.py', ROOT / 'qq_agent_service/app/router.py', ROOT / 'plugins/non_at_business/runtime.py'}:
@@ -3473,8 +3471,7 @@ def test_join_workflows_entry_uses_only_framework_bridge() -> None:
     app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.config_service import' not in plugin_source
     assert 'from qq_agent_service.app.snowluma_client import' not in plugin_source
-    assert 'config = framework.runtime_config()' in plugin_source
-    assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
+    assert 'config = framework.runtime_config()' in plugin_source    assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
     assert 'framework.set_doubt_friends_add_request(flag, approve=True)' in plugin_source
     assert "framework.set_friend_add_request(flag, approve=True, remark='')" in plugin_source
     for method in ('kick_group_member', 'set_friend_add_request', 'set_doubt_friends_add_request'):

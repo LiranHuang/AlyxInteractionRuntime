@@ -1,0 +1,18 @@
+[Unit]
+Description=QQAgent SoulX-Singer direct singing service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent
+Environment=PYTHONPATH=/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/soulx_svc/soulx-singer-runtime-deps
+Environment=LD_LIBRARY_PATH=/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/nccl/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/nvjitlink/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cusparselt/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cuda_runtime/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cublas/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/curand/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cuda_nvrtc/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/nvshmem/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cufft/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cudnn/lib:/home/leon/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib
+ExecStart=/usr/bin/python3 /mnt/d/OpenClawWorkspaces/QQAgent/scripts/soulx_singer_api_server.py --host 127.0.0.1 --port 8015 --output-root /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/plugins/soulx_singing/generated --soulx-root /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/soulx_svc/soulx-singer --soulx-model-file /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/soulx_svc/soulx-singer/model/model.pt --soulx-prompt-wav /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/plugins/soulx_singing/prompt/alyx-soulx-prompt-r1.wav --soulx-prompt-metadata /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/plugins/soulx_singing/prompt/zh_prompt.json --soulx-adapter /mnt/d/OpenClawWorkspaces/QQAgent/scripts/soulx_singer_adapter.py --adapter-python /mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/state/models/soulx_svc/soulx-singer/.venv/bin/python --deadline-seconds 180 --soulx-import-probe-timeout-seconds 90
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

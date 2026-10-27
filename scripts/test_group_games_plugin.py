@@ -24,7 +24,7 @@ EXPECTED_ORDER = [
     'team_match',
     'title',
     'comfyui_wai',
-    'acestep_singing',
+    'soulx_singing',
     'cosyvoice_tts',
     'weekly_legion_report',
     'multimodal_companion',

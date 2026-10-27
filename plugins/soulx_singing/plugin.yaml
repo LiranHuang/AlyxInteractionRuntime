@@ -1,0 +1,10 @@
+name: soulx_singing
+display_name: SoulX-Singer Direct Singing
+module: plugins.soulx_singing.plugin
+factory: create_plugin
+priority: 45
+enabled: true
+permissions:
+  - soulx_singing.generate
+  - soulx_singing.probe
+state_dir: qq_agent_service/state/plugins/soulx_singing
