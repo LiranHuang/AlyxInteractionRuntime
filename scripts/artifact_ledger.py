@@ -184,6 +184,56 @@ def transition(args: argparse.Namespace) -> dict[str, Any]:
         con.close()
 
 
+def relocate(args: argparse.Namespace) -> dict[str, Any]:
+    """Move one existing artifact record without replacing its stable identity."""
+    location = str(Path(args.location).resolve())
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        meta = con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()
+        row = con.execute('SELECT location,entry_revision FROM artifacts WHERE artifact_id=?', (args.artifact_id,)).fetchone()
+        if row is None:
+            raise RuntimeError('artifact_not_found')
+        current_global = int(meta['global_revision']); current_entry = int(row['entry_revision'])
+        if current_global != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current_global}')
+        if current_entry != args.expected_entry_revision:
+            raise RuntimeError(f'entry_revision_conflict:{current_entry}')
+        previous_location = str(row['location'])
+        if previous_location == location:
+            raise RuntimeError('artifact_location_unchanged')
+        occupied = con.execute('SELECT artifact_id FROM artifacts WHERE location=?', (location,)).fetchone()
+        if occupied is not None:
+            raise RuntimeError('artifact_location_already_registered')
+        now = _now(); committed_global = current_global + 1; committed_entry = current_entry + 1
+        event_evidence = json.dumps({
+            'from_location': previous_location,
+            'to_location': location,
+            'reason': str(args.evidence),
+        }, ensure_ascii=False, separators=(',', ':'))
+        con.execute('UPDATE artifacts SET location=?,entry_revision=?,updated_at=? WHERE artifact_id=?',
+                    (location, committed_entry, now, args.artifact_id))
+        con.execute('UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1', (committed_global, now))
+        con.execute('''INSERT INTO artifact_events(
+            artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+            committed_global_revision,committed_entry_revision,created_at,evidence
+        ) VALUES (?,?,?,?,?,?,?,?,?)''',
+                    (args.artifact_id, args.actor, 'relocate', current_global, current_entry,
+                     committed_global, committed_entry, now, event_evidence))
+        con.commit()
+        return {
+            'artifact_id': args.artifact_id,
+            'from_location': previous_location,
+            'location': location,
+            'global_revision': committed_global,
+            'entry_revision': committed_entry,
+        }
+    except Exception:
+        con.rollback(); raise
+    finally:
+        con.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
@@ -202,8 +252,16 @@ def main() -> int:
     trans.add_argument('--actor', required=True); trans.add_argument('--evidence', required=True)
     trans.add_argument('--expected-global-revision', type=int, required=True)
     trans.add_argument('--expected-entry-revision', type=int, required=True)
+    move = sub.add_parser('relocate')
+    move.add_argument('--artifact-id', required=True); move.add_argument('--location', required=True)
+    move.add_argument('--actor', required=True); move.add_argument('--evidence', required=True)
+    move.add_argument('--expected-global-revision', type=int, required=True)
+    move.add_argument('--expected-entry-revision', type=int, required=True)
     args = parser.parse_args()
-    result = init() if args.command == 'init' else status() if args.command == 'status' else register(args) if args.command == 'register' else transition(args)
+    result = (
+        init() if args.command == 'init' else status() if args.command == 'status' else
+        register(args) if args.command == 'register' else transition(args) if args.command == 'transition' else relocate(args)
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
 
 
