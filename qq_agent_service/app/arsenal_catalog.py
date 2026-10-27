@@ -146,10 +146,10 @@ ACCOUNT_SCOPED_STOCK_FIELDS = (
 ACCOUNT_SCOPED_REMAINING_RE = re.compile(r'^\s*剩\s*余\s*\d+')
 
 # Canonical recharge pricing: interpolate the two user-defined anchors directly
-# as CNY price y = K*x + D through (USD 7, CNY 42) and (USD 20, CNY 120).
+# as CNY price y = K*x + D through (USD 1, CNY 6) and (USD 20, CNY 112).
 FIXED_USD_PRICE_FORMULA_CEILING = 20.0
-FIXED_USD_PRICE_K = 6.0
-FIXED_USD_PRICE_D = 0.0
+FIXED_USD_PRICE_K = 106 / 19
+FIXED_USD_PRICE_D = 8 / 19
 # The high-price segment continues the effective rate reached by the anchor
 # curve at the ceiling; it is derived here so future anchor changes cannot
 # leave a stale second pricing policy behind.
@@ -162,7 +162,7 @@ FIXED_USD_RATE_K = FIXED_USD_PRICE_K
 FIXED_USD_RATE_D = FIXED_USD_PRICE_D
 EUR_TO_USD_PRICE_DIVISOR = 1.20
 EBAY_LISTING_EUR_DISCOUNT_RATE = 0.75
-FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v9'
+FIXED_USD_RATE_PRICING_ANCHOR = 'direct_usd_price_formula_v10'
 AUTO_SWEEP_MIN_INTERVAL_SECONDS = 300
 _AUTO_SWEEP_LOCK = threading.RLock()
 _LAST_AUTO_SWEEP_TS = 0.0
