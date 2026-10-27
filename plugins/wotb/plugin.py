@@ -117,6 +117,11 @@ class WotbPlugin:
         except Exception:
             profile_service = None
         wotb_runtime.configure_profile_service(profile_service)
+        try:
+            economy_service = self.services.economy_service()
+        except Exception:
+            economy_service = None
+        wotb_runtime.configure_economy_service(economy_service)
 
     def _apply_runtime_config(self) -> None:
         raw_provider = str(self.config.get('query_provider') or 'api_only')

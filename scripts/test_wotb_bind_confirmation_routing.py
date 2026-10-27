@@ -99,37 +99,44 @@ def main() -> None:
         wotb_stats.wotb_binding._is_leader_or_above = original_is_leader  # noqa: SLF001
         wotb_stats.wotb_binding._unbind_target = original_unbind_target  # noqa: SLF001
 
-    original_has_pass = wotb_stats._has_wotb_stats_daily_pass  # noqa: SLF001
-    original_fund_receive = wotb_stats.fund_receive_user
+    original_economy_service = wotb_stats._ECONOMY_SERVICE  # noqa: SLF001
     original_day = wotb_stats.beijing_date_str
     charges: list[tuple[str, int, str, str, str]] = []
+    already_paid = False
+
+    class TestEconomyService:
+        def has_user_transaction(self, uid, *, tx_type, reason_prefix, limit):
+            assert limit == 80
+            return already_paid
+
+        def deduct_merit(self, uid, amount, reason, operator, *, tx_type):
+            charges.append((uid, amount, reason, operator, tx_type))
+            return {'available': 9}, {'tx_id': 'tx_test'}
+
     try:
         wotb_stats.beijing_date_str = lambda: '2026-05-18'
-        wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
-        wotb_stats.fund_receive_user = lambda uid, amount, reason, operator, tx_type='fund_receive': (charges.append((uid, amount, reason, operator, tx_type)) or ({'available': 9}, {'tx_id': 'tx_test'}))
+        wotb_stats.configure_economy_service(TestEconomyService())
         reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: '有效战绩结果')  # noqa: SLF001
         assert reply == '有效战绩结果\n\n已扣除 1 功勋用于今日战绩查询通行，剩余 9 功勋。今日后续 WOTB 战绩查询不再重复扣除。'
         assert charges == [('u1', 1, '战绩查询日通行：2026-05-18（WOTB 战绩查询）', 'wotb_stats', 'wotb_stats_daily_pass')]
 
         charges.clear()
-        wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
         dict_reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: {'handled': True, 'reply': '对比结果'}, feature='WOTB 战绩对比')  # noqa: SLF001
         assert dict_reply == {'handled': True, 'reply': '对比结果\n\n已扣除 1 功勋用于今日战绩查询通行，剩余 9 功勋。今日后续 WOTB 战绩查询不再重复扣除。'}
         assert charges == [('u1', 1, '战绩查询日通行：2026-05-18（WOTB 战绩对比）', 'wotb_stats', 'wotb_stats_daily_pass')]
 
         charges.clear()
-        wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: True  # noqa: SLF001
+        already_paid = True
         reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: '当天已解锁结果')  # noqa: SLF001
         assert reply == '当天已解锁结果'
         assert charges == []
 
-        wotb_stats._has_wotb_stats_daily_pass = lambda _uid, _day: False  # noqa: SLF001
+        already_paid = False
         reply = wotb_stats._with_wotb_stats_daily_pass({'user_id': 'u1', 'group_id': 'g1'}, lambda: '')  # noqa: SLF001
         assert reply == ''
         assert charges == []
     finally:
-        wotb_stats._has_wotb_stats_daily_pass = original_has_pass  # noqa: SLF001
-        wotb_stats.fund_receive_user = original_fund_receive
+        wotb_stats.configure_economy_service(original_economy_service)
         wotb_stats.beijing_date_str = original_day
 
     print('ok')

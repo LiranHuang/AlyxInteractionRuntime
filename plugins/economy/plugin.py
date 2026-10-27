@@ -4,6 +4,7 @@ import re
 from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qqa_plugin_sdk.economy import EconomyInsufficientFunds
 from plugins.economy.qqma_quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
@@ -119,8 +120,11 @@ class EconomyPlugin:
         *,
         tx_type: str = 'deduct',
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        from qq_agent_service.app.merit_wallet import deduct_merit
-        return deduct_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+        from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
+        try:
+            return deduct_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+        except MeritError as exc:
+            raise EconomyInsufficientFunds(str(exc)) from exc
 
     def item_changes(
         self,
@@ -172,6 +176,34 @@ class EconomyPlugin:
             operator_user_id=operator_user_id,
             label_fn=item_label,
             category_fn=item_category,
+        )
+
+    def has_user_transaction(
+        self,
+        user_id: str,
+        *,
+        tx_type: str,
+        reason_prefix: str,
+        limit: int,
+    ) -> bool:
+        """Answer one bounded duplicate check without exposing ledger rows."""
+        uid = str(user_id or '').strip()
+        kind = str(tx_type or '').strip()
+        prefix = str(reason_prefix or '')
+        if not uid or not kind or not prefix:
+            return False
+        try:
+            bounded_limit = int(limit)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('economy_transaction_limit_invalid') from exc
+        if not 1 <= bounded_limit <= 80:
+            raise ValueError('economy_transaction_limit_invalid')
+        from qq_agent_service.app.merit_ledger import read_ledger_for_user
+        return any(
+            isinstance(row, dict)
+            and str(row.get('type') or '') == kind
+            and str(row.get('reason') or '').startswith(prefix)
+            for row in read_ledger_for_user(uid, limit=bounded_limit)
         )
 
     def group_enabled(self, group_id: str | int | None) -> bool:

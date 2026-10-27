@@ -16,13 +16,13 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from pathlib import Path
 from typing import Any
 
+from qqa_plugin_sdk.economy import EconomyInsufficientFunds
 from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
 from qq_agent_service.app.config_service import get_qqmanager_wotb_state_root, get_wotb_bindings_path
 from plugins.wotb.group_identity_gate import build_group_card_identity_index, identity_gate_check
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.time_service import beijing_date_str
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
@@ -132,6 +132,7 @@ _REALTIME_EXECUTOR = ThreadPoolExecutor(max_workers=4)
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, Future] = {}
 _PROFILE_SERVICE: Any | None = None
+_ECONOMY_SERVICE: Any | None = None
 _FRONTEND_TIMEOUT_BASIC_MS = 7000
 _FRONTEND_TIMEOUT_DETAIL_MS = 10000
 _API_TIMEOUT_MS = 20000
@@ -143,6 +144,12 @@ WOTB_QUERY_PURPOSE_JOIN_REVIEW_AUTHORITATIVE = 'join_review_authoritative'
 def configure_profile_service(profile_service: Any | None) -> None:
     global _PROFILE_SERVICE
     _PROFILE_SERVICE = profile_service
+
+
+def configure_economy_service(economy_service: Any | None) -> None:
+    """Install the narrow economy provider used by WoTB daily-pass policy."""
+    global _ECONOMY_SERVICE
+    _ECONOMY_SERVICE = economy_service
 
 
 def update_wotb_binding_projection(
@@ -524,16 +531,15 @@ def _has_wotb_stats_daily_pass(user_id: str, day: str) -> bool:
     if not uid or not d:
         return False
     reason_prefix = f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{d}'
-    try:
-        from qq_agent_service.app.merit_ledger import read_ledger_for_user
-        for row in read_ledger_for_user(uid, limit=80):
-            if not isinstance(row, dict):
-                continue
-            if str(row.get('type') or '') == WOTB_STATS_DAILY_PASS_TX_TYPE and str(row.get('reason') or '').startswith(reason_prefix):
-                return True
-    except Exception:
-        return False
-    return False
+    service = _ECONOMY_SERVICE
+    if service is None:
+        raise RuntimeError('wotb_economy_service_unavailable')
+    return bool(service.has_user_transaction(
+        uid,
+        tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE,
+        reason_prefix=reason_prefix,
+        limit=80,
+    ))
 
 
 def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WOTB 战绩查询') -> tuple[str | None, str]:
@@ -542,12 +548,26 @@ def _ensure_wotb_stats_daily_pass(context: dict[str, Any], *, feature: str = 'WO
     if not user_id:
         return '缺少用户身份，暂时不能扣除功勋喵。', ''
     day = _wotb_stats_pass_day(context)
-    if _has_wotb_stats_daily_pass(user_id, day):
-        return None, ''
     try:
-        wallet, tx = fund_receive_user(user_id, WOTB_STATS_DAILY_PASS_COST, f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）', 'wotb_stats', tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE)
-    except EconomyError:
+        if _has_wotb_stats_daily_pass(user_id, day):
+            return None, ''
+    except Exception:
+        return '功勋服务暂不可用，暂时不能确认今日战绩查询通行状态喵。', ''
+    service = _ECONOMY_SERVICE
+    if service is None:
+        return '功勋服务暂不可用，暂时不能扣除战绩查询通行费喵。', ''
+    try:
+        wallet, tx = service.deduct_merit(
+            user_id,
+            WOTB_STATS_DAILY_PASS_COST,
+            f'{WOTB_STATS_DAILY_PASS_REASON_PREFIX}：{day}（{feature}）',
+            'wotb_stats',
+            tx_type=WOTB_STATS_DAILY_PASS_TX_TYPE,
+        )
+    except EconomyInsufficientFunds:
         return f'今日战绩查询需要 {WOTB_STATS_DAILY_PASS_COST} 功勋喵，鹿管签到或参与活动可获得功勋。', ''
+    except Exception:
+        return '功勋服务暂不可用，暂时不能扣除战绩查询通行费喵。', ''
     wallet_available = int(wallet.get('available', 0) or 0)
     _log('wotb_stats_daily_pass_charged', {'group_id': group_id, 'user_id': user_id, 'date': day, 'amount': WOTB_STATS_DAILY_PASS_COST, 'feature': feature, 'wallet_available': wallet_available, 'tx_id': str(tx.get('tx_id') or '')})
     return None, f'已扣除 {WOTB_STATS_DAILY_PASS_COST} 功勋用于今日战绩查询通行，剩余 {wallet_available} 功勋。今日后续 WOTB 战绩查询不再重复扣除。'

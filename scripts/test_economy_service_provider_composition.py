@@ -40,6 +40,9 @@ class _Provider:
     ):
         return ({'user_id': user_id, 'balance': merit_delta}, {'reason': reason, 'tx_type': tx_type})
 
+    def has_user_transaction(self, user_id: str, *, tx_type: str, reason_prefix: str, limit: int) -> bool:
+        return False
+
 
 class _Consumer:
     def __init__(self, services: PluginServices) -> None:

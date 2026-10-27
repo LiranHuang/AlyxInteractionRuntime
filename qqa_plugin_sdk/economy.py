@@ -3,6 +3,10 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 
+class EconomyInsufficientFunds(RuntimeError):
+    """A provider-normalized insufficient-funds result for plugin consumers."""
+
+
 @runtime_checkable
 class EconomyService(Protocol):
     """Transport-neutral economy contract exposed to plugins."""
@@ -53,3 +57,12 @@ class EconomyService(Protocol):
         tx_type: str = 'asset_transaction',
         operator_user_id: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]: ...
+
+    def has_user_transaction(
+        self,
+        user_id: str,
+        *,
+        tx_type: str,
+        reason_prefix: str,
+        limit: int,
+    ) -> bool: ...
