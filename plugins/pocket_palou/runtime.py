@@ -15,7 +15,7 @@ from typing import Any
 
 from qqa_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.asset_market import PALOU_ITEM_PRICES
+from plugins.economy.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user

@@ -15,7 +15,7 @@ from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
+from plugins.economy.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet

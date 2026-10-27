@@ -2800,7 +2800,8 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
 
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
-    from qq_agent_service.app import asset_market, manager_core, plugin_dispatch
+    from plugins.economy import asset_market
+    from qq_agent_service.app import manager_core, plugin_dispatch
     from plugins.pocket_palou.plugin import PocketPalouPlugin
     plugin = PocketPalouPlugin()
     plugin.spend_palou_coins_for_purchase = lambda *_args: ({'palou_coins': 5}, {'tx_id': 't1'})
@@ -2818,10 +2819,11 @@ def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() ->
         assert manager_core._topic_help_reply('palou', False) == '口袋帕佬插件当前不可用喵。'
     finally:
         plugin_dispatch.request_plugin_decision = original
-    for path in (ROOT / 'qq_agent_service/app/asset_market.py', ROOT / 'qq_agent_service/app/manager_core.py'):
+    assert not (ROOT / 'qq_agent_service/app/asset_market.py').exists()
+    for path in (ROOT / 'plugins/economy/asset_market.py', ROOT / 'qq_agent_service/app/manager_core.py'):
         source = path.read_text(encoding='utf-8')
         assert "_plugin_service('pocket_palou')" not in source
-    assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'qq_agent_service/app/asset_market.py').read_text(encoding='utf-8')
+    assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'plugins/economy/asset_market.py').read_text(encoding='utf-8')
     assert '.help_text(' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.router import _request_plugin_decision' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
 
@@ -2833,7 +2835,8 @@ def test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch() -> None
 
 
 def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant() -> None:
-    from qq_agent_service.app import asset_market, plugin_dispatch
+    from plugins.economy import asset_market
+    from qq_agent_service.app import plugin_dispatch
     original_decision, original_find, original_apply = plugin_dispatch.request_plugin_decision, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes
     grants: list[dict] = []
     requests: list[tuple[str, str, dict]] = []
@@ -2858,7 +2861,7 @@ def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant(
             assert grants == []
     finally:
         plugin_dispatch.request_plugin_decision, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes = original_decision, original_find, original_apply
-    source = (ROOT / 'qq_agent_service/app/asset_market.py').read_text(encoding='utf-8')
+    source = (ROOT / 'plugins/economy/asset_market.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
 
@@ -2870,7 +2873,6 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
         ROOT / 'qq_agent_service/app/group_identity_gate.py',
-        ROOT / 'qq_agent_service/app/asset_market.py',
         ROOT / 'qq_agent_service/app/manager_core.py',
         ROOT / 'qq_agent_service/app/merit_products.py',
         ROOT / 'qq_agent_service/app/reply_normalizer.py',

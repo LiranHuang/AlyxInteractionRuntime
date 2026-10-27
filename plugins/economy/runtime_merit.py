@@ -9,7 +9,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import asset_market, asset_service, cat_feeding
+from plugins.economy import asset_market
+from qq_agent_service.app import asset_service, cat_feeding
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from qq_agent_service.app.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow

@@ -5,7 +5,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_market
+from plugins.economy import asset_market
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.pocket_palou.plugin import PocketPalouPlugin
