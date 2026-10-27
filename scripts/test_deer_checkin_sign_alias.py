@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from plugins.deer import runtime as deer_checkin
+from plugins.deer.plugin import DeerPlugin
 from plugins.niuniu import runtime as niuniu_duel
+from qqa_plugin_sdk import FrameworkBridge, PluginServices
 
 
 def test_signin_alias_parses_as_self_sign():
@@ -318,6 +321,44 @@ def test_calendar_unknown_delivery_counts_as_sent(tmp_path):
     assert ret == {'handled': True, 'action': 'image_sent'}
 
 
+def test_calendar_group_delivery_uses_plugin_setup_framework_bridge(tmp_path):
+    original_state_path = deer_checkin.STATE_PATH
+    original_lock_path = deer_checkin.LOCK_PATH
+    original_render = deer_checkin._render_calendar
+    original_bridge = deer_checkin._FRAMEWORK_BRIDGE
+    try:
+        deer_checkin.STATE_PATH = tmp_path / 'deer_checkin.json'
+        deer_checkin.LOCK_PATH = tmp_path / 'deer_checkin.lock'
+        image_path = tmp_path / 'calendar.png'
+        image_path.write_bytes(b'png')
+        deer_checkin._render_calendar = lambda *_args, **_kwargs: image_path
+        sent = []
+        bridge = FrameworkBridge(
+            feature_config=lambda _feature: {}, project_root=Path(__file__).resolve().parents[1],
+            service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service', session_key=lambda value: value,
+            audit_event=lambda _event, _payload: None, preview_text=lambda value, _limit: value,
+            safe_group_id=lambda value: value, worker_post_json=lambda *_args: {},
+            send_group_text=lambda *_args, **_kwargs: {}, mark_group_essence=lambda _message_id: {},
+            group_segments_sender=lambda group_id, segments, **kwargs: sent.append((group_id, segments, kwargs)) or {'success': True},
+        )
+        DeerPlugin().setup(PluginServices(framework=bridge))
+        ret = deer_checkin._calendar('g1', 'u1', 'Alice', dry_run=False)
+        assert ret == {'handled': True, 'action': 'image_sent'}
+        assert len(sent) == 1 and sent[0][0] == 'g1' and len(sent[0][1]) == 4
+        assert sent[0][2] == {'source': 'deer_checkin'}
+        deer_checkin.configure_framework_bridge(None)
+        try:
+            deer_checkin._calendar('g1', 'u1', 'Alice', dry_run=False)
+            raise AssertionError('missing bridge must fail closed')
+        except RuntimeError as exc:
+            assert str(exc) == 'deer framework bridge is not configured'
+    finally:
+        deer_checkin.STATE_PATH = original_state_path
+        deer_checkin.LOCK_PATH = original_lock_path
+        deer_checkin._render_calendar = original_render
+        deer_checkin.configure_framework_bridge(original_bridge)
+
+
 def test_makeup_deducts_ten_merit(tmp_path):
     original_state_path = deer_checkin.STATE_PATH
     original_lock_path = deer_checkin.LOCK_PATH
@@ -547,6 +588,8 @@ if __name__ == '__main__':
         test_calendar_send_failure_has_no_visible_fallback(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_calendar_unknown_delivery_counts_as_sent(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_calendar_group_delivery_uses_plugin_setup_framework_bridge(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_rank_defaults_to_all_time_and_month_rank_stays_month(Path(d))
     with tempfile.TemporaryDirectory() as d:
