@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Focused regression checks for framework outbound adapter selection."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE_ROOT = ROOT / 'qq_agent_service'
+sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(SERVICE_ROOT))
+
+_RUNTIME = tempfile.TemporaryDirectory(prefix='alyx-selected-adapter-outbound-')
+_RUNTIME_ROOT = Path(_RUNTIME.name) / 'runtime'
+_RUNTIME_ROOT.mkdir()
+(_RUNTIME_ROOT / 'alyx-runtime.runtime-config.yaml').write_text(
+    'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'plugins.yaml').write_text('plugins: []\n', encoding='utf-8')
+_OPENCLAW_CONFIG = Path(_RUNTIME.name) / 'openclaw.json'
+_OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN = Path(_RUNTIME.name) / 'openclaw'
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG),
+    'OPENCLAW_BIN': str(_OPENCLAW_BIN),
+})
+
+from qq_agent_service.app import outbound_service  # noqa: E402
+
+
+def test_normal_outbound_uses_selected_adapter_without_legacy_transport() -> None:
+    selected_client = object()
+    selected_runtime = type('Runtime', (), {
+        'provider_id': 'selected-adapter',
+        'client': selected_client,
+    })()
+    old_runtime = outbound_service.active_qq_adapter_runtime
+    old_legacy_transport = outbound_service.message_transport
+    try:
+        outbound_service.active_qq_adapter_runtime = lambda: selected_runtime
+        outbound_service.message_transport = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError('normal outbound must not use legacy transport'),
+        )
+        transport, client = outbound_service._outbound_message_transport(
+            '1072756612',
+            is_group=True,
+            context={'transport': 'snowluma'},
+        )
+    finally:
+        outbound_service.active_qq_adapter_runtime = old_runtime
+        outbound_service.message_transport = old_legacy_transport
+    assert transport == 'selected-adapter'
+    assert client is selected_client
+
+
+if __name__ == '__main__':
+    test_normal_outbound_uses_selected_adapter_without_legacy_transport()
+    print('OK: selected adapter outbound contract verified')

@@ -90,7 +90,7 @@ def test_send_poke_uses_snowluma_private_api_without_group_id() -> None:
     }]
 
 
-def test_mirror_group_poke_calls_snowluma_group_poke_path() -> None:
+def test_mirror_group_poke_calls_selected_adapter_group_poke_path() -> None:
     calls: list[dict] = []
 
     class FakeClient:
@@ -98,12 +98,15 @@ def test_mirror_group_poke_calls_snowluma_group_poke_path() -> None:
             calls.append({'user_id': user_id, 'group_id': group_id})
             return {'ok': True, 'status_code': 200}
 
-    old = qqma_session_mirror.get_snowluma_client
+    old = qqma_session_mirror.active_qq_adapter_runtime
     try:
-        qqma_session_mirror.get_snowluma_client = lambda: FakeClient()
+        qqma_session_mirror.active_qq_adapter_runtime = lambda: type('Runtime', (), {
+            'provider_id': 'snowluma',
+            'client': FakeClient(),
+        })()
         ret = qqma_session_mirror._send_group_poke('1072756612', '1002', route_key='r1', session_id='s1', output_id='o1')
     finally:
-        qqma_session_mirror.get_snowluma_client = old
+        qqma_session_mirror.active_qq_adapter_runtime = old
 
     assert ret['success'] is True
     assert calls == [{'user_id': '1002', 'group_id': '1072756612'}]
@@ -380,7 +383,7 @@ def test_moderation_poke_audit_preserves_remote_failure_details() -> None:
 if __name__ == '__main__':
     test_send_poke_uses_snowluma_group_api_when_group_id_present()
     test_send_poke_uses_snowluma_private_api_without_group_id()
-    test_mirror_group_poke_calls_snowluma_group_poke_path()
+    test_mirror_group_poke_calls_selected_adapter_group_poke_path()
     test_webhook_replies_to_group_poke_targeting_self()
     test_webhook_uses_bridge_self_id_when_event_omits_it()
     test_webhook_ignores_poke_not_targeting_self()

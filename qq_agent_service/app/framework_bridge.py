@@ -6,6 +6,7 @@ from typing import Any
 
 from qqa_plugin_sdk import FrameworkBridge
 
+from app.adapter_runtime import active_qq_adapter_client, active_qq_adapter_runtime
 from qq_agent_service.app.acl import grant, is_leader_or_above, is_system_master, revoke_role, role_members
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
@@ -14,7 +15,6 @@ from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sou
 from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
 from qq_agent_service.app.qqbot_transport import message_transport
-from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.time_service import beijing_iso
 
 
@@ -33,17 +33,17 @@ def _worker_post_json(url: str, payload: dict[str, Any], timeout: int, user_agen
 
 
 def _mark_group_essence(message_id: str) -> dict[str, Any]:
-    value = get_snowluma_client().set_essence_msg(message_id)
+    value = active_qq_adapter_client().set_essence_msg(message_id)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _group_member_info(group_id: str, user_id: str, refresh: bool) -> dict[str, Any]:
-    value = get_snowluma_client().get_group_member_info(group_id, user_id, no_cache=refresh)
+    value = active_qq_adapter_client().get_group_member_info(group_id, user_id, no_cache=refresh)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _set_group_card(group_id: str, user_id: str, card: str, timeout_seconds: int) -> dict[str, Any]:
-    value = get_snowluma_client().call_api(
+    value = active_qq_adapter_client().call_api(
         '/set_group_card',
         {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card)},
         timeout=int(timeout_seconds),
@@ -52,17 +52,17 @@ def _set_group_card(group_id: str, user_id: str, card: str, timeout_seconds: int
 
 
 def _list_doubt_friend_requests(count: int) -> dict[str, Any]:
-    value = get_snowluma_client().get_doubt_friends_add_request(count=int(count))
+    value = active_qq_adapter_client().get_doubt_friends_add_request(count=int(count))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _list_group_system_messages(timeout_seconds: int) -> dict[str, Any]:
-    value = get_snowluma_client().call_background_api('get_group_system_msg', {}, timeout=int(timeout_seconds))
+    value = active_qq_adapter_client().call_background_api('get_group_system_msg', {}, timeout=int(timeout_seconds))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _kick_group_member(group_id: str, user_id: str, reject_add_request: bool, timeout_seconds: int) -> dict[str, Any]:
-    value = get_snowluma_client().call_api(
+    value = active_qq_adapter_client().call_api(
         'set_group_kick',
         {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': bool(reject_add_request)},
         timeout=int(timeout_seconds),
@@ -71,29 +71,20 @@ def _kick_group_member(group_id: str, user_id: str, reject_add_request: bool, ti
 
 
 def _set_friend_add_request(flag: str, approve: bool, remark: str) -> dict[str, Any]:
-    value = get_snowluma_client().set_friend_add_request(flag, approve=bool(approve), remark=str(remark))
+    value = active_qq_adapter_client().set_friend_add_request(flag, approve=bool(approve), remark=str(remark))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _set_doubt_friends_add_request(flag: str, approve: bool) -> dict[str, Any]:
-    value = get_snowluma_client().set_doubt_friends_add_request(flag, approve=bool(approve))
+    value = active_qq_adapter_client().set_doubt_friends_add_request(flag, approve=bool(approve))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _review_group_add_request(group_id: str, user_id: str, request_id: str, approve: bool, reason: str) -> dict[str, Any]:
-    transport_name, client = message_transport(
-        group_id,
-        is_group=True,
-        snowluma_client=get_snowluma_client(),
-    )
+    selected = active_qq_adapter_runtime()
+    transport_name, client = message_transport(group_id, is_group=True, snowluma_client=selected.client)
     if transport_name == 'qqbot':
-        value = client.set_group_add_request(
-            group_id,
-            user_id,
-            request_id,
-            approve=bool(approve),
-            reason=str(reason),
-        )
+        value = client.set_group_add_request(group_id, user_id, request_id, approve=bool(approve), reason=str(reason))
         return dict(value) if isinstance(value, dict) else {}
     value = client.call_api(
         '/set_group_add_request',
@@ -104,16 +95,9 @@ def _review_group_add_request(group_id: str, user_id: str, request_id: str, appr
 
 
 def _delete_message(message_id: str, group_id: str, user_id: str) -> dict[str, Any]:
-    transport_name, client = message_transport(
-        group_id or user_id,
-        is_group=bool(group_id),
-        snowluma_client=get_snowluma_client(),
-    )
-    value = (
-        client.delete_msg(message_id, group_id=group_id, user_id=user_id)
-        if transport_name == 'qqbot'
-        else client.delete_msg(message_id)
-    )
+    selected = active_qq_adapter_runtime()
+    transport_name, client = message_transport(group_id or user_id, is_group=bool(group_id), snowluma_client=selected.client)
+    value = client.delete_msg(message_id, group_id=group_id, user_id=user_id) if transport_name == 'qqbot' else client.delete_msg(message_id)
     return dict(value) if isinstance(value, dict) else {}
 
 

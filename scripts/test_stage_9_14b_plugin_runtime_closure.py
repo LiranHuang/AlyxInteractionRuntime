@@ -1825,9 +1825,14 @@ def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
             return {'ok': True, 'status_code': 200}
 
     original_transport = app_bridge.message_transport
-    original_client = app_bridge.get_snowluma_client
+    original_runtime = app_bridge.active_qq_adapter_runtime
+
+    class SelectedClient:
+        def delete_msg(self, *_args, **_kwargs):
+            raise AssertionError('QQBot deletion must not call the selected provider client')
+
     try:
-        app_bridge.get_snowluma_client = lambda: SnowLumaClient()
+        app_bridge.active_qq_adapter_runtime = lambda: type('Runtime', (), {'client': SelectedClient()})()
         app_bridge.message_transport = lambda group_id, *, is_group, snowluma_client: (
             ('qqbot', QQBotClient()) if str(group_id) == 'g-qqbot' else ('snowluma', SnowLumaClient())
         )
@@ -1835,7 +1840,7 @@ def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
         assert app_bridge._delete_message('m2', 'g-snowluma', 'u2') == {'ok': True, 'status_code': 200}
     finally:
         app_bridge.message_transport = original_transport
-        app_bridge.get_snowluma_client = original_client
+        app_bridge.active_qq_adapter_runtime = original_runtime
     assert calls == [
         ('qqbot', 'm1', {'group_id': 'g-qqbot', 'user_id': 'u1'}),
         ('snowluma', 'm2', {}),

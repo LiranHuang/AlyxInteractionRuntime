@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import os
 import re
+import threading
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Mapping
 
@@ -16,6 +17,8 @@ import yaml
 
 
 _HTTP_FIELD_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_ACTIVE_RUNTIME_LOCK = threading.RLock()
+_ACTIVE_RUNTIME: 'QQAdapterRuntime | None' = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +64,7 @@ class QQAdapterRuntime:
         return route_key
 
     def outbound_payload(self, envelope: dict[str, Any], *, scene: str) -> dict[str, Any]:
-        return self.adapter.to_snowluma_payload(
+        return self.adapter.to_outbound_payload(
             envelope,
             {self.provider_id: {'message_scene': 'group' if scene == 'group' else 'private'}},
         )
@@ -240,3 +243,33 @@ def build_qq_adapter_runtime(
     if selected == 'snowluma':
         return _build_snowluma_runtime(public_asset_url_resolver=public_asset_url_resolver)
     raise AssertionError('unreachable selected adapter')
+
+
+def register_active_qq_adapter_runtime(runtime: QQAdapterRuntime) -> QQAdapterRuntime:
+    """Register the one selected runtime for framework action consumers.
+
+    ``app.main`` constructs the runtime with its manifest-bound asset resolver.
+    Framework services consume this registered instance instead of resolving a
+    second provider client on their own.  The registration is intentionally
+    process-local: an AIR container has exactly one selected adapter.
+    """
+    if not isinstance(runtime, QQAdapterRuntime):
+        raise TypeError('active_adapter_runtime_invalid')
+    global _ACTIVE_RUNTIME
+    with _ACTIVE_RUNTIME_LOCK:
+        _ACTIVE_RUNTIME = runtime
+    return runtime
+
+
+def active_qq_adapter_runtime() -> QQAdapterRuntime:
+    """Return the process's explicitly registered selected adapter runtime."""
+    with _ACTIVE_RUNTIME_LOCK:
+        runtime = _ACTIVE_RUNTIME
+    if runtime is None:
+        raise RuntimeError('active_adapter_runtime_unregistered')
+    return runtime
+
+
+def active_qq_adapter_client() -> Any:
+    """Return the action client owned by the selected adapter runtime."""
+    return active_qq_adapter_runtime().client

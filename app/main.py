@@ -61,7 +61,7 @@ from app.qqma_delivery_projection import (
 )
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
-from app.adapter_runtime import build_qq_adapter_runtime
+from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime
 from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime
 
 CFG = load_runtime_config()
@@ -119,9 +119,9 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any]) -> 
 
 
 
-QQ_ADAPTER_RUNTIME = build_qq_adapter_runtime(
+QQ_ADAPTER_RUNTIME = register_active_qq_adapter_runtime(build_qq_adapter_runtime(
     public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
-)
+))
 
 @app.post('/internal/qqma-source-reply-event')
 async def internal_qqma_source_reply_event(request: Request):

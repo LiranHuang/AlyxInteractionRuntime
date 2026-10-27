@@ -17,13 +17,13 @@ import threading
 import yaml
 from typing import Any
 
+from app.adapter_runtime import active_qq_adapter_client
 from qq_agent_service.app.acl import extract_acl_target_from_segments, has_access, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app import inbound_image_sources
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
-from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
@@ -592,7 +592,7 @@ def _read_group_member_identity_for_prompt(
             }})
         return identity
     try:
-        identity = get_snowluma_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
+        identity = active_qq_adapter_client().get_group_member_identity(str(group_id or ''), str(user_id or ''), no_cache=False)
     except Exception as exc:
         if audit_events is not None:
             audit_events.append({'event_type': 'snowluma_group_member_identity_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'route': route, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:200]}})
@@ -1595,9 +1595,8 @@ def _onebot_message_id_int(value: str) -> int | None:
     return int(text)
 
 
-def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.snowluma_client import get_snowluma_client
-    result = get_snowluma_client().call_api(path, payload, timeout=15)
+def _call_selected_adapter(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    result = active_qq_adapter_client().call_api(path, payload, timeout=15)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 
 
@@ -1631,7 +1630,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     quoted_message_id_int = _onebot_message_id_int(quoted_message_id)
     if not quoted_message_id or quoted_message_id_int is None:
         return None, [], []
-    result = _call_snowluma('/get_msg', {'message_id': quoted_message_id_int})
+    result = _call_selected_adapter('/get_msg', {'message_id': quoted_message_id_int})
     data = result.get('data') if isinstance(result, dict) else None
     if not isinstance(data, dict):
         return None, [], []
@@ -1733,16 +1732,16 @@ def _download_inbound_text_file(url: str, name: str, message_id: str, index: int
     return out_path.resolve(), total
 
 
-def _snowluma_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
-    res = get_snowluma_client().get_file(file_id)
+def _selected_adapter_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
+    res = active_qq_adapter_client().get_file(file_id)
     if not bool(res.get('ok')):
-        raise ValueError('snowluma_get_file_failed')
+        raise ValueError('adapter_get_file_failed')
     data = ((res.get('body') or {}) if isinstance(res.get('body'), dict) else {}).get('data', {})
     data = data if isinstance(data, dict) else {}
     source = str(data.get('file') or data.get('url') or '').strip()
     file_name = str(data.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
     if not source:
-        raise ValueError('snowluma_get_file_empty')
+        raise ValueError('adapter_get_file_empty')
     if source.startswith(('http://', 'https://')):
         path, _ = _download_inbound_text_file(source, file_name, message_id, index)
         return path
@@ -1779,7 +1778,7 @@ def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] 
             if source_path is None and raw_url.startswith(('http://', 'https://')):
                 source_path, _ = _download_inbound_text_file(raw_url, name, message_id, idx)
             if source_path is None and raw_file_id:
-                source_path = _snowluma_file_to_host_path(raw_file_id, name, message_id, idx)
+                source_path = _selected_adapter_file_to_host_path(raw_file_id, name, message_id, idx)
             if source_path is None:
                 raise FileNotFoundError('no_readable_text_file_source')
             text, byte_count = _read_limited_text_file(source_path)

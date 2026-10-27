@@ -44,11 +44,11 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve), str(remark)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = app_framework_bridge.get_snowluma_client
+        old_get = app_framework_bridge.active_qq_adapter_client
         old_audit = m.audit
         old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
-            app_framework_bridge.get_snowluma_client = lambda: Client()
+            app_framework_bridge.active_qq_adapter_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             client = TestClient(m.app)
@@ -68,7 +68,7 @@ def run() -> dict:
             assert body['status'] == 'approved', body
             assert calls == [('friend-flag-1', True, '')], calls
         finally:
-            app_framework_bridge.get_snowluma_client = old_get
+            app_framework_bridge.active_qq_adapter_client = old_get
             m.audit = old_audit
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
@@ -81,11 +81,11 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve), str(remark)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = app_framework_bridge.get_snowluma_client
+        old_get = app_framework_bridge.active_qq_adapter_client
         old_audit = m.audit
         old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
-            app_framework_bridge.get_snowluma_client = lambda: Client()
+            app_framework_bridge.active_qq_adapter_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             client = TestClient(m.app)
@@ -103,7 +103,7 @@ def run() -> dict:
             assert body['status'] == 'approved', body
             assert calls == [('friend-flag-empty', True, '')], calls
         finally:
-            app_framework_bridge.get_snowluma_client = old_get
+            app_framework_bridge.active_qq_adapter_client = old_get
             m.audit = old_audit
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
@@ -115,10 +115,10 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve), str(remark)))
                 return {'ok': False, 'status_code': 403, 'error': 'request expired'}
 
-        old_get = app_framework_bridge.get_snowluma_client
+        old_get = app_framework_bridge.active_qq_adapter_client
         old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
-            app_framework_bridge.get_snowluma_client = lambda: Client()
+            app_framework_bridge.active_qq_adapter_client = lambda: Client()
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request', 'request_type': 'friend', 'self_id': '2267236706', 'flag': 'friend-rejected',
@@ -129,7 +129,7 @@ def run() -> dict:
             assert body['result']['status_code'] == 403, body
             assert calls == [('friend-rejected', True, '')], calls
         finally:
-            app_framework_bridge.get_snowluma_client = old_get
+            app_framework_bridge.active_qq_adapter_client = old_get
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     def test_doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too() -> None:
@@ -155,15 +155,15 @@ def run() -> dict:
                 calls.append((str(flag), bool(approve)))
                 return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
 
-        old_get = app_framework_bridge.get_snowluma_client
+        old_get = app_framework_bridge.active_qq_adapter_client
         try:
-            app_framework_bridge.get_snowluma_client = lambda: Client()
+            app_framework_bridge.active_qq_adapter_client = lambda: Client()
             plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(framework=app_framework_bridge.build_framework_bridge(), logger=lambda event, payload: logs.append((str(event), dict(payload)))))
             result = plugin._system_request_poller.poll_doubt_friend_once()
             assert result == {'ok': True, 'polled': 2, 'handled': 2, 'skipped': 0}, result
             assert calls == [('doubt-flag-1', True), ('doubt-flag-empty', True)], calls
         finally:
-            app_framework_bridge.get_snowluma_client = old_get
+            app_framework_bridge.active_qq_adapter_client = old_get
 
     def test_plugin_rejects_invalid_channel_without_external_approval() -> None:
         from qqa_plugin_sdk import PluginContext
@@ -179,9 +179,9 @@ def run() -> dict:
                 calls.append('doubt')
                 return {'ok': True}
 
-        old_get = app_framework_bridge.get_snowluma_client
+        old_get = app_framework_bridge.active_qq_adapter_client
         try:
-            app_framework_bridge.get_snowluma_client = lambda: Client()
+            app_framework_bridge.active_qq_adapter_client = lambda: Client()
             plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(framework=app_framework_bridge.build_framework_bridge()))
             result = plugin.on_message(PluginContext(content='', extras={
                 '_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
@@ -190,7 +190,7 @@ def run() -> dict:
             assert result is None, result
             assert calls == [], calls
         finally:
-            app_framework_bridge.get_snowluma_client = old_get
+            app_framework_bridge.active_qq_adapter_client = old_get
 
     def test_main_rejects_malformed_receipts_and_distinguishes_plugin_failure() -> None:
         old_runtime = m.plugin_runtime
@@ -211,7 +211,7 @@ def run() -> dict:
         old_runtime = m.plugin_runtime
         old_audit = m.audit
         old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
-        old_poll_get = app_framework_bridge.get_snowluma_client
+        old_poll_get = app_framework_bridge.active_qq_adapter_client
         try:
             class FailedRuntime:
                 def dispatch_configured_onebot_inbound_hook_legacy(self, *_args):
@@ -233,7 +233,7 @@ def run() -> dict:
                 def get_doubt_friends_add_request(self, count: int = 20) -> dict:
                     return {'ok': True, 'body': {'data': [{'flag': 'doubt-fail'}]}}
 
-            app_framework_bridge.get_snowluma_client = lambda: PollClient()
+            app_framework_bridge.active_qq_adapter_client = lambda: PollClient()
             plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(framework=app_framework_bridge.build_framework_bridge(), logger=lambda event, payload: logs.append((str(event), dict(payload)))))
             plugin.approve_friend_request = lambda _event, _channel: {'outcome': 'failed', 'error': 'RuntimeError:network'}
             assert plugin._system_request_poller.poll_doubt_friend_once() == {'ok': False, 'polled': 1, 'handled': 0, 'skipped': 0}
@@ -242,7 +242,7 @@ def run() -> dict:
             m.plugin_runtime = old_runtime
             m.audit = old_audit
             m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-            app_framework_bridge.get_snowluma_client = old_poll_get
+            app_framework_bridge.active_qq_adapter_client = old_poll_get
 
     def test_new_friend_private_message_gets_main_menu() -> None:
         reply, events = router.handle_message(

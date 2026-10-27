@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 import tempfile
@@ -10,6 +11,20 @@ import asyncio
 import threading
 from datetime import datetime
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+_RUNTIME = tempfile.TemporaryDirectory(prefix='alyx-join-request-regression-')
+_RUNTIME_ROOT = Path(_RUNTIME.name) / 'runtime'
+_RUNTIME_ROOT.mkdir()
+(_RUNTIME_ROOT / 'alyx-runtime.runtime-config.yaml').write_text('safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma:\n  auth: {enabled: false, header_name: Authorization, token: ""}\n  mapping: {group_scene_route: qq_group_default, private_scene_route: qq_friend_default}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'plugins.yaml').write_text('plugins: []\n', encoding='utf-8')
+_OPENCLAW_CONFIG = Path(_RUNTIME.name) / 'openclaw.json'
+_OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN = Path(_RUNTIME.name) / 'openclaw'
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT), 'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG), 'OPENCLAW_BIN': str(_OPENCLAW_BIN)})
 
 if 'httpx' not in sys.modules:
     fake = types.ModuleType('httpx')
@@ -633,7 +648,7 @@ def run() -> dict:
             from qq_agent_service.app import framework_bridge as app_bridge
 
             original_transport = app_bridge.message_transport
-            original_client = app_bridge.get_snowluma_client
+            original_runtime = app_bridge.active_qq_adapter_runtime
 
             class QQBotClient:
                 def __init__(self):
@@ -654,19 +669,20 @@ def run() -> dict:
             qqbot = QQBotClient()
             snowluma = SnowLumaClient()
             try:
+                app_bridge.active_qq_adapter_runtime = lambda: type('Runtime', (), {'client': snowluma})()
                 app_bridge.message_transport = lambda *_args, **_kwargs: ('qqbot', qqbot)
                 assert app_bridge._review_group_add_request('g1', 'u1', 'f1', True, 'ok')['ok'] is True
                 assert qqbot.calls == [('g1', 'u1', 'f1', True, 'ok')]
+                assert snowluma.calls == []
 
                 app_bridge.message_transport = lambda *_args, **_kwargs: ('snowluma', snowluma)
-                app_bridge.get_snowluma_client = lambda: snowluma
                 assert app_bridge._review_group_add_request('g2', 'u2', 'f2', False, 'deny')['ok'] is True
                 assert snowluma.calls == [
                     ('/set_group_add_request', {'flag': 'f2', 'sub_type': 'add', 'approve': False, 'reason': 'deny'}, 12),
                 ]
             finally:
                 app_bridge.message_transport = original_transport
-                app_bridge.get_snowluma_client = original_client
+                app_bridge.active_qq_adapter_runtime = original_runtime
 
         # 29 A missing configured action adapter must terminalize the claimed
         # request without sending it, then allow a safe retry after wiring is
@@ -706,7 +722,28 @@ def run() -> dict:
             assert retry['status'] == 'approved'
             assert client.approves and client.approves[-1]['flag'] == 'f29'
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27), ('t28', t28), ('t29', t29)]
+        def t30():
+            from qq_agent_service.app import framework_bridge as app_bridge
+            calls = []
+            class Selected:
+                def delete_msg(self, *_args, **_kwargs): raise AssertionError('QQBot recall must not call selected client')
+            class QQBot:
+                def delete_msg(self, message_id, *, group_id, user_id):
+                    calls.append(('qqbot', message_id, group_id, user_id)); return {'ok': True, 'status_code': 200}
+            class Snow:
+                def delete_msg(self, message_id):
+                    calls.append(('snowluma', message_id)); return {'ok': True, 'status_code': 200}
+            original_transport, original_runtime = app_bridge.message_transport, app_bridge.active_qq_adapter_runtime
+            try:
+                app_bridge.active_qq_adapter_runtime = lambda: type('Runtime', (), {'client': Selected()})()
+                app_bridge.message_transport = lambda group_id, *, is_group, snowluma_client: ('qqbot', QQBot()) if group_id == 'g-qqbot' else ('snowluma', Snow())
+                assert app_bridge._delete_message('m1', 'g-qqbot', 'u1')['ok'] is True
+                assert app_bridge._delete_message('m2', 'g-snowluma', 'u2')['ok'] is True
+            finally:
+                app_bridge.message_transport, app_bridge.active_qq_adapter_runtime = original_transport, original_runtime
+            assert calls == [('qqbot', 'm1', 'g-qqbot', 'u1'), ('snowluma', 'm2')]
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27), ('t28', t28), ('t29', t29), ('t30', t30)]
         for n, fn in tests:
             test_case(n, fn)
 

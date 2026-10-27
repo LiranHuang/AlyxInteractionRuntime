@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app.adapter_runtime import active_qq_adapter_runtime
 from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
-from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
@@ -44,18 +44,24 @@ def _context_transport(context: dict[str, Any] | None) -> str:
     ctx = context if isinstance(context, dict) else {}
     current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
     value = ctx.get('transport') or current_turn.get('transport')
-    transport = str(value or 'snowluma').strip().lower()
-    return 'qqbot' if transport == 'qqbot' else 'snowluma'
+    transport = str(value or '').strip().lower()
+    if transport == 'qqbot':
+        return transport
+    return active_qq_adapter_runtime().provider_id
 
 
 def _outbound_message_transport(target_id: str, *, is_group: bool, context: dict[str, Any] | None = None) -> tuple[str, Any]:
-    # Keep outbound_service as the only transport selector. Passing the
-    # existing Snowluma owner also preserves test/runtime dependency injection.
+    # QQBot is an explicit legacy proxy context.  Every normal AIR message is
+    # bound to the one selected adapter runtime and never chooses SnowLuma as a
+    # fallback transport.
+    selected = active_qq_adapter_runtime()
+    if _context_transport(context) != 'qqbot':
+        return selected.provider_id, selected.client
     return message_transport(
         target_id,
         is_group=is_group,
-        snowluma_client=get_snowluma_client(),
-        transport=_context_transport(context),
+        snowluma_client=selected.client,
+        transport='qqbot',
     )
 
 

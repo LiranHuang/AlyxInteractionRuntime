@@ -107,7 +107,7 @@ class SnowlumaAdapter:
             msg.append({'type': 'text', 'data': {'text': content[pos:]}})
         return msg
 
-    def to_snowluma_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
+    def to_outbound_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
         scene = route.get('snowluma', {}).get('message_scene', 'private')
         content = envelope.get('content', {})
         text = content.get('text', '') if isinstance(content, dict) else str(content or '')
@@ -159,6 +159,10 @@ class SnowlumaAdapter:
             'message': text,
         }
 
+    def to_snowluma_payload(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
+        """Compatibility method retained for provider-local callers only."""
+        return self.to_outbound_payload(envelope, route)
+
     async def send(self, envelope: dict[str, Any], route: dict[str, Any]) -> dict[str, Any]:
         content_type = str(envelope.get('content_type', 'text') or 'text')
         payload_format = 'text'
@@ -168,7 +172,7 @@ class SnowlumaAdapter:
             payload_format = 'onebot_group_message_array_mixed_text_image'
 
         try:
-            payload = self.to_snowluma_payload(envelope, route)
+            payload = self.to_outbound_payload(envelope, route)
         except ValueError as exc:
             return {
                 'status_code': 400,
