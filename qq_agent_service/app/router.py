@@ -812,6 +812,7 @@ def _build_qqma_prompt_payload(
         'plugin_prompt_fragments': plugin_prompt_fragments,
         'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
         'billing_note': str(payload.get('billing_note') or ''),
+        'billing_note_delivery_safe': payload.get('billing_note_delivery_safe') is True,
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
         'knowledge_memory_miss': bool(payload.get('knowledge_memory_miss', False)),
@@ -1043,13 +1044,14 @@ def _economy_receipt_or_none(decision: dict[str, Any] | None) -> dict[str, Any] 
     outcome = str(decision.get('outcome') or '').strip()
     access_context = decision.get('access_context')
     billing_note = decision.get('billing_note')
+    billing_note_delivery_safe = decision.get('billing_note_delivery_safe')
     audit_events = decision.get('audit_events')
-    if not isinstance(access_context, dict) or not isinstance(billing_note, str) or not isinstance(audit_events, list):
+    if not isinstance(access_context, dict) or not isinstance(billing_note, str) or type(billing_note_delivery_safe) is not bool or not isinstance(audit_events, list):
         return None
     if outcome == 'allowed' and not str(decision.get('reply') or '').strip():
-        return {'allowed': True, 'reply': None, 'access_context': dict(access_context), 'billing_note': billing_note, 'audit_events': list(audit_events)}
+        return {'allowed': True, 'reply': None, 'access_context': dict(access_context), 'billing_note': billing_note, 'billing_note_delivery_safe': billing_note_delivery_safe, 'audit_events': list(audit_events)}
     if outcome == 'denied' and not billing_note and str(decision.get('reply') or '').strip():
-        return {'allowed': False, 'reply': str(decision.get('reply')).strip(), 'access_context': dict(access_context), 'billing_note': '', 'audit_events': list(audit_events)}
+        return {'allowed': False, 'reply': str(decision.get('reply')).strip(), 'access_context': dict(access_context), 'billing_note': '', 'billing_note_delivery_safe': False, 'audit_events': list(audit_events)}
     return None
 
 
@@ -1079,6 +1081,7 @@ def _charge_qqma_extra_usage_for_turn(
         current = str(delivery_state.get('billing_note') or '').strip()
         note = receipt['billing_note']
         delivery_state['billing_note'] = f'{current}；{note}' if current else note
+        delivery_state['billing_note_delivery_safe'] = receipt['billing_note_delivery_safe'] is True
     return receipt['allowed'], receipt['reply']
 
 
@@ -1115,11 +1118,11 @@ def _handle_group_quota_for_qqma(
     })
     receipt = _economy_receipt_or_none(decision)
     if receipt is None:
-        delivery_state = {'access_context': {}, 'billing_note': ''}
+        delivery_state = {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False}
         audit_events.append({'event_type': 'economy_qqma_group_service_unavailable_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
         return True, None, delivery_state
     audit_events.extend(receipt['audit_events'])
-    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note']}
+    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note'], 'billing_note_delivery_safe': receipt['billing_note_delivery_safe']}
 
 
 def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
@@ -1128,11 +1131,11 @@ def _handle_private_qqma_access(user_id: str | None, content: str, message_id: s
     })
     receipt = _economy_receipt_or_none(decision)
     if receipt is None:
-        delivery_state = {'access_context': {}, 'billing_note': ''}
+        delivery_state = {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False}
         audit_events.append({'event_type': 'economy_qqma_private_service_unavailable_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
         return True, None, delivery_state
     audit_events.extend(receipt['audit_events'])
-    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note']}
+    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note'], 'billing_note_delivery_safe': receipt['billing_note_delivery_safe']}
 
 
 def _append_ingress_perf(
@@ -1204,6 +1207,7 @@ def _submit_private_main_menu_proactive_qqma(
     }
     payload['qqma_access_context'] = _request_plugin_decision('economy', 'economy.qqma_private_access_context.v1', {'user_id': uid}) or {}
     payload['billing_note'] = ''
+    payload['billing_note_delivery_safe'] = False
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=payload,
         task_type=str(payload.get('task_type') or 'chat'),
@@ -2301,6 +2305,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         qqma_delivery_state = private_delivery_state
         payload_preview['qqma_access_context'] = (private_delivery_state or {}).get('access_context') if isinstance(private_delivery_state, dict) else {}
         payload_preview['billing_note'] = str((private_delivery_state or {}).get('billing_note') or '') if isinstance(private_delivery_state, dict) else ''
+        payload_preview['billing_note_delivery_safe'] = (private_delivery_state or {}).get('billing_note_delivery_safe') is True if isinstance(private_delivery_state, dict) else False
         if not private_allowed:
             return str(private_reply or ''), audit_events
         quota_checked = True
@@ -2329,6 +2334,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             qqma_delivery_state = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
             payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
+            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
+            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
             if not quota_allowed:
                 release(conversation_id)
                 return str(quota_reply or ''), audit_events
@@ -2460,6 +2467,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             if not extra_allowed:
                 return str(extra_reply or ''), audit_events
             payload['billing_note'] = str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else ''
+            payload['billing_note_delivery_safe'] = (qqma_delivery_state or {}).get('billing_note_delivery_safe') is True if isinstance(qqma_delivery_state, dict) else False
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():

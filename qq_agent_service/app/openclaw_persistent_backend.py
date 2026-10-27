@@ -2051,6 +2051,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 task_type=str(payload.get('task_type') or ''),
                 lane=lane,
                 billing_note=str(payload.get('billing_note') or ''),
+                billing_note_delivery_safe=payload.get('billing_note_delivery_safe') is True,
                 access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
                 reply_delivery=reply_delivery,
             )

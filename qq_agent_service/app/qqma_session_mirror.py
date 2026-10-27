@@ -22,7 +22,6 @@ from qq_agent_service.app.outbound_service import send_group_reply, send_private
 from qq_agent_service.app.division_join_notice import maybe_notify_division_leader
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
-from qq_agent_service.app.quota_overage import frontend_billing_note_text
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
@@ -152,8 +151,7 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
 def _append_billing_note(text: str, turn_context: dict[str, Any] | None, metadata: dict[str, Any] | None = None) -> str:
     ctx = turn_context if isinstance(turn_context, dict) else {}
     meta = metadata if isinstance(metadata, dict) else {}
-    raw_note = str(ctx.get('billing_note') or '').strip()
-    note = frontend_billing_note_text(raw_note)
+    note = str(ctx.get('billing_note') or '').strip() if ctx.get('billing_note_delivery_safe') is True else ''
     clean = str(text or '').strip()
     if not note or not clean or clean in SILENCE_TOKENS or note in clean:
         return clean

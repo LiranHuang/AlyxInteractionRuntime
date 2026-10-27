@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.quota_overage import (
+from plugins.economy.qqma_quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
     daily_access_charge_text,
@@ -129,6 +129,7 @@ class EconomyPlugin:
                 'outcome': 'allowed',
                 'access_context': context,
                 'billing_note': frontend_billing_note_text(str(billing_note or '')),
+                'billing_note_delivery_safe': True,
                 'audit_events': events,
             }
         return {
@@ -136,6 +137,7 @@ class EconomyPlugin:
             'reply': str(reply or '').strip(),
             'access_context': context,
             'billing_note': '',
+            'billing_note_delivery_safe': False,
             'audit_events': events,
         }
 

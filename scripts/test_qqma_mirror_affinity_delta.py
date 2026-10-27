@@ -312,7 +312,8 @@ def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
         mirror.turn_for_run = lambda run_id: {
             'task_type': 'chat',
             'speaker_user_id': '10001',
-            'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。；图片生成额外扣除 1 功勋。当前可用功勋 8。',
+            'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。',
+            'billing_note_delivery_safe': True,
         }
         persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
@@ -601,7 +602,7 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 0。'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'billing_note_delivery_safe': True}
         persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None

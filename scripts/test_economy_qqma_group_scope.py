@@ -53,7 +53,7 @@ def test_acl_allowed_but_economy_disabled_group_has_zero_economy_effect() -> Non
         access = economy.qqma_group_access(group_id=blocked, user_id='10001', content='hello', message_id='m-disabled')
         extra = economy.qqma_extra_usage(charge_type='image_generation', label='图片生成', scene='group', user_id='10001', group_id=blocked, message_id='m-image')
     assert access == {
-        'outcome': 'allowed', 'access_context': {}, 'billing_note': '',
+        'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True,
         'audit_events': access['audit_events'],
     }
     assert access['audit_events'][0]['event_type'] == 'economy_qqma_group_scope_bypassed'
@@ -165,7 +165,7 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
         operation = context['_qqa_internal_operation']
         payload = context['_qqa_internal_payload']
         calls.append({'operation': operation, 'payload': payload})
-        decision = {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': []}
+        decision = {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True, 'audit_events': []}
         return {'handled': True, 'decision': decision}
 
     with Patch(router, '_route_named_plugin', route_named):
@@ -176,7 +176,7 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
             group_id='g1', message_id='m2', delivery_state={}, audit_events=[],
         )
-    assert allowed is True and reply is None and quota_info == {'access_context': {}, 'billing_note': ''}
+    assert allowed is True and reply is None and quota_info == {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True}
     assert extra_allowed is True and extra_reply is None
     assert calls == [
         {'operation': 'economy.qqma_group_access.v1', 'payload': {
@@ -278,9 +278,9 @@ def test_router_weekly_control_classification_fails_closed_without_router_policy
 def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -> None:
     economy = _plugin([])
     calls: list[tuple[str, dict]] = []
-    economy.qqma_group_access = lambda **kwargs: calls.append(('group', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': []}
-    economy.qqma_private_access = lambda **kwargs: calls.append(('private', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': []}
-    economy.qqma_extra_usage = lambda **kwargs: calls.append(('extra', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': []}
+    economy.qqma_group_access = lambda **kwargs: calls.append(('group', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True, 'audit_events': []}
+    economy.qqma_private_access = lambda **kwargs: calls.append(('private', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True, 'audit_events': []}
+    economy.qqma_extra_usage = lambda **kwargs: calls.append(('extra', kwargs)) or {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True, 'audit_events': []}
     economy.qqma_private_access_context = lambda **kwargs: calls.append(('context', kwargs)) or {'wallet_available': 8}
     for operation, payload in (
         ('economy.qqma_group_access.v1', {
@@ -317,9 +317,9 @@ def test_router_preserves_economy_unavailable_bypasses() -> None:
         )
         private_allowed, private_reply, private_quota = router._handle_private_qqma_access('u1', 'chat', 'm3', events)
         context = router._request_plugin_decision('economy', 'economy.qqma_private_access_context.v1', {'user_id': 'u1'})
-    assert (allowed, reply, quota_info) == (True, None, {'access_context': {}, 'billing_note': ''})
+    assert (allowed, reply, quota_info) == (True, None, {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False})
     assert (extra_allowed, extra_reply) == (True, None)
-    assert (private_allowed, private_reply, private_quota) == (True, None, {'access_context': {}, 'billing_note': ''})
+    assert (private_allowed, private_reply, private_quota) == (True, None, {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False})
     assert context is None
     assert [item['event_type'] for item in events] == [
         'economy_qqma_group_service_unavailable_bypassed',
@@ -349,6 +349,12 @@ def test_router_has_no_direct_group_quota_or_extra_wallet_imports() -> None:
     economy_source = (ROOT / 'plugins' / 'economy' / 'plugin.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.group_level_quota import' not in economy_source
     assert 'from plugins.economy import group_level_quota' in economy_source
+    assert 'qq_agent_service.app.quota_overage' not in economy_source
+    assert 'from plugins.economy.qqma_quota_overage import' in economy_source
+    assert not (ROOT / 'qq_agent_service' / 'app' / 'quota_overage.py').exists()
+    mirror_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_mirror.py').read_text(encoding='utf-8')
+    assert 'quota_overage' not in mirror_source
+    assert "ctx.get('billing_note_delivery_safe') is True" in mirror_source
     assert not (ROOT / 'plugins' / 'group_level' / '__init__.py').exists()
     assert not (ROOT / 'qq_agent_service' / 'app' / 'group_level_quota.py').exists()
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from qq_agent_service.app import asset_service, quota_overage, router
+from qq_agent_service.app import asset_service, router
+from plugins.economy import qqma_quota_overage as quota_overage
 
 
 class Patch:
@@ -31,7 +32,7 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         }
         events = [{'event_type': 'group_quota_checked', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'allowed': used < quota if quota >= 0 else True}}]
         if quota < 0 or used < quota:
-            return {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'audit_events': events}
+            return {'outcome': 'allowed', 'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': True, 'audit_events': events}
         context = charge_result.get('access_context') if isinstance(charge_result.get('access_context'), dict) else {'wallet_available': 0}
         if charge_result.get('ok'):
             event_type = 'qqma_daily_access_reused' if charge_result.get('already_unlocked') else 'qqma_daily_access_charged'
@@ -39,9 +40,9 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
             note = ''
             if int(charge_result.get('amount') or 0) > 0:
                 note = quota_overage.daily_access_charge_text(int(charge_result['amount']), charge_result.get('wallet_available'), charge_result.get('access_index'), charged_user_id='u1')
-            return {'outcome': 'allowed', 'access_context': context, 'billing_note': note, 'audit_events': events}
+            return {'outcome': 'allowed', 'access_context': context, 'billing_note': note, 'billing_note_delivery_safe': True, 'audit_events': events}
         events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {'access_context': context}})
-        return {'outcome': 'denied', 'reply': quota_overage.daily_access_insufficient_text(context), 'access_context': context, 'billing_note': '', 'audit_events': events}
+        return {'outcome': 'denied', 'reply': quota_overage.daily_access_insufficient_text(context), 'access_context': context, 'billing_note': '', 'billing_note_delivery_safe': False, 'audit_events': events}
 
     return [
         Patch(router, 'has_access', lambda user_id: True),
@@ -251,6 +252,7 @@ def test_private_qqma_master_access_uses_lightweight_context():
                 'required_merit': 0, 'master_quota_bypassed': True, 'master_bypassed': True,
             },
             'billing_note': '',
+            'billing_note_delivery_safe': True,
             'audit_events': [{'event_type': 'private_qqma_master_quota_bypassed', 'payload': {'access_context_source': 'economy_plugin'}}],
         }
     with Patch(router, '_request_plugin_decision', master_receipt):

@@ -11,8 +11,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
-from qq_agent_service.app import quota_overage, router
+from qq_agent_service.app import router
 from plugins.economy import plugin as economy_plugin
+from plugins.economy import qqma_quota_overage as quota_overage
 from qqa_plugin_sdk import PluginServices
 
 
@@ -145,12 +146,13 @@ def test_economy_insufficient_extra_usage_preserves_private_reply_contract():
 
 
 def test_router_carries_economy_recognition_note_after_plugin_decision():
-    delivery_state = {'billing_note': ''}
+    delivery_state = {'billing_note': '', 'billing_note_delivery_safe': False}
     audit_events: list[dict] = []
     decision = {
         'outcome': 'allowed',
         'access_context': {},
         'billing_note': '图片识别额外扣除 1 功勋。当前可用功勋 8。',
+        'billing_note_delivery_safe': True,
         'audit_events': [{'event_type': 'qqma_image_recognition_extra_charged', 'payload': {}}],
     }
     with Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: decision):
@@ -161,6 +163,7 @@ def test_router_carries_economy_recognition_note_after_plugin_decision():
 
     assert (allowed, reply) == (True, None)
     assert delivery_state['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
+    assert delivery_state['billing_note_delivery_safe'] is True
     assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charged'
 
 
