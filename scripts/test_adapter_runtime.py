@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / 'qq_agent_service'
-for path in (str(SERVICE), str(ROOT)):
-    if path not in sys.path:
-        sys.path.insert(0, path)
+for path in (str(ROOT), str(SERVICE)):
+    while path in sys.path:
+        sys.path.remove(path)
+sys.path.insert(0, str(SERVICE))
+sys.path.insert(0, str(ROOT))
 
 from app.adapter_runtime import build_qq_adapter_runtime
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -52,6 +56,25 @@ def test_unsupported_adapter_selection_fails_closed() -> None:
         raise AssertionError('unsupported adapter selection must fail closed')
 
 
+def test_missing_auth_enabled_fails_closed() -> None:
+    previous = os.environ.get('ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH')
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        config_path = Path(temporary_directory) / 'snowluma.yaml'
+        config_path.write_text('snowluma:\n  auth:\n    header_name: Authorization\n    token: configured\n', encoding='utf-8')
+        os.environ['ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH'] = str(config_path)
+        try:
+            build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None)
+        except RuntimeError as exc:
+            assert str(exc) == 'adapter_runtime_snowluma_auth_enabled_invalid'
+        else:
+            raise AssertionError('missing auth.enabled must fail closed')
+        finally:
+            if previous is None:
+                os.environ.pop('ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH', None)
+            else:
+                os.environ['ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH'] = previous
+
+
 def test_runtime_replacements_are_immutable_projections() -> None:
     runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='snowluma')
     disabled = runtime.with_auth_enabled(False)
@@ -63,5 +86,6 @@ def test_runtime_replacements_are_immutable_projections() -> None:
 if __name__ == '__main__':
     test_snowluma_runtime_projects_existing_provider_owners()
     test_unsupported_adapter_selection_fails_closed()
+    test_missing_auth_enabled_fails_closed()
     test_runtime_replacements_are_immutable_projections()
     print('OK: adapter runtime composition verified')

@@ -150,7 +150,7 @@ def main() -> None:
         root_qqbot = external_root / 'qqbot_adapter.yaml'
         root_runtime.write_text(config_path.read_text(encoding='utf-8'), encoding='utf-8')
         root_bridge.write_text(yaml.safe_dump({'trigger': {'self_id': ''}}), encoding='utf-8')
-        root_snowluma.write_text(yaml.safe_dump({'snowluma': {'webhook': {'enabled': True}, 'auth': {'token': ''}, 'accounts': {'default': {'self_id': 'external-root-bot'}}}}), encoding='utf-8')
+        root_snowluma.write_text(yaml.safe_dump({'snowluma': {'webhook': {'enabled': True}, 'auth': {'enabled': False, 'header_name': 'Authorization', 'token': ''}, 'accounts': {'default': {'self_id': 'external-root-bot'}}}}), encoding='utf-8')
         root_qqbot.write_text(yaml.safe_dump({'enabled': False, 'inbound': {'token': ''}, 'outbound': {}, 'identity': {}}), encoding='utf-8')
         root_observed = run_root_probe(external_root)
         expected_paths = {
@@ -171,7 +171,7 @@ def main() -> None:
         override_qqbot = root / 'override-qqbot.yaml'
         override_runtime.write_text(root_runtime.read_text(encoding='utf-8'), encoding='utf-8')
         override_bridge.write_text(root_bridge.read_text(encoding='utf-8'), encoding='utf-8')
-        override_snowluma.write_text(yaml.safe_dump({'snowluma': {'accounts': {'default': {'self_id': 'explicit-override-bot'}}}}), encoding='utf-8')
+        override_snowluma.write_text(yaml.safe_dump({'snowluma': {'auth': {'enabled': False, 'header_name': 'Authorization', 'token': ''}, 'accounts': {'default': {'self_id': 'explicit-override-bot'}}}}), encoding='utf-8')
         override_qqbot.write_text(root_qqbot.read_text(encoding='utf-8'), encoding='utf-8')
         overridden = run_root_probe(external_root, {
             'ALYX_RUNTIME_CONFIG_PATH': override_runtime,

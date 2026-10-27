@@ -98,21 +98,24 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     if not isinstance(provider_config, dict):
         raise RuntimeError('adapter_runtime_snowluma_config_invalid')
     auth_config = provider_config.get('auth')
-    if auth_config is None:
-        auth_config = {}
     if not isinstance(auth_config, dict):
         raise RuntimeError('adapter_runtime_snowluma_auth_invalid')
-    # Preserve the existing runtime contract: minimal externally supplied
-    # adapter files inherit the OneBot default header rather than failing at
-    # import time.  Full token validation still occurs at ingress.
-    header_name = str(auth_config.get('header_name') or 'Authorization').strip()
+    enabled = auth_config.get('enabled')
+    if not isinstance(enabled, bool):
+        raise RuntimeError('adapter_runtime_snowluma_auth_enabled_invalid')
+    header_name = str(auth_config.get('header_name') or '').strip()
+    if not header_name:
+        raise RuntimeError('adapter_runtime_snowluma_auth_header_invalid')
+    token = str(auth_config.get('token') or '')
+    if enabled and not token:
+        raise RuntimeError('adapter_runtime_snowluma_auth_token_invalid')
     return QQAdapterRuntime(
         provider_id='snowluma',
         provider_config=MappingProxyType(dict(provider_config)),
         auth=AdapterAuth(
-            enabled=bool(auth_config.get('enabled')),
+            enabled=enabled,
             header_name=header_name,
-            token=str(auth_config.get('token') or ''),
+            token=token,
         ),
         adapter=SnowlumaAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
         client=get_snowluma_client(),
