@@ -19,6 +19,7 @@ class TitlePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        title_customization.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
         if str(context.extras.get('_qqa_internal_operation') or '') == 'title.product_catalog.v1':

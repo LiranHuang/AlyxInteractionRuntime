@@ -171,6 +171,15 @@ def test_farm_crop_reminder_sender_is_framework_bridge_owned() -> None:
     assert 'ironblood_farm.configure_framework_bridge(services.framework_bridge())' in plugin_source
 
 
+def test_title_owner_notice_sender_is_framework_bridge_owned() -> None:
+    runtime_source = (ROOT / 'plugins/title/runtime.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/title/plugin.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'def configure_framework_bridge(' in runtime_source
+    assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in runtime_source
+    assert 'title_customization.configure_framework_bridge(services.framework_bridge())' in plugin_source
+
+
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
     import qqa_core.plugin_host as host_module
 
@@ -3301,6 +3310,7 @@ if __name__ == '__main__':
     test_all_members_counter_uses_only_the_framework_bridge()
     test_zombie_uses_only_the_framework_bridge()
     test_farm_crop_reminder_sender_is_framework_bridge_owned()
+    test_title_owner_notice_sender_is_framework_bridge_owned()
     test_equal_priority_target_load_converges_to_manifest_order()
     test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
     test_invalid_dependency_graph_fails_closed()

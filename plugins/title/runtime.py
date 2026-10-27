@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from qqa_plugin_sdk import FrameworkBridge
+
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.merit_ledger import STATE_DIR
@@ -16,9 +18,25 @@ from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
-from qq_agent_service.app.outbound_service import send_group_text
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
+
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('title framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_text(*args, **kwargs)
 
 STATE_PATH = STATE_DIR / 'title_customizations.json'
 LOCK_PATH = STATE_DIR / 'title_customizations.lock'

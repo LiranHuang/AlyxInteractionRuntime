@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from qq_agent_service.app.merit_wallet import grant_merit, get_wallet
 from plugins.economy import runtime_merit as merit_system
+from plugins.title.plugin import TitlePlugin
 from plugins.title import runtime as title_customization
+from qqa_plugin_sdk import FrameworkBridge, PluginServices
 
 
 class FakeClient:
@@ -56,14 +60,27 @@ def test_permission_failure_mentions_group_owner():
         original_lock = title_customization.LOCK_PATH
         original_client = title_customization.get_snowluma_client
         original_owners = title_customization.group_owner_ids
-        original_send = title_customization.send_group_text
+        original_bridge = title_customization._FRAMEWORK_BRIDGE
         try:
             title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
             title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
             title_customization.get_snowluma_client = lambda: FakeClient(ok=False)
             title_customization.group_owner_ids = lambda group_id: ['owner-1']
             sent = []
-            title_customization.send_group_text = lambda group_id, text, **kw: sent.append((str(group_id), text, kw)) or {'success': True}
+            bridge = FrameworkBridge(
+                feature_config=lambda _feature: {},
+                project_root=Path(__file__).resolve().parents[1],
+                service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+                session_key=lambda value: value,
+                audit_event=lambda _event, _payload: None,
+                preview_text=lambda value, _limit: value,
+                safe_group_id=lambda value: value,
+                worker_post_json=lambda *_args: {},
+                send_group_text=lambda group_id, text, **kw: sent.append((str(group_id), text, kw)) or {'success': True},
+                mark_group_essence=lambda _message_id: {},
+            )
+            TitlePlugin().setup(PluginServices(framework=bridge))
+            assert title_customization._FRAMEWORK_BRIDGE is bridge
             user_id = f'title-user-{uuid4().hex}'
             grant_merit(user_id, 20, 'test grant', 'test')
             merit_system.try_handle('购买 定制头衔卡7天', {'scene': 'group', 'group_id': '469117293', 'user_id': user_id})
@@ -77,7 +94,87 @@ def test_permission_failure_mentions_group_owner():
             title_customization.LOCK_PATH = original_lock
             title_customization.get_snowluma_client = original_client
             title_customization.group_owner_ids = original_owners
-            title_customization.send_group_text = original_send
+            title_customization.configure_framework_bridge(original_bridge)
+
+
+def test_expiry_failure_notifies_owner_without_mention_when_owner_lookup_is_empty():
+    with tempfile.TemporaryDirectory() as td:
+        original_state = title_customization.STATE_PATH
+        original_lock = title_customization.LOCK_PATH
+        original_client = title_customization.get_snowluma_client
+        original_owners = title_customization.group_owner_ids
+        original_bridge = title_customization._FRAMEWORK_BRIDGE
+        try:
+            title_customization.STATE_PATH = Path(td) / 'title_customizations.json'
+            title_customization.LOCK_PATH = Path(td) / 'title_customizations.lock'
+            title_customization.STATE_PATH.write_text(json.dumps({
+                'version': 1,
+                'pending': {},
+                'active': {
+                    '469117293:expired-user': {
+                        'group_id': '469117293',
+                        'user_id': 'expired-user',
+                        'title': '旧头衔',
+                        'status': 'active',
+                        'expires_at': title_customization._iso(title_customization._now() - timedelta(seconds=1)),
+                    },
+                },
+                'last_expire_check_at': '',
+            }, ensure_ascii=False), encoding='utf-8')
+            title_customization.get_snowluma_client = lambda: FakeClient(ok=False)
+            title_customization.group_owner_ids = lambda _group_id: []
+            sent = []
+            bridge = FrameworkBridge(
+                feature_config=lambda _feature: {},
+                project_root=Path(__file__).resolve().parents[1],
+                service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+                session_key=lambda value: value,
+                audit_event=lambda _event, _payload: None,
+                preview_text=lambda value, _limit: value,
+                safe_group_id=lambda value: value,
+                worker_post_json=lambda *_args: {},
+                send_group_text=lambda group_id, text, **kw: sent.append((str(group_id), text, kw)) or {'success': True},
+                mark_group_essence=lambda _message_id: {},
+            )
+            TitlePlugin().setup(PluginServices(framework=bridge))
+            notices = title_customization.check_expirations(force=True)
+            assert len(notices) == 1
+            assert title_customization._load_unlocked()['active']['469117293:expired-user']['status'] == 'expired_notified'
+            assert sent == [(
+                '469117293',
+                '群主请处理：请撤回 expired-user 的群头衔“旧头衔”，定制头衔卡已到期。',
+                {
+                    'source': 'title_customization_owner_revoke_request',
+                    'context': {'group_id': '469117293', 'user_id': 'expired-user'},
+                },
+            )]
+        finally:
+            title_customization.STATE_PATH = original_state
+            title_customization.LOCK_PATH = original_lock
+            title_customization.get_snowluma_client = original_client
+            title_customization.group_owner_ids = original_owners
+            title_customization.configure_framework_bridge(original_bridge)
+
+
+def test_title_owner_notice_requires_configured_framework_bridge():
+    original_bridge = title_customization._FRAMEWORK_BRIDGE
+    original_owners = title_customization.group_owner_ids
+    try:
+        title_customization.configure_framework_bridge(None)
+        title_customization.group_owner_ids = lambda _group_id: []
+        try:
+            title_customization._owner_notice('469117293', '测试通知', 'title_test', 'user-1')
+            raise AssertionError('unconfigured bridge must fail closed')
+        except RuntimeError as exc:
+            assert str(exc) == 'title framework bridge is not configured'
+        try:
+            TitlePlugin().setup(PluginServices())
+            raise AssertionError('plugin setup must require a framework bridge')
+        except RuntimeError as exc:
+            assert str(exc) == 'framework bridge is not configured'
+    finally:
+        title_customization.group_owner_ids = original_owners
+        title_customization.configure_framework_bridge(original_bridge)
 
 
 def test_confirm_rejects_titles_longer_than_six_chars():
