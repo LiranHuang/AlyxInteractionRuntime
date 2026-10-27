@@ -369,7 +369,9 @@ def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
         )
         if str(value or '').strip()
     )
-    return 'sendmsg' in detail and ('onmsginfolistupdate' in detail or 'ntevent' in detail or 'timeout' in detail)
+    send_operation = any(marker in detail for marker in ('sendmsg', 'send reply', 'send message'))
+    timeout_signal = any(marker in detail for marker in ('onmsginfolistupdate', 'ntevent', 'timeout', 'timed out'))
+    return send_operation and timeout_signal
 
 
 def _snowluma_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:

@@ -90,6 +90,21 @@ class SendMsgTimeoutSnowluma(FakeSnowluma):
         }
 
 
+class SendReplyTimeoutSnowluma(FakeSnowluma):
+    def send_group_segments(self, group_id, segments, **_kwargs):
+        self.group_calls.append((group_id, segments))
+        return {
+            'ok': False,
+            'status_code': 200,
+            'duration_ms': 75554,
+            'body': {
+                'retcode': 100,
+                'status': 'failed',
+                'wording': 'send reply 3568 timed out after 15000 ms',
+            },
+        }
+
+
 class FileUploadEventCheckerSnowluma(FakeSnowluma):
     _event_checker = 'EventChecker Failed: NTEvent serviceAndMethod:NodeIKernelMsgService/sendMsg ListenerName:NodeIKernelMsgListener/onMsgInfoListUpdate'
 
@@ -855,6 +870,26 @@ def test_direct_group_segments_sendmsg_timeout_reports_unknown_success():
     assert len(first.group_calls) == 1
 
 
+def test_direct_group_segments_send_reply_timeout_reports_unknown_failure():
+    first = SendReplyTimeoutSnowluma()
+    old_client = outbound.get_snowluma_client
+    try:
+        outbound.get_snowluma_client = lambda: first
+        result = outbound.send_group_segments(
+            '1072756612',
+            [{'type': 'image', 'data': {'file': 'base64://ZmFrZS1qcGc='}}],
+            source='ironblood_arsenal_launch_notice_preview',
+        )
+    finally:
+        outbound.get_snowluma_client = old_client
+    assert result['success'] is False
+    assert result['delivery_status'] == 'unknown'
+    assert result['delivery_status_unknown'] is True
+    assert result['retcode'] == 100
+    assert result['status'] == 'failed'
+    assert len(first.group_calls) == 1
+
+
 def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'reply.jpg'
@@ -1027,6 +1062,7 @@ if __name__ == '__main__':
     test_group_media_reply_releases_dedupe_claim_on_send_failure()
     test_unknown_group_media_send_preserves_claim_and_suppresses_retry()
     test_direct_group_segments_sendmsg_timeout_reports_unknown_success()
+    test_direct_group_segments_send_reply_timeout_reports_unknown_failure()
     test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry()
     test_group_reply_suppress_quote_keeps_target_at_without_reply_segment()
     test_group_plain_qqma_reply_at_digits_becomes_at_segment()

@@ -2734,12 +2734,8 @@ def _commit_final_catalog_business(
         if terminal is not None:
             return terminal, None, None
         if existing_apply_result:
-            return None, existing_apply_result, {
-                'ok': True,
-                'sent': False,
-                'skipped': True,
-                'reason': 'catalog_already_applied',
-            }
+            launch_notice_result = _publish_launch_notice_durably(paths, run_id, existing_apply_result)
+            return None, existing_apply_result, launch_notice_result
         apply_result, launch_notice_result = _finalize_completed_catalog_run(paths, run_id)
         return None, apply_result, launch_notice_result
 
@@ -3121,6 +3117,29 @@ def _publish_launch_notice_if_needed(paths: dict[str, Path], run_id: str, apply_
     return payload
 
 
+def _publish_launch_notice_durably(
+    paths: dict[str, Path], run_id: str, apply_result: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Persist one transport outcome without coupling catalog durability to QQ."""
+    try:
+        return _publish_launch_notice_if_needed(paths, run_id, apply_result)
+    except Exception as exc:
+        launch_notice_result = {
+            'ok': False,
+            'sent': False,
+            'run_id': run_id,
+            'reason': 'launch_notice_delivery_failed',
+            'error_type': type(exc).__name__,
+        }
+        _write_json(paths['launch_notice_delivery'], launch_notice_result)
+        audit(
+            'arsenal_launch_notice_delivery_failed',
+            run_id=run_id,
+            error_type=type(exc).__name__,
+        )
+        return launch_notice_result
+
+
 def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Apply a completed scan exactly once; UI logout is not a data-integrity prerequisite."""
     blocker = _completion_blocker(paths, run_id=run_id)
@@ -3146,22 +3165,7 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
         passive_delist_observations=_passive_delist_observations(state),
     )
     _write_json(paths['final_apply'], apply_result)
-    try:
-        launch_notice_result = _publish_launch_notice_if_needed(paths, run_id, apply_result)
-    except Exception as exc:
-        launch_notice_result = {
-            'ok': False,
-            'sent': False,
-            'run_id': run_id,
-            'reason': 'launch_notice_delivery_failed',
-            'error_type': type(exc).__name__,
-        }
-        _write_json(paths['launch_notice_delivery'], launch_notice_result)
-        audit(
-            'arsenal_launch_notice_delivery_failed',
-            run_id=run_id,
-            error_type=type(exc).__name__,
-        )
+    launch_notice_result = _publish_launch_notice_durably(paths, run_id, apply_result)
     return apply_result, launch_notice_result
 
 

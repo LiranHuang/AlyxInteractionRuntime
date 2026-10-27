@@ -3174,7 +3174,7 @@ def test_catalog_logout_account_terminal_after_verified_login_page() -> None:
             assert result['apply_result']['ok'] is True
 
 
-def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() -> None:
+def test_catalog_logout_after_existing_apply_retries_only_launch_notice() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
 
@@ -3182,13 +3182,20 @@ def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() ->
             runner._write_json(paths['store_action_result'], {'ok': True, 'action': 'logout_account', 'executed': True})
             return SimpleNamespace(returncode=0, stdout='{"executed": true}', stderr='')
 
+        notice_calls: list[tuple[str, dict[str, object]]] = []
+
+        def fake_publish(paths, run_id, apply_result):
+            notice_calls.append((run_id, dict(apply_result)))
+            return {'ok': True, 'sent': False, 'pending_approval': True, 'status': 'pending'}
+
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, '_observe_current_page', lambda paths, _unused=False: _post_action_capture(paths, page_type='login_page')),
-                patch.object(runner, '_run_windows_store_page_action', fake_store_action),
-                patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
-                patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
-            ):
+            patch.object(runner, '_run_windows_store_page_action', fake_store_action),
+            patch.object(runner, '_finalize_completed_catalog_run', side_effect=AssertionError('must not reapply')),
+            patch.object(runner, '_publish_launch_notice_if_needed', fake_publish),
+            patch.object(runner.arsenal_session_lifecycle, 'mark_business_durable'),
+        ):
             paths = runner.artifact_paths('run-already-applied')
             runner._write_json(paths['final_apply'], {'ok': True, 'run_id': 'run-already-applied', 'record_count': 8})
             _prime_current_grid(paths)
@@ -3197,7 +3204,12 @@ def test_catalog_logout_after_existing_apply_does_not_apply_or_notify_again() ->
 
             assert result['terminal'] is True
             assert result['apply_result']['record_count'] == 8
-            assert result['launch_notice_result']['reason'] == 'catalog_already_applied'
+            assert result['launch_notice_result']['status'] == 'pending'
+            assert notice_calls == [('run-already-applied', {
+                'ok': True,
+                'run_id': 'run-already-applied',
+                'record_count': 8,
+            })]
 
 
 def test_catalog_page_exit_is_allowed_after_existing_apply() -> None:
