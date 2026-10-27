@@ -134,7 +134,7 @@ def main() -> None:
                 assert forbidden not in text.lower()
 
     source = MODULE_PATH.read_text(encoding='utf-8')
-    for forbidden in ('systemctl', 'subprocess', 'requests.', 'httpx.', 'git push'):
+    for forbidden in ('systemctl', 'shell=True', 'requests.', 'httpx.', 'git push', 'docker login', 'docker logout'):
         assert forbidden not in source
     print('OK: Alyx Runtime capability contract validates and renders dry-run-only plans')
 

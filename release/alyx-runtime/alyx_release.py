@@ -13,7 +13,9 @@ from pathlib import Path
 from pathlib import PurePosixPath
 import re
 import shutil
+import subprocess
 from typing import Any
+from typing import Callable
 
 import yaml
 
@@ -36,10 +38,15 @@ _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 _INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
+_ENV_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 
 
 class ReleaseContractError(ValueError):
     """The requested release plan is absent from the canonical capability contract."""
+
+
+class ReleaseDeploymentError(RuntimeError):
+    """A validated Compose phase failed without exposing command output or secrets."""
 
 
 def load_capabilities(path: Path = CAPABILITIES_PATH) -> dict[str, Any]:
@@ -252,6 +259,112 @@ def provision_instance(
     }
 
 
+def _compose_environment(path: Path) -> dict[str, str]:
+    """Read the narrow dotenv subset emitted by the provisioner, fail closed otherwise."""
+    if not path.is_file():
+        raise ReleaseContractError('compose_environment_missing')
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding='utf-8').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if '=' not in line:
+            raise ReleaseContractError('compose_environment_invalid')
+        key, value = line.split('=', 1)
+        if not _ENV_KEY_RE.fullmatch(key) or not value or value != value.strip():
+            raise ReleaseContractError('compose_environment_invalid')
+        if key in values:
+            raise ReleaseContractError('compose_environment_duplicate_key')
+        values[key] = value
+    return values
+
+
+def _require_real_environment_value(values: dict[str, str], key: str) -> str:
+    value = str(values.get(key) or '').strip()
+    if not value or 'replace-with' in value.lower():
+        raise ReleaseContractError(f'compose_environment_placeholder:{key}')
+    return value
+
+
+def _validated_deploy_instance(
+    capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
+) -> tuple[Path, dict[str, str]]:
+    if inbound_id != 'snowluma' or llm_id != 'openclaw':
+        raise ReleaseContractError('selection_not_production_deployable')
+    # Preserve the capability matrix as the authoritative allow-list.
+    build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
+    requested = instance_root.expanduser()
+    if not requested.exists() or requested.is_symlink():
+        raise ReleaseContractError('instance_root_missing')
+    root = requested.resolve()
+    repository_root = BUNDLE_ROOT.parents[1].resolve()
+    if root == repository_root or repository_root in root.parents:
+        raise ReleaseContractError('instance_root_inside_repository')
+    values = _compose_environment(root / 'compose.env')
+    instance = _require_real_environment_value(values, 'ALYX_INSTANCE')
+    if not _INSTANCE_NAME_RE.fullmatch(instance):
+        raise ReleaseContractError('compose_environment_invalid_instance_name')
+    try:
+        port = int(_require_real_environment_value(values, 'ALYX_QQA_PORT'))
+    except ValueError as exc:
+        raise ReleaseContractError('compose_environment_invalid_port') from exc
+    if not 1 <= port <= 65535:
+        raise ReleaseContractError('compose_environment_invalid_port')
+    expected_paths = {
+        'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
+        'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',
+    }
+    for key, expected in expected_paths.items():
+        configured = Path(_require_real_environment_value(values, key)).expanduser().resolve()
+        if configured != expected.resolve():
+            raise ReleaseContractError(f'compose_environment_cross_instance_path:{key}')
+    for key in ('QQAGENT_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'QQAGENT_WORKER_SESSION_KEY'):
+        _require_real_environment_value(values, key)
+    for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, SNOWLUMA_CONFIG_FILENAME, PLUGIN_CONFIG_FILENAME):
+        if not (root / 'runtime' / name).is_file():
+            raise ReleaseContractError(f'runtime_artifact_missing:{name}')
+    if not (root / 'openclaw' / 'openclaw.json').is_file():
+        raise ReleaseContractError('openclaw_configuration_missing')
+    return root, values
+
+
+def deploy_instance(
+    capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
+    command_runner: Callable[[list[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and start one fully configured AIR instance via Compose.
+
+    This intentionally never provisions providers, prints environment content,
+    or stops an existing deployment.  Tests inject ``command_runner``.
+    """
+    root, values = _validated_deploy_instance(capabilities, inbound_id=inbound_id, llm_id=llm_id, instance_root=instance_root)
+    compose = ['docker', 'compose', '--env-file', str(root / 'compose.env'), '-f', str(BUNDLE_ROOT.parents[1] / 'compose.yaml')]
+    def run(argv: list[str]) -> Any:
+        if command_runner is not None:
+            return command_runner(argv)
+        return subprocess.run(argv, check=False, capture_output=True, text=True)
+    completed: list[str] = []
+    for phase, suffix in (
+        ('config', ['config']),
+        ('up', ['up', '-d', '--build']),
+        ('ps', ['ps']),
+    ):
+        try:
+            result = run([*compose, *suffix])
+        except OSError as exc:
+            raise ReleaseDeploymentError(f'compose_{phase}_execution_failed:{exc.__class__.__name__}') from exc
+        if int(getattr(result, 'returncode', 0)) != 0:
+            raise ReleaseDeploymentError(f'compose_{phase}_failed')
+        completed.append(phase)
+    return {
+        'deployed': True,
+        'selection': {'inbound': inbound_id, 'llm': llm_id},
+        'instance_name': values['ALYX_INSTANCE'],
+        'instance_root': str(root),
+        'compose_phases': completed,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description='Render a secret-free Alyx Runtime release plan; no deployment is performed.')
     parser.add_argument('--inbound', required=True)
@@ -260,11 +373,18 @@ def main() -> int:
     parser.add_argument('--persona-path')
     parser.add_argument('--output-root', type=Path)
     parser.add_argument('--provision-instance-root', type=Path)
+    parser.add_argument('--apply-instance-root', type=Path)
     parser.add_argument('--instance-name')
     parser.add_argument('--qqa-port', type=int)
     args = parser.parse_args()
     try:
         capabilities = load_capabilities()
+        if args.provision_instance_root is not None and args.apply_instance_root is not None:
+            raise ReleaseContractError('provision_and_apply_are_mutually_exclusive')
+        if args.apply_instance_root is not None:
+            receipt = deploy_instance(capabilities, inbound_id=str(args.inbound), llm_id=str(args.llm), instance_root=args.apply_instance_root)
+            print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
+            return 0
         if args.provision_instance_root is not None:
             if not args.instance_name or args.qqa_port is None:
                 raise ReleaseContractError('instance_name_and_qqa_port_required')

@@ -82,11 +82,42 @@ def main() -> None:
         finally:
             Path.mkdir = original_mkdir  # type: ignore[method-assign]
         assert (raced / 'sentinel').read_text(encoding='utf-8') == 'other'
+
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        base = Path(temporary_directory)
+        target = base / 'ready'
+        release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='ready_1', instance_root=target, qqa_port=18920)
+        (target / 'openclaw' / 'openclaw.json').write_text('{}', encoding='utf-8')
+        environment = (target / 'compose.env').read_text(encoding='utf-8')
+        environment = environment.replace('replace-with-instance-gateway-url', 'ws://gateway.example:18789')
+        environment = environment.replace('replace-with-secret-store-value', 'secret-managed-elsewhere')
+        environment = environment.replace('replace-with-instance-session-key', 'agent:alyx:ready')
+        (target / 'compose.env').write_text(environment, encoding='utf-8')
+        commands: list[list[str]] = []
+        class Result:
+            returncode = 0
+        receipt = release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda argv: commands.append(argv) or Result())
+        assert receipt['deployed'] is True and receipt['instance_name'] == 'ready_1'
+        assert receipt['compose_phases'] == ['config', 'up', 'ps']
+        assert [command[-1] for command in commands] == ['config', '--build', 'ps']
+        assert commands[1][-3:] == ['up', '-d', '--build']
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'selection_not_production_deployable')
+        (target / 'compose.env').write_text(environment.replace('secret-managed-elsewhere', 'replace-with-secret-store-value'), encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_placeholder:OPENCLAW_GATEWAY_TOKEN')
+        (target / 'compose.env').write_text(environment, encoding='utf-8')
+        class Failed:
+            returncode = 1
+        try:
+            release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: Failed())
+        except release.ReleaseDeploymentError as exc:
+            assert str(exc) == 'compose_config_failed'
+        else:
+            raise AssertionError('compose failure expected')
     for wrapper in ('provision-air-instance.ps1', 'provision-air-instance.sh'):
         text = (ROOT / 'release' / 'alyx-runtime' / wrapper).read_text(encoding='utf-8').lower()
         assert 'alyx_release.py' in text
         assert all(forbidden not in text for forbidden in ('docker', 'compose', 'curl', 'wget', 'systemctl', 'login'))
-    print('OK: AIR instance provisioning is external, fail-closed, and non-deploying')
+    print('OK: AIR instance provisioning and bounded Compose apply are fail-closed')
 
 
 if __name__ == '__main__':

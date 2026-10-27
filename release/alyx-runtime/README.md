@@ -80,3 +80,18 @@ log in, contact a provider, or write credentials.
 
 Complete the generated `runtime/` files, OpenClaw configuration, and
 `compose.env` outside Git before following the Docker guide manually.
+
+## Start a completed instance
+
+After the operator has completed the external SnowLuma and OpenClaw Gateway
+configuration, one command validates that instance and runs Compose preflight,
+build/start, and status checks:
+
+```powershell
+./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --apply-instance-root D:\alyx-alpha
+```
+
+The Bash wrapper accepts the same arguments. This command never logs in to a
+provider, obtains credentials, changes a Gateway, or stops an existing AIR
+instance. It rejects placeholders, missing configuration, cross-instance
+mounts, and every unimplemented inbound or LLM selection before Docker runs.

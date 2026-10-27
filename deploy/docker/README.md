@@ -68,3 +68,7 @@ For a second SnowLuma account, use a different environment file with a
 different `ALYX_INSTANCE`, `ALYX_QQA_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
 `ALYX_OPENCLAW_CONFIG_HOST`, `QQAGENT_GATEWAY_URL`, gateway token, and Gateway
 state domain. Start it with the same commands and its own environment file.
+
+For an instance created through `release/alyx-runtime`, the release wrapper can
+run this same validated Compose sequence after operator configuration is
+complete: `--inbound snowluma --llm openclaw --apply-instance-root <root>`.
