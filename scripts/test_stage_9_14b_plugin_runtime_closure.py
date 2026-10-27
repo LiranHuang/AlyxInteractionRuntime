@@ -2773,24 +2773,28 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
 
 
 def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
-    from qq_agent_service.app import merit_products, router
+    from qq_agent_service.app import merit_products, plugin_dispatch
     from plugins.title.plugin import TitlePlugin
     plugin = TitlePlugin()
     catalog = plugin.product_catalog()
     result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'title.product_catalog.v1'})).to_legacy()
     assert isinstance(result, dict) and result['decision']['products'] == catalog
-    original = router._route_named_plugin
+    original = plugin_dispatch.request_plugin_decision
+    requests: list[tuple[str, str, dict]] = []
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': [{'product_id': 'x'}]}}
+        plugin_dispatch.request_plugin_decision = lambda plugin, operation, payload: requests.append((plugin, operation, dict(payload))) or {'products': [{'product_id': 'x'}]}
         assert merit_products._default_products() == [{'product_id': 'x'}]
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'products': ['bad']}}
+        assert requests == [('title', 'title.product_catalog.v1', {})]
+        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: {'products': ['bad']}
         assert merit_products._default_products() == []
-        router._route_named_plugin = lambda *_args, **_kwargs: None
+        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: None
         assert merit_products._default_products() == []
     finally:
-        router._route_named_plugin = original
+        plugin_dispatch.request_plugin_decision = original
     source = (ROOT / 'qq_agent_service/app/merit_products.py').read_text(encoding='utf-8')
     assert "_plugin_service('title')" not in source and '.product_catalog(' not in source
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'router._request_plugin_decision' not in source
 
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
