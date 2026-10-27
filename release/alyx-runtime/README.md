@@ -75,7 +75,7 @@ external directory containing operator templates; they do not start Docker,
 log in, contact a provider, or write credentials.
 
 ```powershell
-./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --qqa-port 18910
+./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --air-port 18910
 ```
 
 Complete the generated `runtime/` files, OpenClaw configuration, and

@@ -2,12 +2,13 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { callInternalGateway, collectAssistantOutputs, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { airEnvironmentValue } from './air_environment.js';
 
-const HOST = process.env.QQAGENT_WORKER_HOST || '127.0.0.1';
-const PORT = Number(process.env.QQAGENT_WORKER_PORT || 18916);
-const DEFAULT_SESSION_KEY = String(process.env.QQAGENT_WORKER_SESSION_KEY || '').trim();
+const HOST = airEnvironmentValue('ALYX_WORKER_HOST', 'QQAGENT_WORKER_HOST', '127.0.0.1');
+const PORT = Number(airEnvironmentValue('ALYX_WORKER_PORT', 'QQAGENT_WORKER_PORT', '18916'));
+const DEFAULT_SESSION_KEY = airEnvironmentValue('ALYX_WORKER_SESSION_KEY', 'QQAGENT_WORKER_SESSION_KEY');
 if (!/^agent:(qqmanageragent|leon):main$/.test(DEFAULT_SESSION_KEY)) {
-  throw new Error(`invalid QQAGENT_WORKER_SESSION_KEY: ${DEFAULT_SESSION_KEY}`);
+  throw new Error(`invalid worker session key: ${DEFAULT_SESSION_KEY}`);
 }
 
 let gatewayClientReady = false;

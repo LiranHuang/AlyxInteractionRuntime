@@ -6,7 +6,7 @@ Gateway for each AIR instance.
 
 It starts two containers from one pinned image:
 
-- `qqa` exposes port `18910` and hosts the Alyx QQ Adapter, Alyx Session Runtime,
+- `air` exposes port `18910` and hosts the Alyx QQ Adapter, Alyx Session Runtime,
   and Alyx Plugin Runtime.
 - `worker` is private to the Compose network on port `18916` and connects to the
   external OpenClaw Gateway.
@@ -19,7 +19,7 @@ governed by `release/alyx-runtime/capabilities.yaml`.
 
 One AIR deployment handles one SnowLuma account configuration. Its Compose
 project name, host port, runtime-config root, OpenClaw config mount, Gateway
-URL/token, QQA state, logs, and media must be exclusive to that instance.
+URL/token, AIR state, logs, and media must be exclusive to that instance.
 Compose derives its container, network, and named-volume names from the
 required `ALYX_INSTANCE` project name, so two instances may share an image tag
 but must use different instance names and host ports.
@@ -57,16 +57,16 @@ docker compose --env-file .env.air-alpha config
 docker compose --env-file .env.air-alpha build
 docker compose --env-file .env.air-alpha up -d
 docker compose --env-file .env.air-alpha ps
-curl "http://127.0.0.1:${ALYX_QQA_PORT}/health"
+curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"
 ```
 
 The worker fails closed when its OpenClaw config mount, gateway URL, gateway
-token, or pinned OpenClaw distribution is absent. QQA fails closed when its
+token, or pinned OpenClaw distribution is absent. AIR fails closed when its
 external runtime, bridge, SnowLuma, or OpenClaw config file is absent.
 
 For a second SnowLuma account, use a different environment file with a
-different `ALYX_INSTANCE`, `ALYX_QQA_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
-`ALYX_OPENCLAW_CONFIG_HOST`, `QQAGENT_GATEWAY_URL`, gateway token, and Gateway
+different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
+`ALYX_OPENCLAW_CONFIG_HOST`, `ALYX_GATEWAY_URL`, gateway token, and Gateway
 state domain. Start it with the same commands and its own environment file.
 
 For an instance created through `release/alyx-runtime`, the release wrapper can

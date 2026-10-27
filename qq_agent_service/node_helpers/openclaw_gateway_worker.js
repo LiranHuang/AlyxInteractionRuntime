@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { airEnvironmentValue } from './air_environment.js';
 
 const __filename = fileURLToPath(import.meta.url);
 
-const OPENCLAW_DIST = String(process.env.QQAGENT_OPENCLAW_DIST || '').trim()
+const OPENCLAW_DIST = airEnvironmentValue('ALYX_OPENCLAW_DIST', 'QQAGENT_OPENCLAW_DIST')
   || '/home/leon/.nvm/versions/node/v24.18.0/lib/node_modules/openclaw/dist';
-const GATEWAY_URL = String(process.env.QQAGENT_GATEWAY_URL || 'ws://127.0.0.1:18789').trim();
+const GATEWAY_URL = airEnvironmentValue('ALYX_GATEWAY_URL', 'QQAGENT_GATEWAY_URL', 'ws://127.0.0.1:18789');
 const GATEWAY_SCOPES = [
   'operator.read',
   'operator.write',
@@ -1093,7 +1094,7 @@ function buildDeferredRelayPayload(sessionKey, latestAssistantTimestamp, runId =
 export async function runFlow(caller, req) {
   const started = Date.now();
   const timeoutMs = Number(req.timeout_seconds || 45) * 1000;
-  const sessionKey = req.session_key || process.env.QQAGENT_WORKER_SESSION_KEY;
+  const sessionKey = req.session_key || airEnvironmentValue('ALYX_WORKER_SESSION_KEY', 'QQAGENT_WORKER_SESSION_KEY');
   if (!sessionKey) throw new Error('session_key_required');
   const timings = {};
   const traceId = String(req.trace_id || `trace-${Date.now()}`);

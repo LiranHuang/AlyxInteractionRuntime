@@ -197,7 +197,7 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
 
 def provision_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str,
-    instance_name: str, instance_root: Path, qqa_port: int,
+    instance_name: str, instance_root: Path, air_port: int,
 ) -> dict[str, Any]:
     """Create an external, operator-completed AIR instance skeleton only."""
     if inbound_id != 'snowluma' or llm_id != 'openclaw':
@@ -205,8 +205,8 @@ def provision_instance(
     plan = build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
     if not _INSTANCE_NAME_RE.fullmatch(instance_name):
         raise ReleaseContractError('invalid_instance_name')
-    if not 1 <= int(qqa_port) <= 65535:
-        raise ReleaseContractError('invalid_qqa_port')
+    if not 1 <= int(air_port) <= 65535:
+        raise ReleaseContractError('invalid_air_port')
     raw_root = str(instance_root)
     if any(char in raw_root for char in ('\r', '\n', '$', '"', "'", '#', '=', ' ', '\t')):
         raise ReleaseContractError('invalid_instance_root')
@@ -229,12 +229,12 @@ def provision_instance(
         rendered = render_release_plan(plan, runtime_root)
         environment = '\n'.join((
             f'ALYX_INSTANCE={instance_name}',
-            f'ALYX_QQA_PORT={int(qqa_port)}',
+            f'ALYX_AIR_PORT={int(air_port)}',
             f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
             f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
-            'QQAGENT_GATEWAY_URL=replace-with-instance-gateway-url',
+            'ALYX_GATEWAY_URL=replace-with-instance-gateway-url',
             'OPENCLAW_GATEWAY_TOKEN=replace-with-secret-store-value',
-            'QQAGENT_WORKER_SESSION_KEY=replace-with-instance-session-key',
+            'ALYX_WORKER_SESSION_KEY=replace-with-instance-session-key',
             'ALYX_IMAGE_TAG=local',
             'ALYX_OPENCLAW_VERSION=2026.10.5',
             '',
@@ -311,7 +311,7 @@ def _validated_deploy_instance(
     if not _INSTANCE_NAME_RE.fullmatch(instance):
         raise ReleaseContractError('compose_environment_invalid_instance_name')
     try:
-        port = int(_require_real_environment_value(values, 'ALYX_QQA_PORT'))
+        port = int(_require_real_environment_value(values, 'ALYX_AIR_PORT'))
     except ValueError as exc:
         raise ReleaseContractError('compose_environment_invalid_port') from exc
     if not 1 <= port <= 65535:
@@ -324,7 +324,7 @@ def _validated_deploy_instance(
         configured = Path(_require_real_environment_value(values, key)).expanduser().resolve()
         if configured != expected.resolve():
             raise ReleaseContractError(f'compose_environment_cross_instance_path:{key}')
-    for key in ('QQAGENT_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'QQAGENT_WORKER_SESSION_KEY'):
+    for key in ('ALYX_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'ALYX_WORKER_SESSION_KEY'):
         _require_real_environment_value(values, key)
     runtime = root / 'runtime'
     for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, SNOWLUMA_CONFIG_FILENAME, PLUGIN_CONFIG_FILENAME):
@@ -415,7 +415,7 @@ def main() -> int:
     parser.add_argument('--provision-instance-root', type=Path)
     parser.add_argument('--apply-instance-root', type=Path)
     parser.add_argument('--instance-name')
-    parser.add_argument('--qqa-port', type=int)
+    parser.add_argument('--air-port', type=int)
     args = parser.parse_args()
     try:
         capabilities = load_capabilities()
@@ -426,11 +426,11 @@ def main() -> int:
             print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
             return 0
         if args.provision_instance_root is not None:
-            if not args.instance_name or args.qqa_port is None:
-                raise ReleaseContractError('instance_name_and_qqa_port_required')
+            if not args.instance_name or args.air_port is None:
+                raise ReleaseContractError('instance_name_and_air_port_required')
             receipt = provision_instance(
                 capabilities, inbound_id=str(args.inbound), llm_id=str(args.llm),
-                instance_name=str(args.instance_name), instance_root=args.provision_instance_root, qqa_port=int(args.qqa_port),
+                instance_name=str(args.instance_name), instance_root=args.provision_instance_root, air_port=int(args.air_port),
             )
             print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
             return 0

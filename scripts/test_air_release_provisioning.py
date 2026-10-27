@@ -27,35 +27,37 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
         target = base / 'alpha'
-        receipt = release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='alpha_1', instance_root=target, qqa_port=18910)
+        receipt = release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='alpha_1', instance_root=target, air_port=18910)
         assert receipt['provisioned'] is True and receipt['deployed'] is False
         assert (target / 'openclaw').is_dir()
         for name in ('alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
             assert (target / 'runtime' / name).is_file()
         env = (target / 'compose.env').read_text(encoding='utf-8')
-        assert 'ALYX_INSTANCE=alpha_1' in env and 'ALYX_QQA_PORT=18910' in env
+        assert 'ALYX_INSTANCE=alpha_1' in env and 'ALYX_AIR_PORT=18910' in env
+        assert 'ALYX_GATEWAY_URL=' in env and 'ALYX_WORKER_SESSION_KEY=' in env
+        assert 'QQAGENT_' not in env
         assert 'replace-with-secret-store-value' in env
         assert 'docker ' not in env.lower() and 'token=' not in env.lower().replace('openclaw_gateway_token=', '')
         empty = base / 'empty'
         empty.mkdir()
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='empty', instance_root=empty, qqa_port=18911), 'instance_root_exists')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='empty', instance_root=empty, air_port=18911), 'instance_root_exists')
         assert list(empty.iterdir()) == []
         occupied = base / 'occupied'
         occupied.mkdir()
         (occupied / 'sentinel').write_text('keep', encoding='utf-8')
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='occupied', instance_root=occupied, qqa_port=18912), 'instance_root_exists')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='occupied', instance_root=occupied, air_port=18912), 'instance_root_exists')
         assert (occupied / 'sentinel').read_text(encoding='utf-8') == 'keep'
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='nope', instance_root=base / 'nope', qqa_port=18911), 'selection_not_production_deployable')
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='../bad', instance_root=base / 'bad', qqa_port=18911), 'invalid_instance_name')
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='port', instance_root=base / 'port', qqa_port=0), 'invalid_qqa_port')
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='repo', instance_root=ROOT / 'release-instance', qqa_port=18911), 'instance_root_inside_repository')
-        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='unsafe', instance_root=base / 'unsafe$root', qqa_port=18911), 'invalid_instance_root')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='nope', instance_root=base / 'nope', air_port=18911), 'selection_not_production_deployable')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='../bad', instance_root=base / 'bad', air_port=18911), 'invalid_instance_name')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='port', instance_root=base / 'port', air_port=0), 'invalid_air_port')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='repo', instance_root=ROOT / 'release-instance', air_port=18911), 'instance_root_inside_repository')
+        expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='unsafe', instance_root=base / 'unsafe$root', air_port=18911), 'invalid_instance_root')
         original_render = release.render_release_plan
         broken = base / 'broken'
         release.render_release_plan = lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError('controlled'))
         try:
             try:
-                release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='broken', instance_root=broken, qqa_port=18911)
+                release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='broken', instance_root=broken, air_port=18911)
             except OSError:
                 pass
             else:
@@ -74,7 +76,7 @@ def main() -> None:
         Path.mkdir = raced_mkdir  # type: ignore[method-assign]
         try:
             try:
-                release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='raced', instance_root=raced, qqa_port=18911)
+                release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='raced', instance_root=raced, air_port=18911)
             except FileExistsError:
                 pass
             else:
@@ -86,7 +88,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
         target = base / 'ready'
-        release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='ready_1', instance_root=target, qqa_port=18920)
+        release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='ready_1', instance_root=target, air_port=18920)
         runtime = target / 'runtime'
         (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\npersistent_backend:\n  worker_url: http://worker:18916\n', encoding='utf-8')
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "1"\n', encoding='utf-8')

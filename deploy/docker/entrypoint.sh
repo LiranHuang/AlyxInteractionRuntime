@@ -1,14 +1,14 @@
 #!/usr/bin/env sh
 set -eu
 
-mode="${1:-qqa}"
+mode="${1:-air}"
 
 require_file() {
   test -f "$1" || { echo "required_file_missing:$1" >&2; exit 64; }
 }
 
 case "$mode" in
-  qqa)
+  air)
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/alyx-runtime.runtime-config.yaml"
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/alyx-runtime.bridge.yaml"
     require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/snowluma.yaml"
@@ -18,9 +18,9 @@ case "$mode" in
     ;;
   worker)
     require_file "${OPENCLAW_CONFIG_PATH:-/run/alyx/openclaw/openclaw.json}"
-    test -n "${QQAGENT_GATEWAY_URL:-}" || { echo 'gateway_url_required' >&2; exit 64; }
+    test -n "${ALYX_GATEWAY_URL:-}" || { echo 'gateway_url_required' >&2; exit 64; }
     test -n "${OPENCLAW_GATEWAY_TOKEN:-}" || { echo 'gateway_token_required' >&2; exit 64; }
-    test -d "${QQAGENT_OPENCLAW_DIST:-}" || { echo 'openclaw_dist_required' >&2; exit 64; }
+    test -d "${ALYX_OPENCLAW_DIST:-}" || { echo 'openclaw_dist_required' >&2; exit 64; }
     exec node /opt/alyx/qq_agent_service/node_helpers/openclaw_gateway_worker_server.js
     ;;
   *)

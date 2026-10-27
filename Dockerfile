@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     QQAGENT_REPO_ROOT=/opt/alyx \
     OPENCLAW_BIN=/usr/local/bin/openclaw \
-    QQAGENT_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist
+    ALYX_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip python3-venv ca-certificates curl \
@@ -26,4 +26,4 @@ RUN useradd --create-home --uid 10001 air \
 USER air
 EXPOSE 18910
 ENTRYPOINT ["/opt/alyx/deploy/docker/entrypoint.sh"]
-CMD ["qqa"]
+CMD ["air"]

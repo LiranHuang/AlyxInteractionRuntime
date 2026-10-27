@@ -15,18 +15,18 @@ def main() -> None:
 
     assert 'node:24.18.0-bookworm-slim' in dockerfile
     assert 'openclaw@${OPENCLAW_VERSION}' in dockerfile
-    assert 'QQAGENT_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist' in dockerfile
+    assert 'ALYX_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist' in dockerfile
     assert 'name: ${ALYX_INSTANCE:?set ALYX_INSTANCE to a unique AIR deployment name}' in compose
-    assert 'worker:' in compose and 'qqa:' in compose
+    assert 'worker:' in compose and 'air:' in compose
     assert 'container_name:' not in compose
     assert 'http://worker:18916' not in compose  # The selected runtime config owns this value.
     assert '18910}:18910' in compose
     assert '18916}:18916' not in compose
     assert 'OPENCLAW_WORKSPACE_ROOT: /opt' in compose
     assert 'QQAGENT_WORKSPACE_ROOT' not in compose
-    assert 'QQAGENT_GATEWAY_URL' in compose
+    assert 'ALYX_GATEWAY_URL' in compose
     assert 'OPENCLAW_GATEWAY_TOKEN' in compose
-    assert 'QQAGENT_WORKER_SESSION_KEY: ${QQAGENT_WORKER_SESSION_KEY:?set QQAGENT_WORKER_SESSION_KEY}' in compose
+    assert 'ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:?set ALYX_WORKER_SESSION_KEY}' in compose
     assert 'ALYX_RUNTIME_ROOT_HOST' in compose
     assert 'ALYX_OPENCLAW_CONFIG_HOST' in compose
     assert 'OPENCLAW_BIN: /usr/local/bin/openclaw' in compose
@@ -43,7 +43,9 @@ def main() -> None:
     readme = (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
     assert 'One AIR deployment handles one SnowLuma account configuration.' in readme
     assert 'does **not** support several instances sharing one external' in readme
-    assert 'curl "http://127.0.0.1:${ALYX_QQA_PORT}/health"' in readme
+    assert 'curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"' in readme
+    for forbidden in ('QQAGENT_GATEWAY_URL', 'QQAGENT_WORKER_HOST', 'QQAGENT_WORKER_PORT', 'QQAGENT_WORKER_SESSION_KEY', 'ALYX_QQA_PORT', '  qqa:', '["qqa"]'):
+        assert forbidden not in compose
     for forbidden in ('/home/leon', '/mnt/d', '.openclaw/openclaw.json'):
         assert forbidden not in dockerfile
         assert forbidden not in compose
