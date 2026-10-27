@@ -19,6 +19,7 @@ class FarmPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        ironblood_farm.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()

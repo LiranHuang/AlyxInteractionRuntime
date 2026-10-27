@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
+from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
@@ -22,10 +23,27 @@ from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, bei
 from qq_agent_service.app.user_profile_service import load_user_profile
 from qq_agent_service.app.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from qq_agent_service.app.wotb_blitzstars_client import fetch_clan_member_role
-from qq_agent_service.app.outbound_service import send_group_text
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('farm framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_text(*args, **kwargs)
+
+
 STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'ironblood_farm.json'
 LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
