@@ -63,7 +63,6 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
-from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 from app.adapters.qqbot_adapter import (
     QQBotUserIdentityUnresolved,
     is_qqbot_self,
@@ -136,7 +135,6 @@ QQ_ADAPTER_RUNTIME = build_qq_adapter_runtime(
 )
 
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
-SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 
 
 @app.post('/internal/qqma-source-reply-event')
@@ -1120,59 +1118,53 @@ async def snowluma_webhook(request: Request):
     body = await request.json()
     header_token = request.headers.get(QQ_ADAPTER_RUNTIME.auth.header_name, '')
     query_token = request.query_params.get('token', '')
-    expected_token = QQ_ADAPTER_RUNTIME.auth.token
-    if QQ_ADAPTER_RUNTIME.auth.enabled and header_token != expected_token and query_token != expected_token:
+    if not QQ_ADAPTER_RUNTIME.inbound_request_authorized(header_token, query_token):
         raise HTTPException(status_code=401, detail='bad_snowluma_token')
-    runtime_getter = getattr(QQ_ADAPTER_RUNTIME.client, 'effective_runtime', None)
-    configured_onebot_runtime = str(runtime_getter() if callable(runtime_getter) else 'snowluma').strip().lower()
-    ingress_transport = str(request.headers.get('x-qqagent-transport') or configured_onebot_runtime).strip().lower()
-    if ingress_transport not in {'snowluma', 'snowluma_history', 'qqbot'}:
+    admission = QQ_ADAPTER_RUNTIME.admit_inbound(
+        body,
+        requested_transport=request.headers.get('x-qqagent-transport'),
+    )
+    if admission.outcome == 'rejected':
         audit('inbound_transport_rejected', {
-            'transport': ingress_transport,
+            'transport': admission.transport,
             'post_type': str(body.get('post_type') or ''),
             'message_id': str(body.get('message_id') or ''),
         })
         raise HTTPException(status_code=400, detail='invalid_transport')
-
-    if ingress_transport in {'snowluma', 'snowluma_history'}:
-        account_ok, account_error, account_state = QQ_ADAPTER_RUNTIME.validate_inbound_account(body.get('self_id'))
-        if not account_ok:
-            audit('inbound_snowluma_account_ignored', {
-                'transport': ingress_transport,
-                'onebot_runtime': configured_onebot_runtime,
-                'reason': account_error,
-                'observed_self_id': str(body.get('self_id') or ''),
-                'active_self_id': str(account_state.get('active_self_id') or ''),
-                'generation': int(account_state.get('generation') or 0),
-                'message_id': str(body.get('message_id') or ''),
-            })
-            return JSONResponse({
-                'accepted': True,
-                'ignored': True,
-                'reason': account_error,
-                'transport': ingress_transport,
-            })
-        body['_qqagent_snowluma_generation'] = int(account_state.get('generation') or 0)
-
-    post_type = str(body.get('post_type', '') or '')
-    if ingress_transport == 'snowluma' and is_stale_replay_message(
-        body,
-        max_age_seconds=SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS,
-    ):
-        age = stale_replay_age_seconds(body)
+    if admission.outcome == 'ignored' and admission.reason != 'snowluma_stale_replay':
+        audit('inbound_snowluma_account_ignored', {
+            'transport': admission.transport,
+            'onebot_runtime': admission.effective_runtime,
+            'reason': admission.reason,
+            'observed_self_id': str(admission.diagnostics.get('observed_self_id') or ''),
+            'active_self_id': str(admission.diagnostics.get('active_self_id') or ''),
+            'generation': int(admission.account_generation or 0),
+            'message_id': str(body.get('message_id') or ''),
+        })
+        return JSONResponse({
+            'accepted': True,
+            'ignored': True,
+            'reason': admission.reason,
+            'transport': admission.transport,
+        })
+    if admission.outcome == 'ignored':
         audit('inbound_snowluma_stale_replay_ignored', {
-            'transport': ingress_transport,
-            'onebot_runtime': configured_onebot_runtime,
-            'age_seconds': int(age or 0),
-            'max_age_seconds': SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS,
-            'post_type': post_type,
+            'transport': admission.transport,
+            'onebot_runtime': admission.effective_runtime,
+            'age_seconds': int(admission.diagnostics.get('age_seconds') or 0),
+            'max_age_seconds': int(admission.diagnostics.get('max_age_seconds') or 0),
+            'post_type': str(body.get('post_type') or ''),
             'message_type': str(body.get('message_type', '') or ''),
             'group_id': str(body.get('group_id', '') or ''),
             'user_id': str(body.get('user_id', '') or ''),
             'message_id': str(body.get('message_id', '') or ''),
             'event_time': str(body.get('time') or ''),
         })
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'snowluma_stale_replay'})
+        return JSONResponse({'accepted': True, 'ignored': True, 'reason': admission.reason})
+    body = dict(admission.event or {})
+    ingress_transport = admission.transport
+    configured_onebot_runtime = admission.effective_runtime
+    post_type = str(body.get('post_type', '') or '')
     if post_type == 'request':
         request_type = str(body.get('request_type', '') or '')
         sub_type = str(body.get('sub_type', '') or '')
@@ -1255,12 +1247,7 @@ async def snowluma_webhook(request: Request):
             return JSONResponse({'accepted': True, 'handled': True, ingress_gate['response_key']: ingress_gate['result']})
 
     route_key = QQ_ADAPTER_RUNTIME.route_key_for_message_type(body.get('message_type'))
-    envelope = QQ_ADAPTER_RUNTIME.normalize_event(body, route_key)
-    envelope_metadata = envelope.setdefault('metadata', {})
-    if ingress_transport in {'snowluma', 'snowluma_history'} and isinstance(envelope_metadata, dict):
-        envelope_metadata['snowluma_account_generation'] = int(body.get('_qqagent_snowluma_generation') or 0)
-        envelope_metadata['onebot_runtime'] = configured_onebot_runtime
-        envelope_metadata['ingress_transport'] = ingress_transport
+    envelope = QQ_ADAPTER_RUNTIME.normalize_admitted_event(body, route_key, admission)
     audit('inbound_snowluma_raw', {
         'transport': ingress_transport,
         'onebot_runtime': configured_onebot_runtime,

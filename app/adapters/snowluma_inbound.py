@@ -1,0 +1,191 @@
+"""SnowLuma-owned inbound admission and envelope normalization."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from types import MappingProxyType
+from typing import Any, Callable, Literal, Mapping
+import uuid
+
+from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
+from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
+
+
+SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
+_ACCEPTED_TRANSPORTS = frozenset({'snowluma', 'snowluma_history', 'qqbot'})
+
+
+@dataclass(frozen=True, slots=True)
+class InboundAdmission:
+    """Provider admission receipt consumed by the transport-neutral webhook."""
+
+    outcome: Literal['accepted', 'ignored', 'rejected']
+    transport: str
+    effective_runtime: str
+    event: Mapping[str, Any] | None
+    reason: str
+    account_generation: int | None
+    diagnostics: Mapping[str, Any]
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _normalize_account_ref(event: Mapping[str, Any]) -> dict[str, str]:
+    self_id = str(event.get('self_id') or '')
+    account_id = str(event.get('account_id') or self_id or 'default')
+    return {'account_id': account_id, 'self_id': self_id}
+
+
+def _extract_media(segments: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    media = {'images': [], 'audio': [], 'files': []}
+    for segment in segments:
+        segment_type = segment.get('type')
+        data = segment.get('data', {}) if isinstance(segment.get('data'), dict) else {}
+        if segment_type in {'image', 'mface', 'marketface', 'market_face'}:
+            media['images'].append(data)
+        elif segment_type == 'record':
+            media['audio'].append(data)
+        elif segment_type == 'file':
+            media['files'].append(data)
+    return media
+
+
+def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[str, Any]:
+    """Translate one admitted provider event into the canonical envelope."""
+
+    transport = str(event.get('_qqa_transport') or 'snowluma').strip().lower()
+    if transport not in {'snowluma', 'qqbot'}:
+        transport = 'snowluma'
+    message_type = event.get('message_type', 'unknown')
+    scene = 'group' if message_type == 'group' else 'private'
+    group_id = str(event.get('group_id') or '')
+    user_id = str(event.get('user_id', 'unknown'))
+    conversation_id = group_id if scene == 'group' and group_id else user_id
+    sender = event.get('sender', {}) if isinstance(event.get('sender'), dict) else {}
+    sender_nickname = str(sender.get('nickname') or '')
+    sender_card = str(sender.get('card') or '')
+    sender_role = str(sender.get('role') or '')
+    sender_title = str(sender.get('title') or '')
+    display_name = event.get('nickname') or sender_nickname or user_id
+    raw_message = event.get('message', '')
+    raw_message_id = str(event.get('message_id') or '').strip()
+    message_segments = parse_snowluma_segments(raw_message)
+    text = snowluma_message_to_text(raw_message)
+    quoted_message_id = ''
+    for segment in message_segments:
+        if segment.get('type') == 'reply':
+            data = segment.get('data', {}) if isinstance(segment.get('data'), dict) else {}
+            quoted_message_id = str(data.get('id') or data.get('message_id') or '')
+            break
+
+    return {
+        'message_id': raw_message_id or f"qqa-in-{uuid.uuid4()}",
+        'direction': 'inbound',
+        'source': {'system': transport, 'adapter': f'{transport}_adapter', 'route_key': route_key},
+        'target': {'system': 'openclaw', 'agent_id': 'a11_task_decomposer'},
+        'channel': {'platform': 'qq_gateway', 'scene': scene},
+        'account_ref': _normalize_account_ref(event),
+        'user_ref': {'id': user_id, 'display_name': display_name},
+        'conversation_ref': {'id': conversation_id, 'thread_id': None},
+        'content_type': 'text',
+        'content': {'text': text},
+        'message_segments': message_segments,
+        'media': _extract_media(message_segments),
+        'quoted_message_id': quoted_message_id,
+        'timestamp': now_iso(),
+        'signature': {'algo': 'hmac-sha256', 'value': ''},
+        'metadata': {
+            'snowluma_event_type': event.get('post_type', 'unknown'),
+            'snowluma_event_time': event.get('time'),
+            'raw_message_id': raw_message_id,
+            'self_id': str(event.get('self_id') or ''),
+            'account_id': str(event.get('account_id') or ''),
+            'group_id': group_id,
+            'user_id': user_id,
+            'nickname': str(event.get('nickname') or sender_nickname or ''),
+            'sender_nickname': sender_nickname,
+            'sender_card': sender_card,
+            'sender_role': sender_role,
+            'sender_title': sender_title,
+            'raw_message': raw_message,
+            'transport': transport,
+            'native_user_id': str(event.get('_qqa_native_user_id') or ''),
+            'native_group_id': str(event.get('_qqa_native_group_id') or ''),
+            'native_account_id': str(event.get('_qqa_account_id') or ''),
+            'explicitly_mentioned': bool(event.get('_qqa_explicitly_mentioned', False)),
+            'identity_trusted': bool(event.get('_qqa_identity_trusted', False)),
+        },
+    }
+
+
+def admit_snowluma_inbound(
+    body: Mapping[str, Any],
+    *,
+    requested_transport: Any,
+    effective_runtime: Any,
+    validate_inbound_account: Callable[[Any], tuple[bool, str, dict[str, Any]]],
+) -> InboundAdmission:
+    """Apply the sole provider-owned inbound admission policy without mutating input."""
+
+    event = dict(body)
+    runtime = str(effective_runtime or 'snowluma').strip().lower()
+    transport = str(requested_transport or runtime).strip().lower()
+    if transport not in _ACCEPTED_TRANSPORTS:
+        return InboundAdmission(
+            outcome='rejected', transport=transport, effective_runtime=runtime, event=event,
+            reason='invalid_transport', account_generation=None,
+            diagnostics=MappingProxyType({}),
+        )
+
+    account_generation: int | None = None
+    diagnostics: dict[str, Any] = {}
+    if transport in {'snowluma', 'snowluma_history'}:
+        account_ok, account_error, account_state = validate_inbound_account(event.get('self_id'))
+        account_generation = int(account_state.get('generation') or 0)
+        diagnostics = {
+            'active_self_id': str(account_state.get('active_self_id') or ''),
+            'observed_self_id': str(event.get('self_id') or ''),
+        }
+        if not account_ok:
+            return InboundAdmission(
+                outcome='ignored', transport=transport, effective_runtime=runtime, event=event,
+                reason=str(account_error), account_generation=account_generation,
+                diagnostics=MappingProxyType(diagnostics),
+            )
+        event['_qqa_snowluma_account_generation'] = account_generation
+
+    if transport == 'snowluma' and is_stale_replay_message(
+        event,
+        max_age_seconds=SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS,
+    ):
+        diagnostics['age_seconds'] = int(stale_replay_age_seconds(event) or 0)
+        diagnostics['max_age_seconds'] = SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS
+        return InboundAdmission(
+            outcome='ignored', transport=transport, effective_runtime=runtime, event=event,
+            reason='snowluma_stale_replay', account_generation=account_generation,
+            diagnostics=MappingProxyType(diagnostics),
+        )
+
+    return InboundAdmission(
+        outcome='accepted', transport=transport, effective_runtime=runtime, event=event,
+        reason='', account_generation=account_generation,
+        diagnostics=MappingProxyType(diagnostics),
+    )
+
+
+def enrich_snowluma_admitted_envelope(
+    envelope: dict[str, Any],
+    admission: InboundAdmission,
+) -> dict[str, Any]:
+    """Attach admission-derived provider metadata after generic routing admits it."""
+
+    if admission.transport not in {'snowluma', 'snowluma_history'}:
+        return envelope
+    metadata = envelope.setdefault('metadata', {})
+    if isinstance(metadata, dict):
+        metadata['snowluma_account_generation'] = int(admission.account_generation or 0)
+        metadata['onebot_runtime'] = admission.effective_runtime
+        metadata['ingress_transport'] = admission.transport
+    return envelope

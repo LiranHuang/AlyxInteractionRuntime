@@ -13,7 +13,7 @@ from qq_agent_service.app.qqma_memory_v2 import group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, render_l1_packet
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query
 from qq_agent_service.app import router
-from app.envelope import normalize_snowluma_event
+from app.adapters.snowluma_inbound import normalize_snowluma_event
 from plugins.memory.plugin import MemoryPlugin, ROUTER_INSTRUCTION_INTERACTION_OPERATION
 import plugins.memory.plugin as memory_plugin_module
 from qqa_plugin_sdk import PluginContext

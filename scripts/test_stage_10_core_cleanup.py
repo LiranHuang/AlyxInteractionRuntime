@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 
 import yaml
 
-from app.envelope import normalize_snowluma_event
+from app.adapters.snowluma_inbound import normalize_snowluma_event
 from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
@@ -132,6 +132,21 @@ def test_outbound_facing_envelope_contract_is_canonical() -> None:
     assert envelope['metadata']['sender_role'] == 'admin'
 
 
+def test_core_webhook_delegates_provider_admission_to_adapter_runtime() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    inbound = next(
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook'
+    )
+    inbound_source = ast.get_source_segment(source, inbound) or ''
+    assert 'QQ_ADAPTER_RUNTIME.admit_inbound(' in inbound_source
+    assert 'QQ_ADAPTER_RUNTIME.normalize_admitted_event(' in inbound_source
+    assert 'validate_inbound_account(' not in inbound_source
+    assert 'is_stale_replay_message(' not in inbound_source
+    assert not (ROOT / 'app' / 'envelope.py').exists()
+    assert not (ROOT / 'bridge' / 'envelope.py').exists()
+
+
 def test_public_runtime_packages_stay_transport_neutral() -> None:
     forbidden = ('app', 'qq_agent_service', 'plugins')
     for package in ('qqa_core', 'qqa_plugin_sdk'):
@@ -157,6 +172,7 @@ if __name__ == '__main__':
     test_dispatch_failure_isolated_and_runtime_reset_shuts_down()
     test_backend_fallbacks_are_disabled()
     test_outbound_facing_envelope_contract_is_canonical()
+    test_core_webhook_delegates_provider_admission_to_adapter_runtime()
     test_public_runtime_packages_stay_transport_neutral()
     test_production_router_uses_core_directly()
     print('OK: Stage 10 core cleanup gate passed')

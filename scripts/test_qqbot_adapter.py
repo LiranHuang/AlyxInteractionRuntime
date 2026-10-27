@@ -413,7 +413,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(card_body['sender']['card'], '总部 NuyoahXWX')
 
     def test_private_payload_does_not_inject_self_mention_into_command_text(self) -> None:
-        from app.envelope import normalize_snowluma_event
+        from app.adapters.snowluma_inbound import normalize_snowluma_event
         from app.adapters.snowluma_adapter import snowluma_message_to_text
         from plugins.arsenal import runtime as ironblood_arsenal
         from qq_agent_service.app import router as skill_router
