@@ -9,7 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from plugins.persona_progression import plugin as persona_progression
-from qq_agent_service.app import router
+from qq_agent_service.app import router, user_profile_service
 from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 
@@ -45,64 +45,64 @@ def _request_non_at(content: str, **extra: object) -> dict | None:
 
 def test_real_target_operation_handles_self_and_passes_noncommands() -> None:
     originals = {
-        'get_affinity_status_text': persona_progression.get_affinity_status_text,
-        'get_memory_album_text': persona_progression.get_memory_album_text,
-        'get_weekly_settlement_text': persona_progression.get_weekly_settlement_text,
+        'get_affinity_status_text': user_profile_service.get_affinity_status_text,
+        'get_memory_album_text': user_profile_service.get_memory_album_text,
+        'get_weekly_settlement_text': user_profile_service.get_weekly_settlement_text,
     }
     try:
-        persona_progression.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
-        persona_progression.get_memory_album_text = lambda uid: f'album:{uid}'
-        persona_progression.get_weekly_settlement_text = lambda uid: f'weekly:{uid}'
+        user_profile_service.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        user_profile_service.get_memory_album_text = lambda uid: f'album:{uid}'
+        user_profile_service.get_weekly_settlement_text = lambda uid: f'weekly:{uid}'
         assert _request('查看我的好感度') == {'outcome': 'handled', 'reply': 'status:actor:False:'}
         assert _request('回忆') == {'outcome': 'handled', 'reply': 'album:actor'}
         assert _request('周结算') == {'outcome': 'handled', 'reply': 'weekly:actor'}
         assert _request('普通聊天') == {'outcome': 'pass'}
     finally:
         for name, value in originals.items():
-            setattr(persona_progression, name, value)
+            setattr(user_profile_service, name, value)
 
 
 def test_real_target_operation_owns_authorization_mutation_and_failure() -> None:
     originals = {
         'is_system_master': persona_progression.is_system_master,
-        'load_user_profile': persona_progression.load_user_profile,
-        'get_affinity_context': persona_progression.get_affinity_context,
-        'set_affinity_score': persona_progression.set_affinity_score,
-        'reset_affinity': persona_progression.reset_affinity,
-        'get_affinity_status_text': persona_progression.get_affinity_status_text,
-        'is_affinity_external_query_protected': persona_progression.is_affinity_external_query_protected,
+        'load_user_profile': user_profile_service.load_user_profile,
+        'get_affinity_context': user_profile_service.get_affinity_context,
+        'set_affinity_score': user_profile_service.set_affinity_score,
+        'reset_affinity': user_profile_service.reset_affinity,
+        'get_affinity_status_text': user_profile_service.get_affinity_status_text,
+        'is_affinity_external_query_protected': user_profile_service.is_affinity_external_query_protected,
     }
     calls: list[dict] = []
     try:
         persona_progression.is_system_master = lambda uid: uid == 'master'
         denied = _request('调整 @目标 好感度 +3 原因 测试', target_user_id='target')
         assert denied == {'outcome': 'handled', 'reply': '该命令仅 system master 可用喵。'}
-        persona_progression.load_user_profile = lambda _uid: {'affinity': {'score': 52}}
-        persona_progression.get_affinity_context = lambda _profile: {'score': 52}
-        persona_progression.set_affinity_score = lambda user_id, score, **kwargs: calls.append({'user_id': user_id, 'score': score, **kwargs}) or {'updated': True, 'old_score': 52, 'new_score': score, 'level': 'friendly'}
+        user_profile_service.load_user_profile = lambda _uid: {'affinity': {'score': 52}}
+        user_profile_service.get_affinity_context = lambda _profile: {'score': 52}
+        user_profile_service.set_affinity_score = lambda user_id, score, **kwargs: calls.append({'user_id': user_id, 'score': score, **kwargs}) or {'updated': True, 'old_score': 52, 'new_score': score, 'level': 'friendly'}
         handled = _request('调整 @目标 好感度 +3 原因 测试', actor_user_id='master', target_user_id='target')
         assert handled == {'outcome': 'handled', 'reply': '已调整好感度：52 -> 55 (friendly)'}
         assert calls == [{'user_id': 'target', 'score': 55, 'reason': '测试', 'operator_user_id': 'master'}]
-        persona_progression.is_affinity_external_query_protected = lambda _uid: True
+        user_profile_service.is_affinity_external_query_protected = lambda _uid: True
         assert _request('查看 @目标 好感度', actor_user_id='master', target_user_id='target') == {'outcome': 'handled', 'reply': '这个用户的好感度不支持被“他的好感度”查询喵。'}
-        persona_progression.is_affinity_external_query_protected = lambda _uid: False
-        persona_progression.reset_affinity = lambda user_id, *, operator_user_id: {'new_score': 50, 'level': 'neutral'} if (user_id, operator_user_id) == ('target', 'master') else {}
+        user_profile_service.is_affinity_external_query_protected = lambda _uid: False
+        user_profile_service.reset_affinity = lambda user_id, *, reason='', operator_user_id: {'new_score': 50, 'level': 'neutral'} if (user_id, operator_user_id, reason) == ('target', 'master', '') else {}
         assert _request('重置 @目标 好感度', actor_user_id='master', target_user_id='target') == {'outcome': 'handled', 'reply': '已重置好感度到 50 (neutral)'}
         for ordinary_discussion in ('查看好感度怎么计算', '调整好感度有什么用', '重置好感度是不是会影响章节'):
             assert _request(ordinary_discussion, actor_user_id='master', target_user_id='') == {'outcome': 'pass'}
-        persona_progression.get_affinity_status_text = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('profile storage unavailable'))
+        user_profile_service.get_affinity_status_text = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('profile storage unavailable'))
         failed = _request('查看我的好感度')
         assert isinstance(failed, dict) and failed.get('outcome') == 'failed' and isinstance(failed.get('error'), str) and failed['error']
     finally:
         for name, value in originals.items():
-            setattr(persona_progression, name, value)
+            setattr(persona_progression if name == 'is_system_master' else user_profile_service, name, value)
 
 
 def test_persona_owns_at_target_display_resolution_with_legacy_fallbacks() -> None:
     originals = {
         'is_system_master': persona_progression.is_system_master,
-        'is_affinity_external_query_protected': persona_progression.is_affinity_external_query_protected,
-        'get_affinity_status_text': persona_progression.get_affinity_status_text,
+        'is_affinity_external_query_protected': user_profile_service.is_affinity_external_query_protected,
+        'get_affinity_status_text': user_profile_service.get_affinity_status_text,
         'get_snowluma_client': persona_progression.get_snowluma_client,
     }
     lookups: list[tuple[str, str, bool]] = []
@@ -120,8 +120,8 @@ def test_persona_owns_at_target_display_resolution_with_legacy_fallbacks() -> No
 
     try:
         persona_progression.is_system_master = lambda uid: uid == 'master'
-        persona_progression.is_affinity_external_query_protected = lambda _uid: False
-        persona_progression.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        user_profile_service.is_affinity_external_query_protected = lambda _uid: False
+        user_profile_service.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
         persona_progression.get_snowluma_client = lambda: FakeSnowluma()
         command = '查看 @目标 好感度'
         assert _request(command, actor_user_id='master', target_user_id='target', message_segments=[
@@ -148,22 +148,22 @@ def test_persona_owns_at_target_display_resolution_with_legacy_fallbacks() -> No
         ]) == {'outcome': 'pass'}
     finally:
         for name, value in originals.items():
-            setattr(persona_progression, name, value)
+            setattr(persona_progression if name in {'is_system_master', 'get_snowluma_client'} else user_profile_service, name, value)
 
 
 def test_non_at_service_returns_only_a_strict_persona_owned_receipt() -> None:
     originals = {
-        'get_affinity_status_text': persona_progression.get_affinity_status_text,
-        'get_memory_album_text': persona_progression.get_memory_album_text,
-        'get_weekly_settlement_text': persona_progression.get_weekly_settlement_text,
-        'is_affinity_external_query_protected': persona_progression.is_affinity_external_query_protected,
+        'get_affinity_status_text': user_profile_service.get_affinity_status_text,
+        'get_memory_album_text': user_profile_service.get_memory_album_text,
+        'get_weekly_settlement_text': user_profile_service.get_weekly_settlement_text,
+        'is_affinity_external_query_protected': user_profile_service.is_affinity_external_query_protected,
         'is_bot_user_id': persona_progression.is_bot_user_id,
     }
     try:
-        persona_progression.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
-        persona_progression.get_memory_album_text = lambda uid: f'album:{uid}'
-        persona_progression.get_weekly_settlement_text = lambda uid: f'weekly:{uid}'
-        persona_progression.is_affinity_external_query_protected = lambda uid: uid == 'protected'
+        user_profile_service.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        user_profile_service.get_memory_album_text = lambda uid: f'album:{uid}'
+        user_profile_service.get_weekly_settlement_text = lambda uid: f'weekly:{uid}'
+        user_profile_service.is_affinity_external_query_protected = lambda uid: uid == 'protected'
         persona_progression.is_bot_user_id = lambda _uid: False
         assert _request_non_at('我的好感度') == {
             'outcome': 'handled',
@@ -216,7 +216,28 @@ def test_non_at_service_returns_only_a_strict_persona_owned_receipt() -> None:
         assert _request_non_at('普通聊天') == {'outcome': 'pass'}
     finally:
         for name, value in originals.items():
-            setattr(persona_progression, name, value)
+            setattr(persona_progression if name == 'is_bot_user_id' else user_profile_service, name, value)
+
+
+def test_persona_affinity_commands_use_the_profile_service_boundary() -> None:
+    source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
+    imports = source[:source.index('\n\nQQMA_WARDROBE_METADATA_OPERATION')]
+    for retired_import in (
+        'get_affinity_status_text,',
+        'get_memory_album_text,',
+        'get_weekly_settlement_text,',
+        'is_affinity_external_query_protected,',
+        'reset_affinity,',
+        'set_affinity_score,',
+        'summarize_user_profile,',
+    ):
+        assert retired_import not in imports
+    command = source[source.index('    def _handle_affinity_command'):source.index('    @staticmethod\n    def _affinity_command_display_name')]
+    non_at = source[source.index('    def _handle_non_at_affinity_self_service'):source.index('    def _apply_affinity_metadata')]
+    for method in (command, non_at):
+        assert 'self.services.profile_service()' in method
+    assert 'load_user_profile(' not in command
+    assert 'get_affinity_context(' not in command
 
 
 def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() -> None:
@@ -253,5 +274,6 @@ if __name__ == '__main__':
     test_real_target_operation_owns_authorization_mutation_and_failure()
     test_persona_owns_at_target_display_resolution_with_legacy_fallbacks()
     test_non_at_service_returns_only_a_strict_persona_owned_receipt()
+    test_persona_affinity_commands_use_the_profile_service_boundary()
     test_router_only_normalizes_transport_context_and_decodes_strict_receipts()
     print('OK: persona affinity command projection passed')

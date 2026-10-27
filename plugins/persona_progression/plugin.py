@@ -14,14 +14,7 @@ from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
     get_affinity_context,
     get_chapter_unlock_notice_text,
-    get_affinity_status_text,
-    get_memory_album_text,
-    get_weekly_settlement_text,
-    is_affinity_external_query_protected,
     load_user_profile,
-    reset_affinity,
-    set_affinity_score,
-    summarize_user_profile,
 )
 
 
@@ -448,16 +441,18 @@ class PersonaProgressionPlugin:
         target_user_id = str(payload.get('target_user_id') or '').strip()
 
         if content in {'查看我的好感度', '我的好感度'}:
-            return self._affinity_command_reply(get_affinity_status_text(actor_user_id, include_score=False))
+            return self._affinity_command_reply(
+                self.services.profile_service().affinity_status_text(user_id=actor_user_id, include_score=False),
+            )
         if content in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
-            return self._affinity_command_reply(get_memory_album_text(actor_user_id))
+            return self._affinity_command_reply(self.services.profile_service().memory_album_text(user_id=actor_user_id))
         if content in {'本周结算', '章节结算', '周结算'}:
-            return self._affinity_command_reply(get_weekly_settlement_text(actor_user_id))
+            return self._affinity_command_reply(self.services.profile_service().weekly_settlement_text(user_id=actor_user_id))
 
         if target_user_id and re.search(r'查看.*好感度', content):
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            if is_affinity_external_query_protected(target_user_id):
+            if self.services.profile_service().is_affinity_external_query_protected(user_id=target_user_id):
                 return self._affinity_command_reply('这个用户的好感度不支持被“他的好感度”查询喵。')
             target_display_name = self._affinity_command_target_display_name(
                 target_user_id=target_user_id,
@@ -465,19 +460,21 @@ class PersonaProgressionPlugin:
                 group_id=str(payload.get('group_id') or ''),
             )
             return self._affinity_command_reply(
-                get_affinity_status_text(target_user_id, include_score=True, display_name=target_display_name),
+                self.services.profile_service().affinity_status_text(
+                    user_id=target_user_id,
+                    include_score=True,
+                    display_name=target_display_name,
+                ),
             )
 
         adjust = re.search(r'调整\s*@?\S+\s*好感度\s*([+-]?\d{1,3})(?:\s+原因\s*(.+))?$', content)
         if adjust and target_user_id:
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            profile = load_user_profile(target_user_id)
-            affinity = get_affinity_context(profile)
-            new_score = int(affinity.get('score', 50) or 50) + int(adjust.group(1))
-            result = set_affinity_score(
-                target_user_id,
-                new_score,
+            new_score = self.services.profile_service().current_affinity_score(user_id=target_user_id) + int(adjust.group(1))
+            result = self.services.profile_service().set_affinity_score(
+                user_id=target_user_id,
+                score=new_score,
                 reason=str(adjust.group(2) or '').strip(),
                 operator_user_id=actor_user_id,
             )
@@ -490,7 +487,10 @@ class PersonaProgressionPlugin:
         if target_user_id and re.search(r'重置\s*@?\S+\s*好感度$', content):
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            result = reset_affinity(target_user_id, operator_user_id=actor_user_id)
+            result = self.services.profile_service().reset_affinity(
+                user_id=target_user_id,
+                operator_user_id=actor_user_id,
+            )
             return self._affinity_command_reply(
                 f"已重置好感度到 {result.get('new_score', 50)} ({result.get('level', 'neutral')})",
             )
@@ -623,12 +623,14 @@ class PersonaProgressionPlugin:
                     reply='请 @一个要查询的用户喵。', action='affinity_other_view_missing_target', mention_sender=False,
                 )
             target = targets[0]
-            if is_affinity_external_query_protected(target['user_id']):
+            if self.services.profile_service().is_affinity_external_query_protected(user_id=target['user_id']):
                 return self._non_at_affinity_self_service_reply(
                     reply='这个用户的好感度不支持被“他的好感度”查询喵。', action='affinity_other_view_protected', mention_sender=False,
                 )
             return self._non_at_affinity_self_service_reply(
-                reply=get_affinity_status_text(target['user_id'], include_score=False, display_name=target['display_name']),
+                reply=self.services.profile_service().affinity_status_text(
+                    user_id=target['user_id'], include_score=False, display_name=target['display_name'],
+                ),
                 action='affinity_other_view', mention_sender=False,
             )
         display_name = self._non_at_affinity_display_name(
@@ -636,16 +638,18 @@ class PersonaProgressionPlugin:
         )
         if content in {'查看我的好感度', '我的好感度'}:
             return self._non_at_affinity_self_service_reply(
-                reply=get_affinity_status_text(user_id, include_score=False, display_name=display_name),
+                reply=self.services.profile_service().affinity_status_text(
+                    user_id=user_id, include_score=False, display_name=display_name,
+                ),
                 action='affinity_self_view', mention_sender=False,
             )
         if content in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
             return self._non_at_affinity_self_service_reply(
-                reply=get_memory_album_text(user_id), action='affinity_memory_album',
+                reply=self.services.profile_service().memory_album_text(user_id=user_id), action='affinity_memory_album',
             )
         if content in {'本周结算', '章节结算', '周结算'}:
             return self._non_at_affinity_self_service_reply(
-                reply=get_weekly_settlement_text(user_id), action='affinity_weekly_settlement',
+                reply=self.services.profile_service().weekly_settlement_text(user_id=user_id), action='affinity_weekly_settlement',
             )
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
 

@@ -9,12 +9,13 @@ from plugins.non_at_business.plugin import NON_AT_BUSINESS_HANDLE_OPERATION, Non
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression
 from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
+from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
 
 def _dispatch_persona_progression(name: str, content: str, context: dict) -> dict | None:
     if name != 'persona_progression':
         return None
-    return persona_progression.PersonaProgressionPlugin().on_message(
+    return persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=ProfileServiceAdapter())).on_message(
         PluginContext.from_legacy(content, context),
     ).to_legacy()
 

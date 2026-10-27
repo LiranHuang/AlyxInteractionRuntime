@@ -7,6 +7,39 @@ from typing import Any, Protocol, runtime_checkable
 class ProfileService(Protocol):
     """Transport-neutral profile-state contract exposed to plugins."""
 
+    def affinity_status_text(
+        self,
+        *,
+        user_id: str,
+        include_score: bool = False,
+        display_name: str = '',
+    ) -> str: ...
+
+    def memory_album_text(self, *, user_id: str) -> str: ...
+
+    def weekly_settlement_text(self, *, user_id: str) -> str: ...
+
+    def is_affinity_external_query_protected(self, *, user_id: str) -> bool: ...
+
+    def current_affinity_score(self, *, user_id: str) -> int: ...
+
+    def set_affinity_score(
+        self,
+        *,
+        user_id: str,
+        score: Any,
+        reason: str = '',
+        operator_user_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def reset_affinity(
+        self,
+        *,
+        user_id: str,
+        reason: str = '',
+        operator_user_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
     def update_user_seen(
         self,
         *,

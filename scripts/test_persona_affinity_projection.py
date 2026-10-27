@@ -209,6 +209,64 @@ def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
     }]
 
 
+def test_profile_service_adapter_preserves_affinity_command_projection_contract() -> None:
+    from qqa_plugin_sdk.profile import ProfileService
+    from qq_agent_service.app import user_profile_service
+    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+
+    calls: list[tuple[str, tuple, dict]] = []
+    originals = (
+        user_profile_service.get_affinity_status_text,
+        user_profile_service.get_memory_album_text,
+        user_profile_service.get_weekly_settlement_text,
+        user_profile_service.is_affinity_external_query_protected,
+        user_profile_service.load_user_profile,
+        user_profile_service.get_affinity_context,
+        user_profile_service.set_affinity_score,
+        user_profile_service.reset_affinity,
+    )
+    try:
+        user_profile_service.get_affinity_status_text = lambda *args, **kwargs: calls.append(('status', args, kwargs)) or '状态'
+        user_profile_service.get_memory_album_text = lambda *args, **kwargs: calls.append(('album', args, kwargs)) or '回忆'
+        user_profile_service.get_weekly_settlement_text = lambda *args, **kwargs: calls.append(('weekly', args, kwargs)) or '结算'
+        user_profile_service.is_affinity_external_query_protected = lambda *args, **kwargs: calls.append(('protected', args, kwargs)) or True
+        user_profile_service.load_user_profile = lambda *args, **kwargs: calls.append(('load', args, kwargs)) or {'user_id': 'u-command'}
+        user_profile_service.get_affinity_context = lambda *args, **kwargs: calls.append(('context', args, kwargs)) or {'score': 52}
+        user_profile_service.set_affinity_score = lambda *args, **kwargs: calls.append(('set', args, kwargs)) or {'updated': True}
+        user_profile_service.reset_affinity = lambda *args, **kwargs: calls.append(('reset', args, kwargs)) or {'updated': True}
+
+        adapter = ProfileServiceAdapter()
+        assert isinstance(adapter, ProfileService)
+        assert adapter.affinity_status_text(user_id='u-command', include_score=True, display_name='显示名') == '状态'
+        assert adapter.memory_album_text(user_id='u-command') == '回忆'
+        assert adapter.weekly_settlement_text(user_id='u-command') == '结算'
+        assert adapter.is_affinity_external_query_protected(user_id='u-command') is True
+        assert adapter.current_affinity_score(user_id='u-command') == 52
+        assert adapter.set_affinity_score(user_id='u-command', score=55, reason='测试', operator_user_id='master') == {'updated': True}
+        assert adapter.reset_affinity(user_id='u-command', reason='manual', operator_user_id='master') == {'updated': True}
+    finally:
+        (
+            user_profile_service.get_affinity_status_text,
+            user_profile_service.get_memory_album_text,
+            user_profile_service.get_weekly_settlement_text,
+            user_profile_service.is_affinity_external_query_protected,
+            user_profile_service.load_user_profile,
+            user_profile_service.get_affinity_context,
+            user_profile_service.set_affinity_score,
+            user_profile_service.reset_affinity,
+        ) = originals
+    assert calls == [
+        ('status', ('u-command',), {'include_score': True, 'display_name': '显示名'}),
+        ('album', ('u-command',), {}),
+        ('weekly', ('u-command',), {}),
+        ('protected', ('u-command',), {}),
+        ('load', ('u-command',), {}),
+        ('context', ({'user_id': 'u-command'},), {}),
+        ('set', ('u-command', 55), {'reason': '测试', 'operator_user_id': 'master'}),
+        ('reset', ('u-command',), {'reason': 'manual', 'operator_user_id': 'master'}),
+    ]
+
+
 def test_profile_service_adapter_builds_private_bound_identity_projection() -> None:
     from qq_agent_service.app import user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
@@ -382,6 +440,7 @@ if __name__ == '__main__':
     test_plugin_missing_input_is_a_noop_and_failures_are_typed()
     test_router_explicit_empty_affinity_preserves_legacy_default_write()
     test_profile_service_adapter_preserves_canonical_writer_arguments()
+    test_profile_service_adapter_preserves_affinity_command_projection_contract()
     test_profile_service_adapter_builds_private_bound_identity_projection()
     test_profile_service_adapter_rejects_mismatched_profile_before_private_projection()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()

@@ -195,6 +195,68 @@ class MemoryServiceAdapter:
 class ProfileServiceAdapter:
     """QQA implementation of the public profile-state service contract."""
 
+    def affinity_status_text(
+        self,
+        *,
+        user_id: str,
+        include_score: bool = False,
+        display_name: str = '',
+    ) -> str:
+        from qq_agent_service.app.user_profile_service import get_affinity_status_text
+        return get_affinity_status_text(
+            user_id,
+            include_score=include_score,
+            display_name=display_name,
+        )
+
+    def memory_album_text(self, *, user_id: str) -> str:
+        from qq_agent_service.app.user_profile_service import get_memory_album_text
+        return get_memory_album_text(user_id)
+
+    def weekly_settlement_text(self, *, user_id: str) -> str:
+        from qq_agent_service.app.user_profile_service import get_weekly_settlement_text
+        return get_weekly_settlement_text(user_id)
+
+    def is_affinity_external_query_protected(self, *, user_id: str) -> bool:
+        from qq_agent_service.app.user_profile_service import is_affinity_external_query_protected
+        return bool(is_affinity_external_query_protected(user_id))
+
+    def current_affinity_score(self, *, user_id: str) -> int:
+        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        profile = load_user_profile(user_id)
+        affinity = get_affinity_context(profile)
+        return int(affinity.get('score', 50) or 50)
+
+    def set_affinity_score(
+        self,
+        *,
+        user_id: str,
+        score: Any,
+        reason: str = '',
+        operator_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import set_affinity_score
+        return set_affinity_score(
+            user_id,
+            score,
+            reason=reason,
+            operator_user_id=operator_user_id,
+        )
+
+    def reset_affinity(
+        self,
+        *,
+        user_id: str,
+        reason: str = '',
+        operator_user_id: str | None = None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import reset_affinity
+        return reset_affinity(
+            user_id,
+            reason=reason,
+            operator_user_id=operator_user_id,
+        )
+
     def update_user_seen(
         self,
         *,
