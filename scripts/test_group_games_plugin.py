@@ -34,7 +34,6 @@ EXPECTED_ORDER = [
     'all_members_counter',
     'join_request_admin',
     'group_card_audit',
-    'pdf_reader',
     'ping',
     'summarize',
     'help',

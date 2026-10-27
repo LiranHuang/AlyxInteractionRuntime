@@ -706,20 +706,6 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
-- name: pdf_reader
-  module: plugins.pdf_reader.plugin
-  factory: create_plugin
-  priority: 53
-  enabled: true
-  permissions:
-  - documents.pdf_read
-  state_dir: qq_agent_service/state/pdf_ingest
-  config:
-    non_at_handler: {handler_id: pdf_reader, order: 17, dispatch: message, source: pdf_reader_non_at, reason: pdf_reader, mention_sender: true, extract_leading_mentions: false, media_first: false}
-    scope:
-      default: enabled
-      enabled_groups: []
-      disabled_groups: []
 - name: ping
   module: plugins.ping.plugin
   factory: create_plugin

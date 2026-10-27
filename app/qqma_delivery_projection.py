@@ -40,10 +40,7 @@ def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> 
             continue
         event_type = event.get('event_type')
         payload = event.get('payload', {}) if isinstance(event.get('payload'), dict) else {}
-        if event_type == 'pdf_context_injected':
-            runtime['route_type'] = 'skill'
-            runtime['skill'] = 'pdf_reader'
-        elif event_type == 'weekly_report_rate_limit_bypassed':
+        if event_type == 'weekly_report_rate_limit_bypassed':
             runtime['route_type'] = 'skill'
             runtime['skill'] = 'weekly_legion_report'
         elif event_type == 'defer_decision':

@@ -15,7 +15,6 @@ SPECS = [
     ('all_members_counter', 'AllMembersCounterPlugin'),
     ('join_request_admin', 'JoinRequestAdminPlugin'),
     ('group_card_audit', 'GroupCardAuditPlugin'),
-    ('pdf_reader', 'PdfReaderPlugin'),
     ('ping', 'PingPlugin'),
     ('summarize', 'SummarizePlugin'),
 ]
@@ -66,7 +65,6 @@ def test_state_paths_stay_under_original_service_tree() -> None:
     assert importlib.import_module('plugins.economy.group_level_quota').STATE_DIR == service_root / 'state' / 'group_level_quota'
     assert not (ROOT / 'plugins' / 'group_level' / '__init__.py').exists()
     assert not (service_root / 'app' / 'group_level_quota.py').exists()
-    assert importlib.import_module('plugins.pdf_reader.runtime').STATE_DIR == service_root / 'state' / 'pdf_ingest'
 
 
 def test_group_card_audit_command_grammar_is_not_duplicated_in_router() -> None:

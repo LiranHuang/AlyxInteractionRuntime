@@ -1999,14 +1999,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if qqma_turn_policy['rate_limit_exempt']:
         audit_events.append({'event_type': 'qqma_turn_policy_rate_limit_exempt', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
 
-    pdf_decision = _request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {
-        'content': content,
-        'context': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content},
-    })
-    pdf_context = pdf_decision.get('pdf_context') if isinstance(pdf_decision, dict) else None
-    if isinstance(pdf_context, dict) and isinstance(pdf_context.get('prompt'), str) and pdf_context.get('prompt'):
-        content = pdf_context['prompt']
-        audit_events.append({'event_type': 'pdf_context_injected', 'payload': {'source_name': pdf_context.get('source_name', ''), 'mode': pdf_context.get('mode', '')}})
     recent = get_recent(user_id, group_id, limit=3)
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
     group_member_identity = _read_group_member_identity_for_prompt(

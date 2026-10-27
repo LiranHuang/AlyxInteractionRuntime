@@ -531,7 +531,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
     expected_names = {
         'wotb', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
-        'pdf_reader', 'ping', 'summarize', 'help', 'join_workflows',
+        'ping', 'summarize', 'help', 'join_workflows',
         'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
     }
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
@@ -880,30 +880,20 @@ def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() ->
     assert '.is_keyword_message(' not in source
 
 
-def test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored() -> None:
-    from qq_agent_service.app import router
-    from plugins.pdf_reader.plugin import PdfReaderPlugin
-
-    plugin = PdfReaderPlugin()
-    seen: list[tuple[str, dict]] = []
-    plugin.extract_context = lambda content, context: seen.append((content, context)) or {'prompt': 'PDF prompt', 'source_name': 'a.pdf', 'mode': 'text'}
-    result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'pdf_reader.extract_context.v1',
-        '_qqa_internal_payload': {'content': 'read this', 'context': {'scene': 'group', 'message_id': 'm1'}},
-    })).to_legacy()
-    assert isinstance(result, dict) and result['decision']['pdf_context']['prompt'] == 'PDF prompt'
-    assert seen == [('read this', {'scene': 'group', 'message_id': 'm1'})]
-    original = router._route_named_plugin
-    try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'pdf_context': 'bad'}}
-        assert router._request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {'content': 'x'}) == {'pdf_context': 'bad'}
-        router._route_named_plugin = lambda *_args, **_kwargs: None
-        assert router._request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {'content': 'x'}) is None
-    finally:
-        router._route_named_plugin = original
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert "_plugin_service('pdf_reader')" not in source
-    assert '.extract_context(' not in source
+def test_pdf_plugin_is_fully_retired_from_live_runtime() -> None:
+    plugin_root = ROOT / 'plugins' / 'pdf_reader'
+    for source_name in ('__init__.py', 'plugin.py', 'plugin.yaml', 'runtime.py'):
+        assert not (plugin_root / source_name).exists()
+    for path in (
+        ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml',
+        ROOT / 'qq_agent_service' / 'app' / 'router.py',
+        ROOT / 'app' / 'qqma_delivery_projection.py',
+        ROOT / 'requirements.txt',
+    ):
+        source = path.read_text(encoding='utf-8')
+        assert 'pdf_reader' not in source
+        assert 'qqma_input_transform' not in source
+    assert 'pypdf' not in (ROOT / 'requirements.txt').read_text(encoding='utf-8')
 
 
 def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> None:
@@ -2937,25 +2927,19 @@ def test_auxiliary_plugin_services_expose_only_typed_framework_contracts() -> No
     from qqa_core import PluginRuntime
     from plugins.group_card_audit import runtime as group_card_runtime
     from plugins.group_card_audit.plugin import GroupCardAuditPlugin
-    from plugins.pdf_reader.plugin import PdfReaderPlugin
 
     assert callable(GroupCardAuditPlugin.parse_group_card)
     assert callable(GroupCardAuditPlugin.list_group_members)
-    assert callable(PdfReaderPlugin.extract_context)
     assert not hasattr(GroupCardAuditPlugin, 'runtime_action')
-    assert not hasattr(PdfReaderPlugin, 'runtime_action')
 
     runtime = PluginRuntime()
     original_list_group_members = group_card_runtime._list_group_members
     try:
         group_card_service = runtime.get_service('group_card_audit')
-        pdf_service = runtime.get_service('pdf_reader')
         assert group_card_service is not None
-        assert pdf_service is not None
         assert group_card_service.parse_group_card('')['valid'] is False
         group_card_runtime._list_group_members = lambda _group_id, refresh=False: ([{'user_id': 'u1'}], '')
         assert group_card_service.list_group_members('g1', refresh=True) == ([{'user_id': 'u1'}], '')
-        assert pdf_service.extract_context('ordinary text', {}) is None
     finally:
         group_card_runtime._list_group_members = original_list_group_members
         runtime.reset()
@@ -3476,7 +3460,8 @@ def test_join_workflows_entry_uses_only_framework_bridge() -> None:
     app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.config_service import' not in plugin_source
     assert 'from qq_agent_service.app.snowluma_client import' not in plugin_source
-    assert 'config = framework.runtime_config()' in plugin_source    assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
+    assert 'config = framework.runtime_config()' in plugin_source
+    assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
     assert 'framework.set_doubt_friends_add_request(flag, approve=True)' in plugin_source
     assert "framework.set_friend_add_request(flag, approve=True, remark='')" in plugin_source
     for method in ('kick_group_member', 'set_friend_add_request', 'set_doubt_friends_add_request'):
@@ -3734,7 +3719,7 @@ if __name__ == '__main__':
     test_help_command_classification_is_plugin_owned_and_fails_closed()
     test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
-    test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
+    test_pdf_plugin_is_fully_retired_from_live_runtime()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma()

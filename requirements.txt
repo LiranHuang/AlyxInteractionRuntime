@@ -8,7 +8,6 @@ standard-imghdr>=3.13; python_version >= "3.13"
 Pillow>=10,<13
 dxcam>=0.0.5; sys_platform == "win32"
 opencv-python-headless>=4.10,<5; sys_platform == "win32"
-pypdf>=4,<7
 filelock>=3,<4
 requests>=2,<3
 playwright>=1.45,<2

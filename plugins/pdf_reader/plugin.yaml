@@ -1,6 +1,0 @@
-name: pdf_reader
-module: plugins.pdf_reader.plugin
-factory: create_plugin
-priority: 53
-enabled: true
-config: {}
