@@ -24,6 +24,8 @@ NON_AT_AFFINITY_SELF_SERVICE_OPERATION = 'persona_progression.non_at_affinity_se
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'persona_progression.qqma_prompt_fragments.v1'
 QQMA_IDENTITY_AUGMENTATION_OPERATION = 'persona_progression.qqma_identity_augmentation.v1'
 QQMA_CUTSCENE_OPERATION = 'persona_progression.generate_qqma_cutscene.v1'
+QQMA_OUTPUT_SCENE_WARDROBE_OPERATION = 'persona_progression.qqma_output_scene_wardrobe.v1'
+QQMA_OUTPUT_AFFINITY_OPERATION = 'persona_progression.qqma_output_affinity.v1'
 RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
 CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
 CUTSCENE_TIMEOUT_SECONDS = 240
@@ -62,6 +64,8 @@ class PersonaProgressionPlugin:
             QQMA_PROMPT_FRAGMENTS_OPERATION,
             QQMA_IDENTITY_AUGMENTATION_OPERATION,
             QQMA_CUTSCENE_OPERATION,
+            QQMA_OUTPUT_SCENE_WARDROBE_OPERATION,
+            QQMA_OUTPUT_AFFINITY_OPERATION,
             RECORD_USER_SEEN_OPERATION,
             CHAPTER_UNLOCK_NOTICE_OPERATION,
         }:
@@ -93,6 +97,10 @@ class PersonaProgressionPlugin:
             return self._qqma_identity_augmentation(payload)
         if operation == QQMA_CUTSCENE_OPERATION:
             return self._generate_qqma_cutscene(payload)
+        if operation == QQMA_OUTPUT_SCENE_WARDROBE_OPERATION:
+            return self._qqma_output_scene_wardrobe(payload)
+        if operation == QQMA_OUTPUT_AFFINITY_OPERATION:
+            return self._qqma_output_affinity(payload)
         if operation == RECORD_USER_SEEN_OPERATION:
             return self._record_user_seen(payload)
         if operation == CHAPTER_UNLOCK_NOTICE_OPERATION:
@@ -649,6 +657,137 @@ class PersonaProgressionPlugin:
                 reply=self.services.profile_service().weekly_settlement_text(user_id=user_id), action='affinity_weekly_settlement',
             )
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+
+    @staticmethod
+    def _qqma_output_input(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+        context = payload.get('context') if isinstance(payload.get('context'), dict) else None
+        if state is None or context is None:
+            return None
+        if set(state) != {'reply', 'metadata', 'audit_events', 'media'}:
+            return None
+        if not isinstance(state.get('reply'), str) or not isinstance(state.get('metadata'), dict):
+            return None
+        if not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list):
+            return None
+        return {
+            'reply': state['reply'], 'metadata': dict(state['metadata']),
+            'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
+            'media': [str(item) for item in state['media'] if isinstance(item, str)],
+        }, dict(context)
+
+    def _qqma_output_reply(self, state: dict[str, Any]) -> PluginResult:
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+            'outcome': 'available', 'state': state,
+        }})
+
+    @staticmethod
+    def _operation_decision(result: PluginResult) -> dict[str, Any]:
+        decision = result.payload.get('decision') if isinstance(result.payload, dict) else None
+        return dict(decision) if isinstance(decision, dict) else {}
+
+    def _qqma_output_scene_wardrobe(self, payload: dict[str, Any]) -> PluginResult:
+        """Own scene and wardrobe projection for one generic QQMA output state."""
+        parsed = self._qqma_output_input(payload)
+        if parsed is None:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'failed', 'error': 'invalid_output_state'}})
+        state, context = parsed
+        metadata = state['metadata']
+        actor_user_id = str(context.get('actor_user_id') or '')
+        user_id = str(metadata.get('user_id') or actor_user_id)
+        group_id = str(context.get('group_id') or '')
+        message_id = str(context.get('message_id') or '')
+        audit_payload = {'user_id': user_id, 'group_id': group_id, 'message_id': message_id}
+
+        scene_decision = self._operation_decision(self._apply_possible_scene_metadata({
+            'user_id': user_id, 'group_id': group_id, 'scene': metadata.get('scene'), 'source_message_id': message_id,
+        }))
+        scene_result = scene_decision.get('result') if scene_decision.get('outcome') == 'applied' and isinstance(scene_decision.get('result'), dict) else {}
+        if scene_decision.get('outcome') == 'failed':
+            state['audit_events'].append({'event_type': 'qqma_possible_scene_apply_failed', 'payload': {**audit_payload, 'error_type': 'persona_progression', 'error': str(scene_decision.get('error') or '')[:160]}})
+        elif not scene_result:
+            state['audit_events'].append({'event_type': 'qqma_possible_scene_projection_unavailable', 'payload': audit_payload})
+        state['audit_events'].append({'event_type': 'qqma_possible_scene_applied', 'payload': {
+            **audit_payload, 'updated': bool(scene_result.get('updated', False)), 'reason': str(scene_result.get('reason') or ''), 'number': scene_result.get('number'),
+        }})
+
+        scene = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
+        outfit = scene.get('outfit') if isinstance(scene.get('outfit'), dict) else None
+        wardrobe_result: dict[str, Any] = {}
+        if outfit:
+            wardrobe_decision = self._operation_decision(self._apply_wardrobe_metadata({
+                'update': dict(outfit), 'approved_by_user_id': user_id, 'approval_source_message_id': message_id,
+                'group_id': group_id, 'user_id': user_id, 'message_id': message_id,
+            }))
+            if wardrobe_decision.get('outcome') == 'applied' and isinstance(wardrobe_decision.get('result'), dict):
+                wardrobe_result = dict(wardrobe_decision['result'])
+            elif wardrobe_decision.get('outcome') == 'failed':
+                state['audit_events'].append({'event_type': 'qqma_wardrobe_apply_failed', 'payload': {**audit_payload, 'error_type': 'persona_progression', 'error': str(wardrobe_decision.get('error') or '')[:160]}})
+            else:
+                state['audit_events'].append({'event_type': 'qqma_wardrobe_projection_unavailable', 'payload': audit_payload})
+        state['audit_events'].append({'event_type': 'qqma_wardrobe_applied', 'payload': {
+            **audit_payload, 'updated': bool(wardrobe_result.get('updated', False)), 'reason': str(wardrobe_result.get('reason') or ('no_wardrobe_update' if not outfit else 'persona_progression_unavailable')),
+            'action': str(wardrobe_result.get('action') or ''), 'outfit_id': str(wardrobe_result.get('outfit_id') or ''),
+        }})
+        return self._qqma_output_reply(state)
+
+    def _qqma_output_affinity(self, payload: dict[str, Any]) -> PluginResult:
+        """Own relationship projection and cutscene eligibility after prior stages."""
+        parsed = self._qqma_output_input(payload)
+        if parsed is None:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'failed', 'error': 'invalid_output_state'}})
+        state, context = parsed
+        metadata = state['metadata']
+        affinity = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
+        actor_user_id = str(context.get('actor_user_id') or '')
+        user_id = str(metadata.get('user_id') or actor_user_id)
+        group_id = str(context.get('group_id') or '')
+        message_id = str(context.get('message_id') or '')
+        audit_payload = {'user_id': user_id, 'group_id': group_id, 'message_id': message_id}
+        if affinity is None:
+            state['audit_events'].append({'event_type': 'affinity_no_metadata', 'payload': audit_payload})
+            return self._qqma_output_reply(state)
+        state['audit_events'].append({'event_type': 'affinity_delta_received', 'payload': {
+            **audit_payload, 'delta': int(affinity.get('delta', 0) or 0), 'confidence': float(affinity.get('confidence', 0.5) or 0.5),
+            'reason_tag': str(affinity.get('reason_tag', 'unclear') or 'unclear')[:40],
+        }})
+        decision = self._operation_decision(self._apply_affinity_metadata({
+            'user_id': user_id, 'group_id': group_id, 'source': {'kind': 'router_direct_reply', 'message_id': message_id},
+            'affinity': dict(affinity), 'item_changes': metadata.get('item_changes'), 'reason': str(metadata.get('reason') or ''),
+        }))
+        if not (set(decision) == {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'} and decision.get('outcome') == 'applied'):
+            state['audit_events'].append({'event_type': 'affinity_projection_failed' if decision.get('outcome') == 'failed' else 'affinity_projection_unavailable', 'payload': audit_payload})
+            return self._qqma_output_reply(state)
+        result = decision['result'] if isinstance(decision.get('result'), dict) else {}
+        effective = decision['effective_affinity'] if isinstance(decision.get('effective_affinity'), dict) else {}
+        suppression = decision['suppression'] if isinstance(decision.get('suppression'), dict) else {}
+        if bool(suppression.get('suppressed')):
+            state['audit_events'].append({'event_type': 'affinity_item_story_progress_suppressed', 'payload': {**audit_payload, 'current_chapter': suppression.get('current_chapter'), 'current_progress': suppression.get('current_progress'), 'reason': str(suppression.get('reason') or ''), 'item_targets': suppression.get('targets')}})
+        if not bool(result.get('updated', False)) and str(result.get('reason') or '') == 'low_confidence':
+            state['audit_events'].append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {**audit_payload, 'confidence': float(affinity.get('confidence', 0.5) or 0.5)}})
+        if effective and 'MEDIA:' not in state['reply']:
+            media_decision = self._operation_decision(self._generate_qqma_cutscene({
+                'user_id': user_id, 'group_id': group_id, 'message_id': message_id,
+                'effective_affinity': effective, 'affinity_result': result,
+            }))
+            media_result = media_decision.get('result')
+            if (
+                set(media_decision) == {'outcome', 'result'}
+                and media_decision.get('outcome') == 'generated'
+                and isinstance(media_result, dict)
+                and set(media_result) == {'media_path', 'scene_id', 'chapter_progress', 'chapter_unlocked'}
+                and isinstance(media_result.get('media_path'), str)
+                and bool(media_result['media_path'].strip())
+                and isinstance(media_result.get('scene_id'), str)
+                and bool(media_result['scene_id'].strip())
+                and isinstance(media_result.get('chapter_progress'), int)
+                and not isinstance(media_result.get('chapter_progress'), bool)
+                and isinstance(media_result.get('chapter_unlocked'), bool)
+            ):
+                media_path = media_result['media_path'].strip()
+                if media_path not in state['media']:
+                    state['media'].append(media_path)
+        return self._qqma_output_reply(state)
 
     def _apply_affinity_metadata(self, payload: dict[str, Any]) -> PluginResult:
         """Own QQMA affinity policy and persistence without mutating caller metadata."""

@@ -3632,6 +3632,21 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
     assert "'cat_feeding_inventory':" not in router_source
     assert 'def collect_qqma_prompt_context(' in dispatch_source
     assert 'def collect_qqma_identity_augmentation(' in dispatch_source
+    assert 'def run_qqma_output_postprocessors(' in dispatch_source
+    assert 'run_qqma_output_postprocessors(' in router_source
+    for retired in (
+        'def _project_qqma_possible_scene_metadata(',
+        'def _project_qqma_wardrobe_metadata(',
+        'def _project_qqma_cat_item_changes(',
+        'def _project_qqma_affinity_metadata(',
+        'def _persona_generated_media_path(',
+        'persona_progression.apply_qqma_possible_scene_metadata.v1',
+        'persona_progression.apply_qqma_wardrobe_metadata.v1',
+        'persona_progression.apply_qqma_affinity_metadata.v1',
+        'persona_progression.generate_qqma_cutscene.v1',
+        'economy.qqma_cat_item_changes.v1',
+    ):
+        assert retired not in router_source, retired
     assert 'def _plugin_worker_context(' in backend_source
     assert 'def _identity_augmentation_profile_context(' in backend_source
 

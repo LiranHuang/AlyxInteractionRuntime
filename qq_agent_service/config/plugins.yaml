@@ -50,6 +50,10 @@ plugins:
   qqma_prompt_context_enrichment:
     operation: economy.qqma_prompt_context.v1
     worker_context_keys: [cat_feeding_inventory]
+  qqma_output_postprocessors:
+  - name: economy_cat_items
+    operation: economy.qqma_output_cat_items.v1
+    order: 20
   permissions:
   - economy.wallet
   - economy.assets
@@ -900,6 +904,13 @@ plugins:
     operation: persona_progression.qqma_prompt_fragments.v1
   qqma_identity_augmentation:
     operation: persona_progression.qqma_identity_augmentation.v1
+  qqma_output_postprocessors:
+  - name: persona_scene_wardrobe
+    operation: persona_progression.qqma_output_scene_wardrobe.v1
+    order: 10
+  - name: persona_affinity_cutscene
+    operation: persona_progression.qqma_output_affinity.v1
+    order: 30
   permissions:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression

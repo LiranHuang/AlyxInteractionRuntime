@@ -46,6 +46,7 @@ _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled'
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_OUTPUT_POSTPROCESSOR_NAME = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _NEUTRAL_QQMA_TURN_POLICY = {
     'rate_limit_exempt': False,
     'quota_exempt': False,
@@ -853,6 +854,73 @@ class PluginHost:
             })
         return enrichers
 
+    def qqma_output_postprocessors(self) -> list[dict[str, str | int]]:
+        """Return validated, globally ordered QQMA output stages.
+
+        These declarations are intentionally separate from event broadcast: a
+        later stage receives the prior stage's validated output state.  An
+        invalid or ambiguous declaration is isolated and never makes a chat
+        turn unavailable.
+        """
+        candidates: list[dict[str, str | int]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_output_postprocessors
+            if raw is None:
+                continue
+            if not isinstance(raw, list) or not raw or len(raw) > 8:
+                self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
+                continue
+            for item in raw:
+                if not isinstance(item, dict) or set(item) != {'name', 'operation', 'order'}:
+                    self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
+                    continue
+                name, operation, order = item.get('name'), item.get('operation'), item.get('order')
+                if (
+                    not isinstance(name, str)
+                    or not _QQMA_OUTPUT_POSTPROCESSOR_NAME.fullmatch(name)
+                    or not isinstance(operation, str)
+                    or not operation.startswith(f'{manifest.name}.')
+                    or not _VERSIONED_OPERATION.fullmatch(operation)
+                    or isinstance(order, bool)
+                    or not isinstance(order, int)
+                    or not 0 <= order <= 9999
+                ):
+                    self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
+                    continue
+                candidates.append({
+                    'plugin': manifest.name,
+                    'name': name,
+                    'operation': operation,
+                    'order': order,
+                    'manifest_position': self._manifest_position(manifest.name),
+                })
+        name_counts: dict[str, int] = {}
+        order_counts: dict[int, int] = {}
+        operation_counts: dict[str, int] = {}
+        for item in candidates:
+            name_counts[str(item['name'])] = name_counts.get(str(item['name']), 0) + 1
+            order_counts[int(item['order'])] = order_counts.get(int(item['order']), 0) + 1
+            operation_counts[str(item['operation'])] = operation_counts.get(str(item['operation']), 0) + 1
+        accepted = [
+            item for item in candidates
+            if (
+                name_counts[str(item['name'])] == 1
+                and order_counts[int(item['order'])] == 1
+                and operation_counts[str(item['operation'])] == 1
+            )
+        ]
+        for item in candidates:
+            if (
+                name_counts[str(item['name'])] > 1
+                or order_counts[int(item['order'])] > 1
+                or operation_counts[str(item['operation'])] > 1
+            ):
+                self.services.audit(
+                    'qqma_output_postprocessor_declaration_ambiguous',
+                    plugin=str(item['plugin']), name=str(item['name']), operation=str(item['operation']), order=int(item['order']),
+                )
+        return sorted(accepted, key=lambda item: int(item['order']))
+
     def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
         """Return the sole manifest-declared user identity augmentation provider.
 
@@ -1515,6 +1583,9 @@ class PluginRuntime:
 
     def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
         return self.host().qqma_prompt_context_enrichers()
+
+    def qqma_output_postprocessors(self) -> list[dict[str, str | int]]:
+        return self.host().qqma_output_postprocessors()
 
     def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
         return self.host().qqma_identity_augmentation_provider()

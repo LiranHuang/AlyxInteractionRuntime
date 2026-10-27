@@ -29,6 +29,7 @@ QQMA_PRIVATE_ACCESS_CONTEXT_OPERATION = 'economy.qqma_private_access_context.v1'
 QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_PROMPT_CONTEXT_OPERATION = 'economy.qqma_prompt_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
+QQMA_OUTPUT_CAT_ITEMS_OPERATION = 'economy.qqma_output_cat_items.v1'
 QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES = frozenset({'unsafe', 'knowledge_rebuild_command'})
 _QQMA_QUOTA_EXEMPT_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 
@@ -369,6 +370,45 @@ class EconomyPlugin:
         from qq_agent_service.app import cat_feeding
         return cat_feeding.injection_context(str(user_id or ''))
 
+    def qqma_output_cat_items(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Own cat-item mutation and rejection semantics in the generic output pipeline."""
+        state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+        context = payload.get('context') if isinstance(payload.get('context'), dict) else None
+        if (
+            state is None or context is None or set(state) != {'reply', 'metadata', 'audit_events', 'media'}
+            or not isinstance(state.get('reply'), str) or not isinstance(state.get('metadata'), dict)
+            or not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list)
+        ):
+            raise ValueError('invalid_output_state')
+        output = {
+            'reply': state['reply'], 'metadata': dict(state['metadata']),
+            'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
+            'media': [str(item) for item in state['media'] if isinstance(item, str)],
+        }
+        metadata = output['metadata']
+        actor_user_id = str(context.get('actor_user_id') or '')
+        target_user_id = str(metadata.get('user_id') or actor_user_id)
+        group_id = str(context.get('group_id') or '')
+        message_id = str(context.get('message_id') or '')
+        result = self.qqma_cat_item_changes(
+            user_id=target_user_id, item_changes=metadata.get('item_changes'), source_kind='direct_reply',
+        )
+        if not isinstance(result, dict):
+            raise ValueError('invalid_cat_item_projection_result')
+        changes = result.get('changes') if isinstance(result.get('changes'), list) else []
+        if changes:
+            output['audit_events'].append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {
+                'user_id': actor_user_id, 'group_id': group_id, 'message_id': message_id,
+                'applied': bool(result.get('applied')), 'reason': str(result.get('reason') or ''), 'changes': changes,
+            }})
+            if not bool(result.get('applied')):
+                output['reply'] = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
+                metadata['reason'] = '投喂道具库存不足，未接受投喂'
+                metadata['affinity'] = {
+                    'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing',
+                }
+        return output
+
     @staticmethod
     def _valid_cat_feeding_context(value: object, *, user_id: object) -> bool:
         """Keep the inventory projection fail-closed in its domain owner."""
@@ -523,6 +563,11 @@ class EconomyPlugin:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
         elif operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             decision = self.qqma_prompt_fragments(payload)
+        elif operation == QQMA_OUTPUT_CAT_ITEMS_OPERATION:
+            try:
+                decision = {'outcome': 'available', 'state': self.qqma_output_cat_items(payload)}
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}
         else:
             return PluginResult.pass_(plugin=self.name, reason='unknown_internal_operation')
         # Named legacy dispatch serializes REPLY payloads, while HANDOFF is

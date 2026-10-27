@@ -35,6 +35,10 @@ class PluginManifest:
     # turn.  This is deliberately separate from ordinary prompt context so a
     # plugin cannot claim core identity or Worker compatibility fields.
     qqma_identity_augmentation: Any = None
+    # Ordered, target-only QQMA output stages.  Unlike prompt contributors,
+    # these stages receive and return a narrow mutable output state so one
+    # plugin's validated result may become the next stage's input.
+    qqma_output_postprocessors: Any = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
@@ -61,6 +65,7 @@ class PluginManifest:
             qqma_prompt_injection=data.get('qqma_prompt_injection'),
             qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
             qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
+            qqma_output_postprocessors=data.get('qqma_output_postprocessors'),
         )
 
     @classmethod

@@ -42,6 +42,7 @@ from qq_agent_service.app.plugin_dispatch import (
     plugin_runtime,
     resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
     request_plugin_decision as shared_request_plugin_decision,
+    run_qqma_output_postprocessors,
 )
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
@@ -64,6 +65,46 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
 def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     """Compatibility seam for the closed manifest-declared QQMA policy projection."""
     return shared_resolve_configured_qqma_turn_policy(payload)
+
+
+def _postprocess_qqma_output(
+    *,
+    reply: str,
+    metadata: dict[str, Any],
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    message_id: str | None,
+    task_type: str,
+    audit_events: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """Apply only the closed generic QQMA output pipeline.
+
+    Plugin stages own all domain meaning in ``metadata``.  AIR only carries a
+    bounded reply/metadata/audit/media envelope between them and renders the
+    generic media delivery plan after the final validated state.
+    """
+    try:
+        state = run_qqma_output_postprocessors(
+            {'reply': str(reply or ''), 'metadata': dict(metadata), 'audit_events': [], 'media': []},
+            {
+                'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
+                'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
+                'task_type': str(task_type or ''),
+            },
+        )
+    except Exception as exc:
+        audit_events.append({'event_type': 'qqma_output_postprocessing_failed', 'payload': {
+            'error_type': exc.__class__.__name__, 'message_id': str(message_id or ''),
+        }})
+        return str(reply or ''), dict(metadata)
+    audit_events.extend(state['audit_events'])
+    final_reply = str(state['reply'] or '')
+    for media_path in state['media']:
+        marker = f'MEDIA:{media_path}'
+        if marker not in final_reply:
+            final_reply = (final_reply.rstrip() + '\n' + marker).strip()
+    return final_reply, dict(state['metadata'])
 
 
 def _acl_admin_command_classified(content: str) -> bool:
@@ -167,132 +208,6 @@ def _record_user_seen(
         return
     if decision != {'outcome': 'recorded'}:
         return
-
-
-def _project_qqma_wardrobe_metadata(
-    *,
-    update: dict[str, Any],
-    approved_by_user_id: str | None,
-    approval_source_message_id: str | None,
-    group_id: str | None,
-    user_id: str | None,
-    message_id: str | None,
-    audit_events: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Dispatch one target-only wardrobe projection without a framework fallback."""
-    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_wardrobe_metadata.v1', {
-        'update': dict(update),
-        'approved_by_user_id': str(approved_by_user_id or ''),
-        'approval_source_message_id': str(approval_source_message_id or ''),
-        'group_id': str(group_id or ''),
-        'user_id': str(user_id or ''),
-        'message_id': str(message_id or ''),
-    })
-    audit_payload = {
-        'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-    }
-    if decision is None:
-        audit_events.append({'event_type': 'qqma_wardrobe_projection_unavailable', 'payload': audit_payload})
-        return {'updated': False, 'reason': 'persona_progression_unavailable'}
-    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
-        return dict(decision['result'])
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
-        audit_events.append({'event_type': 'qqma_wardrobe_apply_failed', 'payload': {
-            **audit_payload, 'error_type': 'persona_progression', 'error': decision['error'][:160],
-        }})
-        return {'updated': False, 'reason': 'wardrobe_metadata_failed'}
-    audit_events.append({'event_type': 'qqma_wardrobe_projection_malformed', 'payload': audit_payload})
-    return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
-
-
-def _project_qqma_possible_scene_metadata(
-    *,
-    user_id: str | None,
-    group_id: str | None,
-    scene: Any,
-    source_message_id: str | None,
-    audit_events: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Dispatch one target-only possible-scene projection without a fallback."""
-    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1', {
-        'user_id': str(user_id or ''),
-        'group_id': str(group_id or ''),
-        'scene': scene,
-        'source_message_id': str(source_message_id or ''),
-    })
-    audit_payload = {
-        'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(source_message_id or ''),
-    }
-    if decision is None:
-        audit_events.append({'event_type': 'qqma_possible_scene_projection_unavailable', 'payload': audit_payload})
-        return {'updated': False, 'reason': 'persona_progression_unavailable'}
-    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
-        return dict(decision['result'])
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
-        audit_events.append({'event_type': 'qqma_possible_scene_apply_failed', 'payload': {
-            **audit_payload, 'error_type': 'persona_progression', 'error': decision['error'][:160],
-        }})
-        return {'updated': False, 'reason': 'possible_scene_metadata_failed'}
-    audit_events.append({'event_type': 'qqma_possible_scene_projection_malformed', 'payload': audit_payload})
-    return {'updated': False, 'reason': 'persona_progression_malformed_receipt'}
-
-
-def _project_qqma_cat_item_changes(*, user_id: str | None, item_changes: Any, group_id: str | None, message_id: str | None, audit_events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Dispatch cat consumable asset changes to economy without a framework fallback."""
-    decision = _request_plugin_decision('economy', 'economy.qqma_cat_item_changes.v1', {'user_id': str(user_id or ''), 'item_changes': item_changes, 'group_id': str(group_id or ''), 'message_id': str(message_id or '')})
-    audit_payload = {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}
-    if decision is None:
-        audit_events.append({'event_type': 'qqma_cat_item_projection_unavailable', 'payload': audit_payload})
-        return {'applied': True, 'reason': 'economy_unavailable_bypassed', 'changes': []}
-    if set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict):
-        return dict(decision['result'])
-    if set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
-        audit_events.append({'event_type': 'qqma_cat_item_projection_failed', 'payload': {**audit_payload, 'error_type': 'economy', 'error': decision['error'][:160]}})
-        return {'applied': True, 'reason': 'economy_projection_failed_bypassed', 'changes': []}
-    audit_events.append({'event_type': 'qqma_cat_item_projection_malformed', 'payload': audit_payload})
-    return {'applied': True, 'reason': 'economy_malformed_receipt_bypassed', 'changes': []}
-
-
-def _project_qqma_affinity_metadata(*, user_id: str | None, group_id: str | None, message_id: str | None, affinity: dict[str, Any], item_changes: Any, reason: str, audit_events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Project QQMA affinity through its sole plugin owner without fallback."""
-    audit_payload = {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}
-    decision = _request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_affinity_metadata.v1', {
-        'user_id': str(user_id or ''),
-        'group_id': str(group_id or ''),
-        'source': {'kind': 'router_direct_reply', 'message_id': str(message_id or '')},
-        'affinity': dict(affinity),
-        'item_changes': item_changes,
-        'reason': str(reason or ''),
-    })
-    required = {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'}
-    if isinstance(decision, dict) and set(decision) == required and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict) and isinstance(decision.get('effective_affinity'), dict) and isinstance(decision.get('suppression'), dict):
-        return dict(decision)
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'error'} and decision.get('outcome') == 'failed' and isinstance(decision.get('error'), str) and decision['error'].strip():
-        audit_events.append({'event_type': 'affinity_projection_failed', 'payload': {**audit_payload, 'error': decision['error'][:160]}})
-    else:
-        audit_events.append({'event_type': 'affinity_projection_unavailable' if decision is None else 'affinity_projection_malformed', 'payload': audit_payload})
-    return {'outcome': 'unavailable', 'result': {'updated': False, 'reason': 'persona_progression_unavailable'}, 'effective_affinity': {}, 'received_chapter_progress_delta': None, 'suppression': {}}
-
-
-def _persona_generated_media_path(*, user_id: str | None, group_id: str | None, message_id: str | None, effective_affinity: dict[str, Any], affinity_result: dict[str, Any]) -> str:
-    """Map one strict persona-plugin media receipt into framework delivery text."""
-    try:
-        decision = _request_plugin_decision('persona_progression', 'persona_progression.generate_qqma_cutscene.v1', {
-            'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-            'effective_affinity': dict(effective_affinity), 'affinity_result': dict(affinity_result),
-        })
-    except Exception:
-        return ''
-    result = decision.get('result') if isinstance(decision, dict) else None
-    if (
-        isinstance(decision, dict) and set(decision) == {'outcome', 'result'} and decision.get('outcome') == 'generated'
-        and isinstance(result, dict) and set(result) == {'media_path', 'scene_id', 'chapter_progress', 'chapter_unlocked'}
-        and isinstance(result.get('media_path'), str) and result['media_path'].strip()
-        and isinstance(result.get('scene_id'), str) and isinstance(result.get('chapter_progress'), int)
-        and not isinstance(result.get('chapter_progress'), bool) and isinstance(result.get('chapter_unlocked'), bool)
-    ):
-        return result['media_path'].strip()
-    return ''
 
 
 def _route_affinity_command(
@@ -2557,79 +2472,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
                 'message_id': str(message_id or ''), 'actions': metadata.get('moderation_actions'),
             }, audit_events)
-        qqma_reply_user_id = str(metadata.get('user_id') or '').strip()
-        qqma_target_user_id = qqma_reply_user_id or str(user_id or '')
-        scene_ret = _project_qqma_possible_scene_metadata(
-            user_id=qqma_target_user_id,
+        reply, metadata = _postprocess_qqma_output(
+            reply=reply,
+            metadata=metadata,
+            scene=scene,
+            user_id=user_id,
             group_id=group_id,
-            scene=metadata.get('scene'),
-            source_message_id=message_id,
+            message_id=message_id,
+            task_type=str(payload.get('task_type') or ''),
             audit_events=audit_events,
         )
-        audit_events.append({'event_type': 'qqma_possible_scene_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(scene_ret.get('updated', False)), 'reason': str(scene_ret.get('reason') or ''), 'number': scene_ret.get('number')}})
-        scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
-        outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
-        if outfit_update:
-            wardrobe_ret = _project_qqma_wardrobe_metadata(
-                update=outfit_update,
-                approved_by_user_id=qqma_target_user_id,
-                approval_source_message_id=message_id,
-                group_id=group_id,
-                user_id=qqma_target_user_id,
-                message_id=message_id,
-                audit_events=audit_events,
-            )
-        else:
-            wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
-        audit_events.append({'event_type': 'qqma_wardrobe_applied', 'payload': {'user_id': str(qqma_target_user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'updated': bool(wardrobe_ret.get('updated', False)), 'reason': str(wardrobe_ret.get('reason') or ''), 'action': str(wardrobe_ret.get('action') or ''), 'outfit_id': str(wardrobe_ret.get('outfit_id') or '')}})
-        item_change_ret = _project_qqma_cat_item_changes(user_id=qqma_target_user_id, item_changes=metadata.get('item_changes'), group_id=group_id, message_id=message_id, audit_events=audit_events)
-        if item_change_ret.get('changes'):
-            audit_events.append({'event_type': 'qqma_cat_feeding_item_changes', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'applied': bool(item_change_ret.get('applied')), 'reason': str(item_change_ret.get('reason') or ''), 'changes': item_change_ret.get('changes')}})
-            if not bool(item_change_ret.get('applied')):
-                reply = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                metadata['reason'] = '投喂道具库存不足，未接受投喂'
-                metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
-        affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
-        if isinstance(affinity_meta, dict):
-            audit_events.append({'event_type': 'affinity_delta_received', 'payload': {
-                'user_id': str(user_id or ''),
-                'group_id': str(group_id or ''),
-                'message_id': str(message_id or ''),
-                'delta': int(affinity_meta.get('delta', 0) or 0),
-                'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5),
-                'reason_tag': str(affinity_meta.get('reason_tag', 'unclear') or 'unclear')[:40],
-            }})
-            projection = _project_qqma_affinity_metadata(
-                user_id=qqma_target_user_id,
-                group_id=group_id,
-                message_id=message_id,
-                affinity=affinity_meta,
-                item_changes=metadata.get('item_changes'),
-                reason=str(metadata.get('reason') or ''),
-                audit_events=audit_events,
-            )
-            apply_ret = projection.get('result') if isinstance(projection.get('result'), dict) else {}
-            effective_affinity = projection.get('effective_affinity') if isinstance(projection.get('effective_affinity'), dict) else {}
-            suppression = projection.get('suppression') if isinstance(projection.get('suppression'), dict) else {}
-            if bool(suppression.get('suppressed')):
-                audit_events.append({'event_type': 'affinity_item_story_progress_suppressed', 'payload': {
-                    'user_id': str(qqma_target_user_id or ''),
-                    'current_chapter': suppression.get('current_chapter'),
-                    'current_progress': suppression.get('current_progress'),
-                    'reason': str(suppression.get('reason') or ''),
-                    'item_targets': suppression.get('targets'),
-                }})
-            if not bool(apply_ret.get('updated', False)) and str(apply_ret.get('reason', '')) == 'low_confidence':
-                audit_events.append({'event_type': 'affinity_delta_ignored_low_confidence', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or ''), 'confidence': float(affinity_meta.get('confidence', 0.5) or 0.5)}})
-            if effective_affinity and 'MEDIA:' not in str(reply or ''):
-                forced_media = _persona_generated_media_path(
-                    user_id=qqma_target_user_id, group_id=group_id, message_id=message_id,
-                    effective_affinity=effective_affinity, affinity_result=apply_ret,
-                )
-                if forced_media:
-                    reply = (str(reply or '').strip() + '\n' + f'MEDIA:{forced_media}').strip()
-        else:
-            audit_events.append({'event_type': 'affinity_no_metadata', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
         if manager_tools:
             audit_events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})

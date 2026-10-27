@@ -41,6 +41,11 @@ _QQMA_PROMPT_MAX_LINES_PER_FRAGMENT = 19
 _QQMA_PROMPT_MAX_LINE_CHARS = 600
 _QQMA_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_CONTEXT_MAX_BYTES = 16_000
+_QQMA_OUTPUT_REPLY_MAX_CHARS = 12_000
+_QQMA_OUTPUT_MAX_AUDIT_EVENTS = 32
+_QQMA_OUTPUT_MAX_MEDIA = 4
+_QQMA_OUTPUT_MAX_MEDIA_CHARS = 2_048
+_QQMA_OUTPUT_MAX_BYTES = 48_000
 
 
 def _valid_qqma_context(value: Any) -> dict[str, Any] | None:
@@ -187,6 +192,95 @@ def collect_qqma_identity_augmentation(
         plugin_audit('qqma_identity_augmentation_receipt_invalid', plugin=plugin)
         return {}
     return {'user_id': user_id, 'augmentation': augmentation}
+
+
+def _valid_qqma_output_state(value: Any) -> dict[str, Any] | None:
+    """Validate the only mutable state exposed to QQMA output plugins."""
+    if not isinstance(value, dict) or set(value) != {'reply', 'metadata', 'audit_events', 'media'}:
+        return None
+    reply, metadata, audit_events, media = (
+        value.get('reply'), value.get('metadata'), value.get('audit_events'), value.get('media'),
+    )
+    if not isinstance(reply, str) or len(reply) > _QQMA_OUTPUT_REPLY_MAX_CHARS:
+        return None
+    metadata = _valid_qqma_context(metadata)
+    if metadata is None or not isinstance(audit_events, list) or len(audit_events) > _QQMA_OUTPUT_MAX_AUDIT_EVENTS:
+        return None
+    normalized_events: list[dict[str, Any]] = []
+    for event in audit_events:
+        if not isinstance(event, dict) or set(event) != {'event_type', 'payload'}:
+            return None
+        event_type, payload = event.get('event_type'), event.get('payload')
+        if not isinstance(event_type, str) or not event_type or len(event_type) > 120 or not isinstance(payload, dict):
+            return None
+        try:
+            json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        except (TypeError, ValueError):
+            return None
+        normalized_events.append({'event_type': event_type, 'payload': deepcopy(payload)})
+    if (
+        not isinstance(media, list)
+        or len(media) > _QQMA_OUTPUT_MAX_MEDIA
+        or any(not isinstance(item, str) or not item.strip() or len(item) > _QQMA_OUTPUT_MAX_MEDIA_CHARS for item in media)
+    ):
+        return None
+    normalized = {
+        'reply': reply,
+        'metadata': metadata,
+        'audit_events': normalized_events,
+        'media': [item.strip() for item in media],
+    }
+    try:
+        encoded = json.dumps(normalized, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        return None
+    return normalized if len(encoded.encode('utf-8')) <= _QQMA_OUTPUT_MAX_BYTES else None
+
+
+def run_qqma_output_postprocessors(
+    state: dict[str, Any],
+    context: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    """Run manifest-declared QQMA output stages over a closed generic state.
+
+    The framework understands only the state envelope.  All interpretation of
+    model metadata, plugin-domain persistence, reply replacement and media
+    eligibility remains in the target plugins.
+    """
+    current = _valid_qqma_output_state(state)
+    if current is None:
+        raise ValueError('invalid_qqma_output_initial_state')
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    safe_context = deepcopy(context if isinstance(context, dict) else {})
+    for contributor in selected_runtime.qqma_output_postprocessors():
+        plugin = str(contributor.get('plugin') or '')
+        operation = str(contributor.get('operation') or '')
+        stage = str(contributor.get('name') or '')
+        if not plugin or not operation or not stage:
+            continue
+        try:
+            decision = request_plugin_decision(
+                plugin,
+                operation,
+                {'state': deepcopy(current), 'context': deepcopy(safe_context)},
+                dispatch=target_dispatch,
+            )
+        except Exception as exc:
+            plugin_audit('qqma_output_postprocessor_dispatch_failed', plugin=plugin, stage=stage, error_type=exc.__class__.__name__)
+            continue
+        if not isinstance(decision, dict) or set(decision) != {'outcome', 'state'} or decision.get('outcome') != 'available':
+            plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
+            continue
+        next_state = _valid_qqma_output_state(decision.get('state'))
+        if next_state is None:
+            plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
+            continue
+        current = next_state
+    return current
 
 
 def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:
