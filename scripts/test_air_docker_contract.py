@@ -38,8 +38,10 @@ def main() -> None:
     assert 'ALYX_RUNTIME_ROOT_HOST=/replace-with/this-instance/runtime' in example
     assert 'ALYX_OPENCLAW_CONFIG_HOST=/replace-with/this-instance/openclaw-config' in example
     assert 'one independently operated external OpenClaw Gateway/config/state domain per AIR instance only' in normalized_example
-    assert 'One AIR deployment handles one SnowLuma account configuration.' in (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
-    assert 'does **not** support several instances sharing one external' in (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
+    readme = (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
+    assert 'One AIR deployment handles one SnowLuma account configuration.' in readme
+    assert 'does **not** support several instances sharing one external' in readme
+    assert 'curl "http://127.0.0.1:${ALYX_QQA_PORT}/health"' in readme
     for forbidden in ('/home/leon', '/mnt/d', '.openclaw/openclaw.json'):
         assert forbidden not in dockerfile
         assert forbidden not in compose

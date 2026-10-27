@@ -48,11 +48,14 @@ incomplete and are suitable only for `docker compose config`, not for production
 ## Validate and run
 
 ```bash
+set -a
+. ./.env.air-alpha
+set +a
 docker compose --env-file .env.air-alpha config
 docker compose --env-file .env.air-alpha build
 docker compose --env-file .env.air-alpha up -d
 docker compose --env-file .env.air-alpha ps
-curl http://127.0.0.1:18910/health
+curl "http://127.0.0.1:${ALYX_QQA_PORT}/health"
 ```
 
 The worker fails closed when its OpenClaw config mount, gateway URL, gateway
