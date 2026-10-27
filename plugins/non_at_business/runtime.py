@@ -101,6 +101,21 @@ def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any]) -> 
     return dispatcher(name, content, forwarded_context) if callable(dispatcher) else None
 
 
+def _downstream_payload(value: Any) -> Any:
+    """Copy typed-operation input without exposing local audit capability."""
+    if isinstance(value, dict):
+        return {
+            key: _downstream_payload(item)
+            for key, item in value.items()
+            if key != '_framework_audit'
+        }
+    if isinstance(value, list):
+        return [_downstream_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_downstream_payload(item) for item in value)
+    return value
+
+
 def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
     """Forward an ordinary command without inheriting the ingress operation."""
     forwarded_context = dict(context or {})
@@ -117,7 +132,7 @@ def _named_operation(name: str, operation: str, payload: dict[str, Any], context
     routed = _dispatch_named_plugin(name, '', {
         **dict(context),
         '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': dict(payload),
+        '_qqa_internal_payload': _downstream_payload(payload),
     })
     decision = routed.get('decision') if isinstance(routed, dict) else None
     return dict(decision) if isinstance(decision, dict) else None

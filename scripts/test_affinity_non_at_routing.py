@@ -169,6 +169,30 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     assert dispatched_contexts[1]['_qqa_internal_operation'] == 'downstream.operation.v1'
     assert dispatched_contexts[1]['_qqa_internal_payload'] == {'key': 'value'}
 
+    nested_contexts: list[dict] = []
+
+    def capture_typed_operation(_name: str, _content: str, forwarded_context: dict):
+        nested_contexts.append(dict(forwarded_context))
+        operation = forwarded_context.get('_qqa_internal_operation')
+        if operation == 'niuniu.injection_command_classification.v1':
+            return {'decision': {'is_injection_command': True}}
+        if operation == 'wotb.chat_gate_identity_check.v1':
+            return {'decision': {'gate': {'allowed': True}}}
+        return {'decision': {'outcome': 'pass'}}
+
+    nested_context = _ctx()
+    nested_context['_framework_audit'] = lambda *_args, **_kwargs: None
+    nested_context['_plugin_dispatch_named'] = capture_typed_operation
+    non_at_group_commands.orchestrate_ingress('ordinary', nested_context, chat_gate_enabled=True)
+    typed_contexts = [
+        child['_qqa_internal_payload']['context']
+        for child in nested_contexts
+        if isinstance(child.get('_qqa_internal_payload'), dict)
+        and isinstance(child['_qqa_internal_payload'].get('context'), dict)
+    ]
+    assert len(typed_contexts) >= 4
+    assert all('_framework_audit' not in child for child in typed_contexts)
+
     callback_context = _ctx()
     callback_context['_framework_audit'] = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('audit unavailable'))
     assert non_at_group_commands._audit(callback_context, 'test', {'field': 'value'}) is None
