@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 import json
 import re
 from typing import Any, Callable
@@ -44,6 +45,7 @@ _QQMA_OUTPUT_REPLY_MAX_CHARS = 12_000
 _QQMA_OUTPUT_MAX_AUDIT_EVENTS = 32
 _QQMA_OUTPUT_MAX_MEDIA = 4
 _QQMA_OUTPUT_MAX_MEDIA_CHARS = 2_048
+_QQMA_OUTPUT_MAX_DELIVERY_EFFECTS = 8
 _QQMA_OUTPUT_MAX_BYTES = 48_000
 _OUTBOUND_PRESENTATION_TOKEN = re.compile(
     r'(\[\[\s*([A-Za-z][A-Za-z0-9_-]{0,31})\s*:\s*([^\]\r\n]{1,64})\s*\]\]|\[\s*([A-Za-z][A-Za-z0-9_-]{0,31})\s*:\s*([^\]\r\n]{1,64})\s*\])',
@@ -275,10 +277,11 @@ def collect_qqma_identity_augmentation(
 
 def _valid_qqma_output_state(value: Any) -> dict[str, Any] | None:
     """Validate the only mutable state exposed to QQMA output plugins."""
-    if not isinstance(value, dict) or set(value) != {'reply', 'metadata', 'audit_events', 'media'}:
+    if not isinstance(value, dict) or set(value) != {'reply', 'metadata', 'audit_events', 'media', 'delivery_effects'}:
         return None
-    reply, metadata, audit_events, media = (
+    reply, metadata, audit_events, media, delivery_effects = (
         value.get('reply'), value.get('metadata'), value.get('audit_events'), value.get('media'),
+        value.get('delivery_effects'),
     )
     if not isinstance(reply, str) or len(reply) > _QQMA_OUTPUT_REPLY_MAX_CHARS:
         return None
@@ -303,11 +306,26 @@ def _valid_qqma_output_state(value: Any) -> dict[str, Any] | None:
         or any(not isinstance(item, str) or not item.strip() or len(item) > _QQMA_OUTPUT_MAX_MEDIA_CHARS for item in media)
     ):
         return None
+    if not isinstance(delivery_effects, list) or len(delivery_effects) > _QQMA_OUTPUT_MAX_DELIVERY_EFFECTS:
+        return None
+    normalized_effects: list[dict[str, Any]] = []
+    for effect in delivery_effects:
+        if not isinstance(effect, dict) or set(effect) != {'plugin', 'operation', 'payload'}:
+            return None
+        plugin, operation, payload = effect.get('plugin'), effect.get('operation'), effect.get('payload')
+        if (
+            not isinstance(plugin, str) or not _QQMA_CONTEXT_KEY.fullmatch(plugin)
+            or not isinstance(operation, str) or not operation.startswith(f'{plugin}.')
+            or not isinstance(payload, dict) or _valid_qqma_context(payload) is None
+        ):
+            return None
+        normalized_effects.append({'plugin': plugin, 'operation': operation, 'payload': deepcopy(payload)})
     normalized = {
         'reply': reply,
         'metadata': metadata,
         'audit_events': normalized_events,
         'media': [item.strip() for item in media],
+        'delivery_effects': normalized_effects,
     }
     try:
         encoded = json.dumps(normalized, ensure_ascii=False, separators=(',', ':'))
@@ -341,11 +359,21 @@ def run_qqma_output_postprocessors(
         stage = str(contributor.get('name') or '')
         if not plugin or not operation or not stage:
             continue
+        metadata_keys = contributor.get('metadata_keys')
+        if not isinstance(metadata_keys, list) or any(not isinstance(key, str) for key in metadata_keys):
+            plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
+            continue
+        stage_state = deepcopy(current)
+        stage_state['metadata'] = {
+            key: deepcopy(current['metadata'][key])
+            for key in metadata_keys
+            if key in current['metadata']
+        }
         try:
             decision = request_plugin_decision(
                 plugin,
                 operation,
-                {'state': deepcopy(current), 'context': deepcopy(safe_context)},
+                {'state': stage_state, 'context': deepcopy(safe_context)},
                 dispatch=target_dispatch,
             )
         except Exception as exc:
@@ -358,8 +386,77 @@ def run_qqma_output_postprocessors(
         if next_state is None:
             plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
             continue
+        previous_effects = current['delivery_effects']
+        if next_state['delivery_effects'][:len(previous_effects)] != previous_effects or any(
+            effect['plugin'] != plugin for effect in next_state['delivery_effects'][len(previous_effects):]
+        ):
+            plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
+            continue
+        merged_metadata = deepcopy(current['metadata'])
+        for key in metadata_keys:
+            if key in next_state['metadata']:
+                merged_metadata[key] = deepcopy(next_state['metadata'][key])
+            else:
+                merged_metadata.pop(key, None)
+        next_state['metadata'] = merged_metadata
+        next_state = _valid_qqma_output_state(next_state)
+        if next_state is None:
+            plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
+            continue
         current = next_state
     return current
+
+
+def resolve_qqma_output_delivery_effects(
+    state: dict[str, Any],
+    context: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve post-delivery plugin effects through one generic text contract."""
+    checked = _valid_qqma_output_state(state)
+    if checked is None:
+        return []
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    deliveries: list[dict[str, Any]] = []
+    effect_context = context if isinstance(context, dict) else {}
+    delivery_anchor = str(effect_context.get('delivery_anchor') or effect_context.get('message_id') or effect_context.get('output_id') or '').strip()
+    if not delivery_anchor:
+        plugin_audit('qqma_output_delivery_effect_anchor_missing')
+        return []
+    for effect in checked['delivery_effects']:
+        try:
+            decision = request_plugin_decision(
+                effect['plugin'], effect['operation'],
+                {'effect': deepcopy(effect['payload']), 'context': deepcopy(effect_context)},
+                dispatch=target_dispatch,
+            )
+        except Exception as exc:
+            plugin_audit('qqma_output_delivery_effect_dispatch_failed', plugin=effect['plugin'], error_type=exc.__class__.__name__)
+            continue
+        delivery = decision.get('delivery') if isinstance(decision, dict) else None
+        if (
+            not isinstance(decision, dict) or set(decision) != {'outcome', 'delivery'} or decision.get('outcome') != 'available'
+            or not isinstance(delivery, dict) or set(delivery) != {'text', 'suppress_affinity_display'}
+            or not isinstance(delivery.get('text'), str) or not delivery['text'].strip() or len(delivery['text']) > _QQMA_OUTPUT_REPLY_MAX_CHARS
+            or type(delivery.get('suppress_affinity_display')) is not bool
+        ):
+            plugin_audit('qqma_output_delivery_effect_receipt_invalid', plugin=effect['plugin'])
+            continue
+        fingerprint = json.dumps({
+            'anchor': delivery_anchor,
+            'plugin': effect['plugin'],
+            'operation': effect['operation'],
+            'payload': effect['payload'],
+        }, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        deliveries.append({
+            'text': delivery['text'].strip(),
+            'suppress_affinity_display': delivery['suppress_affinity_display'],
+            'delivery_key': hashlib.sha256(fingerprint.encode('utf-8')).hexdigest(),
+        })
+    return deliveries
 
 
 def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:

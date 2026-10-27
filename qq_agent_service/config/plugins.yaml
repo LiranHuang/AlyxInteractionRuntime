@@ -54,6 +54,7 @@ plugins:
   - name: economy_cat_items
     operation: economy.qqma_output_cat_items.v1
     order: 20
+    metadata_keys: [user_id, item_changes, plugin_effects]
   permissions:
   - economy.wallet
   - economy.assets
@@ -915,9 +916,11 @@ plugins:
   - name: persona_scene_wardrobe
     operation: persona_progression.qqma_output_scene_wardrobe.v1
     order: 10
+    metadata_keys: [user_id, scene]
   - name: persona_affinity_cutscene
     operation: persona_progression.qqma_output_affinity.v1
     order: 30
+    metadata_keys: [user_id, affinity, reason, plugin_effects]
   permissions:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression

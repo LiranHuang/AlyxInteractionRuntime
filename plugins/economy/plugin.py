@@ -494,15 +494,16 @@ class EconomyPlugin:
         state = payload.get('state') if isinstance(payload.get('state'), dict) else None
         context = payload.get('context') if isinstance(payload.get('context'), dict) else None
         if (
-            state is None or context is None or set(state) != {'reply', 'metadata', 'audit_events', 'media'}
+            state is None or context is None or set(state) != {'reply', 'metadata', 'audit_events', 'media', 'delivery_effects'}
             or not isinstance(state.get('reply'), str) or not isinstance(state.get('metadata'), dict)
-            or not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list)
+            or not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list) or not isinstance(state.get('delivery_effects'), list)
         ):
             raise ValueError('invalid_output_state')
         output = {
             'reply': state['reply'], 'metadata': dict(state['metadata']),
             'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
             'media': [str(item) for item in state['media'] if isinstance(item, str)],
+            'delivery_effects': [dict(item) for item in state['delivery_effects'] if isinstance(item, dict)],
         }
         output['reply'] = cat_feeding.canonicalize_cat_store_terms(output['reply'])
         metadata = output['metadata']
@@ -510,8 +511,10 @@ class EconomyPlugin:
         target_user_id = str(metadata.get('user_id') or actor_user_id)
         group_id = str(context.get('group_id') or '')
         message_id = str(context.get('message_id') or '')
+        raw_item_changes = metadata.pop('item_changes', None)
+        source_kind = str(context.get('source_kind') or 'direct_reply')
         result = self.qqma_cat_item_changes(
-            user_id=target_user_id, item_changes=metadata.get('item_changes'), source_kind='direct_reply',
+            user_id=target_user_id, item_changes=raw_item_changes, source_kind=source_kind,
         )
         if not isinstance(result, dict):
             raise ValueError('invalid_cat_item_projection_result')
@@ -523,10 +526,17 @@ class EconomyPlugin:
             }})
             if not bool(result.get('applied')):
                 output['reply'] = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                metadata['reason'] = '投喂道具库存不足，未接受投喂'
-                metadata['affinity'] = {
-                    'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing',
-                }
+                # The dispatcher deliberately did not provide raw affinity
+                # metadata to this stage.  Publish only this plugin's
+                # acceptance fact; the later persona stage consumes that
+                # fact without exposing item proposals to it.
+        effects = metadata.get('plugin_effects') if isinstance(metadata.get('plugin_effects'), dict) else {}
+        effects = dict(effects)
+        effects['economy'] = {
+            'item_changes_accepted': bool(result.get('applied')),
+            'validated_item_changes': list(changes) if bool(result.get('applied')) else [],
+        }
+        metadata['plugin_effects'] = effects
         return output
 
     @staticmethod

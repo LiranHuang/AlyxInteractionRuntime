@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from plugins.persona_progression import sticker_presentation
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
+    MAX_CHAPTER_PROGRESS_DELTA,
     load_user_profile,
 )
 
@@ -40,6 +42,114 @@ _AFFINITY_DETAIL_MARKERS = (
     '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
     '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
 )
+
+
+def _json_mapping(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return None
+    return dict(value) if isinstance(value, dict) else None
+
+
+def _bounded_string_list(value: Any, *, limit: int, item_limit: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        text = str(item or '').strip()[:item_limit]
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _normalize_qqma_scene(value: Any) -> dict[str, Any] | None:
+    """Persona-owned schema for the model's scene and wardrobe proposal."""
+    raw = _json_mapping(value)
+    if raw is None:
+        return None
+    current = raw.get('current') if isinstance(raw.get('current'), dict) else raw
+    try:
+        number = int(current.get('number', 1))
+        confidence = float(current.get('confidence'))
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= number <= 3:
+        return None
+    out: dict[str, Any] = {
+        'number': number,
+        'text': str(current.get('text') if 'text' in current else current.get('scene') or '').strip()[:160],
+        'confidence': max(0.0, min(1.0, confidence)),
+    }
+    candidate = raw.get('outfit')
+    if isinstance(candidate, dict):
+        action = str(candidate.get('action') or '').strip().lower()[:40]
+        if action in {'add', 'add_and_set_current', 'set_current'}:
+            outfit: dict[str, Any] = {'action': action}
+            for source, target, limit in (
+                ('id', 'id', 80), ('outfit_id', 'id', 80), ('name', 'name', 120),
+                ('prompt', 'prompt', 500), ('description', 'prompt', 500),
+            ):
+                if target in outfit or source not in candidate:
+                    continue
+                text = ' '.join(str(candidate.get(source) or '').split())[:limit]
+                if text:
+                    outfit[target] = text
+            out['outfit'] = outfit
+    return out
+
+
+def _normalize_qqma_affinity(value: Any) -> dict[str, Any] | None:
+    """Persona-owned schema and caps for the model's affinity proposal."""
+    raw = _json_mapping(value)
+    if raw is None:
+        return None
+    try:
+        delta_affinity = int(raw.get('delta_affinity', raw.get('delta', 0)) or 0)
+    except (TypeError, ValueError):
+        delta_affinity = 0
+    try:
+        delta_trust = int(raw.get('delta_trust', 0) or 0)
+    except (TypeError, ValueError):
+        delta_trust = 0
+    try:
+        confidence = float(raw.get('confidence', 0.5) or 0.5)
+    except (TypeError, ValueError):
+        confidence = 0.5
+    progress = raw.get('chapter_progress_delta', raw.get('progress_delta'))
+    try:
+        progress = max(0, min(MAX_CHAPTER_PROGRESS_DELTA, int(progress))) if progress is not None else None
+    except (TypeError, ValueError):
+        progress = None
+    unlock = raw.get('chapter_unlock') if isinstance(raw.get('chapter_unlock'), dict) else {}
+    if unlock:
+        unlock = {
+            'requested': bool(unlock.get('requested', unlock.get('unlock', unlock.get('chapter_unlocked', False)))),
+            'target_chapter': unlock.get('target_chapter', unlock.get('chapter', 0)),
+            'field': str(unlock.get('field') or unlock.get('unlock_field') or '').strip()[:80],
+            'event_id': str(unlock.get('event_id') or unlock.get('scene_id') or '').strip()[:80],
+            'interaction_type': str(unlock.get('interaction_type') or unlock.get('type') or '').strip()[:40],
+            'evidence': str(unlock.get('evidence') or unlock.get('reason') or '').strip()[:240],
+            'image_prompt': str(unlock.get('image_prompt') or unlock.get('prompt') or '').strip()[:500],
+            'confidence': unlock.get('confidence', confidence),
+        }
+    return {
+        'delta': max(-3, min(3, delta_affinity)),
+        'delta_affinity': max(-3, min(3, delta_affinity)),
+        'delta_trust': max(-3, min(3, delta_trust)),
+        'event_type': str(raw.get('event_type', 'casual') or 'casual')[:40],
+        'scene_id': str(raw.get('scene_id') or '')[:64],
+        'branch_flag': str(raw.get('branch_flag') or '')[:64],
+        'chapter_progress_delta': progress,
+        'confidence': max(0.0, min(1.0, confidence)),
+        'reason_tag': str(raw.get('event_tag', raw.get('reason_tag', 'unclear')) or 'unclear')[:40],
+        'key_memory': str(raw.get('key_memory') or raw.get('memory') or '').strip()[:120],
+        'key_memories': _bounded_string_list(raw.get('key_memories') or raw.get('memories'), limit=4, item_limit=120),
+        'chapter_unlock': unlock,
+    }
 
 
 class PersonaProgressionPlugin:
@@ -138,10 +248,18 @@ class PersonaProgressionPlugin:
     def _chapter_unlock_notice(self, payload: dict[str, Any]) -> PluginResult:
         """Own chapter-unlock notice interpretation and profile-state access."""
         try:
+            effect = payload.get('effect') if isinstance(payload.get('effect'), dict) else None
+            request = effect if effect is not None else payload
             notice = self.services.profile_service().chapter_unlock_notice_text(
-                user_id=str(payload.get('user_id') or ''),
-                affinity_ret=payload.get('affinity_ret') if isinstance(payload.get('affinity_ret'), dict) else {},
+                user_id=str(request.get('user_id') or ''),
+                affinity_ret=request.get('affinity_ret') if isinstance(request.get('affinity_ret'), dict) else {},
             )
+            if effect is not None:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'available', 'delivery': {
+                        'text': str(notice or ''), 'suppress_affinity_display': True,
+                    },
+                }})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'available', 'result': {'text': str(notice or '')},
             }})
@@ -692,16 +810,17 @@ class PersonaProgressionPlugin:
         context = payload.get('context') if isinstance(payload.get('context'), dict) else None
         if state is None or context is None:
             return None
-        if set(state) != {'reply', 'metadata', 'audit_events', 'media'}:
+        if set(state) != {'reply', 'metadata', 'audit_events', 'media', 'delivery_effects'}:
             return None
         if not isinstance(state.get('reply'), str) or not isinstance(state.get('metadata'), dict):
             return None
-        if not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list):
+        if not isinstance(state.get('audit_events'), list) or not isinstance(state.get('media'), list) or not isinstance(state.get('delivery_effects'), list):
             return None
         return {
             'reply': state['reply'], 'metadata': dict(state['metadata']),
             'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
             'media': [str(item) for item in state['media'] if isinstance(item, str)],
+            'delivery_effects': [dict(item) for item in state['delivery_effects'] if isinstance(item, dict)],
         }, dict(context)
 
     def _qqma_output_reply(self, state: dict[str, Any]) -> PluginResult:
@@ -727,8 +846,9 @@ class PersonaProgressionPlugin:
         message_id = str(context.get('message_id') or '')
         audit_payload = {'user_id': user_id, 'group_id': group_id, 'message_id': message_id}
 
+        scene = _normalize_qqma_scene(metadata.get('scene'))
         scene_decision = self._operation_decision(self._apply_possible_scene_metadata({
-            'user_id': user_id, 'group_id': group_id, 'scene': metadata.get('scene'), 'source_message_id': message_id,
+            'user_id': user_id, 'group_id': group_id, 'scene': scene, 'source_message_id': message_id,
         }))
         scene_result = scene_decision.get('result') if scene_decision.get('outcome') == 'applied' and isinstance(scene_decision.get('result'), dict) else {}
         if scene_decision.get('outcome') == 'failed':
@@ -739,8 +859,7 @@ class PersonaProgressionPlugin:
             **audit_payload, 'updated': bool(scene_result.get('updated', False)), 'reason': str(scene_result.get('reason') or ''), 'number': scene_result.get('number'),
         }})
 
-        scene = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
-        outfit = scene.get('outfit') if isinstance(scene.get('outfit'), dict) else None
+        outfit = scene.get('outfit') if isinstance(scene, dict) and isinstance(scene.get('outfit'), dict) else None
         wardrobe_result: dict[str, Any] = {}
         if outfit:
             wardrobe_decision = self._operation_decision(self._apply_wardrobe_metadata({
@@ -766,7 +885,7 @@ class PersonaProgressionPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'failed', 'error': 'invalid_output_state'}})
         state, context = parsed
         metadata = state['metadata']
-        affinity = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
+        affinity = _normalize_qqma_affinity(metadata.get('affinity'))
         actor_user_id = str(context.get('actor_user_id') or '')
         user_id = str(metadata.get('user_id') or actor_user_id)
         group_id = str(context.get('group_id') or '')
@@ -779,9 +898,16 @@ class PersonaProgressionPlugin:
             **audit_payload, 'delta': int(affinity.get('delta', 0) or 0), 'confidence': float(affinity.get('confidence', 0.5) or 0.5),
             'reason_tag': str(affinity.get('reason_tag', 'unclear') or 'unclear')[:40],
         }})
+        effects = metadata.get('plugin_effects') if isinstance(metadata.get('plugin_effects'), dict) else {}
+        economy_effects = effects.get('economy') if isinstance(effects.get('economy'), dict) else {}
+        if economy_effects and economy_effects.get('item_changes_accepted') is False:
+            state['audit_events'].append({'event_type': 'affinity_item_changes_rejected', 'payload': audit_payload})
+            return self._qqma_output_reply(state)
+        item_changes = economy_effects.get('validated_item_changes') if isinstance(economy_effects.get('validated_item_changes'), list) else []
         decision = self._operation_decision(self._apply_affinity_metadata({
-            'user_id': user_id, 'group_id': group_id, 'source': {'kind': 'router_direct_reply', 'message_id': message_id},
-            'affinity': dict(affinity), 'item_changes': metadata.get('item_changes'), 'reason': str(metadata.get('reason') or ''),
+            'user_id': user_id, 'group_id': group_id,
+            'source': {'kind': str(context.get('source_kind') or 'router_direct_reply'), 'message_id': message_id},
+            'affinity': dict(affinity), 'item_changes': item_changes, 'reason': str(metadata.get('reason') or ''),
         }))
         if not (set(decision) == {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'} and decision.get('outcome') == 'applied'):
             state['audit_events'].append({'event_type': 'affinity_projection_failed' if decision.get('outcome') == 'failed' else 'affinity_projection_unavailable', 'payload': audit_payload})
@@ -815,6 +941,12 @@ class PersonaProgressionPlugin:
                 media_path = media_result['media_path'].strip()
                 if media_path not in state['media']:
                     state['media'].append(media_path)
+        if bool(result.get('chapter_unlocked')):
+            state['delivery_effects'].append({
+                'plugin': self.name,
+                'operation': CHAPTER_UNLOCK_NOTICE_OPERATION,
+                'payload': {'user_id': user_id, 'affinity_ret': result},
+            })
         return self._qqma_output_reply(state)
 
     def _apply_affinity_metadata(self, payload: dict[str, Any]) -> PluginResult:

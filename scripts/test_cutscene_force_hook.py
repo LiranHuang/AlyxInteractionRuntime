@@ -85,7 +85,7 @@ def main() -> None:
     output = plugin.on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': persona_progression.QQMA_OUTPUT_AFFINITY_OPERATION,
         '_qqa_internal_payload': {
-            'state': {'reply': 'reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': []},
+            'state': {'reply': 'reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
             'context': {'actor_user_id': 'u-cutscene', 'group_id': 'g1', 'message_id': 'm1'},
         },
     })).payload['decision']

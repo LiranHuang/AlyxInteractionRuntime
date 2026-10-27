@@ -44,6 +44,7 @@ from qq_agent_service.app.plugin_dispatch import (
     resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
     request_plugin_decision as shared_request_plugin_decision,
     run_qqma_output_postprocessors,
+    resolve_qqma_output_delivery_effects,
 )
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
@@ -83,7 +84,7 @@ def _postprocess_qqma_output(
     message_id: str | None,
     task_type: str,
     audit_events: list[dict[str, Any]],
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     """Apply only the closed generic QQMA output pipeline.
 
     Plugin stages own all domain meaning in ``metadata``.  AIR only carries a
@@ -92,25 +93,34 @@ def _postprocess_qqma_output(
     """
     try:
         state = run_qqma_output_postprocessors(
-            {'reply': str(reply or ''), 'metadata': dict(metadata), 'audit_events': [], 'media': []},
+            {'reply': str(reply or ''), 'metadata': dict(metadata), 'audit_events': [], 'media': [], 'delivery_effects': []},
             {
                 'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
                 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-                'task_type': str(task_type or ''),
+                'task_type': str(task_type or ''), 'source_kind': 'direct_reply',
             },
         )
     except Exception as exc:
         audit_events.append({'event_type': 'qqma_output_postprocessing_failed', 'payload': {
             'error_type': exc.__class__.__name__, 'message_id': str(message_id or ''),
         }})
-        return str(reply or ''), dict(metadata)
+        return str(reply or ''), dict(metadata), []
     audit_events.extend(state['audit_events'])
     final_reply = str(state['reply'] or '')
     for media_path in state['media']:
         marker = f'MEDIA:{media_path}'
         if marker not in final_reply:
             final_reply = (final_reply.rstrip() + '\n' + marker).strip()
-    return final_reply, dict(state['metadata'])
+    delivery_effects = resolve_qqma_output_delivery_effects(state, {
+        'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
+        'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
+        'task_type': str(task_type or ''), 'source_kind': 'direct_reply',
+        'delivery_anchor': str(message_id or ''),
+    })
+    audit_events.append({'event_type': 'qqma_output_delivery_effects_ready', 'payload': {
+        'effects': delivery_effects,
+    }})
+    return final_reply, dict(state['metadata']), delivery_effects
 
 
 def _acl_admin_command_classified(content: str) -> bool:
@@ -2485,7 +2495,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
                 'message_id': str(message_id or ''), 'actions': metadata.get('moderation_actions'),
             }, audit_events)
-        reply, metadata = _postprocess_qqma_output(
+        reply, metadata, _delivery_effects = _postprocess_qqma_output(
             reply=reply,
             metadata=metadata,
             scene=scene,

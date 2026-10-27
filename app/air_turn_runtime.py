@@ -7,6 +7,8 @@ import json
 import time
 from typing import Any, Callable
 
+from app.qqma_delivery_projection import qqma_output_delivery_effects
+
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
 
@@ -112,6 +114,7 @@ class AirTurnRuntime:
         direct_reply = deps.direct_reply_marked(audit_events)
         direct_user_id = deps.direct_reply_user_id(audit_events)
         skill_delivery = deps.skill_reply_delivery(audit_events)
+        delivery_effects = qqma_output_delivery_effects(audit_events)
         quoted_message_id = '' if request.scene == 'group' else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
         allow_send, dedupe_key = _should_send_outbound_once(
             request.scene,
@@ -158,7 +161,40 @@ class AirTurnRuntime:
             release(False)
             raise
         deps.audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'status_code': result.get('status_code')})
-        release(deps.outbound_result_confirms_delivery(result))
+        primary_delivered = deps.outbound_result_confirms_delivery(result)
+        if primary_delivered:
+            for effect in delivery_effects:
+                effect_context = dict(reply_context)
+                effect_context.update({
+                    'qqma_reply': False,
+                    'suppress_affinity_display': effect['suppress_affinity_display'],
+                    'qqma_output_delivery_effect_key': effect['delivery_key'],
+                })
+                try:
+                    if request.scene == 'group':
+                        effect_result = deps.send_group_reply(
+                            outbound_target_id, effect['text'],
+                            source=f"qqma_output_delivery_effect:{effect['delivery_key']}",
+                            context=effect_context, dedupe_ttl_seconds=3600,
+                            mention_user_ids=None, mention_sender=False,
+                        )
+                    else:
+                        effect_result = deps.send_private_reply(
+                            outbound_target_id, effect['text'],
+                            source=f"qqma_output_delivery_effect:{effect['delivery_key']}",
+                            context=effect_context, dedupe_ttl_seconds=3600,
+                        )
+                except Exception as exc:
+                    deps.audit('qqma_output_delivery_effect_send_failed', {
+                        'message_id': inbound_message_id, 'delivery_key': effect['delivery_key'],
+                        'error_type': exc.__class__.__name__,
+                    })
+                    continue
+                deps.audit('qqma_output_delivery_effect_sent', {
+                    'message_id': inbound_message_id, 'delivery_key': effect['delivery_key'],
+                    'send_success': bool(effect_result.get('success', False)) if isinstance(effect_result, dict) else False,
+                })
+        release(primary_delivered)
         deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
 
     def guarded(self, request: AdapterTurnRequest) -> None:

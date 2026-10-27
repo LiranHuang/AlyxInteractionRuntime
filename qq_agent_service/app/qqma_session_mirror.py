@@ -16,10 +16,11 @@ from qqa_plugin_sdk import PluginResultType
 
 from qq_agent_service.app import arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision
+from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision, run_qqma_output_postprocessors, resolve_qqma_output_delivery_effects
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
+from app.qqma_delivery_projection import outbound_result_confirms_delivery, validate_qqma_output_delivery_effects
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
@@ -196,6 +197,90 @@ def _normalized_output(output: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return text, metadata
 
 
+def _postprocess_final_output(
+    output: dict[str, Any],
+    route: dict[str, Any],
+    turn_context: dict[str, Any],
+) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Use the same generic postprocessor chain as the direct Router path."""
+    text, metadata = _normalized_output(output)
+    try:
+        state = run_qqma_output_postprocessors(
+            {'reply': text, 'metadata': metadata, 'audit_events': [], 'media': [], 'delivery_effects': []},
+            {
+                'scene': str(route.get('scene') or ''),
+                'actor_user_id': str(metadata.get('user_id') or route.get('user_id') or ''),
+                'group_id': str(route.get('group_id') or ''),
+                'message_id': str(output.get('id') or output.get('run_id') or ''),
+                'task_type': str(turn_context.get('task_type') or ''),
+                'source_kind': 'mirror_reply',
+            },
+        )
+    except Exception as exc:
+        audit(
+            'qqma_mirror_output_postprocessing_failed',
+            route_key=str(route.get('route_key') or ''),
+            session_id=str(route.get('session_id') or ''),
+            output_id=str(output.get('id') or ''),
+            error_type=exc.__class__.__name__,
+        )
+        return text, metadata, [], []
+    reply = str(state.get('reply') or '').strip()
+    for media_path in state.get('media') or []:
+        marker = f'MEDIA:{media_path}'
+        if marker not in reply:
+            reply = f'{reply}\n{marker}'.strip()
+    events = state.get('audit_events') if isinstance(state.get('audit_events'), list) else []
+    effect_context = {
+        'scene': str(route.get('scene') or ''),
+        'group_id': str(route.get('group_id') or ''),
+        'user_id': str(metadata.get('user_id') or route.get('user_id') or ''),
+        'output_id': str(output.get('id') or output.get('run_id') or ''),
+        'delivery_anchor': str(output.get('id') or output.get('run_id') or ''),
+    }
+    deliveries = validate_qqma_output_delivery_effects(
+        resolve_qqma_output_delivery_effects(state, effect_context)
+    )
+    return reply, dict(state.get('metadata') or {}), [dict(event) for event in events if isinstance(event, dict)], deliveries
+
+
+def _deliver_postprocessor_effects(
+    deliveries: list[dict[str, Any]],
+    *,
+    group_id: str,
+    user_id: str,
+    session_id: str,
+    output_id: str,
+    mention_user_ids: list[str] | None = None,
+    mention_sender: bool = False,
+    dry_run: bool = False,
+) -> None:
+    """Deliver plugin-produced follow-ups without decoding any plugin domain."""
+    for delivery in deliveries:
+        text = str(delivery.get('text') or '').strip()
+        if not text:
+            continue
+        delivery_key = str(delivery.get('delivery_key') or '').strip()
+        if not re.fullmatch(r'[0-9a-f]{64}', delivery_key):
+            audit('qqma_mirror_output_delivery_effect_invalid', session_id=session_id, output_id=output_id, reason='invalid_delivery_key')
+            continue
+        context = {
+            'session_id': session_id,
+            'output_id': output_id,
+            'qqma_reply': False,
+            'suppress_affinity_display': bool(delivery.get('suppress_affinity_display')),
+            'qqma_output_delivery_effect_key': delivery_key,
+        }
+        if dry_run:
+            audit('qqma_mirror_output_delivery_effect_dry_run', session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), text_preview=preview_text(text, 160))
+            continue
+        if group_id:
+            sent = send_group_reply(group_id, text, source=f'qqma_output_delivery_effect:{delivery_key}', context=context, dedupe_ttl_seconds=3600, mention_user_ids=mention_user_ids or [], mention_sender=mention_sender)
+        else:
+            sent = send_private_reply(user_id, text, source=f'qqma_output_delivery_effect:{delivery_key}', context=context, dedupe_ttl_seconds=3600)
+        audit('qqma_mirror_output_delivery_effect_sent', session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), send_success=bool(sent.get('success', False)) if isinstance(sent, dict) else False)
+
+
 def _enqueue_memory_build_from_output(
     metadata: dict[str, Any],
     route: dict[str, Any],
@@ -348,275 +433,6 @@ def _looks_like_join_request_review_machine_output(text: str) -> bool:
     if 'confidence' not in payload:
         return False
     return any(key in payload for key in ('risk_flags', 'recommended_card', 'reason'))
-
-
-def _apply_output_affinity(metadata: dict[str, Any], route: dict[str, Any], output: dict[str, Any], speaker_user_id: str) -> dict[str, Any]:
-    affinity = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
-    uid = str(speaker_user_id or route.get('user_id') or '').strip()
-    if not affinity or not uid:
-        return {'updated': False, 'reason': 'missing_affinity_or_user'}
-    decision = request_plugin_decision('persona_progression', 'persona_progression.apply_qqma_affinity_metadata.v1', {
-        'user_id': uid,
-        'group_id': str(route.get('group_id') or ''),
-        'source': {'kind': 'mirror_output', 'message_id': str(output.get('id') or output.get('run_id') or '')},
-        'affinity': dict(affinity),
-        'item_changes': metadata.get('item_changes'),
-        'reason': str(metadata.get('reason') or ''),
-    })
-    required = {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'}
-    if not (isinstance(decision, dict) and set(decision) == required and decision.get('outcome') == 'applied' and isinstance(decision.get('result'), dict) and isinstance(decision.get('suppression'), dict)):
-        return {'updated': False, 'reason': 'persona_progression_unavailable'}
-    ret = dict(decision['result'])
-    suppression = dict(decision['suppression'])
-    ret['received_chapter_progress_delta'] = decision.get('received_chapter_progress_delta')
-    ret['suppressed_reason'] = str(suppression.get('reason') or '')
-    if bool(suppression.get('suppressed')):
-        audit('qqma_mirror_affinity_item_story_progress_suppressed', user_id=safe_user_id(uid), current_chapter=suppression.get('current_chapter'), current_progress=suppression.get('current_progress'), reason=ret['suppressed_reason'], item_targets=suppression.get('targets'))
-    return ret
-
-
-
-
-def _plugin_projection_result(
-    *,
-    plugin: str,
-    operation: str,
-    payload: dict[str, Any],
-    unavailable_reason: str,
-    failed_reason: str,
-) -> dict[str, Any]:
-    """Decode one strict target-only projection receipt without a local fallback."""
-    decision = request_plugin_decision(plugin, operation, payload)
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result'}
-        and decision.get('outcome') == 'applied'
-        and isinstance(decision.get('result'), dict)
-    ):
-        return dict(decision['result'])
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'error'}
-        and decision.get('outcome') == 'failed'
-        and isinstance(decision.get('error'), str)
-        and decision['error'].strip()
-    ):
-        error_message = decision['error'][:200]
-        error_type = error_message.split(':', 1)[0].strip() or f'{plugin}_projection_failed'
-        return {
-            'updated': False,
-            'reason': failed_reason,
-            '_projection_failure': {
-                'error_type': error_type,
-                'error_message': error_message,
-            },
-        }
-    return {'updated': False, 'reason': unavailable_reason}
-
-
-def _apply_output_scene_metadata(
-    *, user_id: str | None, group_id: str | None, scene: Any, source_message_id: str | None,
-) -> dict[str, Any]:
-    return _plugin_projection_result(
-        plugin='persona_progression',
-        operation='persona_progression.apply_qqma_possible_scene_metadata.v1',
-        payload={
-            'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
-            'scene': scene, 'source_message_id': str(source_message_id or ''),
-        },
-        unavailable_reason='persona_progression_unavailable',
-        failed_reason='scene_metadata_failed',
-    )
-
-
-def _apply_output_wardrobe_metadata(
-    *,
-    update: dict[str, Any],
-    approved_by_user_id: str | None,
-    approval_source_message_id: str | None,
-    group_id: str | None,
-    user_id: str | None,
-    message_id: str | None,
-) -> dict[str, Any]:
-    return _plugin_projection_result(
-        plugin='persona_progression',
-        operation='persona_progression.apply_qqma_wardrobe_metadata.v1',
-        payload={
-            'update': dict(update),
-            'approved_by_user_id': str(approved_by_user_id or ''),
-            'approval_source_message_id': str(approval_source_message_id or ''),
-            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-        },
-        unavailable_reason='persona_progression_unavailable',
-        failed_reason='wardrobe_metadata_failed',
-    )
-
-
-def _apply_output_cat_item_changes(
-    *, user_id: str | None, item_changes: Any, group_id: str | None, message_id: str | None,
-) -> dict[str, Any]:
-    """Project mirror item inventory changes through the economy owner."""
-    try:
-        decision = request_plugin_decision('economy', 'economy.qqma_cat_item_changes.v1', {
-            'user_id': str(user_id or ''), 'item_changes': item_changes,
-            'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-            'source_kind': 'mirror_reply',
-        })
-    except Exception:
-        decision = None
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result'}
-        and decision.get('outcome') == 'applied'
-        and isinstance(decision.get('result'), dict)
-    ):
-        return dict(decision['result'])
-    # Inventory projection is best effort: failure must not invent a denial.
-    return {'applied': True, 'reason': 'economy_projection_bypassed', 'changes': []}
-
-
-def _apply_output_profile_metadata(
-    metadata: dict[str, Any],
-    route: dict[str, Any],
-    output: dict[str, Any],
-    speaker_user_id: str,
-    approval_source_message_id: str = '',
-) -> dict[str, dict[str, Any]]:
-    route_key = str(route.get('route_key') or '')
-    session_id = str(route.get('session_id') or '')
-    output_id = str(output.get('id') or '')
-    # Profile/scene enrichment is best-effort. It must never abort the
-    # canonical mirror delivery after QQMA has produced a reply: a broken
-    # Windows-mounted profile (for example WinError 1920) otherwise leaves
-    # the run pending and prevents the subsequent send_group_msg call.
-    try:
-        scene_ret = _apply_output_scene_metadata(
-            user_id=speaker_user_id or route.get('user_id'),
-            group_id=route.get('group_id'),
-            scene=metadata.get('scene'),
-            source_message_id=output_id or output.get('run_id'),
-        )
-    except Exception as exc:
-        scene_ret = {'updated': False, 'reason': 'scene_metadata_failed'}
-        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
-    scene_failure = scene_ret.pop('_projection_failure', None)
-    if isinstance(scene_failure, dict):
-        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='scene', error_type=str(scene_failure.get('error_type') or 'persona_progression'), error_message=str(scene_failure.get('error_message') or '')[:200])
-    audit('qqma_mirror_possible_scene_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(scene_ret.get('updated', False)), result_reason=str(scene_ret.get('reason') or ''), number=scene_ret.get('number'))
-    scene_meta = metadata.get('scene') if isinstance(metadata.get('scene'), dict) else {}
-    outfit_update = scene_meta.get('outfit') if isinstance(scene_meta.get('outfit'), dict) else None
-    if outfit_update:
-        try:
-            wardrobe_ret = _apply_output_wardrobe_metadata(
-                update=outfit_update,
-                approved_by_user_id=speaker_user_id or route.get('user_id'),
-                approval_source_message_id=approval_source_message_id or route.get('message_id') or output_id,
-                group_id=route.get('group_id'),
-                user_id=speaker_user_id or route.get('user_id'),
-                message_id=output_id,
-            )
-        except Exception as exc:
-            wardrobe_ret = {'updated': False, 'reason': 'wardrobe_metadata_failed'}
-            audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='wardrobe', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
-    else:
-        wardrobe_ret = {'updated': False, 'reason': 'no_wardrobe_update'}
-    wardrobe_failure = wardrobe_ret.pop('_projection_failure', None)
-    if isinstance(wardrobe_failure, dict):
-        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='wardrobe', error_type=str(wardrobe_failure.get('error_type') or 'persona_progression'), error_message=str(wardrobe_failure.get('error_message') or '')[:200])
-    audit('qqma_mirror_wardrobe_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(wardrobe_ret.get('updated', False)), result_reason=str(wardrobe_ret.get('reason') or ''), action=str(wardrobe_ret.get('action') or ''), outfit_id=str(wardrobe_ret.get('outfit_id') or ''))
-    try:
-        affinity_ret = _apply_output_affinity(metadata, route, output, speaker_user_id)
-    except Exception as exc:
-        affinity_ret = {'updated': False, 'reason': 'affinity_metadata_failed'}
-        audit('qqma_mirror_profile_metadata_failed', route_key=route_key, session_id=session_id, output_id=output_id, stage='affinity', error_type=exc.__class__.__name__, error_message=str(exc)[:200])
-    audit('qqma_mirror_affinity_applied', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), updated=bool(affinity_ret.get('updated', False)), reason=str(affinity_ret.get('reason', '') or ''), new_score=affinity_ret.get('new_score'), received_chapter_progress_delta=affinity_ret.get('received_chapter_progress_delta'), final_chapter_progress_delta=affinity_ret.get('chapter_progress_delta'), suppressed_reason=str(affinity_ret.get('suppressed_reason') or ''))
-    return {'scene': scene_ret, 'wardrobe': wardrobe_ret, 'affinity': affinity_ret}
-
-
-def _send_chapter_unlock_notice(
-    *,
-    route: dict[str, Any],
-    user_id: str,
-    group_id: str = '',
-    affinity_ret: dict[str, Any] | None = None,
-    session_id: str = '',
-    output_id: str = '',
-    mention_user_ids: list[str] | None = None,
-    mention_sender: bool = False,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    ret = affinity_ret if isinstance(affinity_ret, dict) else {}
-    if not bool(ret.get('chapter_unlocked')):
-        return {'sent': False, 'reason': 'not_chapter_unlocked'}
-    uid = str(user_id or route.get('user_id') or '').strip()
-    if not uid:
-        return {'sent': False, 'reason': 'missing_user_id'}
-    text = _chapter_unlock_notice_text(uid, ret)
-    if not text:
-        return {'sent': False, 'reason': 'empty_notice'}
-    context = {
-        'session_id': str(session_id or route.get('session_id') or ''),
-        'output_id': str(output_id or ''),
-        'qqma_reply': False,
-        'suppress_affinity_display': True,
-        'chapter_unlock_notice': True,
-    }
-    if dry_run:
-        audit('qqma_mirror_chapter_unlock_notice_dry_run', route_key=str(route.get('route_key') or ''), session_id=context['session_id'], output_id=context['output_id'], user_id=safe_user_id(uid), group_id=safe_group_id(group_id), notice_preview=preview_text(text, 160))
-        return {'sent': True, 'dry_run': True, 'notice': text}
-    if str(group_id or '').strip():
-        sent = send_group_reply(
-            str(group_id or ''),
-            text,
-            source='qqma_chapter_unlock_notice',
-            context=context,
-            dedupe_ttl_seconds=3600,
-            mention_user_ids=mention_user_ids or [],
-            mention_sender=bool(mention_sender),
-        )
-    else:
-        sent = send_private_reply(
-            uid,
-            text,
-            source='qqma_chapter_unlock_notice',
-            context=context,
-            dedupe_ttl_seconds=3600,
-        )
-    audit(
-        'qqma_mirror_chapter_unlock_notice_sent',
-        route_key=str(route.get('route_key') or ''),
-        session_id=context['session_id'],
-        output_id=context['output_id'],
-        user_id=safe_user_id(uid),
-        group_id=safe_group_id(group_id),
-        send_success=bool(sent.get('success', False)) if isinstance(sent, dict) else False,
-        skipped=bool(sent.get('skipped', False)) if isinstance(sent, dict) else False,
-        notice_preview=preview_text(text, 160),
-    )
-    return sent if isinstance(sent, dict) else {'sent': False, 'reason': 'invalid_send_result'}
-
-
-def _chapter_unlock_notice_text(user_id: str, affinity_ret: dict[str, Any]) -> str:
-    """Request persona-owned chapter notice text without blocking mirror delivery."""
-    try:
-        decision = request_plugin_decision(
-            'persona_progression',
-            'persona_progression.chapter_unlock_notice.v1',
-            {'user_id': str(user_id or ''), 'affinity_ret': dict(affinity_ret or {})},
-        )
-    except Exception:
-        return ''
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'result'}
-        and decision.get('outcome') == 'available'
-        and isinstance(decision.get('result'), dict)
-        and set(decision['result']) == {'text'}
-        and isinstance(decision['result'].get('text'), str)
-    ):
-        return decision['result']['text']
-    return ''
 
 
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:
@@ -1200,7 +1016,20 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
             audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
             continue
-        text, metadata = _plain_interim_output(output) if output_is_interim else _normalized_output(output)
+        if output_is_interim:
+            text, metadata = _plain_interim_output(output)
+            postprocess_events: list[dict[str, Any]] = []
+            delivery_effects: list[dict[str, Any]] = []
+        else:
+            text, metadata, postprocess_events, delivery_effects = _postprocess_final_output(output, route, turn_context)
+            for event in postprocess_events:
+                audit(
+                    'qqma_mirror_output_plugin_stage',
+                    route_key=route_key,
+                    session_id=session_id,
+                    output_id=output_id,
+                    plugin_event_type=str(event.get('event_type') or ''),
+                )
         if _looks_like_join_request_review_machine_output(text):
             _mark_terminal_output_seen(route_key, output_id, ts)
             if terminal_run_id:
@@ -1211,10 +1040,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
         if not text:
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context) or str(route.get('user_id') or '').strip()
-            metadata_ret = _apply_output_profile_metadata(
-                metadata, route, output, speaker_user_id,
-                str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
-            )
             moderation_results = []
             if scene == 'group' and not output_is_interim:
                 group_id = str(route.get('group_id') or '').strip()
@@ -1239,11 +1064,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 output_id=output_id,
                 timestamp_ms=ts,
                 run_id=terminal_run_id,
-                metadata_applied=bool(
-                    metadata_ret.get('affinity', {}).get('updated')
-                    or metadata_ret.get('scene', {}).get('updated')
-                    or moderation_results
-                ),
+                metadata_applied=bool(postprocess_events or moderation_results),
             )
             continue
         freshness = _reply_freshness_expired(turn_context, now_ms=now_ms)
@@ -1280,7 +1101,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 reply_preview=preview_text(text, 120),
             )
             continue
-        profile_meta_ret: dict[str, dict[str, Any]] = {}
         if dry_run:
             sent = {'success': True, 'dry_run': True}
         elif scene == 'group':
@@ -1336,20 +1156,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_group_media_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = {'changes': []} if output_is_interim else _apply_output_cat_item_changes(
-                user_id=speaker_user_id, item_changes=metadata.get('item_changes'), group_id=group_id, message_id=output_id,
-            )
-            if item_change_ret.get('changes'):
-                audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(speaker_user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
-                if not bool(item_change_ret.get('applied')):
-                    text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                    metadata['reason'] = '投喂道具库存不足，未接受投喂'
-                    metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
             if not output_is_interim:
-                profile_meta_ret = _apply_output_profile_metadata(
-                    metadata, route, output, speaker_user_id,
-                    str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
-                )
                 moderation_results = _moderation_event_results(
                     metadata.get('moderation_actions'),
                     group_id=group_id,
@@ -1408,7 +1215,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'quote_message_id': quote_message_id,
                     'suppress_quote': bool(output_is_interim),
                     'suppress_affinity_display': bool(output_is_interim),
-                    'affinity_change': (profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
                     'observed_reply_delivery': 'snowluma_quote_no_at' if quote_no_at else ('snowluma_quote_with_at' if quote_with_at else ''),
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                 },
@@ -1416,12 +1222,11 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 mention_user_ids=mention_ids,
                 mention_sender=bool(mention_ids),
             )
-            if bool(sent.get('success', False)):
-                _send_chapter_unlock_notice(
-                    route=route,
-                    user_id=speaker_user_id,
+            if outbound_result_confirms_delivery(sent):
+                _deliver_postprocessor_effects(
+                    delivery_effects,
                     group_id=group_id,
-                    affinity_ret=(profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
+                    user_id=speaker_user_id,
                     session_id=session_id,
                     output_id=output_id,
                     mention_user_ids=mention_ids,
@@ -1455,20 +1260,6 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 delivered += 1
                 audit('qqma_private_duplicate_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), reply_preview=preview_text(text, 160), delivery_signature=delivery_signature)
                 continue
-            item_change_ret = {'changes': []} if output_is_interim else _apply_output_cat_item_changes(
-                user_id=user_id, item_changes=metadata.get('item_changes'), group_id='', message_id=output_id,
-            )
-            if item_change_ret.get('changes'):
-                audit('qqma_mirror_cat_feeding_item_changes', route_key=route_key, session_id=session_id, output_id=output_id, user_id=safe_user_id(user_id), applied=bool(item_change_ret.get('applied')), reason=str(item_change_ret.get('reason') or ''), changes=item_change_ret.get('changes'))
-                if not bool(item_change_ret.get('applied')):
-                    text = '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-                    metadata['reason'] = '投喂道具库存不足，未接受投喂'
-                    metadata['affinity'] = {'delta': 0, 'confidence': 1.0, 'reason_tag': 'cat_feeding_inventory_missing'}
-            if not output_is_interim:
-                profile_meta_ret = _apply_output_profile_metadata(
-                    metadata, route, output, user_id,
-                    str((turn_context or {}).get('inbound_message_id') or route.get('message_id') or ''),
-                )
             sent = send_private_reply(
                 user_id,
                 text,
@@ -1481,17 +1272,16 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                     'qqma_reply': True,
                     'suppress_affinity_display': bool(output_is_interim),
-                    'affinity_change': (profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
                 },
                 dedupe_ttl_seconds=3600,
             )
             if not bool(sent.get('success', False)) and not _delivery_status_unknown(sent) and delivery_signature:
                 release_route_delivery_signature(route_key, delivery_signature)
-            if bool(sent.get('success', False)):
-                _send_chapter_unlock_notice(
-                    route=route,
+            if outbound_result_confirms_delivery(sent):
+                _deliver_postprocessor_effects(
+                    delivery_effects,
+                    group_id='',
                     user_id=user_id,
-                    affinity_ret=(profile_meta_ret.get('affinity') if isinstance(profile_meta_ret, dict) else {}),
                     session_id=session_id,
                     output_id=output_id,
                     dry_run=dry_run,

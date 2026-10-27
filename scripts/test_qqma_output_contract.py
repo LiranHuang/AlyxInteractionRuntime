@@ -10,134 +10,65 @@ from plugins.moderation import actions as qqma_moderation_actions
 from qq_agent_service.app.user_profile_service import apply_affinity_delta
 
 
-def test_metadata_defaults_are_structured() -> None:
+def test_framework_metadata_is_structural_and_plugin_fields_are_opaque() -> None:
     normalized = normalize_model_reply_with_metadata('{"user_id":"534612161","message_id":"msg-9002","reply":"收到喵","safety":"ok","reason":""}')
     assert normalized['reply'] == '收到喵'
-    assert normalized['metadata']['user_id'] == '534612161'
-    assert normalized['metadata']['message_id'] == 'msg-9002'
-    assert normalized['metadata']['reason'] == ''
-    assert normalized['metadata']['message_confidence'] == {'score': 0.5, 'stance': 'uncertain'}
-    assert normalized['metadata']['scene'] == {'number': 1, 'text': '', 'confidence': 0.5}
-    assert normalized['metadata']['affinity']['event_type'] == 'casual'
-    assert normalized['metadata']['affinity']['delta_affinity'] == 0
-    assert normalized['metadata']['affinity']['delta_trust'] == 0
-    assert normalized['metadata']['affinity']['reason_tag'] == 'unclear'
-    assert normalized['metadata']['affinity']['key_memory'] == ''
-    assert normalized['metadata']['affinity']['key_memories'] == []
-    assert 'impression' not in normalized['metadata']
-    assert normalized['metadata']['item_changes'] == []
-    assert normalized['metadata']['moderation_actions'] == []
+    assert normalized['metadata'] == {
+        'user_id': '534612161',
+        'message_id': 'msg-9002',
+        'reason': '',
+        'message_confidence': {'score': 0.5, 'stance': 'uncertain'},
+        'moderation_actions': [],
+    }
+    assert not ({'scene', 'affinity', 'item_changes'} & set(normalized['metadata']))
 
 
 def test_chapter_progress_is_not_a_writable_affinity_parameter() -> None:
     assert 'chapter_progress' not in inspect.signature(apply_affinity_delta).parameters
 
 
-def test_chapter_progress_delta_is_clamped_to_five_per_turn() -> None:
+def test_persona_plugin_owns_affinity_caps() -> None:
+    from plugins.persona_progression.plugin import _normalize_qqma_affinity
     for requested, expected in ((19, 5), (10, 5), (5, 5), (4, 4), (0, 0)):
-        raw = {
-            'user_id': '534612161',
-            'reply': '收到喵',
-            'affinity': {'chapter_progress_delta': requested},
-        }
-        affinity = normalize_model_reply_with_metadata(raw)['metadata']['affinity']
+        affinity = _normalize_qqma_affinity({'chapter_progress_delta': requested})
+        assert affinity is not None
         assert affinity['chapter_progress_delta'] == expected
 
 
-def test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_rejected() -> None:
+def test_plugin_fields_are_carried_opaque_without_framework_aliases() -> None:
     raw = {
         'user_id': '534612161',
         'message_id': 'group-msg-001',
-        'mention_user_ids': ['1677023143'],
         'reply': '吃掉了喵',
-        'message_confidence': '{"score":0.82,"stance":"believe","reason":"符合用户长期发言风格和上下文"}',
-        'safety': 'ok',
-        'reason': '',
         'scene': '{"number":1,"text":"主人正在上班","confidence":0.93}',
-        'affinity': '{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"scene_id":"quiet_accompany_01","branch_flag":"accepted_care","chapter_progress":99,"chapter_progress_delta":2,"chapter_unlock":{"requested":true,"target_chapter":2,"field":"chapter_1_to_2_unlock","event_id":"chapter_1_first_observe","interaction_type":"key_dialogue","evidence":"完成一次稳定友好的关键对话","image_prompt":"Alyx和用户头像","confidence":0.91},"confidence":0.91,"reason_tag":"gift_feed","reason":"确实投喂并陪伴","key_memory":"用户第一次认真投喂Alyx","key_memories":["一起完成一次关键修复"]}',
-        'impression': '{"profile_ops":[{"op":"add","category":"preference","polarity":"positive","text":"偏好 affinity/impression/item_changes 顶层结构化","aliases":[],"confidence":0.86}],"confidence":0.86,"reason":"用户明确要求"}',
+        'affinity': '{"event_type":"relationship_positive","delta_affinity":1,"delta_trust":1,"chapter_progress_delta":2}',
         'item_changes': '[{"item":"小鱼干","delta":-1,"reason":"主人奖励Alyx吃小鱼干"}]',
-    }
-    normalized = normalize_model_reply_with_metadata(raw)
-    meta = normalized['metadata']
-    assert meta['message_id'] == 'group-msg-001'
-    assert 'mention_user_ids' not in meta
-    assert meta['message_confidence']['score'] == 0.82
-    assert meta['message_confidence']['stance'] == 'believe'
-    assert 'reason' not in meta['message_confidence']
-    assert meta['scene'] == {'number': 1, 'text': '主人正在上班', 'confidence': 0.93}
-    assert meta['affinity']['event_type'] == 'relationship_positive'
-    assert meta['affinity']['delta_affinity'] == 1
-    assert meta['affinity']['delta_trust'] == 1
-    assert 'chapter_progress' not in meta['affinity']
-    assert meta['affinity']['chapter_progress_delta'] == 2
-    assert meta['affinity']['chapter_unlock']['field'] == 'chapter_1_to_2_unlock'
-    assert meta['affinity']['chapter_unlock']['event_id'] == 'chapter_1_first_observe'
-    assert meta['affinity']['chapter_unlock']['interaction_type'] == 'key_dialogue'
-    assert meta['affinity']['key_memory'] == '用户第一次认真投喂Alyx'
-    assert meta['affinity']['key_memories'] == ['一起完成一次关键修复']
-    assert 'reason' not in meta['affinity']
-    assert 'impression' not in meta
-    assert meta['item_changes'][0]['name'] == '小鱼干'
-    assert meta['item_changes'][0]['delta'] == -1
-
-
-def test_item_changes_are_structural_without_catalog_interpretation() -> None:
-    raw = {
-        'reply': '去猫猫商店看看喵',
-        'item_changes': [
-            {'item': '未知礼物', 'action': 'grant', 'quantity': '2', 'reason_tag': 'untrusted'},
-            {'item_id': 'opaque:item', 'change': '-3'},
-            {'unexpected': 'ignored'},
-        ],
-    }
-    normalized = normalize_model_reply_with_metadata(raw)
-    assert normalized['reply'] == '去猫猫商店看看喵'
-    assert normalized['metadata']['item_changes'] == [
-        {'name': '未知礼物', 'action': 'grant', 'quantity': 2, 'reason': 'untrusted'},
-        {'item_id': 'opaque:item', 'delta': -3},
-    ]
-    source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/reply_normalizer.py').read_text(encoding='utf-8')
-    assert 'cat_feeding' not in source
-
-
-def test_scene_and_single_reason_contract_are_canonicalized() -> None:
-    raw = {
-        'user_id': '534612161',
-        'reply': '主人路上注意安全喵',
-        'message_confidence': {'score': 0.94, 'stance': 'believe', 'reason': 'legacy duplicate'},
-        'reason': '主人明确说自己正在上班路上。',
-        'scene': {'number': 1, 'text': '主人正在上班路上', 'confidence': 0.94},
-        'affinity': {'event_type': 'casual', 'delta_affinity': 0, 'delta_trust': 0, 'confidence': 0.5, 'event_tag': 'commute', 'reason': 'legacy duplicate'},
-        'impression': {'profile_ops': [], 'confidence': 0.5, 'reason': 'legacy duplicate'},
-        'item_changes': [],
+        'impression': {'must_not_cross_boundary': True},
     }
     meta = normalize_model_reply_with_metadata(raw)['metadata']
-    assert meta['reason'] == '主人明确说自己正在上班路上。'
-    assert meta['scene'] == {'number': 1, 'text': '主人正在上班路上', 'confidence': 0.94}
-    assert meta['affinity']['reason_tag'] == 'commute'
-    assert 'reason' not in meta['message_confidence']
-    assert 'reason' not in meta['scene']
-    assert 'reason' not in meta['affinity']
-    assert 'impression' not in meta
-
-
-def test_nested_scene_and_wardrobe_command_are_preserved_for_compatibility() -> None:
-    raw = {
-        'user_id': '534612161',
-        'reply': '换好了。',
-        'scene': {
-            'context': 'group',
-            'current': {'text': '暖色休息厅帘幕旁', 'confidence': 0.98},
-            'outfit': {
-                'action': 'add_and_set_current',
-                'id': 'outfit_002',
-                'name': '雪白夜宴黑丝装',
-                'description': '白色露肩荷叶边短裙，搭配薄透黑丝和黑色一字扣高跟鞋',
-            },
-        },
+    assert meta['scene'] == {'number': 1, 'text': '主人正在上班', 'confidence': 0.93}
+    assert meta['affinity'] == {
+        'event_type': 'relationship_positive', 'delta_affinity': 1,
+        'delta_trust': 1, 'chapter_progress_delta': 2,
     }
-    scene = normalize_model_reply_with_metadata(raw)['metadata']['scene']
+    assert meta['item_changes'] == [{'item': '小鱼干', 'delta': -1, 'reason': '主人奖励Alyx吃小鱼干'}]
+    assert 'impression' not in meta
+    source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/reply_normalizer.py').read_text(encoding='utf-8')
+    assert '_normalize_qqma_affinity' not in source
+    assert 'MAX_CHAPTER_PROGRESS_DELTA' not in source
+
+
+def test_persona_owns_scene_and_wardrobe_schema() -> None:
+    from plugins.persona_progression.plugin import _normalize_qqma_scene
+    scene = _normalize_qqma_scene({
+        'current': {'text': '暖色休息厅帘幕旁', 'confidence': 0.98},
+        'outfit': {
+            'action': 'add_and_set_current',
+            'id': 'outfit_002',
+            'name': '雪白夜宴黑丝装',
+            'description': '白色露肩荷叶边短裙',
+        },
+    })
     assert scene == {
         'number': 1,
         'text': '暖色休息厅帘幕旁',
@@ -146,7 +77,7 @@ def test_nested_scene_and_wardrobe_command_are_preserved_for_compatibility() -> 
             'action': 'add_and_set_current',
             'id': 'outfit_002',
             'name': '雪白夜宴黑丝装',
-            'prompt': '白色露肩荷叶边短裙，搭配薄透黑丝和黑色一字扣高跟鞋',
+            'prompt': '白色露肩荷叶边短裙',
         },
     }
 
@@ -384,7 +315,7 @@ def test_cross_group_action_requires_system_master() -> None:
     assert results[0]['reason'] == 'cross_group_requires_system_master'
 
 
-def test_empty_reply_keeps_structured_metadata() -> None:
+def test_empty_reply_keeps_opaque_plugin_metadata() -> None:
     raw = '{"user_id":"534612161","message_id":"msg-quiet","reply":"","message_confidence":0.2,"safety":"ok","reason":"","affinity":{"event_type":"casual","delta_affinity":0,"delta_trust":0,"scene_id":"","branch_flag":"","chapter_progress_delta":0,"confidence":0.5,"reason_tag":"unclear","reason":""},"impression":{"summary_delta":"","tags":[],"traits":[],"preferences":[],"notes":[],"confidence":0.5,"reason":""},"item_changes":[]}'
     normalized = normalize_model_reply_with_metadata(raw)
     assert normalized['reply'] == 'NO_REPLY'
@@ -396,11 +327,11 @@ def test_empty_reply_keeps_structured_metadata() -> None:
 
 
 if __name__ == '__main__':
-    test_metadata_defaults_are_structured()
+    test_framework_metadata_is_structural_and_plugin_fields_are_opaque()
     test_chapter_progress_is_not_a_writable_affinity_parameter()
-    test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_rejected()
-    test_item_changes_are_structural_without_catalog_interpretation()
-    test_scene_and_single_reason_contract_are_canonicalized()
+    test_persona_plugin_owns_affinity_caps()
+    test_plugin_fields_are_carried_opaque_without_framework_aliases()
+    test_persona_owns_scene_and_wardrobe_schema()
     test_moderation_actions_are_structured_metadata()
     test_moderation_actions_align_with_group_moderation_skill_helpers()
     test_mention_user_ids_are_ignored_metadata()
@@ -410,5 +341,5 @@ if __name__ == '__main__':
     test_poke_bypasses_protected_member_moderation_guard()
     test_cross_group_poke_uses_action_group_for_system_master()
     test_cross_group_action_requires_system_master()
-    test_empty_reply_keeps_structured_metadata()
+    test_empty_reply_keeps_opaque_plugin_metadata()
     print('OK: QQMA output contract metadata verified')

@@ -44,188 +44,77 @@ def test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results():
         mirror.emit_plugin_event = old_emit
 
 
-def test_mirror_writes_structured_scene_through_l1_owner():
-    calls = []
-    old_request = mirror.request_plugin_decision
-    old_affinity = mirror._apply_output_affinity
-    try:
-        def fake_request(plugin, operation, payload):
-            assert (plugin, operation) == (
-                'persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1',
-            )
-            calls.append(payload)
-            return {'outcome': 'applied', 'result': {'updated': True, 'number': 1}}
-
-        mirror.request_plugin_decision = fake_request
-        mirror._apply_output_affinity = lambda *args, **kwargs: {'updated': False}
-        result = mirror._apply_output_profile_metadata(
-            {'reason': '主人明确说正在上班。', 'scene': {'number': 1, 'text': '主人正在上班', 'confidence': 0.93}},
-            {'route_key': 'private:534612161', 'session_id': 'sess-scene', 'user_id': '534612161', 'group_id': ''},
-            {'id': 'out-scene'},
-            '534612161',
-        )
-    finally:
-        mirror.request_plugin_decision = old_request
-        mirror._apply_output_affinity = old_affinity
-    assert result['scene']['updated'] is True
-    assert calls == [{
-        'user_id': '534612161',
-        'group_id': '',
-        'scene': {'number': 1, 'text': '主人正在上班', 'confidence': 0.93},
-        'source_message_id': 'out-scene',
-    }]
-
-
-def test_mirror_profile_projections_are_target_only_and_nonterminal():
+def test_mirror_uses_generic_output_postprocessor_chain() -> None:
     source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
-    assert 'build_l1_packet import update_possible_scene' not in source
-    assert 'alyx_wardrobe import apply_wardrobe_update' not in source
+    assert 'def _apply_output_profile_metadata' not in source
+    assert 'def _apply_output_cat_item_changes' not in source
     calls = []
-    old_request = mirror.request_plugin_decision
-    old_affinity = mirror._apply_output_affinity
+    original = mirror.run_qqma_output_postprocessors
+    original_resolver = mirror.resolve_qqma_output_delivery_effects
     try:
-        def fake_request(plugin, operation, payload):
-            calls.append((plugin, operation, payload))
-            if operation.endswith('possible_scene_metadata.v1'):
-                return {'outcome': 'applied', 'result': {'updated': True, 'number': 1}}
-            if operation.endswith('wardrobe_metadata.v1'):
-                return {'outcome': 'applied', 'result': {'updated': True, 'action': 'set_current', 'outfit_id': 'o1'}}
-            raise AssertionError(operation)
-
-        mirror.request_plugin_decision = fake_request
-        mirror._apply_output_affinity = lambda *_args, **_kwargs: {'updated': False}
-        result = mirror._apply_output_profile_metadata(
-            {'scene': {'number': 1, 'text': '场景', 'confidence': 0.95, 'outfit': {'action': 'set_current', 'id': 'o1'}}},
-            {'route_key': 'group:g', 'session_id': 's', 'user_id': 'u', 'group_id': 'g', 'message_id': 'm'},
-            {'id': 'out1'}, 'u', 'approval1',
-        )
-        assert result['scene']['updated'] and result['wardrobe']['updated']
-        assert calls == [
-            ('persona_progression', 'persona_progression.apply_qqma_possible_scene_metadata.v1', {'user_id': 'u', 'group_id': 'g', 'scene': {'number': 1, 'text': '场景', 'confidence': 0.95, 'outfit': {'action': 'set_current', 'id': 'o1'}}, 'source_message_id': 'out1'}),
-            ('persona_progression', 'persona_progression.apply_qqma_wardrobe_metadata.v1', {'update': {'action': 'set_current', 'id': 'o1'}, 'approved_by_user_id': 'u', 'approval_source_message_id': 'approval1', 'group_id': 'g', 'user_id': 'u', 'message_id': 'out1'}),
+        def fake_postprocess(state, context):
+            calls.append((state, context))
+            return {
+                'reply': 'processed',
+                'metadata': {'user_id': '534612161'},
+                'audit_events': [{'event_type': 'plugin_stage', 'payload': {}}],
+                'media': ['/tmp/cutscene.png'],
+                'delivery_effects': [],
+            }
+        mirror.run_qqma_output_postprocessors = fake_postprocess
+        mirror.resolve_qqma_output_delivery_effects = lambda *_args, **_kwargs: [
+            {'text': 'duplicate', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
+            {'text': 'duplicate', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
         ]
-        mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('plugin runtime unavailable'))
-        result = mirror._apply_output_profile_metadata({}, {'route_key': 'private:u', 'session_id': 's', 'user_id': 'u'}, {'id': 'out2'}, 'u')
-        assert result['scene'] == {'updated': False, 'reason': 'scene_metadata_failed'}
-    finally:
-        mirror.request_plugin_decision = old_request
-        mirror._apply_output_affinity = old_affinity
-
-
-def test_mirror_profile_typed_failure_receipts_keep_stage_audits():
-    old_request = mirror.request_plugin_decision
-    old_affinity = mirror._apply_output_affinity
-    old_audit = mirror.audit
-    audits = []
-    try:
-        def typed_failure(_plugin, operation, _payload):
-            if operation.endswith('possible_scene_metadata.v1'):
-                return {'outcome': 'failed', 'error': 'RuntimeError:scene store unavailable'}
-            if operation.endswith('wardrobe_metadata.v1'):
-                return {'outcome': 'failed', 'error': 'ValueError:wardrobe store unavailable'}
-            raise AssertionError(operation)
-
-        mirror.request_plugin_decision = typed_failure
-        mirror._apply_output_affinity = lambda *_args, **_kwargs: {'updated': False}
-        mirror.audit = lambda event_type, **payload: audits.append((event_type, payload))
-        result = mirror._apply_output_profile_metadata(
-            {'scene': {'outfit': {'action': 'set_current', 'id': 'o1'}}},
-            {'route_key': 'group:g', 'session_id': 's', 'user_id': 'u', 'group_id': 'g'},
-            {'id': 'out-typed'}, 'u', 'approval-typed',
+        text, metadata, events, deliveries = mirror._postprocess_final_output(
+            {'id': 'out-1', 'text': '{"user_id":"534612161","reply":"raw"}'},
+            {'route_key': 'group:1', 'session_id': 's1', 'scene': 'group', 'group_id': '1', 'user_id': 'fallback'},
+            {'task_type': 'chat'},
         )
     finally:
-        mirror.request_plugin_decision = old_request
-        mirror._apply_output_affinity = old_affinity
-        mirror.audit = old_audit
-    assert result['scene'] == {'updated': False, 'reason': 'scene_metadata_failed'}
-    assert result['wardrobe'] == {'updated': False, 'reason': 'wardrobe_metadata_failed'}
-    failed = [(payload['stage'], payload['error_type'], payload['error_message']) for event, payload in audits if event == 'qqma_mirror_profile_metadata_failed']
-    assert failed == [
-        ('scene', 'RuntimeError', 'RuntimeError:scene store unavailable'),
-        ('wardrobe', 'ValueError', 'ValueError:wardrobe store unavailable'),
-    ]
+        mirror.run_qqma_output_postprocessors = original
+        mirror.resolve_qqma_output_delivery_effects = original_resolver
+    assert text == 'processed\nMEDIA:/tmp/cutscene.png'
+    assert metadata == {'user_id': '534612161'}
+    assert events == [{'event_type': 'plugin_stage', 'payload': {}}]
+    assert deliveries == []
+    assert calls[0][1]['source_kind'] == 'mirror_reply'
 
 
-def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
-    calls = []
-    old_send = mirror.send_private_reply
-    old_notice = mirror._chapter_unlock_notice_text
+def test_mirror_does_not_deliver_effects_after_skipped_primary() -> None:
+    calls = {'send': []}
+    route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
+    output = {'id': 'out-effects', 'run_id': 'run-effects', 'timestamp_ms': 100, 'text': 'raw'}
+    old_active = mirror.active_routes
+    old_expire = mirror.expire_pending_routes_without_final
+    old_post = mirror._post_json
+    old_postprocess = mirror._postprocess_final_output
+    old_turn = mirror.turn_for_run
+    old_send = mirror.send_group_reply
+    old_cursor = mirror.update_route_cursor
     try:
-        mirror._chapter_unlock_notice_text = lambda uid, ret: f'【章节解锁】{uid}:{ret["chapter"]}'
-        mirror.send_private_reply = lambda user_id, text, **kwargs: calls.append((user_id, text, kwargs)) or {'success': True}
-        sent = mirror._send_chapter_unlock_notice(
-            route={'route_key': 'private:534612161', 'session_id': 'sess1', 'user_id': '534612161'},
-            user_id='534612161',
-            affinity_ret={'chapter_unlocked': True, 'chapter': 4},
-            session_id='sess1',
-            output_id='out1',
+        mirror.active_routes = lambda: [route]
+        mirror.expire_pending_routes_without_final = lambda: []
+        mirror._post_json = lambda *_args, **_kwargs: {'outputs': [output]}
+        mirror._postprocess_final_output = lambda *_args, **_kwargs: (
+            'primary', {'user_id': 'u1'}, [],
+            [{'text': 'follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64}],
         )
+        mirror.turn_for_run = lambda _run_id: {'task_type': 'chat', 'speaker_user_id': 'u1'}
+        mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {
+            'success': True, 'skipped': True, 'reason': 'duplicate_suppressed',
+        }
+        mirror.update_route_cursor = lambda *_args, **_kwargs: None
+        mirror.scan_once(worker_url='http://worker')
     finally:
-        mirror.send_private_reply = old_send
-        mirror._chapter_unlock_notice_text = old_notice
-
-    assert sent['success'] is True
-    assert calls == [(
-        '534612161',
-        '【章节解锁】534612161:4',
-        {
-            'source': 'qqma_chapter_unlock_notice',
-            'context': {
-                'session_id': 'sess1',
-                'output_id': 'out1',
-                'qqma_reply': False,
-                'suppress_affinity_display': True,
-                'chapter_unlock_notice': True,
-            },
-            'dedupe_ttl_seconds': 3600,
-        },
-    )]
-
-
-def test_chapter_unlock_notice_is_persona_owned_and_mirror_fail_closed():
-    from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
-
-    calls = []
-    class Profile:
-        def chapter_unlock_notice_text(self, **kwargs):
-            calls.append(dict(kwargs))
-            return '【章节解锁】C4'
-
-    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=Profile()))
-    old_request = mirror.request_plugin_decision
-    try:
-        result = plugin.on_message(PluginContext.from_legacy('', {
-            '_qqa_internal_operation': persona_progression.CHAPTER_UNLOCK_NOTICE_OPERATION,
-            '_qqa_internal_payload': {'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4}},
-        }))
-        assert result.type == PluginResultType.REPLY
-        assert result.payload['decision'] == {'outcome': 'available', 'result': {'text': '【章节解锁】C4'}}
-        assert calls == [{'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4}}]
-
-        requests = []
-        def available(plugin_name, operation, payload):
-            requests.append((plugin_name, operation, payload))
-            return {'outcome': 'available', 'result': {'text': '【章节解锁】C4'}}
-        mirror.request_plugin_decision = available
-        assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True, 'chapter': 4}) == '【章节解锁】C4'
-        assert requests == [('persona_progression', persona_progression.CHAPTER_UNLOCK_NOTICE_OPERATION, {
-            'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4},
-        })]
-
-        for decision in (None, {'outcome': 'failed', 'error': 'store unavailable'}, {'outcome': 'available', 'result': {'text': 1}}, {'outcome': 'available', 'result': {'text': '', 'extra': True}}):
-            mirror.request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True}) == ''
-        mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
-        assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True}) == ''
-    finally:
-        mirror.request_plugin_decision = old_request
-
-    source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
-    assert 'get_chapter_unlock_notice_text' not in source
-    persona_source = __import__('pathlib').Path(persona_progression.__file__).read_text(encoding='utf-8')
-    notice_method = persona_source[persona_source.index('    def _chapter_unlock_notice'):persona_source.index('    def _record_user_seen')]
-    assert 'self.services.profile_service().chapter_unlock_notice_text' in notice_method
-    assert 'get_chapter_unlock_notice_text(' not in notice_method
+        mirror.active_routes = old_active
+        mirror.expire_pending_routes_without_final = old_expire
+        mirror._post_json = old_post
+        mirror._postprocess_final_output = old_postprocess
+        mirror.turn_for_run = old_turn
+        mirror.send_group_reply = old_send
+        mirror.update_route_cursor = old_cursor
+    assert [text for _group_id, text, _kwargs in calls['send']] == ['primary']
 
 
 def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
@@ -1769,7 +1658,7 @@ def test_mirror_suppresses_interim_outputs_after_two_per_run():
 
 if __name__ == '__main__':
     test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results()
-    test_mirror_writes_structured_scene_through_l1_owner()
+    test_mirror_uses_generic_output_postprocessor_chain()
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
     test_mirror_hides_daily_access_billing_note_from_turn_context_before_delivery()
     test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note()

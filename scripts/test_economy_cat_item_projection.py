@@ -51,7 +51,7 @@ def test_economy_output_stage_owns_cat_store_wording() -> None:
         cat_feeding.canonicalize_cat_store_terms = lambda text: f'canonical:{text}'
         plugin.qqma_cat_item_changes = lambda **_kwargs: {'applied': True, 'changes': []}
         result = plugin.qqma_output_cat_items({
-            'state': {'reply': '去猫猫商店', 'metadata': {}, 'audit_events': [], 'media': []},
+            'state': {'reply': '去猫猫商店', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []},
             'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
         })
         assert result['reply'] == 'canonical:去猫猫商店'

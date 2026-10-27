@@ -135,7 +135,7 @@ def test_qqma_output_postprocessors_are_targeted_ordered_and_ambiguity_isolated(
         ]),
     ])
     assert host.qqma_output_postprocessors() == [
-        {'plugin': 'persona', 'name': 'persona_scene', 'operation': 'persona.scene.v1', 'order': 10, 'manifest_position': 0},
+        {'plugin': 'persona', 'name': 'persona_scene', 'operation': 'persona.scene.v1', 'order': 10, 'metadata_keys': [], 'manifest_position': 0},
     ]
     valid_host = PluginHost([
         PluginManifest(name='persona', module='plugins.persona', qqma_output_postprocessors=[
@@ -179,9 +179,9 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
             class Runtime:
                 def qqma_output_postprocessors(self):
                     return [
-                        {'plugin': 'persona', 'name': 'scene', 'operation': 'persona.scene.v1', 'order': 10},
-                        {'plugin': 'economy', 'name': 'items', 'operation': 'economy.items.v1', 'order': 20},
-                        {'plugin': 'persona', 'name': 'affinity', 'operation': 'persona.affinity.v1', 'order': 30},
+                        {'plugin': 'persona', 'name': 'scene', 'operation': 'persona.scene.v1', 'order': 10, 'metadata_keys': ['order']},
+                        {'plugin': 'economy', 'name': 'items', 'operation': 'economy.items.v1', 'order': 20, 'metadata_keys': ['order']},
+                        {'plugin': 'persona', 'name': 'affinity', 'operation': 'persona.affinity.v1', 'order': 30, 'metadata_keys': ['order']},
                     ]
 
             calls = []
@@ -201,7 +201,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 return {'decision': {'outcome': 'available', 'state': state}}
 
             result = dispatch_module.run_qqma_output_postprocessors(
-                {'reply': 'original', 'metadata': {'order': []}, 'audit_events': [], 'media': []},
+                {'reply': 'original', 'metadata': {'order': []}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                 {'scene': 'group', 'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                 runtime=Runtime(), dispatch=fake_dispatch,
             )
@@ -212,13 +212,82 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
             ]
             assert result == {
                 'reply': 'inventory rejected', 'metadata': {'order': ['scene', 'items', 'affinity']},
-                'audit_events': [], 'media': ['/tmp/cutscene.png'],
+                'audit_events': [], 'media': ['/tmp/cutscene.png'], 'delivery_effects': [],
             }
             unchanged = dispatch_module.run_qqma_output_postprocessors(
-                {'reply': 'keep', 'metadata': {}, 'audit_events': [], 'media': []}, {},
+                {'reply': 'keep', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}, {},
                 runtime=Runtime(), dispatch=lambda *_args: {'decision': {'outcome': 'failed', 'error': 'ignored'}},
             )
             assert unchanged['reply'] == 'keep' and unchanged['metadata'] == {}
+
+            class IsolatedRuntime:
+                @staticmethod
+                def qqma_output_postprocessors():
+                    return [
+                        {'plugin': 'persona', 'name': 'scene', 'operation': 'persona.scene.v1', 'order': 10, 'metadata_keys': ['scene']},
+                        {'plugin': 'economy', 'name': 'items', 'operation': 'economy.items.v1', 'order': 20, 'metadata_keys': ['item_changes', 'plugin_effects']},
+                        {'plugin': 'persona', 'name': 'affinity', 'operation': 'persona.affinity.v1', 'order': 30, 'metadata_keys': ['affinity', 'plugin_effects']},
+                    ]
+
+            isolated_calls = []
+            def isolated_dispatch(plugin, _content, extras):
+                operation = extras['_qqa_internal_operation']
+                state = extras['_qqa_internal_payload']['state']
+                isolated_calls.append((plugin, operation, sorted(state['metadata'])))
+                if operation == 'persona.scene.v1':
+                    state['metadata']['affinity'] = {'delta': 999}
+                elif operation == 'economy.items.v1':
+                    state['metadata']['plugin_effects'] = {'economy': {'item_changes_accepted': True}}
+                else:
+                    assert 'item_changes' not in state['metadata']
+                    assert state['metadata']['plugin_effects']['economy']['item_changes_accepted'] is True
+                return {'decision': {'outcome': 'available', 'state': state}}
+
+            isolated = dispatch_module.run_qqma_output_postprocessors(
+                {'reply': 'model', 'metadata': {
+                    'scene': {'number': 1}, 'item_changes': [{'item_id': 'fish'}],
+                    'affinity': {'delta': 1}, 'unrelated': 'preserve',
+                }, 'audit_events': [], 'media': [], 'delivery_effects': []},
+                {}, runtime=IsolatedRuntime(), dispatch=isolated_dispatch,
+            )
+            assert isolated_calls == [
+                ('persona', 'persona.scene.v1', ['scene']),
+                ('economy', 'economy.items.v1', ['item_changes']),
+                ('persona', 'persona.affinity.v1', ['affinity', 'plugin_effects']),
+            ]
+            assert isolated['metadata'] == {
+                'scene': {'number': 1}, 'item_changes': [{'item_id': 'fish'}],
+                'affinity': {'delta': 1}, 'unrelated': 'preserve',
+                'plugin_effects': {'economy': {'item_changes_accepted': True}},
+            }
+
+            router_module = importlib.import_module('qq_agent_service.app.router')
+            original_postprocessors = router_module.run_qqma_output_postprocessors
+            original_resolver = router_module.resolve_qqma_output_delivery_effects
+            try:
+                router_module.run_qqma_output_postprocessors = lambda _state, _context: {
+                    'reply': 'processed', 'metadata': {'user_id': 'u1'},
+                    'audit_events': [{'event_type': 'plugin_stage', 'payload': {}}],
+                    'media': ['/tmp/cutscene.png'], 'delivery_effects': [],
+                }
+                router_module.resolve_qqma_output_delivery_effects = lambda _state, context: [
+                    {'text': 'generic follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
+                ] if context['source_kind'] == 'direct_reply' and context['delivery_anchor'] == 'm1' else []
+                router_events: list[dict] = []
+                processed_reply, processed_metadata, delivery_plan = router_module._postprocess_qqma_output(
+                    reply='raw', metadata={'user_id': 'u1'}, scene='group', user_id='u1', group_id='g1',
+                    message_id='m1', task_type='chat', audit_events=router_events,
+                )
+            finally:
+                router_module.run_qqma_output_postprocessors = original_postprocessors
+                router_module.resolve_qqma_output_delivery_effects = original_resolver
+            assert processed_reply == 'processed\nMEDIA:/tmp/cutscene.png'
+            assert processed_metadata == {'user_id': 'u1'}
+            assert delivery_plan == [{'text': 'generic follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64}]
+            assert router_events == [
+                {'event_type': 'plugin_stage', 'payload': {}},
+                {'event_type': 'qqma_output_delivery_effects_ready', 'payload': {'effects': delivery_plan}},
+            ]
             dispatch_module.plugin_audit = original_audit
 
             from plugins.economy import plugin as economy_module
@@ -231,13 +300,16 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
             economy_result = economy.on_message(PluginContext.from_legacy('', {
                 '_qqa_internal_operation': economy_module.QQMA_OUTPUT_CAT_ITEMS_OPERATION,
                 '_qqa_internal_payload': {
-                    'state': {'reply': 'model reply', 'metadata': {'item_changes': [{'item_id': 'fish'}]}, 'audit_events': [], 'media': []},
+                    'state': {'reply': 'model reply', 'metadata': {'item_changes': [{'item_id': 'fish'}]}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                     'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                 },
             })).payload['decision']
             assert economy_result['outcome'] == 'available'
             assert economy_result['state']['reply'] == '投喂道具库存不足喵，请先去猫猫士多店购买投喂道具。'
-            assert economy_result['state']['metadata']['affinity']['reason_tag'] == 'cat_feeding_inventory_missing'
+            assert 'affinity' not in economy_result['state']['metadata']
+            assert economy_result['state']['metadata']['plugin_effects'] == {
+                'economy': {'item_changes_accepted': False, 'validated_item_changes': []},
+            }
 
             class Memory:
                 def update_possible_scene(self, **kwargs):
@@ -251,7 +323,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 scene_result = persona.on_message(PluginContext.from_legacy('', {
                     '_qqa_internal_operation': persona_module.QQMA_OUTPUT_SCENE_WARDROBE_OPERATION,
                     '_qqa_internal_payload': {
-                        'state': {'reply': 'model reply', 'metadata': {'scene': {'outfit': {'id': 'coat'}}}, 'audit_events': [], 'media': []},
+                        'state': {'reply': 'model reply', 'metadata': {'scene': {'outfit': {'id': 'coat'}}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                         'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                     },
                 })).payload['decision']
@@ -275,7 +347,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
             affinity_result = persona.on_message(PluginContext.from_legacy('', {
                 '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
                 '_qqa_internal_payload': {
-                    'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': []},
+                    'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                     'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                 },
             })).payload['decision']
@@ -303,7 +375,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 malformed_result = persona.on_message(PluginContext.from_legacy('', {
                     '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
                     '_qqa_internal_payload': {
-                        'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': []},
+                        'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                         'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                     },
                 })).payload['decision']
@@ -323,6 +395,45 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+def test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed():
+    from qq_agent_service.app import plugin_dispatch as dispatch_module
+
+    class Runtime:
+        @staticmethod
+        def qqma_output_postprocessors():
+            return [{'plugin': 'persona', 'name': 'notice', 'operation': 'persona.stage.v1', 'order': 10, 'metadata_keys': []}]
+
+        @staticmethod
+        def dispatch_named_legacy(plugin, _content, extras):
+            if extras['_qqa_internal_operation'] == 'persona.stage.v1':
+                state = extras['_qqa_internal_payload']['state']
+                state['delivery_effects'].append({
+                    'plugin': plugin, 'operation': 'persona.notice.v1',
+                    'payload': {'user_id': 'u1', 'affinity_ret': {'chapter_unlocked': True}},
+                })
+                return {'decision': {'outcome': 'available', 'state': state}}
+            assert extras['_qqa_internal_operation'] == 'persona.notice.v1'
+            return {'decision': {'outcome': 'available', 'delivery': {
+                'text': '章节已解锁', 'suppress_affinity_display': True,
+            }}}
+
+    state = dispatch_module.run_qqma_output_postprocessors(
+        {'reply': 'reply', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []},
+        {}, runtime=Runtime(), dispatch=Runtime.dispatch_named_legacy,
+    )
+    assert state['delivery_effects'] == [{
+        'plugin': 'persona', 'operation': 'persona.notice.v1',
+        'payload': {'user_id': 'u1', 'affinity_ret': {'chapter_unlocked': True}},
+    }]
+    resolved = dispatch_module.resolve_qqma_output_delivery_effects(
+        state, {'delivery_anchor': 'out-1'}, runtime=Runtime(), dispatch=Runtime.dispatch_named_legacy,
+    )
+    assert len(resolved) == 1
+    assert resolved[0]['text'] == '章节已解锁'
+    assert resolved[0]['suppress_affinity_display'] is True
+    assert len(resolved[0]['delivery_key']) == 64
 
 
 def test_configured_http_capability_targets_only_its_manifest_plugin():
@@ -1216,6 +1327,7 @@ if __name__ == '__main__':
     test_manifest_from_dict_defines_plugin_contract()
     test_qqma_output_postprocessors_are_targeted_ordered_and_ambiguity_isolated()
     test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
+    test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed()
     test_configured_http_capability_targets_only_its_manifest_plugin()
     test_configured_http_capability_rejects_ambiguous_or_cross_plugin_operations()
     test_configured_http_capability_can_strip_only_top_level_private_keys()

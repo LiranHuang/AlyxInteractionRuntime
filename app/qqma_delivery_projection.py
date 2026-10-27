@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
+
+
+_QQMA_OUTPUT_DELIVERY_KEY = re.compile(r'^[0-9a-f]{64}$')
+_QQMA_OUTPUT_DELIVERY_MAX_EFFECTS = 8
+_QQMA_OUTPUT_DELIVERY_MAX_CHARS = 12_000
 
 
 def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -92,6 +98,57 @@ def skill_reply_delivery_payload(audit_events: list[dict]) -> dict[str, Any]:
     return _first_event_payload(audit_events, 'skill_reply_delivery')
 
 
+def qqma_output_delivery_effects(audit_events: list[dict]) -> list[dict[str, Any]]:
+    """Project Router's opaque, bounded plugin follow-up delivery plan.
+
+    The projection intentionally validates only generic transport fields.  It
+    never decodes a plugin operation or domain payload.
+    """
+    payloads = [
+        event.get('payload')
+        for event in audit_events or []
+        if isinstance(event, dict) and event.get('event_type') == 'qqma_output_delivery_effects_ready'
+    ]
+    if len(payloads) != 1 or not isinstance(payloads[0], dict) or set(payloads[0]) != {'effects'}:
+        return []
+    return validate_qqma_output_delivery_effects(payloads[0].get('effects'))
+
+
+def validate_qqma_output_delivery_effects(raw_effects: Any) -> list[dict[str, Any]]:
+    """Validate one opaque plugin follow-up plan for every QQMA delivery path."""
+    if not isinstance(raw_effects, list) or len(raw_effects) > _QQMA_OUTPUT_DELIVERY_MAX_EFFECTS:
+        return []
+    effects: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for effect in raw_effects:
+        if (
+            not isinstance(effect, dict) or set(effect) != {'text', 'suppress_affinity_display', 'delivery_key'}
+            or not isinstance(effect.get('text'), str) or not effect['text'].strip()
+            or len(effect['text']) > _QQMA_OUTPUT_DELIVERY_MAX_CHARS
+            or type(effect.get('suppress_affinity_display')) is not bool
+            or not isinstance(effect.get('delivery_key'), str)
+            or not _QQMA_OUTPUT_DELIVERY_KEY.fullmatch(effect['delivery_key'])
+            or effect['delivery_key'] in seen_keys
+        ):
+            return []
+        seen_keys.add(effect['delivery_key'])
+        effects.append({
+            'text': effect['text'].strip(),
+            'suppress_affinity_display': effect['suppress_affinity_display'],
+            'delivery_key': effect['delivery_key'],
+        })
+    return effects
+
+
+def outbound_result_confirms_delivery(result: dict[str, Any]) -> bool:
+    """Return the one generic receipt predicate required before follow-ups."""
+    return (
+        bool(result.get('success'))
+        and not bool(result.get('skipped'))
+        and str(result.get('reason') or '') != 'duplicate_suppressed'
+    )
+
+
 def private_main_menu_proactive_job(audit_events: list[dict]) -> dict[str, Any]:
     for event in audit_events or []:
         if not isinstance(event, dict) or event.get('event_type') != 'private_main_menu_proactive_qqma_deferred':
@@ -101,14 +158,6 @@ def private_main_menu_proactive_job(audit_events: list[dict]) -> dict[str, Any]:
         if job_id:
             return {'job_id': job_id, 'owns_job': bool(payload.get('owns_job'))}
     return {}
-
-
-def outbound_result_confirms_delivery(result: dict[str, Any]) -> bool:
-    return (
-        bool(result.get('success'))
-        and not bool(result.get('skipped'))
-        and str(result.get('reason') or '') != 'duplicate_suppressed'
-    )
 
 
 def tail_runtime_from_log(log_path: Path) -> dict[str, Any]:

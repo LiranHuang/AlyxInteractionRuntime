@@ -922,10 +922,11 @@ class PluginHost:
                 self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
                 continue
             for item in raw:
-                if not isinstance(item, dict) or set(item) != {'name', 'operation', 'order'}:
+                if not isinstance(item, dict) or not {'name', 'operation', 'order'}.issubset(item) or set(item) - {'name', 'operation', 'order', 'metadata_keys'}:
                     self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
                     continue
                 name, operation, order = item.get('name'), item.get('operation'), item.get('order')
+                metadata_keys = item.get('metadata_keys', [])
                 if (
                     not isinstance(name, str)
                     or not _QQMA_OUTPUT_POSTPROCESSOR_NAME.fullmatch(name)
@@ -935,6 +936,10 @@ class PluginHost:
                     or isinstance(order, bool)
                     or not isinstance(order, int)
                     or not 0 <= order <= 9999
+                    or not isinstance(metadata_keys, list)
+                    or len(metadata_keys) > 16
+                    or len(set(metadata_keys)) != len(metadata_keys)
+                    or any(not isinstance(key, str) or not _QQMA_WORKER_CONTEXT_KEY.fullmatch(key) for key in metadata_keys)
                 ):
                     self.services.audit('qqma_output_postprocessor_declaration_invalid', plugin=manifest.name)
                     continue
@@ -943,6 +948,7 @@ class PluginHost:
                     'name': name,
                     'operation': operation,
                     'order': order,
+                    'metadata_keys': list(metadata_keys),
                     'manifest_position': self._manifest_position(manifest.name),
                 })
         name_counts: dict[str, int] = {}

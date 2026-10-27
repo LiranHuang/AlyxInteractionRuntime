@@ -8,6 +8,15 @@ from app.air_turn_runtime import (
     _outbound_dedupe_key,
     _should_send_outbound_once,
 )
+from app.qqma_delivery_projection import qqma_output_delivery_effects
+
+
+DELIVERY_KEY_A = 'a' * 64
+DELIVERY_KEY_B = 'b' * 64
+
+
+def _delivery_events(*effects: dict) -> list[dict]:
+    return [{'event_type': 'qqma_output_delivery_effects_ready', 'payload': {'effects': list(effects)}}]
 
 
 class FakeAdapter:
@@ -50,7 +59,8 @@ def _request(*, scene: str = 'group') -> AdapterTurnRequest:
 
 
 def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] | None = None,
-             send_error: bool = False) -> tuple[AirTurnRuntime, dict]:
+             send_error: bool = False, primary_delivered: bool = True,
+             effect_send_error: bool = False) -> tuple[AirTurnRuntime, dict]:
     calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'completions': []}
     adapter = FakeAdapter()
     audit_events = list(events or [])
@@ -67,13 +77,17 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
         calls['group_sends'].append((args, kwargs))
         if send_error:
             raise RuntimeError('transport_down')
-        return {'status_code': 200, 'delivered': True}
+        if effect_send_error and len(calls['group_sends']) > 1:
+            raise RuntimeError('effect_transport_down')
+        return {'status_code': 200, 'delivered': primary_delivered}
 
     def private_send(*args, **kwargs):
         calls['private_sends'].append((args, kwargs))
         if send_error:
             raise RuntimeError('transport_down')
-        return {'status_code': 200, 'delivered': True}
+        if effect_send_error and len(calls['private_sends']) > 1:
+            raise RuntimeError('effect_transport_down')
+        return {'status_code': 200, 'delivered': primary_delivered}
 
     deps = AirTurnDependencies(
         handle_message=handle_message,
@@ -148,10 +162,69 @@ def test_guarded_send_failure_records_error_and_releases() -> None:
     assert failures and failures[0]['exception_type'] == 'RuntimeError'
 
 
+def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
+    effects = _delivery_events(
+        {'text': 'first follow-up', 'suppress_affinity_display': True, 'delivery_key': DELIVERY_KEY_A},
+        {'text': 'second follow-up', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_B},
+    )
+    runtime, calls = _runtime(events=effects)
+    runtime.execute(_request())
+
+    assert [args[1] for args, _kwargs in calls['group_sends']] == ['formatted:hello', 'first follow-up', 'second follow-up']
+    for key, (_args, kwargs) in zip((DELIVERY_KEY_A, DELIVERY_KEY_B), calls['group_sends'][1:]):
+        assert kwargs['source'] == f'qqma_output_delivery_effect:{key}'
+        assert kwargs['context']['qqma_reply'] is False
+        assert kwargs['context']['qqma_output_delivery_effect_key'] == key
+        assert kwargs['dedupe_ttl_seconds'] == 3600
+    assert calls['completions'] == [('menu-1', True, True)]
+
+    private_runtime, private_calls = _runtime(events=effects)
+    private_runtime.execute(_request(scene='private'))
+    assert [args[1] for args, _kwargs in private_calls['private_sends']] == ['formatted:hello', 'first follow-up', 'second follow-up']
+    assert private_calls['private_sends'][1][1]['source'] == f'qqma_output_delivery_effect:{DELIVERY_KEY_A}'
+
+
+def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_run() -> None:
+    effects = _delivery_events({'text': 'follow-up', 'suppress_affinity_display': True, 'delivery_key': DELIVERY_KEY_A})
+    runtime, calls = _runtime(events=effects, primary_delivered=False)
+    runtime.execute(_request())
+    assert len(calls['group_sends']) == 1
+    assert calls['completions'] == [('menu-1', False, True)]
+
+    dry_runtime, dry_calls = _runtime(events=effects, dry_run=True)
+    dry_runtime.execute(_request())
+    assert dry_calls['group_sends'] == []
+    assert dry_calls['completions'] == [('menu-1', False, True)]
+
+
+def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:
+    effects = _delivery_events({'text': 'follow-up', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A})
+    runtime, calls = _runtime(events=effects, effect_send_error=True)
+    runtime.execute(_request())
+    assert len(calls['group_sends']) == 2
+    assert calls['completions'] == [('menu-1', True, True)]
+    assert any(event == 'qqma_output_delivery_effect_send_failed' for event, _payload in calls['audits'])
+
+
+def test_delivery_projection_rejects_malformed_or_duplicate_events() -> None:
+    valid = _delivery_events({'text': 'valid', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A})
+    assert qqma_output_delivery_effects(valid) == [
+        {'text': 'valid', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A},
+    ]
+    assert qqma_output_delivery_effects(valid + valid) == []
+    assert qqma_output_delivery_effects(_delivery_events({
+        'text': '', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A,
+    })) == []
+
+
 if __name__ == '__main__':
     test_group_turn_uses_router_delivery_context_and_releases_after_delivery()
     test_private_dry_run_keeps_quote_and_never_sends()
     test_suppressed_reply_releases_without_delivery()
     test_air_runtime_preserves_always_send_dedupe_key_contract()
     test_guarded_send_failure_records_error_and_releases()
+    test_delivery_effects_follow_confirmed_primary_in_declared_order()
+    test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_run()
+    test_delivery_effect_send_failure_is_isolated_after_primary()
+    test_delivery_projection_rejects_malformed_or_duplicate_events()
     print('OK: AIR turn runtime dispatch and delivery contracts verified')

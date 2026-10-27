@@ -5,8 +5,6 @@ import re
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
-from qq_agent_service.app.user_profile_service import MAX_CHAPTER_PROGRESS_DELTA
-
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
@@ -21,42 +19,12 @@ CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-DEFAULT_AFFINITY_META: dict[str, Any] = {
-    'delta': 0,
-    'delta_affinity': 0,
-    'delta_trust': 0,
-    'event_type': 'casual',
-    'scene_id': '',
-    'branch_flag': '',
-    'chapter_progress_delta': None,
-    'confidence': 0.5,
-    'reason_tag': 'unclear',
-    'key_memory': '',
-    'key_memories': [],
-}
 DEFAULT_MESSAGE_CONFIDENCE_META: dict[str, Any] = {
     'score': 0.5,
     'stance': 'uncertain',
 }
-DEFAULT_SCENE_META: dict[str, Any] = {
-    'number': 1,
-    'text': '',
-    'confidence': 0.5,
-}
-
-
-def _default_affinity_meta() -> dict[str, Any]:
-    out = dict(DEFAULT_AFFINITY_META)
-    out['key_memories'] = []
-    return out
-
-
 def _default_message_confidence_meta() -> dict[str, Any]:
     return dict(DEFAULT_MESSAGE_CONFIDENCE_META)
-
-
-def _default_scene_meta() -> dict[str, Any]:
-    return dict(DEFAULT_SCENE_META)
 
 
 def _metadata_action_list(value: Any) -> list[dict[str, Any]]:
@@ -74,6 +42,27 @@ def _jsonish_to_value(value: Any) -> Any:
         return json.loads(text)
     except Exception:
         return value
+
+
+def _bounded_opaque_metadata(value: Any, *, max_bytes: int = 8_000) -> Any | None:
+    """Carry bounded model metadata without interpreting a plugin's schema.
+
+    Reply extraction is framework work.  The schema and aliases of output
+    fields such as ``scene``, ``affinity`` and ``item_changes`` belong to their
+    respective plugins, so this helper deliberately performs no domain
+    normalization beyond JSON serializability and a size bound.
+    """
+    candidate = _jsonish_to_value(value)
+    try:
+        encoded = json.dumps(candidate, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        return None
+    if len(encoded.encode('utf-8')) > max_bytes:
+        return None
+    try:
+        return json.loads(encoded)
+    except Exception:
+        return None
 
 
 def _peel_leading_media_directives(text: str) -> tuple[str, list[str]]:
@@ -177,113 +166,6 @@ def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) 
     return out
 
 
-def _normalize_item_changes_meta(value: Any) -> list[dict[str, Any]]:
-    """Keep untrusted item changes structural; plugin stages own catalog policy."""
-    if not isinstance(value, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for raw in value[:8]:
-        if not isinstance(raw, dict):
-            continue
-        row: dict[str, Any] = {}
-        item_id = str(raw.get('item_id') or raw.get('id') or '').strip()[:120]
-        name = str(raw.get('name') or raw.get('item') or raw.get('item_name') or '').strip()[:120]
-        if item_id:
-            row['item_id'] = item_id
-        if name:
-            row['name'] = name
-        if not row:
-            continue
-        for source_name in ('delta', 'count_delta', 'change'):
-            if source_name not in raw:
-                continue
-            try:
-                row['delta'] = max(-99, min(99, int(raw.get(source_name) or 0)))
-            except (TypeError, ValueError):
-                row['delta'] = 0
-            break
-        if 'delta' not in row:
-            action = str(raw.get('action') or raw.get('op') or raw.get('operation') or '').strip().lower()[:40]
-            if action:
-                row['action'] = action
-            for quantity_name in ('quantity', 'count', 'qty', 'amount'):
-                if quantity_name not in raw:
-                    continue
-                try:
-                    row['quantity'] = max(1, min(99, int(raw.get(quantity_name) or 1)))
-                except (TypeError, ValueError):
-                    row['quantity'] = 1
-                break
-        reason = str(raw.get('reason') or raw.get('reason_tag') or '').strip()[:120]
-        if reason:
-            row['reason'] = reason
-        out.append(row)
-    return out
-
-
-def _normalize_affinity_meta(value: Any) -> dict[str, Any] | None:
-    value = _jsonish_to_value(value)
-    if not isinstance(value, dict):
-        return None
-    raw_delta_aff = value.get('delta_affinity', value.get('delta', 0))
-    raw_delta_trust = value.get('delta_trust', 0)
-    try:
-        delta_affinity = int(raw_delta_aff)
-    except Exception:
-        delta_affinity = 0
-    try:
-        delta_trust = int(raw_delta_trust)
-    except Exception:
-        delta_trust = 0
-    delta_affinity = max(-3, min(3, delta_affinity))
-    delta_trust = max(-3, min(3, delta_trust))
-    raw_conf = value.get('confidence', 0.5)
-    try:
-        confidence = float(raw_conf)
-    except Exception:
-        confidence = 0.5
-    confidence = max(0.0, min(1.0, confidence))
-    reason_tag = str(value.get('event_tag', value.get('reason_tag', 'unclear')) or 'unclear')[:40]
-    event_type = str(value.get('event_type', 'casual') or 'casual')[:40]
-    scene_id = str(value.get('scene_id', '') or '')[:64]
-    branch_flag = str(value.get('branch_flag', '') or '')[:64]
-    key_memory = str(value.get('key_memory') or value.get('memory') or '').strip()[:120]
-    key_memories = _normalize_string_list(value.get('key_memories') or value.get('memories'), limit=4, item_limit=120)
-    chapter_unlock = value.get('chapter_unlock') if isinstance(value.get('chapter_unlock'), dict) else {}
-    if chapter_unlock:
-        chapter_unlock = {
-            'requested': bool(chapter_unlock.get('requested', chapter_unlock.get('unlock', chapter_unlock.get('chapter_unlocked', False)))),
-            'target_chapter': chapter_unlock.get('target_chapter', chapter_unlock.get('chapter', 0)),
-            'field': str(chapter_unlock.get('field') or chapter_unlock.get('unlock_field') or '').strip()[:80],
-            'event_id': str(chapter_unlock.get('event_id') or chapter_unlock.get('scene_id') or '').strip()[:80],
-            'interaction_type': str(chapter_unlock.get('interaction_type') or chapter_unlock.get('type') or '').strip()[:40],
-            'evidence': str(chapter_unlock.get('evidence') or chapter_unlock.get('reason') or '').strip()[:240],
-            'image_prompt': str(chapter_unlock.get('image_prompt') or chapter_unlock.get('prompt') or '').strip()[:500],
-            'confidence': chapter_unlock.get('confidence', value.get('confidence', 0.5)),
-        }
-    cpd_raw = value.get('chapter_progress_delta', value.get('progress_delta', None))
-    chapter_progress_delta = None
-    if cpd_raw is not None:
-        try:
-            chapter_progress_delta = max(0, min(MAX_CHAPTER_PROGRESS_DELTA, int(cpd_raw)))
-        except Exception:
-            chapter_progress_delta = None
-    return {
-        'delta': delta_affinity,
-        'delta_affinity': delta_affinity,
-        'delta_trust': delta_trust,
-        'event_type': event_type,
-        'scene_id': scene_id,
-        'branch_flag': branch_flag,
-        'chapter_progress_delta': chapter_progress_delta,
-        'confidence': confidence,
-        'reason_tag': reason_tag,
-        'key_memory': key_memory,
-        'key_memories': key_memories,
-        'chapter_unlock': chapter_unlock,
-    }
-
-
 def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
     value = _jsonish_to_value(value)
     if isinstance(value, (int, float, str)):
@@ -303,38 +185,6 @@ def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
     if stance not in {'believe', 'question', 'uncertain'}:
         stance = 'uncertain'
     return {'score': score, 'stance': stance}
-
-
-def _normalize_scene_meta(value: Any) -> dict[str, Any] | None:
-    value = _jsonish_to_value(value)
-    if not isinstance(value, dict):
-        return None
-    current = value.get('current') if isinstance(value.get('current'), dict) else value
-    try:
-        number = int(current.get('number', 1))
-        confidence = float(current.get('confidence'))
-    except (TypeError, ValueError):
-        return None
-    if number < 1 or number > 3:
-        return None
-    text = str(current.get('text') if 'text' in current else current.get('scene') or '').strip()[:160]
-    out: dict[str, Any] = {'number': number, 'text': text, 'confidence': max(0.0, min(1.0, confidence))}
-    raw_outfit = value.get('outfit')
-    if isinstance(raw_outfit, dict):
-        action = str(raw_outfit.get('action') or '').strip().lower()[:40]
-        if action in {'add', 'add_and_set_current', 'set_current'}:
-            outfit: dict[str, Any] = {'action': action}
-            outfit_id = str(raw_outfit.get('id') or raw_outfit.get('outfit_id') or '').strip()[:80]
-            name = ' '.join(str(raw_outfit.get('name') or '').split())[:120]
-            prompt = ' '.join(str(raw_outfit.get('prompt') or raw_outfit.get('description') or '').split())[:500]
-            if outfit_id:
-                outfit['id'] = outfit_id
-            if name:
-                outfit['name'] = name
-            if prompt:
-                outfit['prompt'] = prompt
-            out['outfit'] = outfit
-    return out
 
 
 def _normalize_memory_build_evidence_item(value: Any) -> dict[str, Any] | None:
@@ -407,53 +257,44 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
     while depth < max_depth:
         if isinstance(current, dict):
             nested_metadata = current.get('metadata') if isinstance(current.get('metadata'), dict) else {}
-            if nested_metadata:
+            for candidate in (current, nested_metadata):
+                if not candidate:
+                    continue
+                if 'reason' in candidate and 'reason' not in found:
+                    found['reason'] = str(candidate.get('reason') or '').strip()[:160]
                 for safety_key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation'):
-                    if safety_key in nested_metadata and 'canonical_safety_verdict' not in found:
-                        found['canonical_safety_verdict'] = nested_metadata.get(safety_key)
-                for learning_key in ('meme_learning',):
-                    if learning_key in nested_metadata and learning_key not in found and isinstance(nested_metadata.get(learning_key), dict):
-                        found[learning_key] = nested_metadata.get(learning_key)
-            if 'reason' in current and 'reason' not in found:
-                found['reason'] = str(current.get('reason') or '').strip()[:160]
-            for safety_key in ('canonical_safety_verdict', 'safety_verdict', 'moderation_verdict', 'canonical_moderation'):
-                if safety_key in current and 'canonical_safety_verdict' not in found:
-                    found['canonical_safety_verdict'] = current.get(safety_key)
-            if 'user_id' in current and not found.get('user_id'):
-                uid = _normalize_reply_user_id(current.get('user_id'))
-                if uid:
-                    found['user_id'] = uid
-            if 'message_id' in current and not found.get('message_id'):
-                mid = _normalize_reply_message_id(current.get('message_id'))
-                if mid:
-                    found['message_id'] = mid
-            if 'message_confidence' in current and not isinstance(found.get('message_confidence'), dict):
-                message_confidence = _normalize_message_confidence_meta(current.get('message_confidence'))
-                if message_confidence:
-                    found['message_confidence'] = message_confidence
-            if 'scene' in current and not isinstance(found.get('scene'), dict):
-                scene = _normalize_scene_meta(current.get('scene'))
-                if scene:
-                    found['scene'] = scene
-            if 'affinity' in current and not isinstance(found.get('affinity'), dict):
-                affinity = _normalize_affinity_meta(current.get('affinity'))
-                if affinity:
-                    found['affinity'] = affinity
-            if 'item_changes' in current and not isinstance(found.get('item_changes'), list):
-                raw_changes = _jsonish_to_value(current.get('item_changes'))
-                item_changes = _normalize_item_changes_meta(raw_changes)
-                found['item_changes'] = item_changes
-            if 'moderation_actions' in current and not isinstance(found.get('moderation_actions'), list):
-                raw_actions = _jsonish_to_value(current.get('moderation_actions'))
-                moderation_actions = _metadata_action_list(raw_actions)
-                found['moderation_actions'] = moderation_actions
-            if 'memory_build_evidence' in current and 'memory_build_evidence' not in found:
-                memory_build_evidence = _normalize_memory_build_evidence_meta(current.get('memory_build_evidence'))
-                if memory_build_evidence:
-                    found['memory_build_evidence'] = memory_build_evidence
-            for learning_key in ('meme_learning',):
-                if learning_key in current and learning_key not in found and isinstance(current.get(learning_key), dict):
-                    found[learning_key] = current.get(learning_key)
+                    if safety_key in candidate and 'canonical_safety_verdict' not in found:
+                        found['canonical_safety_verdict'] = candidate.get(safety_key)
+                if 'user_id' in candidate and not found.get('user_id'):
+                    uid = _normalize_reply_user_id(candidate.get('user_id'))
+                    if uid:
+                        found['user_id'] = uid
+                if 'message_id' in candidate and not found.get('message_id'):
+                    mid = _normalize_reply_message_id(candidate.get('message_id'))
+                    if mid:
+                        found['message_id'] = mid
+                if 'message_confidence' in candidate and not isinstance(found.get('message_confidence'), dict):
+                    message_confidence = _normalize_message_confidence_meta(candidate.get('message_confidence'))
+                    if message_confidence:
+                        found['message_confidence'] = message_confidence
+                # These three values are opaque at the AIR boundary.  Their
+                # schema, aliases, defaults and mutation policy are owned by
+                # the opted-in output plugins.
+                for plugin_key in ('scene', 'affinity', 'item_changes'):
+                    if plugin_key in candidate and plugin_key not in found:
+                        opaque = _bounded_opaque_metadata(candidate.get(plugin_key))
+                        if opaque is not None:
+                            found[plugin_key] = opaque
+                if 'moderation_actions' in candidate and not isinstance(found.get('moderation_actions'), list):
+                    raw_actions = _jsonish_to_value(candidate.get('moderation_actions'))
+                    moderation_actions = _metadata_action_list(raw_actions)
+                    found['moderation_actions'] = moderation_actions
+                if 'memory_build_evidence' in candidate and 'memory_build_evidence' not in found:
+                    memory_build_evidence = _normalize_memory_build_evidence_meta(candidate.get('memory_build_evidence'))
+                    if memory_build_evidence:
+                        found['memory_build_evidence'] = memory_build_evidence
+                if 'meme_learning' in candidate and 'meme_learning' not in found and isinstance(candidate.get('meme_learning'), dict):
+                    found['meme_learning'] = candidate.get('meme_learning')
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -559,53 +400,35 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
         mid = _normalize_reply_message_id(m.group(2))
         if mid:
             found['message_id'] = mid
-    m = re.search(r'(?is)["\']message_confidence["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            message_confidence = _normalize_message_confidence_meta(json.loads(m.group(2)))
-        except Exception:
-            message_confidence = None
-        if message_confidence:
-            found['message_confidence'] = message_confidence
-    m = re.search(r'(?is)["\']message_confidence["\']\s*[:：]\s*(\{.*?\})\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            message_confidence = _normalize_message_confidence_meta(json.loads(m.group(1)))
-        except Exception:
-            message_confidence = None
-        if message_confidence:
-            found['message_confidence'] = message_confidence
-    m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(["\'])(\{.*?\})\1\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            affinity = _normalize_affinity_meta(json.loads(m.group(2)))
-        except Exception:
-            affinity = None
-        if affinity:
-            found['affinity'] = affinity
-    m = re.search(r'(?is)["\']affinity["\']\s*[:：]\s*(\{.*?\})\s*(?:\}|$)', s)
-    if m:
-        try:
-            affinity = _normalize_affinity_meta(json.loads(m.group(1)))
-        except Exception:
-            affinity = None
-        if affinity:
-            found['affinity'] = affinity
-    m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            item_changes = _normalize_item_changes_meta(json.loads(m.group(2)))
-        except Exception:
-            item_changes = []
-        found['item_changes'] = item_changes
-    m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
-    if m:
-        try:
-            item_changes = _normalize_item_changes_meta(json.loads(m.group(1)))
-        except Exception:
-            item_changes = []
-        if item_changes:
-            found['item_changes'] = item_changes
+    for name, opening, closing in (
+        ('message_confidence', r'\{', r'\}'),
+        ('scene', r'\{', r'\}'),
+        ('affinity', r'\{', r'\}'),
+        ('item_changes', r'\[', r'\]'),
+    ):
+        # Recovery for a malformed but still bounded JSON shell.  This only
+        # restores JSON structure; domain plugins own field normalization.
+        for pattern in (
+            rf'(?is)["\']{name}["\']\s*[:：]\s*(["\'])({opening}.*?{closing})\1\s*(?:[,}}]|$)',
+            rf'(?is)["\']{name}["\']\s*[:：]\s*({opening}.*?{closing})\s*(?:[,}}]|$)',
+        ):
+            match = re.search(pattern, s)
+            if not match:
+                continue
+            raw = match.group(2) if match.lastindex == 2 else match.group(1)
+            try:
+                parsed = json.loads(raw)
+            except Exception:
+                continue
+            opaque = _bounded_opaque_metadata(parsed)
+            if opaque is not None:
+                if name == 'message_confidence':
+                    normalized = _normalize_message_confidence_meta(opaque)
+                    if normalized:
+                        found[name] = normalized
+                else:
+                    found[name] = opaque
+            break
     m = re.search(r'(?is)["\']moderation_actions["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
     if m:
         try:
@@ -702,12 +525,12 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out['reason'] = str(raw.get('reason') or '').strip()[:160]
     message_confidence = _normalize_message_confidence_meta(raw.get('message_confidence')) if 'message_confidence' in raw else None
     out['message_confidence'] = message_confidence if isinstance(message_confidence, dict) else _default_message_confidence_meta()
-    scene = _normalize_scene_meta(raw.get('scene')) if 'scene' in raw else None
-    out['scene'] = scene if isinstance(scene, dict) else _default_scene_meta()
-    affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
-    out['affinity'] = affinity if isinstance(affinity, dict) else _default_affinity_meta()
-    raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
-    out['item_changes'] = _normalize_item_changes_meta(raw_changes)
+    for plugin_key in ('scene', 'affinity', 'item_changes'):
+        if plugin_key not in raw:
+            continue
+        opaque = _bounded_opaque_metadata(raw.get(plugin_key))
+        if opaque is not None:
+            out[plugin_key] = opaque
     raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []
     out['moderation_actions'] = _metadata_action_list(raw_moderation_actions)
     # Emit one bounded safety binding; never pass model-private safety fields.
