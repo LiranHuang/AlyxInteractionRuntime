@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_wotb_bindings_path
@@ -22,10 +23,27 @@ from qq_agent_service.app import asset_service
 from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.merit_wallet import MeritError
-from qq_agent_service.app.outbound_service import send_group_segments
 from qq_agent_service.app.time_service import beijing_now
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('deer framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
+
+
+def send_group_segments(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    return _framework_bridge().send_group_segments(*args, **kwargs)
+
+
 STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'deer_checkin.json'
 LOCK_PATH = STATE_DIR / 'deer_checkin.lock'
