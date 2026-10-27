@@ -30,15 +30,14 @@ def _load_main():
 def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
     main = _load_main()
     captured: dict[str, object] = {}
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
-    old_validate = main.validate_snowluma_inbound_account
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
+    old_validate = main.QQ_ADAPTER_RUNTIME.validate_inbound_account
     old_group_gate = main.group_message_access_decision
     old_reply_check = main._message_replies_to_bot
     old_guarded = main._process_snowluma_message_guarded
     old_audit = main.audit
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 9})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False).with_inbound_account_validator(lambda self_id: (True, '', {'generation': 9}))
         main.group_message_access_decision = lambda group_id: (True, '')
         main._message_replies_to_bot = lambda segments, self_id: (True, {
             'ok': True,
@@ -81,8 +80,7 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
         assert isinstance(args, tuple), captured
         assert args[-1] is True, args
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
-        main.validate_snowluma_inbound_account = old_validate
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled).with_inbound_account_validator(old_validate)
         main.group_message_access_decision = old_group_gate
         main._message_replies_to_bot = old_reply_check
         main._process_snowluma_message_guarded = old_guarded
@@ -98,14 +96,14 @@ def test_reply_to_non_bot_does_not_become_bot_mention() -> None:
                 'user_id': 1558650100,
                 'sender': {'user_id': 1558650100, 'nickname': 'Xx.', 'card': '总部 NuyoahXWX'},
             }}}
-    old_client = main.get_snowluma_client
+    old_client = main.QQ_ADAPTER_RUNTIME.client
     try:
-        main.get_snowluma_client = lambda: FakeClient()
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(FakeClient())
         hit, info = main._message_replies_to_bot([{'type': 'reply', 'data': {'id': '-415199637'}}], '2267236706')
         assert hit is False
         assert info['quoted_user_id'] == '1558650100', info
     finally:
-        main.get_snowluma_client = old_client
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
 
 
 

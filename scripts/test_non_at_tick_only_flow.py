@@ -26,8 +26,8 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
     captured: list[dict] = []
     dispatched: list[tuple] = []
     originals = {
-        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'validate': main.validate_snowluma_inbound_account,
+        'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'guarded': main._process_snowluma_message_guarded,
@@ -35,8 +35,8 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'audit': main.audit,
     }
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
@@ -59,8 +59,8 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         assert captured, 'ordinary group traffic must remain available to the proactive memory owner'
         assert dispatched == [], 'ordinary non-@ ingress must never create an immediate QQMA route'
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth']
-        main.validate_snowluma_inbound_account = originals['validate']
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['validate'])
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
         main._process_snowluma_message_guarded = originals['guarded']
@@ -73,8 +73,8 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
     captured: list[dict] = []
     sent: list[str] = []
     originals = {
-        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'validate': main.validate_snowluma_inbound_account,
+        'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'session': main.handle_qqma_session_control,
@@ -84,8 +84,8 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         'audit': main.audit,
     }
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
@@ -122,8 +122,8 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         assert captured == []
         assert sent == ['已重置', '农场已打开']
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth']
-        main.validate_snowluma_inbound_account = originals['validate']
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['validate'])
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
         main.handle_qqma_session_control = originals['session']

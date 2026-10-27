@@ -46,11 +46,11 @@ def run() -> dict:
 
         old_get = app_framework_bridge.get_snowluma_client
         old_audit = m.audit
-        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
             app_framework_bridge.get_snowluma_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             client = TestClient(m.app)
             response = client.post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request',
@@ -70,7 +70,7 @@ def run() -> dict:
         finally:
             app_framework_bridge.get_snowluma_client = old_get
             m.audit = old_audit
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     def test_friend_request_webhook_empty_verification_still_auto_approves() -> None:
         calls: list[tuple[str, bool, str]] = []
@@ -83,11 +83,11 @@ def run() -> dict:
 
         old_get = app_framework_bridge.get_snowluma_client
         old_audit = m.audit
-        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
             app_framework_bridge.get_snowluma_client = lambda: Client()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             client = TestClient(m.app)
             response = client.post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request',
@@ -105,7 +105,7 @@ def run() -> dict:
         finally:
             app_framework_bridge.get_snowluma_client = old_get
             m.audit = old_audit
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     def test_friend_request_webhook_preserves_remote_rejection_as_processed_failure() -> None:
         calls: list[tuple[str, bool, str]] = []
@@ -116,10 +116,10 @@ def run() -> dict:
                 return {'ok': False, 'status_code': 403, 'error': 'request expired'}
 
         old_get = app_framework_bridge.get_snowluma_client
-        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         try:
             app_framework_bridge.get_snowluma_client = lambda: Client()
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request', 'request_type': 'friend', 'self_id': '2267236706', 'flag': 'friend-rejected',
             })
@@ -130,7 +130,7 @@ def run() -> dict:
             assert calls == [('friend-rejected', True, '')], calls
         finally:
             app_framework_bridge.get_snowluma_client = old_get
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     def test_doubt_friend_request_poll_reads_verification_and_auto_approves_empty_too() -> None:
         calls: list[tuple[str, bool]] = []
@@ -210,7 +210,7 @@ def run() -> dict:
         logs: list[tuple[str, dict]] = []
         old_runtime = m.plugin_runtime
         old_audit = m.audit
-        old_auth_enabled = m.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+        old_auth_enabled = m.QQ_ADAPTER_RUNTIME.auth.enabled
         old_poll_get = app_framework_bridge.get_snowluma_client
         try:
             class FailedRuntime:
@@ -222,7 +222,7 @@ def run() -> dict:
 
             m.plugin_runtime = lambda: FailedRuntime()
             m.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
             response = TestClient(m.app).post('/api/v1/webhooks/snowluma', json={
                 'post_type': 'request', 'request_type': 'friend', 'self_id': '2267236706', 'flag': 'friend-fail',
             })
@@ -241,7 +241,7 @@ def run() -> dict:
         finally:
             m.plugin_runtime = old_runtime
             m.audit = old_audit
-            m.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+            m.QQ_ADAPTER_RUNTIME = m.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
             app_framework_bridge.get_snowluma_client = old_poll_get
 
     def test_new_friend_private_message_gets_main_menu() -> None:

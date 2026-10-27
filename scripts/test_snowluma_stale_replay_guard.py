@@ -31,13 +31,13 @@ def test_snowluma_stale_replay_message_is_ignored_before_routing() -> None:
     main = _load_main()
     logs: list[tuple[str, dict]] = []
     old_audit = main.audit
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
-    old_validate = main.validate_snowluma_inbound_account
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
+    old_validate = main.QQ_ADAPTER_RUNTIME.validate_inbound_account
     old_load = main.load_runtime_config
     try:
         main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 7})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda self_id: (True, '', {'generation': 7}))
         main.load_runtime_config = lambda: {
             'acl': {'allowed_groups': ['469117293']},
             'groups': {'registry': {'469117293': {'enabled': True, 'features': {'chat': True}}}},
@@ -64,8 +64,8 @@ def test_snowluma_stale_replay_message_is_ignored_before_routing() -> None:
         assert 'inbound_snowluma_envelope' not in event_types, event_types
     finally:
         main.audit = old_audit
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
-        main.validate_snowluma_inbound_account = old_validate
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(old_validate)
         main.load_runtime_config = old_load
 
 

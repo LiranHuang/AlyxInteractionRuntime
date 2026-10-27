@@ -40,11 +40,9 @@ from qq_agent_service.app.admin_console import (
 )
 from qq_agent_service.app.qq_at_mentions import has_qq_at  # type: ignore
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled  # type: ignore
-from qq_agent_service.app.config_service import get_snowluma_adapter_config_path, group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
+from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
-from qq_agent_service.app.snowluma_client import get_snowluma_client  # type: ignore
-from qq_agent_service.app.snowluma_account_runtime import validate_snowluma_inbound_account, is_bot_user_id
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
@@ -76,12 +74,10 @@ from app.adapters.qqbot_adapter import (
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
-from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments
-from bridge.envelope import normalize_snowluma_event
+from app.adapter_runtime import build_qq_adapter_runtime
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
-SNOWLUMA_CFG = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
@@ -135,8 +131,7 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
 
 
 
-snowluma_adapter = SnowlumaAdapter(
-    SNOWLUMA_CFG,
+QQ_ADAPTER_RUNTIME = build_qq_adapter_runtime(
     public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
 )
 
@@ -265,14 +260,13 @@ async def _startup_plugin_lifecycle_coordinator() -> None:
     await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_mirror')
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
     if bool(history_cfg.get('enabled', True)):
-        snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
         acl_cfg = (CFG.get('acl') or {}) if isinstance(CFG, dict) else {}
         start_private_history_reconciler(
-            client=get_snowluma_client(),
+            client=QQ_ADAPTER_RUNTIME.client,
             config=history_cfg,
             priority_user_ids=list(acl_cfg.get('private_allowed_users') or []),
-            auth_header=str(snowluma_auth.get('header_name') or 'Authorization'),
-            auth_token=str(snowluma_auth.get('token') or ''),
+            auth_header=QQ_ADAPTER_RUNTIME.auth.header_name,
+            auth_token=QQ_ADAPTER_RUNTIME.auth.token,
         )
     await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_history')
 
@@ -390,7 +384,7 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
         return False, {}
     info: dict[str, Any] = {'quote_message_id': reply_id}
     try:
-        result = get_snowluma_client().get_msg(reply_id)
+        result = QQ_ADAPTER_RUNTIME.client.get_msg(reply_id)
     except Exception as exc:
         info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
         return False, info
@@ -423,7 +417,7 @@ def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -
         'quoted_sender_card': str(sender.get('card') or '')[:80],
     })
     sid = str(self_id or '').strip()
-    return bool(quoted_user_id and (quoted_user_id == sid or is_bot_user_id(quoted_user_id))), info
+    return bool(quoted_user_id and (quoted_user_id == sid or QQ_ADAPTER_RUNTIME.is_self_user_id(quoted_user_id))), info
 
 
 def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
@@ -717,7 +711,7 @@ def _process_snowluma_message_async(envelope: dict[str, Any], body: dict[str, An
             'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
         }
         if staging_outbound_dry_run():
-            would_send_payload = snowluma_adapter.to_snowluma_payload(envelope_out, {'snowluma': {'message_scene': 'group' if scene == 'group' else 'private'}})
+            would_send_payload = QQ_ADAPTER_RUNTIME.outbound_payload(envelope_out, scene=scene)
             sent.append({'dry_run': True, 'would_send_payload': would_send_payload})
             audit('outbound_dry_run', {'message_id': envelope_out.get('message_id'), 'content_type': envelope_out.get('content_type'), 'channel': envelope_out.get('channel'), 'would_send_payload': would_send_payload, 'dedupe_key': dedupe_key})
         else:
@@ -1064,7 +1058,7 @@ async def qqbot_webhook(request: Request):
     native_user_id = str(payload.get('sender_openid') or '').strip()
     if is_qqbot_self(native_user_id):
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'})
-    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, snowluma_cfg=SNOWLUMA_CFG)
+    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, snowluma_cfg={QQ_ADAPTER_RUNTIME.provider_id: dict(QQ_ADAPTER_RUNTIME.provider_config)})
     if bool(overlap.get('suppressed')):
         audit('qqbot_ingress_suppressed_onebot_active', {
             'message_id': str(payload.get('message_id') or ''),
@@ -1097,13 +1091,11 @@ async def qqbot_webhook(request: Request):
             'reason': 'qqbot_user_identity_unresolved',
             'message_id': str(payload.get('message_id') or ''),
         })
-    snowluma_auth = SNOWLUMA_CFG.get('snowluma', {}).get('auth', {}) if isinstance(SNOWLUMA_CFG.get('snowluma'), dict) else {}
-    header_name = str(snowluma_auth.get('header_name') or 'Authorization')
     synthetic_request = _json_request(
         body,
         path='/api/v1/webhooks/snowluma',
         headers={
-            header_name: str(snowluma_auth.get('token') or ''),
+            QQ_ADAPTER_RUNTIME.auth.header_name: QQ_ADAPTER_RUNTIME.auth.token,
             'x-qqagent-transport': 'qqbot',
         },
     )
@@ -1126,12 +1118,12 @@ async def qqbot_webhook(request: Request):
 async def snowluma_webhook(request: Request):
     ingress_started_at = time.time()
     body = await request.json()
-    header_token = request.headers.get(SNOWLUMA_CFG['snowluma']['auth']['header_name'], '')
+    header_token = request.headers.get(QQ_ADAPTER_RUNTIME.auth.header_name, '')
     query_token = request.query_params.get('token', '')
-    expected_token = SNOWLUMA_CFG['snowluma']['auth']['token']
-    if SNOWLUMA_CFG['snowluma']['auth']['enabled'] and header_token != expected_token and query_token != expected_token:
+    expected_token = QQ_ADAPTER_RUNTIME.auth.token
+    if QQ_ADAPTER_RUNTIME.auth.enabled and header_token != expected_token and query_token != expected_token:
         raise HTTPException(status_code=401, detail='bad_snowluma_token')
-    runtime_getter = getattr(get_snowluma_client(), 'effective_runtime', None)
+    runtime_getter = getattr(QQ_ADAPTER_RUNTIME.client, 'effective_runtime', None)
     configured_onebot_runtime = str(runtime_getter() if callable(runtime_getter) else 'snowluma').strip().lower()
     ingress_transport = str(request.headers.get('x-qqagent-transport') or configured_onebot_runtime).strip().lower()
     if ingress_transport not in {'snowluma', 'snowluma_history', 'qqbot'}:
@@ -1143,7 +1135,7 @@ async def snowluma_webhook(request: Request):
         raise HTTPException(status_code=400, detail='invalid_transport')
 
     if ingress_transport in {'snowluma', 'snowluma_history'}:
-        account_ok, account_error, account_state = validate_snowluma_inbound_account(body.get('self_id'))
+        account_ok, account_error, account_state = QQ_ADAPTER_RUNTIME.validate_inbound_account(body.get('self_id'))
         if not account_ok:
             audit('inbound_snowluma_account_ignored', {
                 'transport': ingress_transport,
@@ -1236,7 +1228,7 @@ async def snowluma_webhook(request: Request):
 
     if post_type == 'message':
         scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
-        dedupe_content = str(body.get('raw_message') or snowluma_message_to_text(body.get('message')) or '')
+        dedupe_content = str(body.get('raw_message') or QQ_ADAPTER_RUNTIME.message_to_text(body.get('message')) or '')
         if should_suppress_duplicate_inbound(
             scene=scene_for_dedupe,
             user_id=str(body.get('user_id') or ''),
@@ -1262,8 +1254,8 @@ async def snowluma_webhook(request: Request):
         ):
             return JSONResponse({'accepted': True, 'handled': True, ingress_gate['response_key']: ingress_gate['result']})
 
-    route_key = SNOWLUMA_CFG['snowluma']['mapping']['group_scene_route'] if body.get('message_type') == 'group' else SNOWLUMA_CFG['snowluma']['mapping']['private_scene_route']
-    envelope = normalize_snowluma_event(body, route_key)
+    route_key = QQ_ADAPTER_RUNTIME.route_key_for_message_type(body.get('message_type'))
+    envelope = QQ_ADAPTER_RUNTIME.normalize_event(body, route_key)
     envelope_metadata = envelope.setdefault('metadata', {})
     if ingress_transport in {'snowluma', 'snowluma_history'} and isinstance(envelope_metadata, dict):
         envelope_metadata['snowluma_account_generation'] = int(body.get('_qqagent_snowluma_generation') or 0)

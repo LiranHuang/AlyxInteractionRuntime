@@ -118,7 +118,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
     logs: list[tuple[str, dict]] = []
     old_load = config_service.load_runtime_config
     old_audit = main.audit
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
         config_service.load_runtime_config = lambda: {
             'acl': {'allowed_groups': ['1072756612']},
@@ -130,7 +130,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
             },
         }
         main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message',
             'message_type': 'group',
@@ -150,7 +150,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
     finally:
         config_service.load_runtime_config = old_load
         main.audit = old_audit
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
 
 def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
@@ -158,7 +158,7 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
     logs: list[tuple[str, dict]] = []
     old_load = main.load_runtime_config
     old_audit = main.audit
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     old_handle_message = main.handle_message
     try:
         main.load_runtime_config = lambda: {
@@ -169,7 +169,7 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
         }
         main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
         main.handle_message = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('ACL-blacklisted user must not enter QQA routing'))
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         assert main._message_user_reception_gate('2737433832') == (False, 'user_blacklisted')
         assert main._message_user_reception_gate('2737433833') == (True, '')
         for message_type, group_id in (('group', '1072756612'), ('private', '')):
@@ -193,7 +193,7 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
         main.load_runtime_config = old_load
         main.audit = old_audit
         main.handle_message = old_handle_message
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
 
 if __name__ == '__main__':

@@ -328,8 +328,8 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
     temporary, original = _reservation_state()
     sent: list[tuple] = []
     originals = {
-        'auth_enabled': main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'account': main_runtime.validate_snowluma_inbound_account,
+        'auth_enabled': main_runtime.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'account': main_runtime.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
@@ -341,8 +341,8 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
     identity = {'namespace': 'native.qqma_session_control', 'transport': 'snowluma', 'scene': 'group', 'user_id': '534612161', 'group_id': '111840729'}
     try:
         assert control_reservations.record({'tokens': ['2'], 'expires_at': int(time.time()) + 60}, **identity)
-        main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main_runtime.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
@@ -366,8 +366,8 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         assert response.json() == {'accepted': True, 'handled': True, 'reason': 'qqma_session_control'}, response.json()
         assert sent and sent[0][0][1] == '会话控制暂不可用，请稍后重试喵。'
     finally:
-        main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth_enabled']
-        main_runtime.validate_snowluma_inbound_account = originals['account']
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth_enabled'])
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['account'])
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
@@ -380,8 +380,8 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
 def test_snowluma_non_mentioned_group_entry_uses_the_same_native_control() -> None:
     sent: list[tuple] = []
     originals = {
-        'auth_enabled': main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'account': main_runtime.validate_snowluma_inbound_account,
+        'auth_enabled': main_runtime.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'account': main_runtime.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'group_gate': main_runtime.group_message_access_decision,
         'gate': main_runtime._message_user_reception_gate,
         'dedupe': main_runtime.should_suppress_duplicate_inbound,
@@ -391,8 +391,8 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_native_control() -> No
         'audit': main_runtime.audit,
     }
     try:
-        main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main_runtime.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main_runtime.group_message_access_decision = lambda _group_id: (True, '')
         main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
         main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
@@ -417,8 +417,8 @@ def test_snowluma_non_mentioned_group_entry_uses_the_same_native_control() -> No
         assert sent and sent[0][0][1] == 'PLUGIN_STATUS'
         assert sent[0][1]['source'] == 'qqma_session_control_non_at'
     finally:
-        main_runtime.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = originals['auth_enabled']
-        main_runtime.validate_snowluma_inbound_account = originals['account']
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth_enabled'])
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['account'])
         main_runtime.group_message_access_decision = originals['group_gate']
         main_runtime._message_user_reception_gate = originals['gate']
         main_runtime.should_suppress_duplicate_inbound = originals['dedupe']

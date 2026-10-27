@@ -75,7 +75,7 @@ def run_root_probe(config_root: Path, overrides: dict[str, Path] | None = None) 
     probe = '''
 import json
 import runpy
-from app.main import BRIDGE_CFG, SNOWLUMA_CFG
+from app.main import BRIDGE_CFG, QQ_ADAPTER_RUNTIME
 from qq_agent_service.app import router
 from qq_agent_service.app.config_service import get_qqbot_adapter_config_path, get_snowluma_adapter_config_path, resolve_bridge_config_path, resolve_runtime_config_path
 reconciler = runpy.run_path('scripts/reconcile_snowluma_account.py')
@@ -87,7 +87,7 @@ print(json.dumps({
   'qqbot': str(get_qqbot_adapter_config_path()),
   'reconciler': str(reconciler['SNOWLUMA_CONFIG']),
   'bridge_mapping': BRIDGE_CFG,
-  'snowluma_mapping': SNOWLUMA_CFG,
+  'snowluma_mapping': {QQ_ADAPTER_RUNTIME.provider_id: dict(QQ_ADAPTER_RUNTIME.provider_config)},
   'router_self_id': router._bot_self_id(),
 }, ensure_ascii=False))
 '''

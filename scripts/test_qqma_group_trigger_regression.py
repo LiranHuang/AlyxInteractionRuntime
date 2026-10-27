@@ -27,15 +27,15 @@ def load_main():
 def replay(main, event: dict) -> tuple[dict, dict]:
     captured: dict = {}
     old = {
-        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'validate': main.validate_snowluma_inbound_account,
+        'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'gate': main.group_message_access_decision,
         'handle': main.handle_message,
         'audit': main.audit,
     }
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda self_id: (True, '', {'generation': 1})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda group_id: (True, '')
         audit_events: list[str] = []
         main.audit = lambda event_type, *args, **kwargs: audit_events.append(str(event_type))
@@ -54,8 +54,8 @@ def replay(main, event: dict) -> tuple[dict, dict]:
         assert 'snowluma_message_processing_failed' not in audit_events, audit_events
         return response.json(), captured
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old['auth']
-        main.validate_snowluma_inbound_account = old['validate']
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old['auth'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(old['validate'])
         main.group_message_access_decision = old['gate']
         main.handle_message = old['handle']
         main.audit = old['audit']
@@ -77,8 +77,8 @@ def main_test() -> None:
     class FakeSnowluma:
         def get_msg(self, message_id):
             return {'data': {'message_id': int(message_id), 'sender': {'user_id': int(bot), 'nickname': 'Alyx'}}}
-    old_client = main.get_snowluma_client
-    main.get_snowluma_client = lambda: FakeSnowluma()
+    old_client = main.QQ_ADAPTER_RUNTIME.client
+    main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(FakeSnowluma())
     try:
         reply = {**base, 'message_id': f'replay-reply-{time.time_ns()}',
                  'raw_message': '[CQ:reply,id=987654] follow-up',
@@ -87,15 +87,15 @@ def main_test() -> None:
         _, captured = replay(main, reply)
         assert captured['kwargs']['reply_to_bot_mention'] is True, captured
     finally:
-        main.get_snowluma_client = old_client
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
 
 
 def test_non_bot_reply_stays_tick_owned() -> None:
     main = load_main()
     dispatched: list[tuple] = []
     original = {
-        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'validate': main.validate_snowluma_inbound_account,
+        'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'gate': main.group_message_access_decision,
         'reply': main._message_replies_to_bot,
         'runtime': main.plugin_runtime,
@@ -104,8 +104,8 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         'audit': main.audit,
     }
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main._message_replies_to_bot = lambda *_args: (False, {'ok': True, 'quoted_user_id': 'not-the-bot'})
         main.plugin_runtime = lambda: type('Runtime', (), {
@@ -127,8 +127,8 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'}
         assert dispatched == []
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = original['auth']
-        main.validate_snowluma_inbound_account = original['validate']
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(original['auth'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(original['validate'])
         main.group_message_access_decision = original['gate']
         main._message_replies_to_bot = original['reply']
         main.plugin_runtime = original['runtime']
@@ -142,16 +142,16 @@ def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None
     captured: list[dict] = []
     dispatched: list[tuple] = []
     original = {
-        'auth': main.SNOWLUMA_CFG['snowluma']['auth']['enabled'],
-        'validate': main.validate_snowluma_inbound_account,
+        'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'handle': main.handle_message,
         'audit': main.audit,
     }
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
-        main.validate_snowluma_inbound_account = lambda _self_id: (True, '', {'generation': 1})
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda _self, _action, payload: captured.append(payload) or True,
@@ -176,8 +176,8 @@ def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None
         assert captured == []
         assert dispatched and dispatched[0][1]['reply_to_bot_mention'] is False
     finally:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = original['auth']
-        main.validate_snowluma_inbound_account = original['validate']
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(original['auth'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(original['validate'])
         main.group_message_access_decision = original['gate']
         main.plugin_runtime = original['runtime']
         main.handle_message = original['handle']

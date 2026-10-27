@@ -122,11 +122,11 @@ def test_webhook_replies_to_group_poke_targeting_self() -> None:
     old_get_client = actions.get_snowluma_client
     old_runtime = _install_moderation_poke_runtime(main)
     old_load = main.load_runtime_config
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
         actions.get_snowluma_client = lambda: FakeClient()
         main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice',
@@ -141,7 +141,7 @@ def test_webhook_replies_to_group_poke_targeting_self() -> None:
         actions.get_snowluma_client = old_get_client
         main.plugin_runtime = old_runtime
         main.load_runtime_config = old_load
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
@@ -161,13 +161,13 @@ def test_webhook_uses_bridge_self_id_when_event_omits_it() -> None:
     old_get_client = actions.get_snowluma_client
     old_runtime = _install_moderation_poke_runtime(main)
     old_load = main.load_runtime_config
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     bridge_trigger = main.BRIDGE_CFG.setdefault('trigger', {})
     original_bridge_self_id = bridge_trigger.get('self_id')
     try:
         actions.get_snowluma_client = lambda: FakeClient()
         main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         bridge_trigger['self_id'] = '2267236706'
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', headers={'x-qqagent-transport': 'qqbot'}, json={
@@ -183,7 +183,7 @@ def test_webhook_uses_bridge_self_id_when_event_omits_it() -> None:
         actions.get_snowluma_client = old_get_client
         main.plugin_runtime = old_runtime
         main.load_runtime_config = old_load
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
         if original_bridge_self_id is None:
             bridge_trigger.pop('self_id', None)
         else:
@@ -197,11 +197,10 @@ def test_webhook_uses_bridge_self_id_when_event_omits_it() -> None:
 def test_webhook_ignores_poke_not_targeting_self() -> None:
     main = _load_runtime_main()
     calls: list[dict] = []
-    old_get_client = main.get_snowluma_client
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_get_client = main.QQ_ADAPTER_RUNTIME.client
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
-        main.get_snowluma_client = lambda: type('FakeClient', (), {'send_poke': lambda self, user_id, group_id=None: calls.append({'user_id': user_id, 'group_id': group_id}) or {'ok': True}})()
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {'send_poke': lambda self, user_id, group_id=None: calls.append({'user_id': user_id, 'group_id': group_id}) or {'ok': True}})()).with_auth_enabled(False)
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice',
@@ -213,8 +212,7 @@ def test_webhook_ignores_poke_not_targeting_self() -> None:
             'target_id': '1002',
         })
     finally:
-        main.get_snowluma_client = old_get_client
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_get_client).with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'notice:notify:poke'}
@@ -233,10 +231,10 @@ def test_webhook_replies_to_private_poke_targeting_self() -> None:
 
     old_get_client = actions.get_snowluma_client
     old_runtime = _install_moderation_poke_runtime(main)
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
         actions.get_snowluma_client = lambda: FakeClient()
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
 
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice',
@@ -249,7 +247,7 @@ def test_webhook_replies_to_private_poke_targeting_self() -> None:
     finally:
         actions.get_snowluma_client = old_get_client
         main.plugin_runtime = old_runtime
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
@@ -260,16 +258,16 @@ def test_webhook_poke_plugin_unavailable_never_falls_back_to_direct_send() -> No
     main = _load_runtime_main()
     calls: list[dict] = []
     original_runtime = _install_moderation_poke_runtime(main, enabled=False)
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
             'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
         })
     finally:
         main.plugin_runtime = original_runtime
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 503, response.text
     assert response.json() == {'accepted': True, 'handled': False, 'reason': 'moderation_plugin_unavailable'}
@@ -288,10 +286,10 @@ def test_webhook_poke_remote_rejection_is_processed_failure() -> None:
 
     old_get_client = actions.get_snowluma_client
     old_runtime = _install_moderation_poke_runtime(main)
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
         actions.get_snowluma_client = lambda: FakeClient()
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
             'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
@@ -299,7 +297,7 @@ def test_webhook_poke_remote_rejection_is_processed_failure() -> None:
     finally:
         actions.get_snowluma_client = old_get_client
         main.plugin_runtime = old_runtime
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 200, response.text
     assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False}
@@ -320,12 +318,12 @@ def test_webhook_poke_dry_run_preserves_identity_and_suppresses_send() -> None:
     old_runtime = _install_moderation_poke_runtime(main)
     old_load = main.load_runtime_config
     old_dry_run = main.staging_outbound_dry_run
-    old_auth_enabled = main.SNOWLUMA_CFG['snowluma']['auth']['enabled']
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     try:
         actions.get_snowluma_client = lambda: FakeClient()
         main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
         main.staging_outbound_dry_run = lambda: True
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = False
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke', 'self_id': '2267236706',
             'group_id': '1072756612', 'user_id': '534612161', 'target_id': '2267236706',
@@ -335,7 +333,7 @@ def test_webhook_poke_dry_run_preserves_identity_and_suppresses_send() -> None:
         main.plugin_runtime = old_runtime
         main.load_runtime_config = old_load
         main.staging_outbound_dry_run = old_dry_run
-        main.SNOWLUMA_CFG['snowluma']['auth']['enabled'] = old_auth_enabled
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
     assert response.status_code == 200, response.text
     assert response.json() == {

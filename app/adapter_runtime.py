@@ -1,0 +1,137 @@
+"""Composition boundary for the QQ adapter selected by the AIR runtime.
+
+Provider protocol, account policy, and client implementations deliberately stay
+with their provider modules.  This module only binds the selected provider to
+the provider-neutral surface consumed by :mod:`app.main`.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import os
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
+
+import yaml
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterAuth:
+    """Inbound authentication material projected from the selected adapter."""
+
+    enabled: bool
+    header_name: str
+    token: str
+
+
+@dataclass(frozen=True, slots=True)
+class QQAdapterRuntime:
+    """The complete provider-neutral dependency surface used by ``app.main``."""
+
+    provider_id: str
+    provider_config: Mapping[str, Any]
+    auth: AdapterAuth
+    adapter: Any
+    client: Any
+    message_to_text: Callable[[Any], str]
+    parse_segments: Callable[[Any], list[dict[str, Any]]]
+    normalize_event: Callable[[dict[str, Any], str], dict[str, Any]]
+    validate_inbound_account: Callable[[Any], tuple[bool, str, dict[str, Any]]]
+    is_self_user_id: Callable[[Any], bool]
+
+    def route_key_for_message_type(self, message_type: Any) -> str:
+        mapping = self.provider_config.get('mapping')
+        if not isinstance(mapping, Mapping):
+            raise RuntimeError('adapter_runtime_mapping_unavailable')
+        key = 'group_scene_route' if str(message_type or '').strip() == 'group' else 'private_scene_route'
+        route_key = str(mapping.get(key) or '').strip()
+        if not route_key:
+            raise RuntimeError(f'adapter_runtime_route_unavailable:{key}')
+        return route_key
+
+    def outbound_payload(self, envelope: dict[str, Any], *, scene: str) -> dict[str, Any]:
+        return self.adapter.to_snowluma_payload(
+            envelope,
+            {self.provider_id: {'message_scene': 'group' if scene == 'group' else 'private'}},
+        )
+
+    def with_auth_enabled(self, enabled: bool) -> 'QQAdapterRuntime':
+        """Return a testable immutable projection with inbound auth toggled."""
+        return replace(self, auth=replace(self.auth, enabled=bool(enabled)))
+
+    def with_client(self, client: Any) -> 'QQAdapterRuntime':
+        """Return a testable immutable projection with a replacement client."""
+        return replace(self, client=client)
+
+    def with_inbound_account_validator(
+        self,
+        validator: Callable[[Any], tuple[bool, str, dict[str, Any]]],
+    ) -> 'QQAdapterRuntime':
+        """Return a testable immutable projection with account validation injected."""
+        return replace(self, validate_inbound_account=validator)
+
+    def with_event_normalizer(
+        self,
+        normalizer: Callable[[dict[str, Any], str], dict[str, Any]],
+    ) -> 'QQAdapterRuntime':
+        """Return a testable immutable projection with inbound normalization injected."""
+        return replace(self, normalize_event=normalizer)
+
+
+def _selected_adapter_id(adapter_id: str | None) -> str:
+    selected = str(adapter_id if adapter_id is not None else os.getenv('ALYX_INBOUND_ADAPTER', 'snowluma')).strip().lower()
+    if selected != 'snowluma':
+        raise RuntimeError(f'unsupported_qq_adapter:{selected or "empty"}')
+    return selected
+
+
+def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> QQAdapterRuntime:
+    # These remain provider-owned imports.  The framework only consumes the
+    # returned runtime surface and never parses provider configuration itself.
+    from app.adapters.snowluma_adapter import SnowlumaAdapter, parse_snowluma_segments, snowluma_message_to_text
+    from app.envelope import normalize_snowluma_event
+    from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
+    from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id, validate_snowluma_inbound_account
+    from qq_agent_service.app.snowluma_client import get_snowluma_client
+
+    raw_config = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
+    provider_config = raw_config.get('snowluma') if isinstance(raw_config, dict) else None
+    if not isinstance(provider_config, dict):
+        raise RuntimeError('adapter_runtime_snowluma_config_invalid')
+    auth_config = provider_config.get('auth')
+    if auth_config is None:
+        auth_config = {}
+    if not isinstance(auth_config, dict):
+        raise RuntimeError('adapter_runtime_snowluma_auth_invalid')
+    # Preserve the existing runtime contract: minimal externally supplied
+    # adapter files inherit the OneBot default header rather than failing at
+    # import time.  Full token validation still occurs at ingress.
+    header_name = str(auth_config.get('header_name') or 'Authorization').strip()
+    return QQAdapterRuntime(
+        provider_id='snowluma',
+        provider_config=MappingProxyType(dict(provider_config)),
+        auth=AdapterAuth(
+            enabled=bool(auth_config.get('enabled')),
+            header_name=header_name,
+            token=str(auth_config.get('token') or ''),
+        ),
+        adapter=SnowlumaAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
+        client=get_snowluma_client(),
+        message_to_text=snowluma_message_to_text,
+        parse_segments=parse_snowluma_segments,
+        normalize_event=normalize_snowluma_event,
+        validate_inbound_account=validate_snowluma_inbound_account,
+        is_self_user_id=is_bot_user_id,
+    )
+
+
+def build_qq_adapter_runtime(
+    *,
+    public_asset_url_resolver: Callable[[str, str], str | None],
+    adapter_id: str | None = None,
+) -> QQAdapterRuntime:
+    """Build the one configured QQ adapter runtime; unsupported choices fail closed."""
+
+    selected = _selected_adapter_id(adapter_id)
+    if selected == 'snowluma':
+        return _build_snowluma_runtime(public_asset_url_resolver=public_asset_url_resolver)
+    raise AssertionError('unreachable selected adapter')

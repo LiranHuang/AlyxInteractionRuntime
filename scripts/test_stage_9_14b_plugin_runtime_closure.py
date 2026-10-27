@@ -2075,7 +2075,7 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
         def __init__(self, body: dict):
             self.body = body
             self.headers = {
-                str(main.SNOWLUMA_CFG['snowluma']['auth']['header_name']): str(main.SNOWLUMA_CFG['snowluma']['auth']['token']),
+                main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
                 'x-qqagent-transport': 'qqbot',
             }
             self.query_params = {}
@@ -2088,7 +2088,7 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
     host.plugins = [type('Loaded', (), {'manifest': manifests['arsenal'], 'instance': plugin, 'name': 'arsenal', 'priority': 35})()]
     original_gate = main._message_user_reception_gate
     original_dedupe = main.should_suppress_duplicate_inbound
-    original_normalize = main.normalize_snowluma_event
+    original_normalize = main.QQ_ADAPTER_RUNTIME.normalize_event
     original_runtime = main.plugin_runtime
     try:
         main._message_user_reception_gate = lambda _user_id: (True, '')
@@ -2113,7 +2113,7 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
         main.should_suppress_duplicate_inbound = lambda **_kwargs: False
         for gate_result in (None, {}, {'handled': False}, {'handled': 1}, {'handled': 'true'}):
             plugin.service.handle_launch_notice = lambda _received, gate_result=gate_result: gate_result
-            main.normalize_snowluma_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('ordinary_ingress_reached'))
+            main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_event_normalizer(lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('ordinary_ingress_reached')))
             try:
                 asyncio.run(main.snowluma_webhook(JsonRequest({**event, 'message_id': f"m-{str(gate_result)}"})))
                 raise AssertionError('unhandled launch-notice result must reach ordinary ingress')
@@ -2122,7 +2122,7 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
     finally:
         main._message_user_reception_gate = original_gate
         main.should_suppress_duplicate_inbound = original_dedupe
-        main.normalize_snowluma_event = original_normalize
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_event_normalizer(original_normalize)
         main.plugin_runtime = original_runtime
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
@@ -2168,7 +2168,7 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         def __init__(self, body: dict):
             self.body = body
             self.headers = {
-                str(main.SNOWLUMA_CFG['snowluma']['auth']['header_name']): str(main.SNOWLUMA_CFG['snowluma']['auth']['token']),
+                main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
                 'x-qqagent-transport': 'qqbot',
             }
             self.query_params = {}
@@ -2309,7 +2309,7 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
         def __init__(self, body: dict):
             self.body = body
             self.headers = {
-                str(main.SNOWLUMA_CFG['snowluma']['auth']['header_name']): str(main.SNOWLUMA_CFG['snowluma']['auth']['token']),
+                main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
                 'x-qqagent-transport': 'qqbot',
             }
             self.query_params = {}
