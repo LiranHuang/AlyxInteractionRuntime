@@ -26,13 +26,23 @@ ENVIRONMENT_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'alyx-runtime.env.templa
 RUNTIME_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'alyx-runtime.runtime-config.yaml.template'
 BRIDGE_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'alyx-runtime.bridge.yaml.template'
 SNOWLUMA_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'snowluma.yaml.template'
+NAPCAT_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'napcat.yaml.template'
 PLUGIN_CONFIG_TEMPLATE_PATH = BUNDLE_ROOT / 'templates' / 'plugins.yaml.template'
 PLAN_FILENAME = 'alyx-runtime-release-plan.json'
 ENVIRONMENT_FILENAME = 'alyx-runtime.env'
 RUNTIME_CONFIG_FILENAME = 'alyx-runtime.runtime-config.yaml'
 BRIDGE_CONFIG_FILENAME = 'alyx-runtime.bridge.yaml'
 SNOWLUMA_CONFIG_FILENAME = 'snowluma.yaml'
+NAPCAT_CONFIG_FILENAME = 'napcat.yaml'
 PLUGIN_CONFIG_FILENAME = 'plugins.yaml'
+_INBOUND_CONFIG_TEMPLATE_PATHS = {
+    'snowluma': SNOWLUMA_CONFIG_TEMPLATE_PATH,
+    'napcat': NAPCAT_CONFIG_TEMPLATE_PATH,
+}
+_INBOUND_CONFIG_FILENAMES = {
+    'snowluma': SNOWLUMA_CONFIG_FILENAME,
+    'napcat': NAPCAT_CONFIG_FILENAME,
+}
 _MATURITY_VALUES = {'implemented', 'planned', 'experimental'}
 _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
@@ -85,6 +95,14 @@ def _entry(capabilities: dict[str, Any], section: str, name: str) -> dict[str, A
     return value
 
 
+def _inbound_config_filename(inbound_id: str) -> str:
+    """Resolve the one external adapter file admitted by the selected inbound."""
+    try:
+        return _INBOUND_CONFIG_FILENAMES[inbound_id]
+    except KeyError as exc:
+        raise ReleaseContractError(f'inbound_configuration_unsupported:{inbound_id}') from exc
+
+
 def _validated_persona_path(persona_path: str | None) -> str:
     """Return one dotenv-safe, release-state-relative persona document path."""
     if persona_path is None:
@@ -131,6 +149,7 @@ def build_release_plan(
             'storage_path': clean_path,
             'injection': 'provider_adapter_must_attach_persona_to_each_request',
         }
+    inbound_config_filename = _inbound_config_filename(inbound_id)
     return {
         'schema_version': 1,
         'product': capabilities['product']['name'],
@@ -141,7 +160,7 @@ def build_release_plan(
         'production_deployable': deployable,
         'persona': persona,
         'external_runtime_root': {
-            'artifacts': [RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, SNOWLUMA_CONFIG_FILENAME, PLUGIN_CONFIG_FILENAME],
+            'artifacts': [RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, inbound_config_filename, PLUGIN_CONFIG_FILENAME],
             'status': 'operator_template',
             'deployment_complete': False,
         },
@@ -178,20 +197,25 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
     environment_path = target / ENVIRONMENT_FILENAME
     runtime_config_path = target / RUNTIME_CONFIG_FILENAME
     bridge_config_path = target / BRIDGE_CONFIG_FILENAME
-    snowluma_config_path = target / SNOWLUMA_CONFIG_FILENAME
+    inbound_id = str(_mapping(plan.get('selection')).get('inbound') or '')
+    inbound_config_filename = _inbound_config_filename(inbound_id)
+    inbound_template_path = _INBOUND_CONFIG_TEMPLATE_PATHS.get(inbound_id)
+    if inbound_template_path is None:
+        raise ReleaseContractError(f'inbound_configuration_unsupported:{inbound_id}')
+    inbound_config_path = target / inbound_config_filename
     plugin_config_path = target / PLUGIN_CONFIG_FILENAME
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     environment_path.write_text(_render_environment(plan), encoding='utf-8')
     runtime_config_path.write_text(RUNTIME_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
     bridge_config_path.write_text(BRIDGE_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
-    snowluma_config_path.write_text(SNOWLUMA_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
+    inbound_config_path.write_text(inbound_template_path.read_text(encoding='utf-8'), encoding='utf-8')
     plugin_config_path.write_text(PLUGIN_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
     return {
         'plan': plan_path,
         'environment': environment_path,
         'runtime_config': runtime_config_path,
         'bridge_config': bridge_config_path,
-        'snowluma_config': snowluma_config_path,
+        'inbound_config': inbound_config_path,
         'plugin_config': plugin_config_path,
     }
 
@@ -201,8 +225,6 @@ def provision_instance(
     instance_name: str, instance_root: Path, air_port: int,
 ) -> dict[str, Any]:
     """Create an external, operator-completed AIR instance skeleton only."""
-    if inbound_id != 'snowluma' or llm_id != 'openclaw':
-        raise ReleaseContractError('selection_not_production_deployable')
     plan = build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
     if not _INSTANCE_NAME_RE.fullmatch(instance_name):
         raise ReleaseContractError('invalid_instance_name')
@@ -231,6 +253,7 @@ def provision_instance(
         environment = '\n'.join((
             f'ALYX_INSTANCE={instance_name}',
             f'ALYX_AIR_PORT={int(air_port)}',
+            f'ALYX_INBOUND_ADAPTER={inbound_id}',
             f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
             f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
             'ALYX_GATEWAY_URL=replace-with-instance-gateway-url',
@@ -244,7 +267,7 @@ def provision_instance(
         env_path.write_text(environment, encoding='utf-8')
         (target / 'NEXT_STEPS.txt').write_text(
             'This is provisioned external instance input, not a deployed service.\n'
-            'Fill runtime/snowluma.yaml, runtime/alyx-runtime.runtime-config.yaml,\n'
+            f'Fill runtime/{_inbound_config_filename(inbound_id)}, runtime/alyx-runtime.runtime-config.yaml,\n'
             'runtime/plugins.yaml, openclaw/openclaw.json and compose.env outside Git.\n'
             'Then follow deploy/docker/README.md manually.\n', encoding='utf-8')
     except Exception:
@@ -296,8 +319,6 @@ def _mapping(value: Any) -> dict[str, Any]:
 def _validated_deploy_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
 ) -> tuple[Path, dict[str, str]]:
-    if inbound_id != 'snowluma' or llm_id != 'openclaw':
-        raise ReleaseContractError('selection_not_production_deployable')
     # Preserve the capability matrix as the authoritative allow-list.
     build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
     requested = instance_root.expanduser()
@@ -308,6 +329,8 @@ def _validated_deploy_instance(
     if root == repository_root or repository_root in root.parents:
         raise ReleaseContractError('instance_root_inside_repository')
     values = _compose_environment(root / 'compose.env')
+    if _require_real_environment_value(values, 'ALYX_INBOUND_ADAPTER') != inbound_id:
+        raise ReleaseContractError('compose_environment_inbound_mismatch')
     instance = _require_real_environment_value(values, 'ALYX_INSTANCE')
     if not _INSTANCE_NAME_RE.fullmatch(instance):
         raise ReleaseContractError('compose_environment_invalid_instance_name')
@@ -328,17 +351,18 @@ def _validated_deploy_instance(
     for key in ('ALYX_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'ALYX_WORKER_SESSION_KEY'):
         _require_real_environment_value(values, key)
     runtime = root / 'runtime'
-    for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, SNOWLUMA_CONFIG_FILENAME, PLUGIN_CONFIG_FILENAME):
+    inbound_config_filename = _inbound_config_filename(inbound_id)
+    for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, inbound_config_filename, PLUGIN_CONFIG_FILENAME):
         if not (runtime / name).is_file():
             raise ReleaseContractError(f'runtime_artifact_missing:{name}')
     try:
         runtime_config = yaml.safe_load((runtime / RUNTIME_CONFIG_FILENAME).read_text(encoding='utf-8'))
         bridge = yaml.safe_load((runtime / BRIDGE_CONFIG_FILENAME).read_text(encoding='utf-8'))
-        snowluma = yaml.safe_load((runtime / SNOWLUMA_CONFIG_FILENAME).read_text(encoding='utf-8'))
+        inbound_config = yaml.safe_load((runtime / inbound_config_filename).read_text(encoding='utf-8'))
         plugins = yaml.safe_load((runtime / PLUGIN_CONFIG_FILENAME).read_text(encoding='utf-8'))
     except (OSError, yaml.YAMLError) as exc:
         raise ReleaseContractError('runtime_configuration_invalid') from exc
-    if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(snowluma, dict) or not isinstance(plugins, dict):
+    if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(inbound_config, dict) or not isinstance(plugins, dict):
         raise ReleaseContractError('runtime_configuration_invalid')
     acl = _mapping(runtime_config.get('acl'))
     persistent_backend = _mapping(runtime_config.get('persistent_backend'))
@@ -356,14 +380,31 @@ def _validated_deploy_instance(
         raise ReleaseContractError('runtime_agent_invalid')
     if values['ALYX_WORKER_SESSION_KEY'] != f'agent:{active_agent_id}:main':
         raise ReleaseContractError('compose_environment_worker_session_mismatch')
-    adapter = _mapping(snowluma.get('snowluma'))
-    auth = _mapping(adapter.get('auth'))
-    accounts = _mapping(adapter.get('accounts'))
-    account = _mapping(accounts.get('default'))
-    if not all(str(value or '').strip() for value in (auth.get('token'), (account or {}).get('self_id'), (account or {}).get('token'), adapter.get('onebot_base'))):
-        raise ReleaseContractError('runtime_snowluma_incomplete')
-    if bridge_self_id != str(account.get('self_id') or '').strip():
-        raise ReleaseContractError('runtime_snowluma_identity_mismatch')
+    if inbound_id == 'snowluma':
+        adapter = _mapping(inbound_config.get('snowluma'))
+        auth = _mapping(adapter.get('auth'))
+        accounts = _mapping(adapter.get('accounts'))
+        account = _mapping(accounts.get('default'))
+        if not all(str(value or '').strip() for value in (auth.get('token'), account.get('self_id'), account.get('token'), adapter.get('onebot_base'))):
+            raise ReleaseContractError('runtime_snowluma_incomplete')
+        if bridge_self_id != str(account.get('self_id') or '').strip():
+            raise ReleaseContractError('runtime_snowluma_identity_mismatch')
+    elif inbound_id == 'napcat':
+        adapter = _mapping(inbound_config.get('napcat'))
+        auth = _mapping(adapter.get('auth'))
+        self_id = str(adapter.get('self_id') or '').strip()
+        if (
+            not self_id.isdigit()
+            or not str(adapter.get('onebot_base') or '').strip().startswith(('http://', 'https://'))
+            or auth.get('enabled') is not True
+            or not str(auth.get('header_name') or '').strip()
+            or not str(auth.get('token') or '').strip()
+        ):
+            raise ReleaseContractError('runtime_napcat_incomplete')
+        if bridge_self_id != self_id:
+            raise ReleaseContractError('runtime_napcat_identity_mismatch')
+    else:
+        raise ReleaseContractError(f'inbound_configuration_unsupported:{inbound_id}')
     if not isinstance(plugins.get('plugins'), list) or not plugins['plugins']:
         raise ReleaseContractError('runtime_plugins_incomplete')
     openclaw_path = root / 'openclaw' / 'openclaw.json'

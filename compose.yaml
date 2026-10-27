@@ -10,6 +10,7 @@ services:
     command: ["air"]
     environment:
       ALYX_RUNTIME_ROOT: /run/alyx/runtime
+      ALYX_INBOUND_ADAPTER: ${ALYX_INBOUND_ADAPTER:?set ALYX_INBOUND_ADAPTER}
       OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
       OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound

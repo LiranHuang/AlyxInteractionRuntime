@@ -1,0 +1,8 @@
+napcat:
+  self_id: ''
+  onebot_base: ''
+  access_token: ''
+  auth:
+    enabled: true
+    header_name: X-NapCat-Token
+    token: ''

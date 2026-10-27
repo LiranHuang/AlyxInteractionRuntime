@@ -44,10 +44,6 @@ def main() -> None:
         'selection_not_production_deployable',
     )
     expect_error(
-        lambda: alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw', mode='deploy'),
-        'selection_not_production_deployable',
-    )
-    expect_error(
         lambda: alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='generic_api', persona_path=''),
         'persona_path_required',
     )
@@ -78,6 +74,11 @@ def main() -> None:
         'status': 'operator_template',
         'deployment_complete': False,
     }
+    napcat_openclaw_plan = alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw', mode='deploy')
+    assert napcat_openclaw_plan['production_deployable'] is True
+    assert napcat_openclaw_plan['external_runtime_root']['artifacts'] == [
+        'alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'napcat.yaml', 'plugins.yaml',
+    ]
 
     api_plan = alyx_release.build_release_plan(
         capabilities,
@@ -95,7 +96,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary_directory:
         output_root = Path(temporary_directory) / 'release-plan'
         paths = alyx_release.render_release_plan(api_plan, output_root)
-        assert set(paths) == {'plan', 'environment', 'runtime_config', 'bridge_config', 'snowluma_config', 'plugin_config'}
+        assert set(paths) == {'plan', 'environment', 'runtime_config', 'bridge_config', 'inbound_config', 'plugin_config'}
         assert all(path.parent == output_root.resolve() for path in paths.values())
         rendered_plan = json.loads(paths['plan'].read_text(encoding='utf-8'))
         environment = paths['environment'].read_text(encoding='utf-8')
@@ -103,12 +104,13 @@ def main() -> None:
         runtime_config = yaml.safe_load(runtime_config_text)
         bridge_config_text = paths['bridge_config'].read_text(encoding='utf-8')
         bridge_config = yaml.safe_load(bridge_config_text)
-        snowluma_config_text = paths['snowluma_config'].read_text(encoding='utf-8')
-        snowluma_config = yaml.safe_load(snowluma_config_text)
+        napcat_config_text = paths['inbound_config'].read_text(encoding='utf-8')
+        napcat_config = yaml.safe_load(napcat_config_text)
         plugin_config_text = paths['plugin_config'].read_text(encoding='utf-8')
         plugin_config = yaml.safe_load(plugin_config_text)
         assert rendered_plan == api_plan
         assert 'ALYX_RUNTIME_PERSONA_PATH=state/persona/custom.md' in environment
+        assert 'ALYX_INBOUND_ADAPTER=napcat' in environment
         assert 'ALYX_RUNTIME_ROOT=.' in environment
         assert 'ALYX_RUNTIME_CONFIG_PATH=' not in environment
         assert 'ALYX_RUNTIME_BRIDGE_CONFIG_PATH=' not in environment
@@ -122,14 +124,14 @@ def main() -> None:
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:'):
             assert forbidden not in runtime_config_text.lower()
         assert bridge_config == {'trigger': {'self_id': ''}}
-        assert snowluma_config['snowluma']['auth']['enabled'] is True
-        assert snowluma_config['snowluma']['auth']['token'] == ''
-        assert snowluma_config['snowluma']['accounts']['default']['self_id'] == ''
+        assert napcat_config['napcat']['auth']['enabled'] is True
+        assert napcat_config['napcat']['auth']['token'] == ''
+        assert napcat_config['napcat']['self_id'] == ''
         assert plugin_config == {'plugins': []}
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:', 'server:', 'security:', 'openclaw:', 'audit:', 'routing:'):
             assert forbidden not in bridge_config_text.lower()
 
-        for text in (runtime_config_text, bridge_config_text, snowluma_config_text, plugin_config_text):
+        for text in (runtime_config_text, bridge_config_text, napcat_config_text, plugin_config_text):
             for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer '):
                 assert forbidden not in text.lower()
 

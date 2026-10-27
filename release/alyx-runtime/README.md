@@ -1,9 +1,10 @@
 # Alyx Runtime release bundle
 
-This directory is the future public-release boundary for **Alyx Runtime**. Its
-first component is a dry-run-only planner: it validates one inbound platform
-and one LLM integration against `capabilities.yaml`, then renders a secret-free
-plan and environment template into a caller-provided directory.
+This directory is the public-release boundary for **Alyx Runtime**. Its planner
+validates one inbound platform and one LLM integration against
+`capabilities.yaml`, then renders a secret-free plan and environment template
+into a caller-provided directory. The bounded instance command can subsequently
+validate and run Compose only after the operator completes that external input.
 
 It does not contact providers, log in, install packages, change systemd units,
 restart services, or mutate GitHub. It also does not read current QQAgent
@@ -14,7 +15,7 @@ exactly these files:
 
 - `alyx-runtime.runtime-config.yaml`
 - `alyx-runtime.bridge.yaml`
-- `snowluma.yaml`
+- the selected adapter file: `snowluma.yaml` or `napcat.yaml`
 - `plugins.yaml`
 
 `ALYX_RUNTIME_ROOT` is the only AIR application-configuration authority. The
@@ -28,8 +29,8 @@ provider account is configured or that deployment has occurred.
 
 | Inbound | Status | Production deployment |
 | --- | --- | --- |
-| SnowLuma | Implemented baseline | Yes, after the production installer slice is implemented |
-| NapCat | Planned | No; a dedicated OneBot contract and adapter are still required |
+| SnowLuma | Implemented | Yes, with OpenClaw after the external account configuration is completed |
+| NapCat | Implemented | Yes, with OpenClaw after the external OneBot configuration is completed |
 
 | LLM integration | Persona policy | Status | Production deployment |
 | --- | --- | --- | --- |
@@ -69,7 +70,8 @@ capabilities have real adapters and acceptance evidence.
 
 ## Provision one external instance
 
-Only the implemented `snowluma + openclaw` pair can be provisioned. The
+The implemented `snowluma + openclaw` and `napcat + openclaw` pairs can be
+provisioned. The
 PowerShell and Bash wrappers call the same Python owner and create a **new**
 external directory containing operator templates; they do not start Docker,
 log in, contact a provider, or write credentials.
@@ -83,8 +85,8 @@ Complete the generated `runtime/` files, OpenClaw configuration, and
 
 ## Start a completed instance
 
-After the operator has completed the external SnowLuma and OpenClaw Gateway
-configuration, one command validates that instance and runs Compose preflight,
+After the operator has completed the selected inbound adapter and OpenClaw
+Gateway configuration, one command validates that instance and runs Compose preflight,
 build/start, and status checks:
 
 ```powershell
@@ -94,7 +96,7 @@ build/start, and status checks:
 The Bash wrapper accepts the same arguments. This command never logs in to a
 provider, obtains credentials, changes a Gateway, or stops an existing AIR
 instance. It rejects placeholders, missing configuration, cross-instance
-mounts, a bridge identity that differs from the selected SnowLuma account, and
+mounts, a bridge identity that differs from the selected adapter account, and
 every unimplemented inbound or LLM selection before Docker runs. Its worker
 session key must remain the configured supported agent's `main` key; per-instance
 isolation is provided by the separately operated Gateway/state domain, not by

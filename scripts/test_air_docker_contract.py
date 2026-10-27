@@ -26,6 +26,7 @@ def main() -> None:
     assert 'QQAGENT_WORKSPACE_ROOT' not in compose
     assert 'ALYX_GATEWAY_URL' in compose
     assert 'OPENCLAW_GATEWAY_TOKEN' in compose
+    assert 'ALYX_INBOUND_ADAPTER: ${ALYX_INBOUND_ADAPTER:?set ALYX_INBOUND_ADAPTER}' in compose
     assert 'ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:?set ALYX_WORKER_SESSION_KEY}' in compose
     assert 'ALYX_RUNTIME_ROOT_HOST' in compose
     assert 'ALYX_OPENCLAW_CONFIG_HOST' in compose
@@ -35,13 +36,17 @@ def main() -> None:
     assert 'gateway_token_required' in entrypoint
     assert 'openclaw_dist_required' in entrypoint
     assert 'plugins.yaml' in entrypoint
+    assert 'snowluma)' in entrypoint and 'napcat)' in entrypoint
+    assert 'inbound_adapter_required_or_unsupported' in entrypoint
     assert 'replace-with-secret-store-value' in example
     assert 'ALYX_INSTANCE=replace-with-unique-air-instance-name' in example
+    assert 'ALYX_INBOUND_ADAPTER=snowluma' in example
     assert 'ALYX_RUNTIME_ROOT_HOST=/replace-with/this-instance/runtime' in example
     assert 'ALYX_OPENCLAW_CONFIG_HOST=/replace-with/this-instance/openclaw-config' in example
-    assert 'one independently operated external OpenClaw Gateway/config/state domain per AIR instance only' in normalized_example
+    assert 'Each instance also requires one independently operated external OpenClaw Gateway/config/state domain' in normalized_example
     readme = (ROOT / 'deploy' / 'docker' / 'README.md').read_text(encoding='utf-8')
-    assert 'One AIR deployment handles one SnowLuma account configuration.' in readme
+    assert 'One AIR deployment handles one selected inbound account configuration.' in readme
+    assert '`snowluma` or `napcat`' in readme
     assert 'does **not** support several instances sharing one external' in readme
     assert 'curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"' in readme
     for forbidden in ('QQAGENT_GATEWAY_URL', 'QQAGENT_WORKER_HOST', 'QQAGENT_WORKER_PORT', 'QQAGENT_WORKER_SESSION_KEY', 'ALYX_QQA_PORT', '  qqa:', '["qqa"]'):

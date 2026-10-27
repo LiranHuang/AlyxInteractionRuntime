@@ -1,8 +1,8 @@
 # AIR Docker baseline
 
-This is the supported first container topology for **Alyx Interaction Runtime**:
-SnowLuma inbound/outbound with an independently operated external OpenClaw
-Gateway for each AIR instance.
+This is the supported container topology for **Alyx Interaction Runtime**:
+one selected inbound adapter (SnowLuma or NapCat) with an independently
+operated external OpenClaw Gateway for each AIR instance.
 
 It starts two containers from one pinned image:
 
@@ -17,7 +17,7 @@ governed by `release/alyx-runtime/capabilities.yaml`.
 
 ## Instance isolation
 
-One AIR deployment handles one SnowLuma account configuration. Its Compose
+One AIR deployment handles one selected inbound account configuration. Its Compose
 project name, host port, runtime-config root, OpenClaw config mount, Gateway
 URL/token, AIR state, logs, and media must be exclusive to that instance.
 Compose derives its container, network, and named-volume names from the
@@ -39,15 +39,18 @@ what prevents session collision between instances.
 Copy `air.env.example` to a separately named environment file such as
 `.env.air-alpha`, then replace every `replace-with` value. Supply a real
 external runtime-config root containing `alyx-runtime.runtime-config.yaml`,
-`alyx-runtime.bridge.yaml`, `snowluma.yaml`, and `plugins.yaml`; mount the instance's writable
+`alyx-runtime.bridge.yaml`, the selected adapter file (`snowluma.yaml` or
+`napcat.yaml`), and `plugins.yaml`; mount the instance's writable
 OpenClaw configuration directory containing `openclaw.json`; and inject that
 instance's Gateway token through a secret manager or deployment environment.
 Do not commit any environment file, runtime state, media, or OpenClaw
 configuration.
 
-The runtime configuration must set `persistent_backend.worker_url` and the
-mirror worker URL to `http://worker:18916`. It must contain an explicit ACL and
-SnowLuma account configuration. The checked-in release templates are deliberately
+Set `ALYX_INBOUND_ADAPTER` to `snowluma` or `napcat`; it must agree with the
+single selected adapter file. The runtime configuration must set
+`persistent_backend.worker_url` and the mirror worker URL to
+`http://worker:18916`. It must contain an explicit ACL and selected-adapter
+account configuration. The checked-in release templates are deliberately
 incomplete and are suitable only for `docker compose config`, not for production.
 The release-local provisioning wrappers only create external operator templates;
 they never invoke Docker, log in, contact a provider, or start a service.
@@ -67,13 +70,13 @@ curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"
 
 The worker fails closed when its OpenClaw config mount, gateway URL, gateway
 token, or pinned OpenClaw distribution is absent. AIR fails closed when its
-external runtime, bridge, SnowLuma, or OpenClaw config file is absent.
+external runtime, bridge, selected adapter, or OpenClaw config file is absent.
 
-For a second SnowLuma account, use a different environment file with a
+For a second SnowLuma or NapCat account, use a different environment file with a
 different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
 `ALYX_OPENCLAW_CONFIG_HOST`, `ALYX_GATEWAY_URL`, gateway token, and Gateway
 state domain. Start it with the same commands and its own environment file.
 
 For an instance created through `release/alyx-runtime`, the release wrapper can
 run this same validated Compose sequence after operator configuration is
-complete: `--inbound snowluma --llm openclaw --apply-instance-root <root>`.
+complete: `--inbound <snowluma|napcat> --llm openclaw --apply-instance-root <root>`.

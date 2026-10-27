@@ -18,11 +18,11 @@ inbound:
       - Configure a SnowLuma account outside the tracked release bundle.
       - Supply the inbound webhook URL and outbound account credentials through the deployment secret store.
   napcat:
-    maturity: planned
-    production_deployable: false
+    maturity: implemented
+    production_deployable: true
     requirements:
-      - Implement and contract-test the OneBot/NapCat inbound and outbound adapter.
-      - Add an isolated deployment template without changing the active SnowLuma runtime.
+      - Configure one externally operated NapCat/OneBot account per AIR instance.
+      - Supply the inbound webhook token and outbound OneBot access token through the deployment secret store.
 llm:
   openclaw:
     maturity: implemented
