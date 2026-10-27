@@ -6,7 +6,7 @@ from typing import Any
 
 from qqa_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.acl import is_leader_or_above, is_system_master
+from qq_agent_service.app.acl import acl_summary, grant, is_leader_or_above, is_system_master, revoke_role, role_members
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
@@ -183,4 +183,8 @@ def build_framework_bridge() -> FrameworkBridge:
         image_segment_builder=build_image_segment,
         message_deleter=_delete_message,
         beijing_iso_factory=beijing_iso,
+        acl_role_summary_reader=acl_summary,
+        acl_role_members_lookup=role_members,
+        acl_role_granter=grant,
+        acl_role_revoker=revoke_role,
     )

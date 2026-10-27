@@ -178,22 +178,6 @@ def revoke(user_id: str) -> None:
     save_acl(acl)
 
 
-def _extract_acl_target(text: str, prefix: str) -> str | None:
-    remainder = str(text or '').strip()[len(prefix):].strip()
-    if not remainder:
-        return None
-    direct = remainder.split()[0].strip()
-    if direct.isdigit():
-        return direct
-    at_match = re.match(r'^@?(\d{5,})$', direct)
-    if at_match:
-        return at_match.group(1)
-    match = re.search(r'[\(（](\d{5,})[\)）]', remainder)
-    if match:
-        return match.group(1)
-    return None
-
-
 def extract_acl_target_from_segments(message_segments: list[dict] | None, self_id: str | None = None) -> str | None:
     self_text = str(self_id or '').strip()
     for seg in message_segments or []:
@@ -206,30 +190,6 @@ def extract_acl_target_from_segments(message_segments: list[dict] | None, self_i
             continue
         return qq
     return None
-
-
-def parse_acl_command(content: str) -> tuple[str | None, str | None]:
-    text = (content or '').strip()
-    parts = text.split()
-    if parts and parts[0] in {'干部列表', '干部天团'}:
-        return 'list', (parts[1] if len(parts) > 1 else None)
-    if text == '授权团长':
-        return 'grant_leader', None
-    if text.startswith('授权团长 '):
-        return 'grant_leader', _extract_acl_target(text, '授权团长 ')
-    if text == '授权副团长':
-        return 'grant_deputy', None
-    if text.startswith('授权副团长 '):
-        return 'grant_deputy', _extract_acl_target(text, '授权副团长 ')
-    if text == '撤销团长':
-        return 'revoke_leader', None
-    if text.startswith('撤销团长 '):
-        return 'revoke_leader', _extract_acl_target(text, '撤销团长 ')
-    if text == '撤销副团长':
-        return 'revoke_deputy', None
-    if text.startswith('撤销副团长 '):
-        return 'revoke_deputy', _extract_acl_target(text, '撤销副团长 ')
-    return None, None
 
 
 def role_members(role: str) -> list[str]:

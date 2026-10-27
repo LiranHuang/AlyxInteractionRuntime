@@ -65,6 +65,18 @@ class MessageDeleter(Protocol):
     def __call__(self, message_id: str, group_id: str, user_id: str) -> dict[str, Any]: ...
 
 
+class AclRoleSummaryReader(Protocol):
+    def __call__(self, filter_key: str | None) -> str: ...
+
+
+class AclRoleMembersLookup(Protocol):
+    def __call__(self, role: str) -> list[str]: ...
+
+
+class AclRoleMutator(Protocol):
+    def __call__(self, user_id: str, role: str) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -104,6 +116,10 @@ class FrameworkBridge:
     image_segment_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     message_deleter: MessageDeleter | None = None
     beijing_iso_factory: Callable[[], str] | None = None
+    acl_role_summary_reader: AclRoleSummaryReader | None = None
+    acl_role_members_lookup: AclRoleMembersLookup | None = None
+    acl_role_granter: AclRoleMutator | None = None
+    acl_role_revoker: AclRoleMutator | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -272,3 +288,23 @@ class FrameworkBridge:
         if self.beijing_iso_factory is None:
             raise RuntimeError('beijing ISO clock is not configured')
         return str(self.beijing_iso_factory() or '')
+
+    def acl_role_summary(self, filter_key: str | None = None) -> str:
+        if self.acl_role_summary_reader is None:
+            raise RuntimeError('ACL role summary reader is not configured')
+        return str(self.acl_role_summary_reader(str(filter_key) if filter_key else None) or '')
+
+    def acl_role_members(self, role: str) -> list[str]:
+        if self.acl_role_members_lookup is None:
+            raise RuntimeError('ACL role members lookup is not configured')
+        return [str(user_id) for user_id in self.acl_role_members_lookup(str(role))]
+
+    def grant_acl_role(self, user_id: str, role: str) -> None:
+        if self.acl_role_granter is None:
+            raise RuntimeError('ACL role granter is not configured')
+        self.acl_role_granter(str(user_id), str(role))
+
+    def revoke_acl_role(self, user_id: str, role: str) -> None:
+        if self.acl_role_revoker is None:
+            raise RuntimeError('ACL role revoker is not configured')
+        self.acl_role_revoker(str(user_id), str(role))

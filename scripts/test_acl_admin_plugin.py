@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from pathlib import Path
+
+from plugins.acl_admin import plugin as acl_plugin_module
 from plugins.acl_admin.plugin import (
     ACL_ADMIN_CLASSIFY_OPERATION,
     ACL_ADMIN_HANDLE_OPERATION,
@@ -39,6 +42,9 @@ def test_classifier_is_side_effect_free_and_strict() -> None:
     assert _decision(plugin, ACL_ADMIN_CLASSIFY_OPERATION, {'content': '干部列表'}) == {'outcome': 'recognized'}
     assert _decision(plugin, ACL_ADMIN_CLASSIFY_OPERATION, {'content': '你好'}) == {'outcome': 'pass'}
     assert _decision(plugin, ACL_ADMIN_HANDLE_OPERATION, {'content': '你好'}) == {'outcome': 'pass'}
+    source = Path(acl_plugin_module.__file__).read_text(encoding='utf-8')
+    assert 'qq_agent_service.app.acl' not in source
+    assert 'def _parse_acl_command(' in source
 
 
 def test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed() -> None:
