@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from plugins.help import runtime
+from plugins.help import policy, runtime
 
 HELP_COMMAND_CLASSIFICATION_OPERATION = 'help.command_classification.v1'
 PRE_QQMA_TERMINAL_COMMAND_OPERATION = 'help.pre_qqma_terminal_command.v1'
@@ -11,8 +11,7 @@ PRE_QQMA_TERMINAL_COMMAND_OPERATION = 'help.pre_qqma_terminal_command.v1'
 
 class HelpRouteService:
     def is_help_command(self, text: str) -> bool:
-        from qq_agent_service.app.manager_core import parse_help_command
-        return bool(parse_help_command(str(text or '').strip()).get('is_help'))
+        return bool(policy.parse_help_command(str(text or '').strip()).get('is_help'))
 
 
 class HelpPlugin:
@@ -39,11 +38,19 @@ class HelpPlugin:
         if operation == PRE_QQMA_TERMINAL_COMMAND_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
-            result = runtime.try_handle(str(payload.get('content') or ''), dict(payload))
+            result = runtime.try_handle(
+                str(payload.get('content') or ''),
+                dict(payload),
+                services=self.services,
+            )
             reply = str(result.get('reply') or '') if isinstance(result, dict) and result.get('handled') else ''
             decision = {'outcome': 'handled', 'reply': reply} if reply.strip() else {'outcome': 'pass'}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
-        result = runtime.try_handle(context.content, context.to_legacy())
+        result = runtime.try_handle(
+            context.content,
+            context.to_legacy(),
+            services=self.services,
+        )
         return PluginResult.from_legacy(result, plugin=self.name)
 
 

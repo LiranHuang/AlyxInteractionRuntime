@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from qq_agent_service.app import manager_core
+from scripts.help_plugin_test_support import help_services
+from plugins.help import policy
 from plugins.non_at_business import runtime as non_at_group_commands
 from qq_agent_service.app import router as router
 
@@ -76,12 +77,12 @@ def test_direct_and_non_at_router_handle_recent_fund_income_expense():
 
 
 def test_leader_help_lists_legion_economy_commands():
-    reply, kind = manager_core.get_help_reply('help 团长', '534612161')
+    reply, kind = policy.get_help_reply('help 团长', '534612161', help_services())
     assert kind == 'help_leader'
     assert reply and '查看军团经济' in reply
     assert '军团基金流水' in reply
 
-    expanded, expanded_kind = manager_core.get_help_reply('help 团长 展开', '534612161')
+    expanded, expanded_kind = policy.get_help_reply('help 团长 展开', '534612161', help_services())
     assert expanded_kind == 'help_leader'
     assert expanded and '军团经济' in expanded
     assert '查看军团基金' in expanded

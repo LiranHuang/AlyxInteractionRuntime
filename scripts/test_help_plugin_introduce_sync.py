@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.app.manager_core import get_help_reply
+from qqa_plugin_sdk import PluginContext
+from scripts.help_plugin_test_support import help_services
+from plugins.help import policy
+from plugins.help.plugin import HelpPlugin
 from plugins.pocket_palou import runtime as pocket_palou
 
 
 def _reply(command: str) -> str:
-    reply, kind = get_help_reply(command, '534612161')
+    reply, kind = policy.get_help_reply(command, '534612161', help_services())
     assert kind and reply, command
     return reply
 
@@ -60,6 +63,13 @@ def test_pocket_palou_topic_help_uses_single_text_owner():
     assert text.count('🎯 捕捉与逃跑') == 1
 
 
+def test_help_plugin_uses_its_own_policy_and_services_boundary():
+    plugin = HelpPlugin(services=help_services())
+    result = plugin.on_message(PluginContext(content='help 口袋帕佬', scene='group', user_id='534612161'))
+    assert result.reply == pocket_palou.help_text()
+    assert result.plugin == 'help'
+
+
 def test_leader_help_keeps_economy_commands():
     text = _reply('help 团长 展开')
     for token in ['查看军团经济', '军团基金流水', '查看军火库订单', '完成订单 <订单号>']:
@@ -77,6 +87,7 @@ if __name__ == '__main__':
     test_basic_expanded_restores_plugin_introduce_commands()
     test_topic_help_restores_plugin_introduce_commands()
     test_pocket_palou_topic_help_uses_single_text_owner()
+    test_help_plugin_uses_its_own_policy_and_services_boundary()
     test_leader_help_keeps_economy_commands()
     test_qqma_current_commands_includes_pocket_palou()
     print('OK: help/plugin introduce sync verified')
