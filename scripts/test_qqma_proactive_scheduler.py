@@ -1107,6 +1107,7 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
     group_calls: list[dict] = []
     kg_calls: list[dict] = []
     l2_kg_calls: list[dict] = []
+    group_work_pending = {'value': True}
 
     def fake_user_batch(**kwargs):
         user_calls.append(kwargs)
@@ -1114,7 +1115,13 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
 
     def fake_group(**kwargs):
         group_calls.append(kwargs)
+        group_work_pending['value'] = False
         return {'ok': True, 'groups_built': 1, 'profile_items_accepted': 1}
+
+    def fake_group_work(**_kwargs):
+        if not group_work_pending['value']:
+            return []
+        return [{'group_id': '1072756612', 'fact_ids': ['l2_group_a', 'l2_group_b']}]
 
     def fake_kg(**kwargs):
         kg_calls.append(kwargs)
@@ -1144,9 +1151,7 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
             {'consumer': 'profile_abstractor', 'subject_user_id': '1003', 'group_id': '1072756612', 'count': 1},
             {'consumer': 'profile_abstractor', 'subject_user_id': '1004', 'group_id': '1072756612', 'count': 1},
         ]}))
-        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **_kwargs: [{
-            'group_id': '1072756612', 'fact_ids': ['l2_group_a', 'l2_group_b'],
-        }]))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', fake_group_work))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', fake_user_batch))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'rebuild_l3_kg', fake_kg))
@@ -1174,6 +1179,99 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
     assert pending['user_ids'] == ['1004']
     assert pending['group_ids'] == []
     assert pending['pending_l2_items'] == 1
+
+
+def test_l3_group_profile_success_is_not_reinvoked_on_next_drain() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+
+    now = 10_000.0
+    group_calls: list[dict] = []
+    group_work_pending = {'value': True}
+    data = {'memory_build': {'l3_pending': {
+        'user_ids': [], 'group_ids': ['1072756612'], 'pending_l2_items': 1, 'next_due_at': 0,
+    }}}
+
+    def fake_group_work(**_kwargs):
+        if not group_work_pending['value']:
+            return []
+        return [{'group_id': '1072756612', 'fact_ids': ['l2_group_a']}]
+
+    def fake_group(**kwargs):
+        group_calls.append(kwargs)
+        group_work_pending['value'] = False
+        return {'ok': True, 'groups_built': 1}
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': ([
+            {'consumer': 'profile_abstractor', 'subject_user_id': '', 'group_id': '1072756612', 'count': 1},
+        ] if group_work_pending['value'] else [])}))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', fake_group_work))
+        stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
+        stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
+        data, first = scheduler._process_l3_build_drain(data, now)
+        data, second = scheduler._process_l3_build_drain(data, now + scheduler.TICK_SECONDS)
+
+    assert first['processed'] is True
+    assert second == {'skipped': True, 'reason': 'no_l3_pending'}
+    assert len(group_calls) == 1
+    assert 'l3_pending' not in data.get('memory_build', {})
+
+
+def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+
+    now = 20_000.0
+    group_calls: list[dict] = []
+    group_work_calls: list[dict] = []
+    data = {'memory_build': {'l3_pending': {
+        'user_ids': [], 'group_ids': ['1072756612'], 'pending_l2_items': 1, 'next_due_at': 0,
+    }}}
+
+    def fake_group_work(**kwargs):
+        group_work_calls.append(kwargs)
+        return [{'group_id': '1072756612', 'fact_ids': ['l2_group_failed']}]
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': [
+            {'consumer': 'profile_abstractor', 'subject_user_id': '', 'group_id': '1072756612', 'count': 1},
+        ]}))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', fake_group_work))
+        def raise_group_failure(**kwargs):
+            group_calls.append(kwargs)
+            raise RuntimeError('controlled_group_profile_failure')
+
+        stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', raise_group_failure))
+        stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
+        data, first = scheduler._process_l3_build_drain(data, now)
+        data, second = scheduler._process_l3_build_drain(data, now + scheduler.TICK_SECONDS)
+
+    pending = data['memory_build']['l3_pending']
+    assert first['processed'] is True
+    assert first['group']['error_type'] == 'RuntimeError'
+    assert second['reason'] == 'l3_pending_not_due'
+    assert len(group_calls) == 1
+    assert len(group_work_calls) == 2
+    assert pending['group_ids'] == ['1072756612']
+    assert pending['pending_l2_items'] == 1
+    assert pending['next_due_at'] == now + scheduler.L3_BUILD_PENDING_MAX_DELAY_SECONDS
+
+
+def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+
+    group_work_calls: list[dict] = []
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': [
+            {'consumer': 'knowledge_graph_extractor', 'subject_user_id': '', 'group_id': '1072756612', 'count': 9},
+        ]}))
+        stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **kwargs: group_work_calls.append(kwargs) or []))
+        data, result = scheduler._process_l3_build_drain({'memory_build': {}}, 30_000.0)
+
+    assert result == {'skipped': True, 'reason': 'no_l3_pending'}
+    assert data == {'memory_build': {}}
+    assert group_work_calls == []
 
 
 def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
@@ -1402,6 +1500,9 @@ if __name__ == '__main__':
     test_memory_build_drain_persists_zero_write_audit_history()
     test_triggered_memory_build_does_not_run_l3_synchronously()
     test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once()
+    test_l3_group_profile_success_is_not_reinvoked_on_next_drain()
+    test_l3_group_profile_exception_is_deferred_until_next_due_window()
+    test_l3_group_profile_ignores_knowledge_graph_only_backlog()
     test_l3_saved_queue_drains_after_profile_ledger_is_consumed()
     test_l1_recent_triggered_build_uses_group_memory_scope()
     test_recent_observation_has_no_hard_coded_active_topic_policy()

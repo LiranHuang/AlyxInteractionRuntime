@@ -1483,21 +1483,18 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
     pending = state.get('l3_pending') if isinstance(state.get('l3_pending'), dict) else {}
     ledger = l3_consumer_backlog()
     ledger_pending = ledger.get('pending') if isinstance(ledger.get('pending'), list) else []
+    profile_ledger_pending = [
+        row for row in ledger_pending
+        if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
+    ]
     saved_user_ids = pending.get('user_ids') if isinstance(pending.get('user_ids'), list) else []
     user_ids = _string_ids([*saved_user_ids, *[
         row.get('subject_user_id')
-        for row in ledger_pending
-        if isinstance(row, dict) and row.get('consumer') == 'profile_abstractor'
+        for row in profile_ledger_pending
     ]])
-    # Older state persisted only a group id.  Hydrate that legacy state from
-    # the live queue instead of invoking a broad group reconstruction.
-    group_work = pending_l3_group_profile_work(
-        max_groups=1,
-        max_facts_per_group=24,
-    )
     pending_l2_items = max(int(pending.get('pending_l2_items') or 0), sum(
         int(row.get('count') or 0)
-        for row in ledger_pending
+        for row in profile_ledger_pending
         if isinstance(row, dict)
     ))
     if pending_l2_items <= 0:
@@ -1516,6 +1513,15 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
             'pending_l2_items': pending_l2_items,
             'next_due_at': next_due_at,
         }
+
+    # A bounded exact queue lookup is only needed for a drain that is already
+    # due.  More importantly, retries must retain the same due window after a
+    # group-only failure instead of being selected again on the next scheduler
+    # tick.
+    group_work = pending_l3_group_profile_work(
+        max_groups=1,
+        max_facts_per_group=24,
+    )
 
     from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
         build_l3_group_profiles,
@@ -1566,16 +1572,30 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
     else:
         required_group_fact_ids = []
     if processed_group_id and required_group_fact_ids:
-        group_result = build_l3_group_profiles(
-            group_id=processed_group_id,
-            max_groups=1,
-            min_l2_items=1,
-            max_l2_items_per_group=24,
-            max_llm_calls=1,
-            timeout_seconds=120,
-            refresh_kg=False,
-            required_group_fact_ids=required_group_fact_ids,
-        )
+        try:
+            group_result = build_l3_group_profiles(
+                group_id=processed_group_id,
+                max_groups=1,
+                min_l2_items=1,
+                max_l2_items_per_group=24,
+                max_llm_calls=1,
+                timeout_seconds=120,
+                refresh_kg=False,
+                required_group_fact_ids=required_group_fact_ids,
+            )
+        except Exception as exc:
+            group_result = {
+                'ok': False,
+                'error_type': exc.__class__.__name__,
+                'error_message': str(exc)[:240],
+                'groups_built': 0,
+            }
+            audit(
+                'qqma_l3_group_profile_drain_failed',
+                group_id=safe_group_id(processed_group_id),
+                error_type=exc.__class__.__name__,
+                error_message=str(exc)[:240],
+            )
         results['group'] = group_result
         built_groups = int(group_result.get('groups_built') or 0)
     l2_kg_result = refresh_l3_kg_from_l2(
@@ -1589,15 +1609,22 @@ def _process_l3_build_drain(data: dict[str, Any], now: float) -> tuple[dict[str,
         'direct_l2': l2_kg_result,
     }
     pending['user_ids'] = user_ids
-    # Exact group work is rehydrated from the canonical consumer queue on the
-    # next drain.  This intentionally drops legacy bare group ids.
-    pending['group_ids'] = []
-    pending['pending_l2_items'] = (
-        0
-            if not user_ids
-        else max(1, pending_l2_items - L3_BUILD_PENDING_MIN_L2_ITEMS)
+    remaining_group_work = pending_l3_group_profile_work(
+        max_groups=1,
+        max_facts_per_group=24,
     )
-    if user_ids:
+    pending['group_ids'] = _string_ids([
+        item.get('group_id')
+        for item in remaining_group_work
+        if isinstance(item, dict)
+    ])
+    remaining_group_items = sum(
+        len(item.get('fact_ids') or [])
+        for item in remaining_group_work
+        if isinstance(item, dict)
+    )
+    pending['pending_l2_items'] = max(len(user_ids), remaining_group_items)
+    if user_ids or remaining_group_items:
         pending['next_due_at'] = now + L3_BUILD_PENDING_MAX_DELAY_SECONDS
     else:
         pending.pop('next_due_at', None)
