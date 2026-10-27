@@ -507,6 +507,11 @@ plugins:
   - weekly_report.settle
   - weekly_report.manage
   state_dir: qq_agent_service/state/plugins/weekly_legion_report
+  public_asset_roots:
+  - name: weekly-reports
+    root: qq_agent_service/state/weekly_reports
+    public_path: weekly_reports
+    outbound: true
   config:
     legacy_handler: plugins.weekly_legion_report.runtime.try_handle
     scope:

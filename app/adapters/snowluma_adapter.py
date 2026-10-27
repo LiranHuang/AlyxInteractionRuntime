@@ -1,33 +1,15 @@
 from __future__ import annotations
 
-from typing import Any
-from pathlib import Path
+from typing import Any, Callable
 import asyncio
 import os
 import re
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
-_DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
-ALLOWED_OUTBOUND_IMAGE_ROOT = Path(
-    os.environ.get('QQAGENT_WEEKLY_REPORTS_ROOT')
-    or Path(os.environ.get('QQAGENT_REPO_ROOT') or _DEFAULT_REPO_ROOT) / 'qq_agent_service/state/weekly_reports'
-).resolve()
-OUTBOUND_IMAGE_BASE_URL = os.environ.get('QQAGENT_OUTBOUND_IMAGE_BASE_URL', 'http://host.docker.internal:18910/static/weekly_reports')
 
-
-def is_allowed_outbound_image_path(path: str) -> bool:
-    try:
-        candidate = Path(str(path or '')).resolve()
-        candidate.relative_to(ALLOWED_OUTBOUND_IMAGE_ROOT)
-        return candidate.exists() and candidate.is_file()
-    except Exception:
-        return False
-
-
-def outbound_image_url(path: str) -> str:
-    candidate = Path(str(path or '')).resolve()
-    rel = candidate.relative_to(ALLOWED_OUTBOUND_IMAGE_ROOT).as_posix()
-    return f'{OUTBOUND_IMAGE_BASE_URL}/{rel}'
+def public_asset_base_url() -> str:
+    """Origin used only with a manifest-authorized local public asset."""
+    return str(os.environ.get('QQAGENT_PUBLIC_ASSET_BASE_URL') or 'http://host.docker.internal:18910').strip().rstrip('/')
 
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
@@ -88,9 +70,18 @@ def snowluma_message_to_text(message: Any) -> str:
 
 
 class SnowlumaAdapter:
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: dict[str, Any], *, public_asset_url_resolver: Callable[[str, str], str | None] | None = None):
         self.cfg = config['snowluma']
         self.timeout_seconds = self.cfg.get('timeout_seconds', 10)
+        self.public_asset_url_resolver = public_asset_url_resolver
+
+    def _outbound_local_asset_url(self, image_path: str) -> str:
+        if self.public_asset_url_resolver is None:
+            raise ValueError('outbound_public_asset_resolver_unavailable')
+        resolved = self.public_asset_url_resolver(str(image_path or ''), public_asset_base_url())
+        if not resolved:
+            raise ValueError('outbound_image_path_not_allowed')
+        return str(resolved)
 
     def _group_text_segments(self, envelope: dict[str, Any], text: str, quoted_message_id: str = '') -> str | list[dict[str, Any]]:
         content = str(text or '')
@@ -130,9 +121,7 @@ class SnowlumaAdapter:
 
         if content_type == 'image':
             image_path = str(media.get('image_path', '') or '')
-            if not is_allowed_outbound_image_path(image_path):
-                raise ValueError('outbound_image_path_not_allowed')
-            msg = [{'type': 'image', 'data': {'file': outbound_image_url(image_path)}}]
+            msg = [{'type': 'image', 'data': {'file': self._outbound_local_asset_url(image_path)}}]
             if quoted_message_id:
                 msg = [{'type': 'reply', 'data': {'id': quoted_message_id}}] + msg
             if scene == 'group':
@@ -141,8 +130,6 @@ class SnowlumaAdapter:
 
         if content_type == 'mixed':
             image_path = str(media.get('image_path', '') or '')
-            if not is_allowed_outbound_image_path(image_path):
-                raise ValueError('outbound_image_path_not_allowed')
             msg = []
             if scene == 'group':
                 text_part = self._group_text_segments(envelope, text, quoted_message_id=quoted_message_id) if text or quoted_message_id else []
@@ -155,7 +142,7 @@ class SnowlumaAdapter:
                     msg.append({'type': 'reply', 'data': {'id': quoted_message_id}})
                 if text:
                     msg.append({'type': 'text', 'data': {'text': text}})
-            msg.append({'type': 'image', 'data': {'file': outbound_image_url(image_path)}})
+            msg.append({'type': 'image', 'data': {'file': self._outbound_local_asset_url(image_path)}})
             if scene == 'group':
                 return {'message_type': 'group', 'group_id': conversation_id, 'message': msg}
             return {'message_type': 'private', 'user_id': conversation_id, 'message': msg}

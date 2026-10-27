@@ -9,6 +9,10 @@ class InboundImageSourcePreparer(Protocol):
     def __call__(self, media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]: ...
 
 
+class PublicAssetUrlResolver(Protocol):
+    def __call__(self, path: str) -> str: ...
+
+
 class FeatureGroupLookup(Protocol):
     def __call__(self, feature: str) -> list[str]: ...
 
@@ -92,6 +96,7 @@ class FrameworkBridge:
     send_group_text: Callable[..., dict[str, Any]]
     mark_group_essence: Callable[[str], dict[str, Any]]
     inbound_image_source_preparer: InboundImageSourcePreparer | None = None
+    public_asset_url_resolver: PublicAssetUrlResolver | None = None
     runtime_config_loader: Callable[[], dict[str, Any]] | None = None
     feature_group_lookup: FeatureGroupLookup | None = None
     feature_enabled_lookup: FeatureEnabledLookup | None = None
@@ -128,6 +133,12 @@ class FrameworkBridge:
         if self.inbound_image_source_preparer is None:
             raise RuntimeError('inbound image source preparer is not configured')
         return self.inbound_image_source_preparer(media, message_segments, message_id, image_context=image_context)
+
+    def public_asset_url(self, path: str) -> str:
+        """Return a URL only for a manifest-declared local plugin asset."""
+        if self.public_asset_url_resolver is None:
+            raise RuntimeError('public asset URL resolver is not configured')
+        return str(self.public_asset_url_resolver(str(path)) or '')
 
     def runtime_config(self) -> dict[str, Any]:
         if self.runtime_config_loader is None:

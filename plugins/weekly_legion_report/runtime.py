@@ -4910,19 +4910,20 @@ def _select_final_report_image(group_id: str, week_id: str, output_files: list[s
 
 
 def _image_send_ref(image_path: str) -> str:
-    base = str(os.getenv('QQAGENT_OUTBOUND_IMAGE_BASE_URL', '') or '').strip().rstrip('/')
     p = Path(str(image_path or '')).resolve()
-    if base:
-        try:
-            rel = p.relative_to(STATE_BASE).as_posix()
-            url = f"{base}/weekly_reports/{rel}"
-            _log('weekly_report_image_path_to_url_converted', {'image_path': str(p), 'image_url': url})
-            return url
-        except Exception:
-            pass
-    ref = f'file://{p}'
-    _log('weekly_report_image_path_to_url_converted', {'image_path': str(p), 'image_url': ref})
-    return ref
+    try:
+        url = _framework_bridge().public_asset_url(str(p))
+    except Exception as exc:
+        _log('weekly_report_public_asset_url_unavailable', {
+            'image_path': str(p),
+            'error_type': exc.__class__.__name__,
+        })
+        url = ''
+    if str(url).startswith(('http://', 'https://')):
+        _log('weekly_report_image_path_to_url_converted', {'image_path': str(p), 'image_url': url})
+        return str(url)
+    _log('weekly_report_public_asset_url_rejected', {'image_path': str(p)})
+    return ''
 
 
 def _weekly_send_confirmed(result: dict[str, Any] | None) -> bool:
@@ -4943,7 +4944,15 @@ def _send_weekly_images(group_id: str, week_id: str, requested_by: str, output_f
         return False, 'no_final_report'
     path = Path(final_image_path)
     ref = _image_send_ref(str(path))
-    payload_type = 'url' if str(ref).startswith('http') else ('file' if str(ref).startswith('file://') else 'segment')
+    if not ref:
+        _log('weekly_report_image_send_blocked', {
+            'group_id': _normalized_group_id(group_id),
+            'week_id': week_id,
+            'image_path': str(path),
+            'reason': 'public_asset_url_unavailable',
+        })
+        return False, 'public_asset_url_unavailable'
+    payload_type = 'url'
     _seg_preview, _seg_meta = build_image_segment(str(ref), source='weekly_report_generate_image', log_event='outbound_image_segment_normalized')
     _log('weekly_report_single_image_payload_preview', {
         'source': 'weekly_report_generate_image',

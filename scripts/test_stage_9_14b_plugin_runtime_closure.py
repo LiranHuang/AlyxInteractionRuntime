@@ -105,6 +105,16 @@ def test_main_has_no_retired_unowned_helpers() -> None:
         assert f'def {helper}(' not in source
     for symbol in ('QQMA_EXECUTED_MESSAGE_TTL_SECONDS', 'QQMA_EXECUTED_MESSAGE_MAX', 'QQMA_EXECUTED_MESSAGE_LOCK', 'QQMA_EXECUTED_MESSAGE_IDS'):
         assert symbol not in source
+    for retired_weekly_asset_symbol in ('WEEKLY_REPORTS_DIR', 'static_weekly_report', '/static/weekly_reports'):
+        assert retired_weekly_asset_symbol not in source
+
+
+def test_weekly_public_asset_delivery_has_no_legacy_authorization_path() -> None:
+    source = (ROOT / 'plugins/weekly_legion_report/runtime.py').read_text(encoding='utf-8')
+    outbound = source[source.index('def _image_send_ref('):source.index('def _weekly_send_confirmed(')]
+    assert 'QQAGENT_OUTBOUND_IMAGE_BASE_URL' not in outbound
+    assert 'file://' not in outbound
+    assert '_framework_bridge().public_asset_url(' in outbound
 
 
 def test_router_has_no_unreferenced_legacy_helpers() -> None:
@@ -3508,6 +3518,7 @@ if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_named_plugin_mapping_decision_is_thin_and_preserves_context()
     test_main_has_no_retired_unowned_helpers()
+    test_weekly_public_asset_delivery_has_no_legacy_authorization_path()
     test_router_has_no_unreferenced_legacy_helpers()
     test_startup_wake_notice_uses_only_the_framework_bridge()
     test_all_members_counter_uses_only_the_framework_bridge()

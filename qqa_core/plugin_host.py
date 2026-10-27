@@ -6,6 +6,7 @@ import inspect
 import os
 import re
 import threading
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ _LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})
 _VERSIONED_OPERATION = re.compile(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.v[1-9][0-9]*$')
 _HTTP_CAPABILITY = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
 _HTTP_ERROR_TOKEN = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
+_PUBLIC_ASSET_NAME = re.compile(r'^[a-z][a-z0-9-]{0,79}$')
+_PUBLIC_ASSET_PATH = re.compile(r'^[a-z][a-z0-9_-]{0,79}$')
 _EXTERNAL_WEBHOOK = re.compile(r'^[a-z][a-z0-9-]{0,79}/[a-z][a-z0-9-]{0,79}$')
 _ONEBOT_INBOUND_HOOKS = frozenset({'request.friend', 'request.group_add', 'notice.group_increase', 'notice.poke_self'})
 _HEALTH_PROJECTION_KEY = re.compile(r'^[a-z][a-z0-9_]{0,79}$')
@@ -74,6 +77,20 @@ class ConfiguredPluginAdmittedMessageActionError(ValueError):
 
 class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
     """A manifest-declared post-normalization message gate is malformed or ambiguous."""
+
+
+class ConfiguredPluginPublicAssetError(ValueError):
+    """A manifest-declared public asset root is malformed or ambiguous."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredPluginPublicAssetRoot:
+    plugin: str
+    name: str
+    root: Path
+    public_path: str
+    outbound: bool
+    enabled: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +227,125 @@ class PluginHost:
         if plugin is None:
             return None
         return getattr(plugin, 'service', plugin)
+
+    def _public_asset_project_root(self) -> Path:
+        bridge_root = getattr(self.services.framework, 'project_root', None)
+        if bridge_root:
+            return Path(bridge_root).resolve()
+        configured_root = str(os.environ.get('QQAGENT_REPO_ROOT') or '').strip()
+        if configured_root:
+            return Path(configured_root).expanduser().resolve()
+        return Path(__file__).resolve().parents[1]
+
+    def configured_public_asset_roots(self) -> list[ConfiguredPluginPublicAssetRoot]:
+        """Return the one validated public-asset registry for configured plugins.
+
+        Declarations are validated even for disabled plugins. That prevents a
+        latent duplicate or overlap from becoming a different policy merely by
+        toggling a plugin later.
+        """
+        project_root = self._public_asset_project_root()
+        declared: list[ConfiguredPluginPublicAssetRoot] = []
+        for manifest in self.manifests:
+            raw_roots = manifest.public_asset_roots
+            if raw_roots is None:
+                continue
+            if not isinstance(raw_roots, list):
+                raise ConfiguredPluginPublicAssetError(f'public_asset_roots_not_list:{manifest.name}')
+            for raw_spec in raw_roots:
+                if not isinstance(raw_spec, dict) or set(raw_spec) != {'name', 'root', 'public_path', 'outbound'}:
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_spec_invalid:{manifest.name}')
+                name = str(raw_spec.get('name') or '').strip()
+                root_text = str(raw_spec.get('root') or '').strip()
+                public_path = str(raw_spec.get('public_path') or '').strip()
+                outbound = raw_spec.get('outbound')
+                if not _PUBLIC_ASSET_NAME.fullmatch(name) or not _PUBLIC_ASSET_PATH.fullmatch(public_path):
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_name_invalid:{manifest.name}')
+                if not isinstance(outbound, bool):
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_outbound_invalid:{manifest.name}:{name}')
+                root_path = Path(root_text)
+                if not root_text or root_path.is_absolute() or '\\' in root_text or any(part in {'', '.', '..'} for part in root_path.parts):
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_path_invalid:{manifest.name}:{name}')
+                root = (project_root / root_path).resolve()
+                try:
+                    root.relative_to(project_root)
+                except ValueError as exc:
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_path_invalid:{manifest.name}:{name}') from exc
+                declared.append(ConfiguredPluginPublicAssetRoot(
+                    plugin=manifest.name,
+                    name=name,
+                    root=root,
+                    public_path=public_path,
+                    outbound=outbound,
+                    enabled=manifest.enabled,
+                ))
+        names: set[str] = set()
+        public_paths: set[str] = set()
+        for item in declared:
+            if item.name in names or item.public_path in public_paths:
+                raise ConfiguredPluginPublicAssetError(f'public_asset_root_ambiguous:{item.name}')
+            names.add(item.name)
+            public_paths.add(item.public_path)
+        for index, current in enumerate(declared):
+            for other in declared[index + 1:]:
+                try:
+                    other.root.relative_to(current.root)
+                except ValueError:
+                    pass
+                else:
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_overlap:{current.name}:{other.name}')
+                try:
+                    current.root.relative_to(other.root)
+                except ValueError:
+                    pass
+                else:
+                    raise ConfiguredPluginPublicAssetError(f'public_asset_root_overlap:{current.name}:{other.name}')
+        return declared
+
+    def resolve_configured_public_asset(self, asset_name: str, file_path: str) -> Path | None:
+        name = str(asset_name or '').strip()
+        raw_path = str(file_path or '')
+        if not _PUBLIC_ASSET_PATH.fullmatch(name) or not raw_path or '%' in raw_path or '\\' in raw_path:
+            return None
+        relative = Path(raw_path)
+        if relative.is_absolute() or any(part in {'', '.', '..'} for part in relative.parts):
+            return None
+        matches = [item for item in self.configured_public_asset_roots() if item.enabled and item.public_path == name]
+        if len(matches) != 1:
+            return None
+        root = matches[0].root
+        candidate = (root / relative).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            return None
+        return candidate if candidate.exists() and candidate.is_file() else None
+
+    def outbound_public_asset_url(self, local_path: str, public_base_url: str) -> str | None:
+        raw_path = str(local_path or '').strip()
+        if not raw_path:
+            return None
+        try:
+            candidate = Path(raw_path).resolve()
+        except (OSError, ValueError):
+            return None
+        if not candidate.exists() or not candidate.is_file():
+            return None
+        parsed = urlsplit(str(public_base_url or '').strip())
+        if parsed.scheme not in {'http', 'https'} or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {'', '/'}:
+            return None
+        matches: list[tuple[ConfiguredPluginPublicAssetRoot, Path]] = []
+        for item in self.configured_public_asset_roots():
+            if not item.enabled or not item.outbound:
+                continue
+            try:
+                matches.append((item, candidate.relative_to(item.root)))
+            except ValueError:
+                continue
+        if len(matches) != 1:
+            return None
+        item, relative = matches[0]
+        return f'{parsed.scheme}://{parsed.netloc}/static/{item.public_path}/{relative.as_posix()}'
 
     def _configured_http_capability(self, capability: str) -> tuple[PluginManifest, str, str, str, str, str, bool] | None:
         target = str(capability or '').strip()
@@ -1234,6 +1370,12 @@ class PluginRuntime:
 
     def dispatch_named_message(self, name: str, context: PluginContext) -> PluginResult:
         return self.host().dispatch_named_message(name, context)
+
+    def resolve_configured_public_asset(self, asset_name: str, file_path: str) -> Path | None:
+        return self.host().resolve_configured_public_asset(asset_name, file_path)
+
+    def outbound_public_asset_url(self, local_path: str, public_base_url: str) -> str | None:
+        return self.host().outbound_public_asset_url(local_path, public_base_url)
 
     def dispatch_configured_http_capability(self, capability: str, body: dict[str, Any]) -> PluginResult:
         return self.host().dispatch_configured_http_capability(capability, body)

@@ -176,7 +176,7 @@ def test_real_manifest_and_main_lifecycle_boundary() -> None:
     assert manifests['weekly_legion_report'].config['lifecycle']['startup']['success']['value_types']['result'] == 'mapping'
     assert manifests['proactive'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.post_mirror_stop'
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    lifecycle = source[source.index("async def _startup_weekly_auto_finalize()"):source.index('WEEKLY_REPORTS_DIR =')]
+    lifecycle = source[source.index("async def _startup_weekly_auto_finalize()"):source.index('AUDIT_PATH =')]
     assert lifecycle.index("'startup.pre_mirror'") < lifecycle.index('start_qqma_mirror_listener(') < lifecycle.index("'startup.post_mirror'")
     assert lifecycle.index("'startup.post_mirror'") < lifecycle.index('start_private_history_reconciler(') < lifecycle.index("'startup.post_history'")
     assert lifecycle.index("'shutdown.pre_history_stop'") < lifecycle.index('stop_private_history_reconciler()') < lifecycle.index("'shutdown.pre_mirror_stop'") < lifecycle.index('stop_qqma_mirror_listener()') < lifecycle.index("'shutdown.post_mirror_stop'")

@@ -146,6 +146,13 @@ def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str,
     return build_payload(**kwargs)
 
 
+def _public_asset_url(path: str) -> str:
+    """Late-bind the configured asset registry to avoid plugin-runtime cycles."""
+    from app.adapters.snowluma_adapter import public_asset_base_url
+    from qq_agent_service.app.plugin_dispatch import configured_public_asset_url
+    return configured_public_asset_url(path, public_asset_base_url())
+
+
 def build_framework_bridge() -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=_feature_config,
@@ -159,6 +166,7 @@ def build_framework_bridge() -> FrameworkBridge:
         send_group_text=send_group_text,
         mark_group_essence=_mark_group_essence,
         inbound_image_source_preparer=prepare_inbound_image_sources,
+        public_asset_url_resolver=_public_asset_url,
         runtime_config_loader=load_runtime_config,
         feature_group_lookup=get_groups_for_feature,
         feature_enabled_lookup=is_feature_enabled,

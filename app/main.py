@@ -76,7 +76,7 @@ from app.adapters.qqbot_adapter import (
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
-from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments, is_allowed_outbound_image_path, outbound_image_url
+from bridge.adapters.snowluma_adapter import SnowlumaAdapter, snowluma_message_to_text, parse_snowluma_segments
 from bridge.envelope import normalize_snowluma_event
 
 CFG = load_runtime_config()
@@ -135,7 +135,10 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
 
 
 
-snowluma_adapter = SnowlumaAdapter(SNOWLUMA_CFG)
+snowluma_adapter = SnowlumaAdapter(
+    SNOWLUMA_CFG,
+    public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
+)
 
 QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
@@ -282,7 +285,6 @@ async def _shutdown_weekly_auto_finalize() -> None:
     stop_qqma_mirror_listener()
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')
     audit('plugin_lifecycle_shutdown_complete', {})
-WEEKLY_REPORTS_DIR = (BASE / 'qq_agent_service/state/weekly_reports').resolve()
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
 OUTBOUND_DEDUPE_PATH = BASE / 'qq_agent_service/state/outbound_dedupe.json'
@@ -849,18 +851,15 @@ async def health():
     }
 
 
-@app.get('/static/weekly_reports/{file_path:path}')
-async def static_weekly_report(file_path: str):
+@app.get('/static/{asset_root}/{file_path:path}')
+async def static_plugin_asset(asset_root: str, file_path: str):
     try:
-        candidate = (WEEKLY_REPORTS_DIR / str(file_path or '')).resolve()
-        candidate.relative_to(WEEKLY_REPORTS_DIR)
-        if not candidate.exists() or not candidate.is_file():
-            raise HTTPException(status_code=404, detail='not_found')
-        return FileResponse(candidate)
-    except HTTPException:
-        raise
+        candidate = plugin_runtime().resolve_configured_public_asset(asset_root, file_path)
     except Exception:
-        raise HTTPException(status_code=403, detail='forbidden')
+        raise HTTPException(status_code=404, detail='not_found')
+    if candidate is None:
+        raise HTTPException(status_code=404, detail='not_found')
+    return FileResponse(candidate)
 
 
 SYSTEM_NOTICE_TYPES_IGNORED_FOR_CHAT = {

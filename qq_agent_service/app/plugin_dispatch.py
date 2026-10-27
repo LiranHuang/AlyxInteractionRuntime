@@ -58,6 +58,11 @@ def plugin_runtime() -> PluginRuntime:
     return _PLUGIN_RUNTIME
 
 
+def configured_public_asset_url(local_path: str, public_base_url: str) -> str:
+    """Resolve a local file through the single manifest-declared asset registry."""
+    return str(_PLUGIN_RUNTIME.outbound_public_asset_url(local_path, public_base_url) or '')
+
+
 def dispatch_named_plugin_legacy(
     name: str,
     content: str,

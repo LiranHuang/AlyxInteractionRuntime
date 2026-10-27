@@ -19,6 +19,9 @@ class PluginManifest:
     permissions: list[str] = field(default_factory=list)
     depends_on: list[str] = field(default_factory=list)
     state_dir: str = ''
+    # A plugin may opt into serving its own generated files through the neutral
+    # AIR public-asset boundary. The host owns validation of this declaration.
+    public_asset_roots: Any = None
     # Opt-in capability declaration consumed by the neutral QQMA prompt
     # collector.  It stays opaque at manifest parsing time so a malformed
     # contributor cannot prevent the rest of the runtime from starting; the
@@ -54,6 +57,7 @@ class PluginManifest:
             permissions=[str(item) for item in (data.get('permissions') or [])],
             depends_on=[str(item).strip() for item in (data.get('depends_on') or []) if str(item).strip()],
             state_dir=str(data.get('state_dir') or '').strip(),
+            public_asset_roots=data.get('public_asset_roots'),
             qqma_prompt_injection=data.get('qqma_prompt_injection'),
             qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
             qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
