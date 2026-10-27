@@ -106,6 +106,7 @@ def _plugin_instance(runtime: PluginRuntime, manifest: Any) -> Any:
         media=runtime.services.media,
         economy=runtime.services.economy,
         memory=runtime.services.memory,
+        profile=runtime.services.profile,
         multimodal=runtime.services.multimodal,
     )
     return factory(manifest.config, services)

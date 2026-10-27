@@ -12,7 +12,6 @@ from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_ward
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
-    apply_affinity_delta,
     get_affinity_context,
     get_chapter_unlock_notice_text,
     get_affinity_status_text,
@@ -715,7 +714,7 @@ class PersonaProgressionPlugin:
                 effective_affinity['progress_delta'] = None
                 effective_affinity['scene_id'] = ''
         try:
-            result = apply_affinity_delta(
+            result = self.services.profile_service().apply_affinity_delta(
                 user_id=user_id,
                 delta=effective_affinity.get('delta', effective_affinity.get('delta_affinity', 0)),
                 delta_affinity=effective_affinity.get('delta_affinity', effective_affinity.get('delta', 0)),

@@ -1,7 +1,20 @@
 import time
+from types import SimpleNamespace
 
 from qq_agent_service.app import qqma_session_mirror as mirror
 from plugins.persona_progression import plugin as persona_progression
+
+
+def _profile_service_get():
+    from qq_agent_service.app.plugin_dispatch import _PLUGIN_RUNTIME
+    return _PLUGIN_RUNTIME.host().get_plugin('persona_progression').services.profile
+
+
+def _profile_service_set(service) -> None:
+    from qq_agent_service.app.plugin_dispatch import _PLUGIN_RUNTIME
+    if callable(service):
+        service = SimpleNamespace(apply_affinity_delta=service)
+    _PLUGIN_RUNTIME.host().get_plugin('persona_progression').services.profile = service
 
 
 def test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results():
@@ -221,7 +234,7 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
     old_active = mirror.active_routes
     old_expire = mirror.expire_pending_routes_without_final
     old_post = mirror._post_json
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -231,7 +244,7 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
         def fake_apply(**kwargs):
             calls['apply'].append(kwargs)
             return {'updated': True, 'new_score': 52}
-        persona_progression.apply_affinity_delta = fake_apply
+        _profile_service_set(fake_apply)
         def fake_send(group_id, text, **kwargs):
             calls['send'].append((group_id, text, kwargs))
             return {'success': True}
@@ -242,7 +255,7 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
         mirror.active_routes = old_active
         mirror.expire_pending_routes_without_final = old_expire
         mirror._post_json = old_post
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -269,14 +282,14 @@ def test_mirror_hides_daily_access_billing_note_from_turn_context_before_deliver
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -284,7 +297,7 @@ def test_mirror_hides_daily_access_billing_note_from_turn_context_before_deliver
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -303,7 +316,7 @@ def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -315,7 +328,7 @@ def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
             'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。',
             'billing_note_delivery_safe': True,
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -323,7 +336,7 @@ def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -359,7 +372,7 @@ def test_mirror_delivers_assistant_interim_without_completing_run_or_billing_not
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -383,7 +396,7 @@ def test_mirror_delivers_assistant_interim_without_completing_run_or_billing_not
                 'quote_message_id': '987654',
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -394,7 +407,7 @@ def test_mirror_delivers_assistant_interim_without_completing_run_or_billing_not
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -452,7 +465,7 @@ def test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll():
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_latest = mirror.latest_turn_for_session_before
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -482,7 +495,7 @@ def test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll():
                 'mention_sender': True,
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True, 'new_score': 53}
+        _profile_service_set(lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True, 'new_score': 53})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -493,7 +506,7 @@ def test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll():
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.latest_turn_for_session_before = old_latest
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -541,7 +554,7 @@ def test_mirror_keeps_interim_when_same_batch_terminal_is_silent():
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_latest = mirror.latest_turn_for_session_before
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -559,7 +572,7 @@ def test_mirror_keeps_interim_when_same_batch_terminal_is_silent():
             'task_type': 'chat',
             'speaker_user_id': '10001',
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': False}
+        _profile_service_set(lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': False})
         mirror.send_private_reply = lambda user_id, text, **kwargs: calls['send'].append((user_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -570,7 +583,7 @@ def test_mirror_keeps_interim_when_same_batch_terminal_is_silent():
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.latest_turn_for_session_before = old_latest
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -596,14 +609,14 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'billing_note_delivery_safe': True}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -611,7 +624,7 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -632,7 +645,7 @@ def test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_js
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -648,7 +661,7 @@ def test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_js
                 'mention_source': 'qq_at_segment',
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -656,7 +669,7 @@ def test_mirror_mentions_original_speaker_for_direct_bot_mention_even_without_js
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -678,7 +691,7 @@ def test_mirror_direct_bot_mention_quotes_inbound_message_not_json_metadata():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -693,7 +706,7 @@ def test_mirror_direct_bot_mention_quotes_inbound_message_not_json_metadata():
                 'mention_source': 'qq_at_segment',
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -701,7 +714,7 @@ def test_mirror_direct_bot_mention_quotes_inbound_message_not_json_metadata():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -725,7 +738,7 @@ def test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn():
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_latest = mirror.latest_turn_for_session_before
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -743,7 +756,7 @@ def test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn():
                 'mention_source': 'qq_at_segment',
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -753,7 +766,7 @@ def test_mirror_prefers_json_user_id_when_runless_output_matches_newer_turn():
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.latest_turn_for_session_before = old_latest
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -792,14 +805,14 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001', 'inbound_message_id': '987654'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': True, 'new_score': 53}
+        _profile_service_set(lambda **kwargs: calls['apply'].append(kwargs) or {'updated': True, 'new_score': 53})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -807,7 +820,7 @@ def test_mirror_observed_non_at_applies_affinity_without_mentioning_speaker():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -835,7 +848,7 @@ def test_mirror_no_reply_rejects_legacy_impression_without_delivery():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_affinity = persona_progression.apply_affinity_delta
+    old_affinity = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -845,7 +858,7 @@ def test_mirror_no_reply_rejects_legacy_impression_without_delivery():
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001', 'inbound_message_id': '987654'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': False, 'reason': 'no_delta'}
+        _profile_service_set(lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': False, 'reason': 'no_delta'})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda *a, **k: None
@@ -856,7 +869,7 @@ def test_mirror_no_reply_rejects_legacy_impression_without_delivery():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_affinity
+        _profile_service_set(old_affinity)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -882,7 +895,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
     old_latest = mirror.latest_turn_for_session_before
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -890,7 +903,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {}
         mirror.latest_turn_for_session_before = lambda session_id, timestamp_ms: {'task_type': 'observed_group_chat', 'speaker_user_id': '10001'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -899,7 +912,7 @@ def test_mirror_observed_non_at_without_output_run_id_uses_session_timestamp_fal
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
         mirror.latest_turn_for_session_before = old_latest
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -919,7 +932,7 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -935,7 +948,7 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
                 'quote_from_metadata_message_id': True,
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -943,7 +956,7 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -966,7 +979,7 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -978,7 +991,7 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
             'inbound_message_id': '999999',
             'reply_delivery': {},
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -986,7 +999,7 @@ def test_mirror_normal_group_final_ignores_model_metadata_message_id_for_quote()
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1010,7 +1023,7 @@ def test_mirror_direct_bot_mention_quotes_current_turn_even_when_model_metadata_
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
@@ -1025,7 +1038,7 @@ def test_mirror_direct_bot_mention_quotes_current_turn_even_when_model_metadata_
                 'quote_message_id': '555779',
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -1033,7 +1046,7 @@ def test_mirror_direct_bot_mention_quotes_current_turn_even_when_model_metadata_
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1061,7 +1074,7 @@ def test_mirror_suppresses_proactive_topic_interim_outputs():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_claim_interim = mirror.claim_route_interim_delivery
@@ -1074,7 +1087,7 @@ def test_mirror_suppresses_proactive_topic_interim_outputs():
             'speaker_user_id': '',
             'reply_delivery': {'proactive_group_topic': True},
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.claim_route_interim_delivery = lambda *args, **kwargs: calls['claims'].append(args) or True
@@ -1083,7 +1096,7 @@ def test_mirror_suppresses_proactive_topic_interim_outputs():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.claim_route_interim_delivery = old_claim_interim
@@ -1113,7 +1126,7 @@ def test_mirror_final_reply_only_interim_does_not_advance_timestamp_cursor():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -1139,7 +1152,7 @@ def test_mirror_final_reply_only_interim_does_not_advance_timestamp_cursor():
                 'quote_from_metadata_message_id': True,
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -1151,7 +1164,7 @@ def test_mirror_final_reply_only_interim_does_not_advance_timestamp_cursor():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -1195,7 +1208,7 @@ def test_mirror_pending_route_polls_enough_outputs_to_reach_final_after_tool_noi
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -1220,7 +1233,7 @@ def test_mirror_pending_route_polls_enough_outputs_to_reach_final_after_tool_noi
                 'quote_from_metadata_message_id': True,
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -1230,7 +1243,7 @@ def test_mirror_pending_route_polls_enough_outputs_to_reach_final_after_tool_noi
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -1261,7 +1274,7 @@ def test_mirror_suppresses_expired_proactive_topic_final_before_delivery():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -1281,7 +1294,7 @@ def test_mirror_suppresses_expired_proactive_topic_final_before_delivery():
                 'quote_from_metadata_message_id': True,
             },
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True}
+        _profile_service_set(lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: calls['complete'].append((route_key, tuple(run_ids)))
@@ -1291,7 +1304,7 @@ def test_mirror_suppresses_expired_proactive_topic_final_before_delivery():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete
@@ -1322,7 +1335,7 @@ def test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_o
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete_terminal = mirror._complete_terminal_route_runs
@@ -1352,7 +1365,7 @@ def test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_o
                 {'role': 'user', 'message_id': '555003', 'user_id': '10002', 'text': '后续群消息'},
             ]
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True}
+        _profile_service_set(lambda **kwargs: calls['affinity'].append(kwargs) or {'updated': True})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         def fake_cursor(route_key, output_id, timestamp_ms):
             calls['cursor'].append((route_key, output_id, timestamp_ms))
@@ -1367,7 +1380,7 @@ def test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_o
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror._complete_terminal_route_runs = old_complete_terminal
@@ -1413,7 +1426,7 @@ def test_mirror_suppresses_final_only_image_interim_outputs():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_claim_interim = mirror.claim_route_interim_delivery
@@ -1426,7 +1439,7 @@ def test_mirror_suppresses_final_only_image_interim_outputs():
             'speaker_user_id': '10001',
             'reply_delivery': {'final_reply_only': True},
         }
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.claim_route_interim_delivery = lambda *args, **kwargs: calls['claims'].append(args) or True
@@ -1435,7 +1448,7 @@ def test_mirror_suppresses_final_only_image_interim_outputs():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.claim_route_interim_delivery = old_claim_interim
@@ -1456,7 +1469,7 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
     }
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_claim = mirror.claim_route_delivery_signature
@@ -1467,7 +1480,7 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
         def fake_apply(**kwargs):
             calls['apply'].append(kwargs)
             return {'updated': True, 'new_score': 100}
-        persona_progression.apply_affinity_delta = fake_apply
+        _profile_service_set(fake_apply)
         mirror.send_private_reply = lambda user_id, text, **kwargs: calls['send'].append((user_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         mirror.claim_route_delivery_signature = lambda *a, **k: True
@@ -1476,7 +1489,7 @@ def test_mirror_sends_clean_reply_when_media_precedes_json_shell():
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.claim_route_delivery_signature = old_claim
@@ -1499,7 +1512,7 @@ def test_group_media_send_failure_releases_delivery_signature():
     }
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_claim = mirror.claim_route_delivery_signature
@@ -1507,7 +1520,7 @@ def test_group_media_send_failure_releases_delivery_signature():
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False, 'reason': 'no_delta'}
+        _profile_service_set(lambda **kwargs: {'updated': False, 'reason': 'no_delta'})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': False, 'reason': 'missing_file'}
         mirror.update_route_cursor = lambda *a, **k: None
         mirror.claim_route_delivery_signature = lambda *a, **k: True
@@ -1516,7 +1529,7 @@ def test_group_media_send_failure_releases_delivery_signature():
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.claim_route_delivery_signature = old_claim
@@ -1537,20 +1550,20 @@ def test_mirror_suppresses_internal_delivery_status_after_tool_reply():
     ]
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': outputs}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False, 'reason': 'missing_affinity_or_user'}
+        _profile_service_set(lambda **kwargs: {'updated': False, 'reason': 'missing_affinity_or_user'})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1564,20 +1577,20 @@ def test_mirror_does_not_guess_mention_when_json_user_id_missing():
     output = {'id': 'out2', 'timestamp_ms': 101, 'text': '{"reply":"补充一句","safety":"ok","reason":""}'}
     old_active = mirror.active_routes
     old_post = mirror._post_json
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': False, 'reason': 'missing_affinity_or_user'}
+        _profile_service_set(lambda **kwargs: calls['apply'].append(kwargs) or {'updated': False, 'reason': 'missing_affinity_or_user'})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
     finally:
         mirror.active_routes = old_active
         mirror._post_json = old_post
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1634,14 +1647,14 @@ def test_mirror_logs_delivery_mismatch_when_send_result_context_missing():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_send = mirror.send_group_reply
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_audit = mirror.audit
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.send_group_reply = lambda *a, **k: {'success': True}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.audit = lambda event_type, **payload: calls['audit'].append((event_type, payload))
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -1649,7 +1662,7 @@ def test_mirror_logs_delivery_mismatch_when_send_result_context_missing():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.send_group_reply = old_send
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.audit = old_audit
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1663,14 +1676,14 @@ def test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missin
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: calls['apply'].append(kwargs) or {'updated': False, 'reason': 'no_delta'}
+        _profile_service_set(lambda **kwargs: calls['apply'].append(kwargs) or {'updated': False, 'reason': 'no_delta'})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         delivered = mirror.scan_once(worker_url='http://worker')
@@ -1678,7 +1691,7 @@ def test_mirror_non_observed_falls_back_to_turn_speaker_when_json_user_id_missin
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
     assert delivered == 1
@@ -1708,7 +1721,7 @@ def test_mirror_suppresses_interim_outputs_after_two_per_run():
     old_active = mirror.active_routes
     old_post = mirror._post_json
     old_turn = mirror.turn_for_run
-    old_apply = persona_progression.apply_affinity_delta
+    old_apply = _profile_service_get()
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
     old_complete = mirror.complete_route_runs
@@ -1717,7 +1730,7 @@ def test_mirror_suppresses_interim_outputs_after_two_per_run():
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': outputs}
         mirror.turn_for_run = lambda run_id: {'run_id': run_id, 'task_type': 'chat', 'speaker_user_id': '10001'}
-        persona_progression.apply_affinity_delta = lambda **kwargs: {'updated': False}
+        _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda route_key, output_id, timestamp_ms: calls['cursor'].append((route_key, output_id, timestamp_ms))
         mirror.complete_route_runs = lambda route_key, run_ids: None
@@ -1733,7 +1746,7 @@ def test_mirror_suppresses_interim_outputs_after_two_per_run():
         mirror.active_routes = old_active
         mirror._post_json = old_post
         mirror.turn_for_run = old_turn
-        persona_progression.apply_affinity_delta = old_apply
+        _profile_service_set(old_apply)
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.complete_route_runs = old_complete

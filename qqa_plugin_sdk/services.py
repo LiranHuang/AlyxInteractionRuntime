@@ -8,6 +8,7 @@ from .economy import EconomyService
 from .framework_bridge import FrameworkBridge
 from .memory import MemoryService
 from .multimodal import MultimodalService
+from .profile import ProfileService
 
 
 @dataclass(slots=True)
@@ -25,6 +26,7 @@ class PluginServices:
     media: Any = None
     economy: EconomyService | None = None
     memory: MemoryService | None = None
+    profile: ProfileService | None = None
     multimodal: MultimodalService | None = None
     qqma_prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
     service_lookup: Callable[[str], Any | None] | None = None
@@ -47,6 +49,11 @@ class PluginServices:
         if self.memory is None:
             raise RuntimeError('memory service is not configured')
         return self.memory
+
+    def profile_service(self) -> ProfileService:
+        if self.profile is None:
+            raise RuntimeError('profile service is not configured')
+        return self.profile
 
     def multimodal_service(self) -> MultimodalService:
         if self.multimodal is None:

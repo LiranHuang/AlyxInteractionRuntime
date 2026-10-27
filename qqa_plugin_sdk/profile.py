@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class ProfileService(Protocol):
+    """Transport-neutral profile-state contract exposed to plugins."""
+
+    def apply_affinity_delta(
+        self,
+        *,
+        user_id: str,
+        delta: Any,
+        confidence: Any,
+        reason_tag: str,
+        reason: str,
+        group_id: str | None = None,
+        message_id: str | None = None,
+        event_type: str = 'casual',
+        delta_affinity: Any = None,
+        delta_trust: Any = 0,
+        scene_id: str = '',
+        branch_flag: str = '',
+        chapter_progress_delta: Any = None,
+        key_memory: Any = '',
+        key_memories: Any = None,
+        item_changes: Any = None,
+        chapter_unlock: Any = None,
+    ) -> dict[str, Any]: ...

@@ -190,3 +190,49 @@ class MemoryServiceAdapter:
     def daily_audit(self, *, now: float) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.reliability_controls import collect_daily_audit
         return collect_daily_audit(now=now)
+
+
+class ProfileServiceAdapter:
+    """QQA implementation of the public profile-state service contract."""
+
+    def apply_affinity_delta(
+        self,
+        *,
+        user_id: str,
+        delta: Any,
+        confidence: Any,
+        reason_tag: str,
+        reason: str,
+        group_id: str | None = None,
+        message_id: str | None = None,
+        event_type: str = 'casual',
+        delta_affinity: Any = None,
+        delta_trust: Any = 0,
+        scene_id: str = '',
+        branch_flag: str = '',
+        chapter_progress_delta: Any = None,
+        key_memory: Any = '',
+        key_memories: Any = None,
+        item_changes: Any = None,
+        chapter_unlock: Any = None,
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import apply_affinity_delta
+        return apply_affinity_delta(
+            user_id=user_id,
+            delta=delta,
+            confidence=confidence,
+            reason_tag=reason_tag,
+            reason=reason,
+            group_id=group_id,
+            message_id=message_id,
+            event_type=event_type,
+            delta_affinity=delta_affinity,
+            delta_trust=delta_trust,
+            scene_id=scene_id,
+            branch_flag=branch_flag,
+            chapter_progress_delta=chapter_progress_delta,
+            key_memory=key_memory,
+            key_memories=key_memories,
+            item_changes=item_changes,
+            chapter_unlock=chapter_unlock,
+        )
