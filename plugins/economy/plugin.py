@@ -372,6 +372,8 @@ class EconomyPlugin:
 
     def qqma_output_cat_items(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Own cat-item mutation and rejection semantics in the generic output pipeline."""
+        from qq_agent_service.app import cat_feeding
+
         state = payload.get('state') if isinstance(payload.get('state'), dict) else None
         context = payload.get('context') if isinstance(payload.get('context'), dict) else None
         if (
@@ -385,6 +387,7 @@ class EconomyPlugin:
             'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
             'media': [str(item) for item in state['media'] if isinstance(item, str)],
         }
+        output['reply'] = cat_feeding.canonicalize_cat_store_terms(output['reply'])
         metadata = output['metadata']
         actor_user_id = str(context.get('actor_user_id') or '')
         target_user_id = str(metadata.get('user_id') or actor_user_id)

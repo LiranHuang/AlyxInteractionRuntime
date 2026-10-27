@@ -42,6 +42,24 @@ def test_economy_cat_item_provenance_is_closed() -> None:
     ]
 
 
+def test_economy_output_stage_owns_cat_store_wording() -> None:
+    from qq_agent_service.app import cat_feeding
+    plugin = economy.EconomyPlugin()
+    original_wording = cat_feeding.canonicalize_cat_store_terms
+    original_changes = plugin.qqma_cat_item_changes
+    try:
+        cat_feeding.canonicalize_cat_store_terms = lambda text: f'canonical:{text}'
+        plugin.qqma_cat_item_changes = lambda **_kwargs: {'applied': True, 'changes': []}
+        result = plugin.qqma_output_cat_items({
+            'state': {'reply': '去猫猫商店', 'metadata': {}, 'audit_events': [], 'media': []},
+            'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
+        })
+        assert result['reply'] == 'canonical:去猫猫商店'
+    finally:
+        cat_feeding.canonicalize_cat_store_terms = original_wording
+        plugin.qqma_cat_item_changes = original_changes
+
+
 def test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot() -> None:
     from qq_agent_service.app import cat_feeding
     plugin = economy.EconomyPlugin()
@@ -237,14 +255,9 @@ def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
 
 def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     from qq_agent_service.app import router
-    assert 'cat_feeding.apply_item_changes_from_qqma(' not in (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    original = router._request_plugin_decision
-    try:
-        for decision, reason in [(None, 'economy_unavailable_bypassed'), ({'outcome': 'failed', 'error': 'storage'}, 'economy_projection_failed_bypassed')]:
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            audits=[]; result=router._project_qqma_cat_item_changes(user_id='u', item_changes=[{'item_id':'fish','delta':-1}], group_id='g', message_id='m', audit_events=audits)
-            assert result == {'applied': True, 'reason': reason, 'changes': []}
-    finally: router._request_plugin_decision = original
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'cat_feeding.apply_item_changes_from_qqma(' not in source
+    assert not hasattr(router, '_project_qqma_cat_item_changes')
 
 if __name__ == '__main__':
-    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot(); test_generic_context_collector_routes_economy_once_and_isolates_malformed_receipts(); test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')
+    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_output_stage_owns_cat_store_wording(); test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot(); test_generic_context_collector_routes_economy_once_and_isolates_malformed_receipts(); test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')

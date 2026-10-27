@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.moderation.actions import apply_qqma_moderation_actions, normalize_moderation_actions
@@ -79,6 +80,25 @@ def test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_reje
     assert 'impression' not in meta
     assert meta['item_changes'][0]['name'] == '小鱼干'
     assert meta['item_changes'][0]['delta'] == -1
+
+
+def test_item_changes_are_structural_without_catalog_interpretation() -> None:
+    raw = {
+        'reply': '去猫猫商店看看喵',
+        'item_changes': [
+            {'item': '未知礼物', 'action': 'grant', 'quantity': '2', 'reason_tag': 'untrusted'},
+            {'item_id': 'opaque:item', 'change': '-3'},
+            {'unexpected': 'ignored'},
+        ],
+    }
+    normalized = normalize_model_reply_with_metadata(raw)
+    assert normalized['reply'] == '去猫猫商店看看喵'
+    assert normalized['metadata']['item_changes'] == [
+        {'name': '未知礼物', 'action': 'grant', 'quantity': 2, 'reason': 'untrusted'},
+        {'item_id': 'opaque:item', 'delta': -3},
+    ]
+    source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/reply_normalizer.py').read_text(encoding='utf-8')
+    assert 'cat_feeding' not in source
 
 
 def test_scene_and_single_reason_contract_are_canonicalized() -> None:
@@ -379,6 +399,7 @@ if __name__ == '__main__':
     test_metadata_defaults_are_structured()
     test_chapter_progress_is_not_a_writable_affinity_parameter()
     test_stringified_affinity_and_item_changes_are_parsed_but_impression_is_rejected()
+    test_item_changes_are_structural_without_catalog_interpretation()
     test_scene_and_single_reason_contract_are_canonicalized()
     test_moderation_actions_are_structured_metadata()
     test_moderation_actions_align_with_group_moderation_skill_helpers()

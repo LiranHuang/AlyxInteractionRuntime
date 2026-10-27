@@ -5,7 +5,6 @@ import re
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
-from qq_agent_service.app.cat_feeding import canonicalize_cat_store_terms, normalize_item_changes
 from qq_agent_service.app.user_profile_service import MAX_CHAPTER_PROGRESS_DELTA
 
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
@@ -175,6 +174,50 @@ def _normalize_string_list(value: Any, *, limit: int = 8, item_limit: int = 48) 
         out.append(text)
         if len(out) >= limit:
             break
+    return out
+
+
+def _normalize_item_changes_meta(value: Any) -> list[dict[str, Any]]:
+    """Keep untrusted item changes structural; plugin stages own catalog policy."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in value[:8]:
+        if not isinstance(raw, dict):
+            continue
+        row: dict[str, Any] = {}
+        item_id = str(raw.get('item_id') or raw.get('id') or '').strip()[:120]
+        name = str(raw.get('name') or raw.get('item') or raw.get('item_name') or '').strip()[:120]
+        if item_id:
+            row['item_id'] = item_id
+        if name:
+            row['name'] = name
+        if not row:
+            continue
+        for source_name in ('delta', 'count_delta', 'change'):
+            if source_name not in raw:
+                continue
+            try:
+                row['delta'] = max(-99, min(99, int(raw.get(source_name) or 0)))
+            except (TypeError, ValueError):
+                row['delta'] = 0
+            break
+        if 'delta' not in row:
+            action = str(raw.get('action') or raw.get('op') or raw.get('operation') or '').strip().lower()[:40]
+            if action:
+                row['action'] = action
+            for quantity_name in ('quantity', 'count', 'qty', 'amount'):
+                if quantity_name not in raw:
+                    continue
+                try:
+                    row['quantity'] = max(1, min(99, int(raw.get(quantity_name) or 1)))
+                except (TypeError, ValueError):
+                    row['quantity'] = 1
+                break
+        reason = str(raw.get('reason') or raw.get('reason_tag') or '').strip()[:120]
+        if reason:
+            row['reason'] = reason
+        out.append(row)
     return out
 
 
@@ -398,7 +441,7 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     found['affinity'] = affinity
             if 'item_changes' in current and not isinstance(found.get('item_changes'), list):
                 raw_changes = _jsonish_to_value(current.get('item_changes'))
-                item_changes = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
+                item_changes = _normalize_item_changes_meta(raw_changes)
                 found['item_changes'] = item_changes
             if 'moderation_actions' in current and not isinstance(found.get('moderation_actions'), list):
                 raw_actions = _jsonish_to_value(current.get('moderation_actions'))
@@ -551,14 +594,14 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
     m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(["\'])(\[.*?\])\1\s*(?:[,}]|$)', s)
     if m:
         try:
-            item_changes = normalize_item_changes(json.loads(m.group(2)))
+            item_changes = _normalize_item_changes_meta(json.loads(m.group(2)))
         except Exception:
             item_changes = []
         found['item_changes'] = item_changes
     m = re.search(r'(?is)["\']item_changes["\']\s*[:：]\s*(\[.*?\])\s*(?:[,}]|$)', s)
     if m:
         try:
-            item_changes = normalize_item_changes(json.loads(m.group(1)))
+            item_changes = _normalize_item_changes_meta(json.loads(m.group(1)))
         except Exception:
             item_changes = []
         if item_changes:
@@ -646,7 +689,7 @@ def normalize_model_reply(value: Any) -> str:
         return 'NO_REPLY'
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return canonicalize_cat_store_terms(_audio_only_reply(str(text)))
+    return _audio_only_reply(str(text))
 
 
 def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -664,7 +707,7 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     affinity = _normalize_affinity_meta(raw.get('affinity')) if 'affinity' in raw else None
     out['affinity'] = affinity if isinstance(affinity, dict) else _default_affinity_meta()
     raw_changes = _jsonish_to_value(raw.get('item_changes')) if 'item_changes' in raw else []
-    out['item_changes'] = normalize_item_changes(raw_changes) if isinstance(raw_changes, list) else []
+    out['item_changes'] = _normalize_item_changes_meta(raw_changes)
     raw_moderation_actions = _jsonish_to_value(raw.get('moderation_actions')) if 'moderation_actions' in raw else []
     out['moderation_actions'] = _metadata_action_list(raw_moderation_actions)
     # Emit one bounded safety binding; never pass model-private safety fields.
@@ -735,7 +778,7 @@ def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
         return {'reply': 'NO_REPLY', 'metadata': metadata}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(text, 120))
-    return {'reply': canonicalize_cat_store_terms(_audio_only_reply(str(text))), 'metadata': metadata}
+    return {'reply': _audio_only_reply(str(text)), 'metadata': metadata}
 
 
 def final_outbound_text_guard(text: str) -> str:
@@ -745,8 +788,8 @@ def final_outbound_text_guard(text: str) -> str:
     if detect_json_shell(value):
         loose = _extract_loose_reply_text(value)
         audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
-        return canonicalize_cat_store_terms(_audio_only_reply(loose or value))
-    return canonicalize_cat_store_terms(_audio_only_reply(value))
+        return _audio_only_reply(loose or value)
+    return _audio_only_reply(value)
 
 
 def normalize_outbound_reply(value: Any) -> dict[str, Any]:
@@ -759,7 +802,7 @@ def normalize_outbound_reply(value: Any) -> dict[str, Any]:
     text, detected, blocked, depth = extract_clean_reply(value)
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
-    reply = canonicalize_cat_store_terms(_audio_only_reply(str(text or '')))
+    reply = _audio_only_reply(str(text or ''))
     if blocked or not reply or reply in SILENCE_TOKENS:
         return {'reply': '', 'segments': [], 'no_reply': True, 'json_shell_detected': bool(detected)}
     if detected:
