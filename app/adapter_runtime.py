@@ -31,6 +31,19 @@ class AdapterAuth:
 
 
 @dataclass(frozen=True, slots=True)
+class QQAdapterActions:
+    """Provider-owned action capability for the one selected AIR adapter."""
+
+    dispatch: Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
+
+    def invoke(self, action: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        value = self.dispatch(str(action or '').strip(), MappingProxyType(dict(payload or {})))
+        if not isinstance(value, Mapping):
+            raise RuntimeError('adapter_action_result_invalid')
+        return dict(value)
+
+
+@dataclass(frozen=True, slots=True)
 class QQAdapterRuntime:
     """The complete provider-neutral dependency surface used by ``app.main``."""
 
@@ -52,6 +65,10 @@ class QQAdapterRuntime:
     observed_reply_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
     group_reply_formatter: Callable[[str, str, str, Mapping[str, Any] | None], str]
     qqbot_inbound_handler: Callable[..., Awaitable[Any]]
+    actions: QQAdapterActions
+
+    def perform_action(self, action: str, **payload: Any) -> dict[str, Any]:
+        return self.actions.invoke(action, payload)
 
     def route_key_for_message_type(self, message_type: Any) -> str:
         mapping = self.provider_config.get('mapping')
@@ -207,6 +224,9 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     token = auth_config.get('token')
     if not isinstance(token, str) or (enabled and not token.strip()):
         raise RuntimeError('adapter_runtime_snowluma_auth_token_invalid')
+    client = get_snowluma_client()
+    from app.adapters.snowluma_adapter import build_snowluma_action_dispatcher
+
     return QQAdapterRuntime(
         provider_id='snowluma',
         provider_config=MappingProxyType(dict(provider_config)),
@@ -216,7 +236,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
             token=token,
         ),
         adapter=SnowlumaAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
-        client=get_snowluma_client(),
+        client=client,
         message_to_text=snowluma_message_to_text,
         parse_segments=parse_snowluma_segments,
         normalize_event=normalize_snowluma_event,
@@ -230,6 +250,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply,
         qqbot_inbound_handler=handle_qqbot_inbound,
+        actions=QQAdapterActions(build_snowluma_action_dispatcher(client)),
     )
 
 
@@ -270,17 +291,21 @@ def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str
     async def reject_qqbot_inbound(**_kwargs: Any) -> Any:
         raise RuntimeError('qqbot_ingress_unavailable_for_napcat')
 
+    client = get_napcat_client()
+    from app.adapters.napcat_adapter import build_napcat_action_dispatcher
+
     return QQAdapterRuntime(
         provider_id='napcat', provider_config=MappingProxyType(dict(provider_config)),
         auth=AdapterAuth(enabled=auth_config['enabled'], header_name=header_name, token=token),
         adapter=NapCatAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
-        client=get_napcat_client(), message_to_text=napcat_message_to_text,
+        client=client, message_to_text=napcat_message_to_text,
         parse_segments=parse_napcat_segments, normalize_event=normalize_napcat_event,
         validate_inbound_account=validate_inbound_account, is_self_user_id=lambda value: str(value or '').strip() == self_id,
         inbound_admitter=admit_napcat_inbound, enrich_admitted_envelope=enrich_napcat_admitted_envelope,
         reply_target_resolver=reply_targets_napcat_self, inbound_route_classifier=classify_napcat_inbound_event,
         inbound_delivery_context=inbound_delivery_context, observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply, qqbot_inbound_handler=reject_qqbot_inbound,
+        actions=QQAdapterActions(build_napcat_action_dispatcher(client)),
     )
 
 

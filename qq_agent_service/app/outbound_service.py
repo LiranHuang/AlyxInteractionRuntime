@@ -56,7 +56,7 @@ def _outbound_message_transport(target_id: str, *, is_group: bool, context: dict
     # fallback transport.
     selected = active_qq_adapter_runtime()
     if _context_transport(context) != 'qqbot':
-        return selected.provider_id, selected.client
+        return selected.provider_id, selected
     return message_transport(
         target_id,
         is_group=is_group,
@@ -378,7 +378,7 @@ def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
     return send_operation and timeout_signal
 
 
-def _snowluma_delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
+def _delivery_status_unknown(result: dict[str, Any] | None, *, is_group: bool = False) -> bool:
     if not isinstance(result, dict) or bool(result.get('success')) or bool(result.get('ok')):
         return False
     error = str(result.get('error') or '').strip().lower()
@@ -436,7 +436,7 @@ def _private_send_requires_friend(result: dict[str, Any] | None) -> bool:
     return '请先添加对方为好友' in detail or 'result=16' in detail or 'verify identify fail' in detail.lower()
 
 
-def _temporary_private_group_candidates(client: Any, user_id: str, context: dict[str, Any] | None) -> list[str]:
+def _temporary_private_group_candidates(runtime: Any, user_id: str, context: dict[str, Any] | None) -> list[str]:
     ctx = context if isinstance(context, dict) else {}
     candidates: list[str] = []
     def append_candidate(value: Any) -> None:
@@ -454,13 +454,8 @@ def _temporary_private_group_candidates(client: Any, user_id: str, context: dict
             append_candidate(gid)
     except Exception as exc:
         audit('temporary_private_registry_groups_failed', user_id=safe_user_id(user_id), error_type=exc.__class__.__name__)
-    call_api = getattr(client, 'call_api', None)
-    if not callable(call_api):
-        return candidates
     try:
-        response = call_api('get_group_list', {}, timeout=8, expected_generation=_snowluma_expected_generation(context))
-    except TypeError:
-        response = call_api('get_group_list', {}, timeout=8)
+        response = runtime.perform_action('onebot_call', name='get_group_list', params={}, timeout=8, delivery_context=context or {})
     except Exception as exc:
         audit('temporary_private_group_list_failed', user_id=safe_user_id(user_id), error_type=exc.__class__.__name__)
         return candidates
@@ -473,22 +468,9 @@ def _temporary_private_group_candidates(client: Any, user_id: str, context: dict
     return candidates
 
 
-def _user_is_viable_temporary_group_member(client: Any, group_id: str, user_id: str, context: dict[str, Any] | None) -> bool:
+def _user_is_viable_temporary_group_member(runtime: Any, group_id: str, user_id: str, context: dict[str, Any] | None) -> bool:
     try:
-        if hasattr(client, 'get_group_member_info'):
-            response = client.get_group_member_info(group_id, user_id, no_cache=False)
-        else:
-            response = client.call_api(
-                'get_group_member_info',
-                {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False},
-                timeout=8,
-                expected_generation=_snowluma_expected_generation(context),
-            )
-    except TypeError:
-        try:
-            response = client.call_api('get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False}, timeout=8)
-        except Exception:
-            return False
+        response = runtime.perform_action('onebot_call', name='get_group_member_info', params={'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': False}, timeout=8, delivery_context=context or {})
     except Exception:
         return False
     body = response.get('body') if isinstance(response, dict) and isinstance(response.get('body'), dict) else {}
@@ -500,25 +482,24 @@ def _user_is_viable_temporary_group_member(client: Any, group_id: str, user_id: 
     return bool(str(data.get('nickname') or data.get('card') or '').strip() or int(data.get('join_time') or 0) > 0)
 
 
-def _send_temporary_private_message(client: Any, user_id: str, message: Any, context: dict[str, Any] | None) -> dict[str, Any]:
-    if not hasattr(client, 'call_api'):
-        return {'ok': False, 'status_code': 0, 'body': {'error': 'temporary_private_unsupported'}, 'error': 'temporary_private_unsupported', 'duration_ms': 0}
+def _send_temporary_private_message(runtime: Any, user_id: str, message: Any, context: dict[str, Any] | None) -> dict[str, Any]:
     message_payload = message if isinstance(message, list) else str(message or '')
     message_preview = _segments_text(message_payload) if isinstance(message_payload, list) else str(message_payload)
     send_timeout = 60 if isinstance(message_payload, list) else 20
-    for group_id in _temporary_private_group_candidates(client, user_id, context):
-        if not _user_is_viable_temporary_group_member(client, group_id, user_id, context):
+    for group_id in _temporary_private_group_candidates(runtime, user_id, context):
+        if not _user_is_viable_temporary_group_member(runtime, group_id, user_id, context):
             continue
         audit('temporary_private_send_attempt', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), message_preview=preview_text(message_preview, 120))
         payload = {'user_id': int(user_id), 'group_id': int(group_id), 'message': message_payload}
         try:
-            response = client.call_api('send_private_msg', payload, timeout=send_timeout, expected_generation=_snowluma_expected_generation(context))
-        except TypeError:
-            response = client.call_api('send_private_msg', payload, timeout=send_timeout)
+            response = runtime.perform_action('onebot_call', name='send_private_msg', params=payload, timeout=send_timeout, delivery_context=context or {})
+        except Exception as exc:
+            audit('temporary_private_send_failed', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), error_type=exc.__class__.__name__)
+            continue
         if bool(response.get('ok')):
             audit('temporary_private_send_result', user_id=safe_user_id(user_id), group_id=safe_group_id(group_id), ok=True)
             return response
-        if _snowluma_delivery_status_unknown(response):
+        if _delivery_status_unknown(response):
             audit(
                 'temporary_private_send_delivery_unknown',
                 user_id=safe_user_id(user_id),
@@ -539,7 +520,7 @@ def _send_temporary_private_message(client: Any, user_id: str, message: Any, con
 
 
 def _finalize_dedupe_after_failed_send(result: dict[str, Any], target_id: str, source: str, text: str, key: str, *, ttl_seconds: int, is_group: bool) -> dict[str, Any]:
-    if _snowluma_delivery_status_unknown(result, is_group=is_group):
+    if _delivery_status_unknown(result, is_group=is_group):
         _dedupe_mark_delivery_unknown(target_id, source, text, key, ttl_seconds=ttl_seconds)
         result['delivery_status'] = 'unknown'
         result['delivery_status_unknown'] = True
@@ -825,21 +806,6 @@ def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
         if msg_id and msg_id.isdigit():
             return msg_id
     return ''
-
-
-def _snowluma_expected_generation(context: dict[str, Any] | None) -> int | None:
-    """Bind an inbound reply to the Snowluma account generation that received it."""
-    ctx = context or {}
-    value = ctx.get('snowluma_account_generation')
-    if value is None:
-        current_turn = ctx.get('current_turn') if isinstance(ctx.get('current_turn'), dict) else {}
-        value = current_turn.get('snowluma_account_generation')
-    if value is None or str(value).strip() == '':
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _prepend_quote_segment_if_needed(segments: list[dict[str, Any]], context: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -1156,7 +1122,7 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
     normalized = list(segments or []) if transport_name == 'qqbot' else _normalize_outbound_segments(segments, source=source or 'private_segments', drop_at_segments=True)
     audit('outbound_private_segments_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview='[segments]', message_chars=len(normalized))
-    res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_segments(user_id, normalized, expected_generation=_snowluma_expected_generation(context))
+    res = client.send_private_segments(user_id, normalized, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.perform_action('send_private_segments', target_id=user_id, message=normalized, delivery_context=context or {})
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[segments]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
@@ -1200,7 +1166,7 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
         file_ref, file_size = _base64_local_media_for_outbound(candidate, source=source)
         file_payload_type = 'base64'
     audit('outbound_private_file_upload_attempt', source=str(source or ''), user_id=safe_user_id(user_id), file_name=preview_text(upload_name, 120), file_path=preview_text(str(candidate), 200), file_size=int(file_size), file_payload_type=file_payload_type, transport=transport_name)
-    res = client.upload_private_file(user_id, file_ref, upload_name)
+    res = client.upload_private_file(user_id, file_ref, upload_name) if transport_name == 'qqbot' else client.perform_action('upload_private_file', target_id=user_id, file_ref=file_ref, name=upload_name, delivery_context=context or {})
     ok = bool(res.get('ok'))
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, ok, body, int(res.get('status_code') or 0), str(user_id or ''), False, '[file]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
@@ -1247,7 +1213,7 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
     nodes = _forward_text_nodes(title, text)
     audit('outbound_private_forward_text_attempt', source=str(source or ''), user_id=safe_user_id(user_id), title=preview_text(title, 120), node_count=len(nodes), text_chars=len(str(text or '')))
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
-    res = client.send_private_forward_msg(user_id, nodes)
+    res = client.send_private_forward_msg(user_id, nodes) if transport_name == 'qqbot' else client.perform_action('send_private_forward', target_id=user_id, message=nodes, delivery_context=context or {})
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(user_id or ''), False, '[private_forward_text]', context=context, transport=transport_name, transport_duration_ms=int(res.get('duration_ms') or 0)))
     payload['transport'] = transport_name
@@ -1408,9 +1374,9 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     transport_name, client = _outbound_message_transport(group_id, is_group=True, context=context)
     reply_to_id = qqbot_reply_to_id(context)
     if use_segments:
-        res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_snowluma_expected_generation(context))
+        res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.perform_action('send_group_segments', target_id=group_id, message=segments, delivery_context=context or {})
     else:
-        res = client.send_group_msg(group_id, prepared, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_msg(group_id, prepared, expected_generation=_snowluma_expected_generation(context))
+        res = client.send_group_msg(group_id, prepared, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.perform_action('send_group_text', target_id=group_id, message=prepared, delivery_context=context or {})
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
@@ -1449,7 +1415,7 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
-    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.send_private_msg(user_id, prepared, expected_generation=_snowluma_expected_generation(context))
+    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.perform_action('send_private_text', target_id=user_id, message=prepared, delivery_context=context or {})
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
@@ -1504,11 +1470,11 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     audit('outbound_send_attempt', source=str(source or ''), group_id=safe_group_id(group_id), message_preview='[segments]', message_chars=len(list(segments or [])), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     reply_to_id = '' if has_audio else qqbot_reply_to_id(context)
-    res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.send_group_segments(group_id, segments, expected_generation=_snowluma_expected_generation(context))
+    res = client.send_group_segments(group_id, segments, reply_to_id=reply_to_id) if transport_name == 'qqbot' else client.perform_action('send_group_segments', target_id=group_id, message=segments, delivery_context=context or {})
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, int(res.get('status_code') or 0), str(group_id or ''), True, '[segments]', context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
-    if transport_name != 'qqbot' and _snowluma_delivery_status_unknown(res, is_group=True):
+    if transport_name != 'qqbot' and _delivery_status_unknown(res, is_group=True):
         payload['delivery_status'] = 'unknown'
         payload['delivery_status_unknown'] = True
         audit(

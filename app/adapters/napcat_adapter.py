@@ -2,12 +2,32 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
 
 SUPPORTED_SEGMENT_TYPES = frozenset({'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'})
+
+
+def build_napcat_action_dispatcher(client: Any) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
+    """Return the selected NapCat provider's outbound action surface."""
+    def dispatch(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        target = str(payload.get('target_id') or '')
+        message = payload.get('message')
+        if action == 'send_group_text': return client.send_group_msg(target, str(message or ''))
+        if action == 'send_private_text': return client.send_private_msg(target, str(message or ''))
+        if action == 'send_group_segments': return client.send_group_segments(target, list(message or []))
+        if action == 'send_private_segments': return client.send_private_segments(target, list(message or []))
+        if action == 'send_private_forward': return client.call_api('send_private_forward_msg', {'user_id': int(target), 'messages': list(message or [])})
+        if action == 'upload_private_file': return client.call_api('upload_private_file', {'user_id': int(target), 'file': str(payload.get('file_ref') or ''), 'name': str(payload.get('name') or '')})
+        if action == 'onebot_call': return client.call_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), int(payload.get('timeout') or 12))
+        if action == 'onebot_background_call': return client.call_background_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), int(payload.get('timeout') or 12))
+        if action == 'typing': return client.call_api('set_input_status', {'user_id': int(target), 'event_type': int(payload.get('event_type') or 1)}, 3)
+        if action == 'poke': return client.send_poke(target, group_id=payload.get('group_id'))
+        if action == 'delete_message': return client.delete_msg(str(payload.get('message_id') or ''))
+        raise RuntimeError(f'unsupported_adapter_action:{action}')
+    return dispatch
 
 
 def parse_napcat_segments(message: Any) -> list[dict[str, Any]]:

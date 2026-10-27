@@ -49,6 +49,7 @@ from app.adapter_runtime import (
     register_active_qq_adapter_runtime,
 )
 from qq_agent_service.app.snowluma_client import get_snowluma_client
+from app.adapters.snowluma_adapter import build_snowluma_action_dispatcher
 
 
 def test_snowluma_runtime_projects_existing_provider_owners() -> None:
@@ -143,10 +144,30 @@ def test_runtime_replacements_are_immutable_projections() -> None:
     assert disabled.client is runtime.client
 
 
+def test_snowluma_actions_keep_delivery_generation_and_fail_closed() -> None:
+    calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+    class FakeClient:
+        def send_group_msg(self, *args: object, **kwargs: object) -> dict[str, object]:
+            calls.append(('send_group_msg', args, kwargs))
+            return {'ok': True, 'status_code': 200, 'body': {}}
+    dispatch = build_snowluma_action_dispatcher(FakeClient())
+    result = dispatch('send_group_text', {'target_id': '123', 'message': 'hello', 'delivery_context': {'snowluma_account_generation': 7}})
+    assert result['ok'] is True
+    assert calls == [('send_group_msg', ('123', 'hello'), {'expected_generation': 7})]
+    runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='snowluma')
+    try:
+        runtime.perform_action('not_a_real_action')
+    except RuntimeError as exc:
+        assert str(exc) == 'unsupported_adapter_action:not_a_real_action'
+    else:
+        raise AssertionError('unknown provider actions must fail closed')
+
+
 if __name__ == '__main__':
     test_active_runtime_requires_explicit_registration()
     test_snowluma_runtime_projects_existing_provider_owners()
     test_unconfigured_napcat_selection_fails_closed()
     test_invalid_auth_configuration_fails_closed()
     test_runtime_replacements_are_immutable_projections()
+    test_snowluma_actions_keep_delivery_generation_and_fail_closed()
     print('OK: adapter runtime composition verified')

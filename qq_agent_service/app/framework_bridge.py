@@ -6,7 +6,7 @@ from typing import Any
 
 from qqa_plugin_sdk import FrameworkBridge
 
-from app.adapter_runtime import active_qq_adapter_client, active_qq_adapter_runtime
+from app.adapter_runtime import active_qq_adapter_runtime
 from qq_agent_service.app.acl import grant, is_leader_or_above, is_system_master, revoke_role, role_members
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
@@ -33,50 +33,42 @@ def _worker_post_json(url: str, payload: dict[str, Any], timeout: int, user_agen
 
 
 def _mark_group_essence(message_id: str) -> dict[str, Any]:
-    value = active_qq_adapter_client().set_essence_msg(message_id)
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='set_essence_msg', params={'message_id': int(message_id)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _group_member_info(group_id: str, user_id: str, refresh: bool) -> dict[str, Any]:
-    value = active_qq_adapter_client().get_group_member_info(group_id, user_id, no_cache=refresh)
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='get_group_member_info', params={'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': bool(refresh)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _set_group_card(group_id: str, user_id: str, card: str, timeout_seconds: int) -> dict[str, Any]:
-    value = active_qq_adapter_client().call_api(
-        '/set_group_card',
-        {'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card)},
-        timeout=int(timeout_seconds),
-    )
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='/set_group_card', params={'group_id': int(group_id), 'user_id': int(user_id), 'card': str(card)}, timeout=int(timeout_seconds))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _list_doubt_friend_requests(count: int) -> dict[str, Any]:
-    value = active_qq_adapter_client().get_doubt_friends_add_request(count=int(count))
+    value = active_qq_adapter_runtime().perform_action('onebot_background_call', name='get_doubt_friends_add_request', params={'count': int(count)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _list_group_system_messages(timeout_seconds: int) -> dict[str, Any]:
-    value = active_qq_adapter_client().call_background_api('get_group_system_msg', {}, timeout=int(timeout_seconds))
+    value = active_qq_adapter_runtime().perform_action('onebot_background_call', name='get_group_system_msg', params={}, timeout=int(timeout_seconds))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _kick_group_member(group_id: str, user_id: str, reject_add_request: bool, timeout_seconds: int) -> dict[str, Any]:
-    value = active_qq_adapter_client().call_api(
-        'set_group_kick',
-        {'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': bool(reject_add_request)},
-        timeout=int(timeout_seconds),
-    )
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='set_group_kick', params={'group_id': int(group_id), 'user_id': int(user_id), 'reject_add_request': bool(reject_add_request)}, timeout=int(timeout_seconds))
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _set_friend_add_request(flag: str, approve: bool, remark: str) -> dict[str, Any]:
-    value = active_qq_adapter_client().set_friend_add_request(flag, approve=bool(approve), remark=str(remark))
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='set_friend_add_request', params={'flag': str(flag), 'approve': bool(approve), 'remark': str(remark)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _set_doubt_friends_add_request(flag: str, approve: bool) -> dict[str, Any]:
-    value = active_qq_adapter_client().set_doubt_friends_add_request(flag, approve=bool(approve))
+    value = active_qq_adapter_runtime().perform_action('onebot_call', name='set_doubt_friends_add_request', params={'flag': str(flag), 'approve': bool(approve)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
@@ -86,18 +78,14 @@ def _review_group_add_request(group_id: str, user_id: str, request_id: str, appr
     if transport_name == 'qqbot':
         value = client.set_group_add_request(group_id, user_id, request_id, approve=bool(approve), reason=str(reason))
         return dict(value) if isinstance(value, dict) else {}
-    value = client.call_api(
-        '/set_group_add_request',
-        {'flag': str(request_id), 'sub_type': 'add', 'approve': bool(approve), 'reason': str(reason)},
-        timeout=12,
-    )
+    value = selected.perform_action('onebot_call', name='/set_group_add_request', params={'flag': str(request_id), 'sub_type': 'add', 'approve': bool(approve), 'reason': str(reason)}, timeout=12)
     return dict(value) if isinstance(value, dict) else {}
 
 
 def _delete_message(message_id: str, group_id: str, user_id: str) -> dict[str, Any]:
     selected = active_qq_adapter_runtime()
     transport_name, client = message_transport(group_id or user_id, is_group=bool(group_id), snowluma_client=selected.client)
-    value = client.delete_msg(message_id, group_id=group_id, user_id=user_id) if transport_name == 'qqbot' else client.delete_msg(message_id)
+    value = client.delete_msg(message_id, group_id=group_id, user_id=user_id) if transport_name == 'qqbot' else selected.perform_action('delete_message', message_id=message_id)
     return dict(value) if isinstance(value, dict) else {}
 
 

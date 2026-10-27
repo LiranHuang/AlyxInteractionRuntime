@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 import asyncio
 import os
 import re
@@ -12,6 +12,37 @@ def public_asset_base_url() -> str:
     return str(os.environ.get('QQAGENT_PUBLIC_ASSET_BASE_URL') or 'http://host.docker.internal:18910').strip().rstrip('/')
 
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
+
+
+def build_snowluma_action_dispatcher(client: Any) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
+    """Return the selected SnowLuma provider's outbound action surface."""
+    def expected_generation(payload: Mapping[str, Any]) -> int | None:
+        context = payload.get('delivery_context') if isinstance(payload.get('delivery_context'), Mapping) else {}
+        value = context.get('snowluma_account_generation')
+        if value is None and isinstance(context.get('current_turn'), Mapping):
+            value = context['current_turn'].get('snowluma_account_generation')
+        try:
+            return int(value) if value is not None and str(value).strip() else None
+        except (TypeError, ValueError):
+            return None
+
+    def dispatch(action: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        target = str(payload.get('target_id') or '')
+        message = payload.get('message')
+        generation = expected_generation(payload)
+        if action == 'send_group_text': return client.send_group_msg(target, str(message or ''), expected_generation=generation)
+        if action == 'send_private_text': return client.send_private_msg(target, str(message or ''), expected_generation=generation)
+        if action == 'send_group_segments': return client.send_group_segments(target, list(message or []), expected_generation=generation)
+        if action == 'send_private_segments': return client.send_private_segments(target, list(message or []), expected_generation=generation)
+        if action == 'send_private_forward': return client.send_private_forward_msg(target, list(message or []))
+        if action == 'upload_private_file': return client.upload_private_file(target, str(payload.get('file_ref') or ''), str(payload.get('name') or ''))
+        if action == 'onebot_call': return client.call_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), timeout=int(payload.get('timeout') or 12), expected_generation=generation)
+        if action == 'onebot_background_call': return client.call_background_api(str(payload.get('name') or ''), dict(payload.get('params') or {}), timeout=int(payload.get('timeout') or 12))
+        if action == 'typing': return client.set_input_status(target, event_type=int(payload.get('event_type') or 1))
+        if action == 'poke': return client.send_poke(target, group_id=payload.get('group_id'))
+        if action == 'delete_message': return client.delete_msg(str(payload.get('message_id') or ''))
+        raise RuntimeError(f'unsupported_adapter_action:{action}')
+    return dispatch
 
 
 def parse_snowluma_segments(message: Any) -> list[dict[str, Any]]:

@@ -115,7 +115,7 @@ def _group_media_delivery_signature(group_id: str, output_id: str, text: str) ->
 def _send_private_typing_status(user_id: str | None, *, route_key: str = '', session_id: str = '', dry_run: bool = False, min_interval_ms: int = PRIVATE_TYPING_STATUS_MIN_INTERVAL_MS) -> bool:
     uid = str(user_id or '').strip()
     selected = active_qq_adapter_runtime()
-    transport_name, transport_client = (selected.provider_id, selected.client)
+    transport_name = selected.provider_id
     if not uid or (transport_name != 'qqbot' and not uid.isdigit()):
         audit('private_typing_status_skipped', route_key=route_key, session_id=session_id, reason='invalid_user_id', user_id=safe_user_id(uid))
         return False
@@ -130,7 +130,7 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
         audit('private_typing_status_dry_run', route_key=route_key, session_id=session_id, user_id=safe_user_id(uid))
         return True
     try:
-        result = transport_client.set_input_status(uid, event_type=1)
+        result = selected.perform_action('typing', target_id=uid, event_type=1)
         success = bool(result.get('ok'))
         skipped = bool(result.get('skipped', False))
         if success and not skipped:
@@ -884,7 +884,7 @@ def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', sessio
         audit('qqma_group_poke_dry_run', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid))
         return {'success': True, 'dry_run': True}
     try:
-        result = selected.client.send_poke(uid, group_id=gid)
+        result = selected.perform_action('poke', target_id=uid, group_id=gid)
         success = bool(result.get('ok'))
         audit('qqma_group_poke_sent', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(gid), user_id=safe_user_id(uid), success=success, status_code=int(result.get('status_code') or 0), error=str(result.get('error') or '')[:80])
         return {'success': success, 'result': result, 'delivery_status': 'success' if success else 'failed'}

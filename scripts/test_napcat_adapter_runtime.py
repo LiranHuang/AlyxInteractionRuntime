@@ -41,6 +41,14 @@ def main() -> None:
             assert envelope['source']['system'] == 'napcat' and envelope['content']['text'] == 'hello'
             payload = runtime.outbound_payload({'conversation_ref': {'id': '10001'}, 'content_type': 'text', 'content': {'text': '@20001 hi'}}, scene='group')
             assert payload == {'message_type': 'group', 'group_id': '10001', 'message': [{'type': 'at', 'data': {'qq': '20001'}}, {'type': 'text', 'data': {'text': ' hi'}}]}
+            calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+            class FakeClient:
+                def send_group_msg(self, *args: object, **kwargs: object) -> dict[str, object]:
+                    calls.append(('send_group_msg', args, kwargs))
+                    return {'ok': True, 'status_code': 200, 'body': {}}
+            from app.adapters.napcat_adapter import build_napcat_action_dispatcher
+            assert build_napcat_action_dispatcher(FakeClient())('send_group_text', {'target_id': '10001', 'message': 'hello'})['ok'] is True
+            assert calls == [('send_group_msg', ('10001', 'hello'), {})]
         finally:
             if previous_root is None: os.environ.pop('ALYX_RUNTIME_ROOT', None)
             else: os.environ['ALYX_RUNTIME_ROOT'] = previous_root
