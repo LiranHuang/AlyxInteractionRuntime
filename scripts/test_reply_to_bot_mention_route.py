@@ -33,19 +33,18 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
     old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
     old_validate = main.QQ_ADAPTER_RUNTIME.validate_inbound_account
     old_group_gate = main.group_message_access_decision
-    old_reply_check = main._message_replies_to_bot
+    old_client = main.QQ_ADAPTER_RUNTIME.client
     old_guarded = main._process_snowluma_message_guarded
     old_audit = main.audit
     try:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False).with_inbound_account_validator(lambda self_id: (True, '', {'generation': 9}))
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {
+            'get_msg': lambda _self, _message_id: {'body': {'data': {
+                'user_id': 2267236706,
+                'sender': {'user_id': 2267236706, 'nickname': 'Alyx', 'card': 'Alyx'},
+            }}},
+        })())
         main.group_message_access_decision = lambda group_id: (True, '')
-        main._message_replies_to_bot = lambda segments, self_id: (True, {
-            'ok': True,
-            'quote_message_id': '-1',
-            'quoted_user_id': str(self_id),
-            'quoted_nickname': 'Alyx',
-            'quoted_sender_card': 'Alyx',
-        })
         main.audit = lambda event_type, payload=None, **kwargs: None
 
         def fake_guarded(*args, **kwargs):
@@ -81,8 +80,8 @@ def test_reply_to_bot_enters_main_route_without_cq_at_self() -> None:
         assert args[-1] is True, args
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled).with_inbound_account_validator(old_validate)
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
         main.group_message_access_decision = old_group_gate
-        main._message_replies_to_bot = old_reply_check
         main._process_snowluma_message_guarded = old_guarded
         main.audit = old_audit
 
@@ -99,15 +98,55 @@ def test_reply_to_non_bot_does_not_become_bot_mention() -> None:
     old_client = main.QQ_ADAPTER_RUNTIME.client
     try:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(FakeClient())
-        hit, info = main._message_replies_to_bot([{'type': 'reply', 'data': {'id': '-415199637'}}], '2267236706')
+        hit, info = main.QQ_ADAPTER_RUNTIME.reply_targets_self([{'type': 'reply', 'data': {'id': '-415199637'}}], '2267236706')
         assert hit is False
         assert info['quoted_user_id'] == '1558650100', info
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
 
 
+def test_provider_reply_lookup_preserves_wrapper_and_failure_tolerance() -> None:
+    main = _load_main()
+    old_client = main.QQ_ADAPTER_RUNTIME.client
+    responses = [
+        {'body': {'data': {'user_id': 2267236706, 'sender': {'nickname': 'Alyx'}}}},
+        {'data': {'user_id': 2267236706, 'sender': {'nickname': 'Alyx'}}},
+        {'body': {'message': {'sender_id': 2267236706, 'sender': {'nickname': 'Alyx'}}}},
+    ]
+    try:
+        for response in responses:
+            main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {
+                'get_msg': lambda _self, _message_id, response=response: response,
+            })())
+            hit, info = main.QQ_ADAPTER_RUNTIME.reply_targets_self([{'type': 'reply', 'data': {'id': '7'}}], '2267236706')
+            assert hit is True, (response, info)
+            assert info['ok'] is True
+
+        calls: list[str] = []
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {
+            'get_msg': lambda _self, message_id: calls.append(str(message_id)) or (_ for _ in ()).throw(RuntimeError('offline')),
+        })())
+        hit, info = main.QQ_ADAPTER_RUNTIME.reply_targets_self([{'type': 'reply', 'data': {'id': '8'}}], '2267236706')
+        assert hit is False and info['error_type'] == 'RuntimeError'
+        hit, info = main.QQ_ADAPTER_RUNTIME.reply_targets_self([{'type': 'reply', 'data': {'id': 'not-numeric'}}], '2267236706')
+        assert hit is False and info == {}
+        assert calls == ['8']
+    finally:
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_client)
+
+
+def test_main_has_no_provider_reply_lookup_helper() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    assert 'def _message_replies_to_bot' not in source
+    assert 'def _extract_reply_segment_id' not in source
+    assert '.client.get_msg(' not in source
+    assert 'QQ_ADAPTER_RUNTIME.reply_targets_self(' in source
+
+
 
 if __name__ == '__main__':
     test_reply_to_bot_enters_main_route_without_cq_at_self()
     test_reply_to_non_bot_does_not_become_bot_mention()
+    test_provider_reply_lookup_preserves_wrapper_and_failure_tolerance()
+    test_main_has_no_provider_reply_lookup_helper()
     print('OK: reply-to-bot mention routing verified')

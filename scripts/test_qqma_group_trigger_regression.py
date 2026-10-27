@@ -97,7 +97,7 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         'auth': main.QQ_ADAPTER_RUNTIME.auth.enabled,
         'validate': main.QQ_ADAPTER_RUNTIME.validate_inbound_account,
         'gate': main.group_message_access_decision,
-        'reply': main._message_replies_to_bot,
+        'client': main.QQ_ADAPTER_RUNTIME.client,
         'runtime': main.plugin_runtime,
         'non_at': main._non_at_business_ingress_decision,
         'handle': main.handle_message,
@@ -106,8 +106,10 @@ def test_non_bot_reply_stays_tick_owned() -> None:
     try:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {
+            'get_msg': lambda _self, _message_id: {'body': {'data': {'user_id': 'not-the-bot'}}},
+        })())
         main.group_message_access_decision = lambda _group_id: (True, '')
-        main._message_replies_to_bot = lambda *_args: (False, {'ok': True, 'quoted_user_id': 'not-the-bot'})
         main.plugin_runtime = lambda: type('Runtime', (), {
             'dispatch_configured_admitted_message_action': lambda self, _action, _payload: True,
             'dispatch_configured_admitted_message_ingress_gates': lambda self, _event: None,
@@ -129,8 +131,8 @@ def test_non_bot_reply_stays_tick_owned() -> None:
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(original['auth'])
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(original['validate'])
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(original['client'])
         main.group_message_access_decision = original['gate']
-        main._message_replies_to_bot = original['reply']
         main.plugin_runtime = original['runtime']
         main._non_at_business_ingress_decision = original['non_at']
         main.handle_message = original['handle']

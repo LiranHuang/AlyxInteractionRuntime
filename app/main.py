@@ -363,61 +363,6 @@ def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
 
 
 
-def _extract_reply_segment_id(message_segments: list[dict] | None) -> str:
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or str(seg.get('type') or '') != 'reply':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        reply_id = str(data.get('id') or data.get('message_id') or '').strip()
-        if reply_id:
-            return reply_id
-    return ''
-
-
-
-
-def _message_replies_to_bot(message_segments: list[dict] | None, self_id: str) -> tuple[bool, dict[str, Any]]:
-    reply_id = _extract_reply_segment_id(message_segments)
-    if not reply_id or not re.fullmatch(r'-?\d+', reply_id):
-        return False, {}
-    info: dict[str, Any] = {'quote_message_id': reply_id}
-    try:
-        result = QQ_ADAPTER_RUNTIME.client.get_msg(reply_id)
-    except Exception as exc:
-        info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
-        return False, info
-    # Snowluma OneBot responses are normally wrapped as ``body.data``.  The
-    # Snowluma/recorded replay path can expose the same object directly as
-    # ``body`` or ``result.data``; normalize those transport envelopes here so
-    # reply-trigger routing does not depend on the adapter's response wrapper.
-    body = result.get('body') if isinstance(result, dict) else {}
-    if not isinstance(body, dict):
-        body = result if isinstance(result, dict) else {}
-    data = body.get('data') if isinstance(body.get('data'), dict) else body.get('message')
-    if not isinstance(data, dict):
-        data = body if isinstance(body.get('user_id'), (str, int)) or isinstance(body.get('sender'), dict) else {}
-    if not isinstance(data, dict):
-        info.update({'ok': False, 'error': 'quoted_message_missing'})
-        return False, info
-    sender = data.get('sender') if isinstance(data.get('sender'), dict) else {}
-    quoted_user_id = str(
-        data.get('user_id')
-        or data.get('sender_id')
-        or sender.get('user_id')
-        or sender.get('uin')
-        or sender.get('id')
-        or ''
-    ).strip()
-    info.update({
-        'ok': True,
-        'quoted_user_id': quoted_user_id,
-        'quoted_nickname': str(sender.get('nickname') or '')[:80],
-        'quoted_sender_card': str(sender.get('card') or '')[:80],
-    })
-    sid = str(self_id or '').strip()
-    return bool(quoted_user_id and (quoted_user_id == sid or QQ_ADAPTER_RUNTIME.is_self_user_id(quoted_user_id))), info
-
-
 def _snowluma_raw_message_id(envelope: dict[str, Any]) -> str:
     metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
     return prompt_message_id(metadata.get('raw_message_id'))
@@ -1318,7 +1263,7 @@ async def snowluma_webhook(request: Request):
                         'matched_prefix': '',
                     })
             if not qq_at_segment_hit and not textual_bot_mention_hit:
-                reply_to_bot_mention, reply_to_bot_info = _message_replies_to_bot(message_segments, self_id)
+                reply_to_bot_mention, reply_to_bot_info = QQ_ADAPTER_RUNTIME.reply_targets_self(message_segments, self_id)
                 if reply_to_bot_info:
                     audit('reply_to_bot_mention_checked', {
                         'message_id': str(envelope.get('message_id', '') or ''),

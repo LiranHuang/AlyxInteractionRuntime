@@ -43,6 +43,7 @@ class QQAdapterRuntime:
     is_self_user_id: Callable[[Any], bool]
     inbound_admitter: Callable[..., Any]
     enrich_admitted_envelope: Callable[[dict[str, Any], Any], dict[str, Any]]
+    reply_target_resolver: Callable[..., tuple[bool, dict[str, Any]]]
 
     def route_key_for_message_type(self, message_type: Any) -> str:
         mapping = self.provider_config.get('mapping')
@@ -84,6 +85,14 @@ class QQAdapterRuntime:
     def normalize_admitted_event(self, event: dict[str, Any], route_key: str, admission: Any) -> dict[str, Any]:
         return self.enrich_admitted_envelope(self.normalize_event(event, route_key), admission)
 
+    def reply_targets_self(self, message_segments: list[dict] | None, self_id: str) -> tuple[bool, dict[str, Any]]:
+        return self.reply_target_resolver(
+            message_segments,
+            self_id,
+            get_message=lambda message_id: self.client.get_msg(message_id),
+            is_self_user_id=self.is_self_user_id,
+        )
+
     def with_auth_enabled(self, enabled: bool) -> 'QQAdapterRuntime':
         """Return a testable immutable projection with inbound auth toggled."""
         return replace(self, auth=replace(self.auth, enabled=bool(enabled)))
@@ -118,7 +127,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     # These remain provider-owned imports.  The framework only consumes the
     # returned runtime surface and never parses provider configuration itself.
     from app.adapters.snowluma_adapter import SnowlumaAdapter, parse_snowluma_segments, snowluma_message_to_text
-    from app.adapters.snowluma_inbound import admit_snowluma_inbound, enrich_snowluma_admitted_envelope, normalize_snowluma_event
+    from app.adapters.snowluma_inbound import admit_snowluma_inbound, enrich_snowluma_admitted_envelope, normalize_snowluma_event, reply_targets_snowluma_self
     from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
     from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id, validate_snowluma_inbound_account
     from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -156,6 +165,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         is_self_user_id=is_bot_user_id,
         inbound_admitter=admit_snowluma_inbound,
         enrich_admitted_envelope=enrich_snowluma_admitted_envelope,
+        reply_target_resolver=reply_targets_snowluma_self,
     )
 
 

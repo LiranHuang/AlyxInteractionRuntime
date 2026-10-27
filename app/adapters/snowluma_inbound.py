@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping
+import re
 import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
@@ -50,6 +51,63 @@ def _extract_media(segments: list[dict[str, Any]]) -> dict[str, list[dict[str, A
         elif segment_type == 'file':
             media['files'].append(data)
     return media
+
+
+def _extract_reply_segment_id(message_segments: list[dict] | None) -> str:
+    for segment in message_segments or []:
+        if not isinstance(segment, dict) or str(segment.get('type') or '') != 'reply':
+            continue
+        data = segment.get('data', {}) if isinstance(segment.get('data'), dict) else {}
+        reply_id = str(data.get('id') or data.get('message_id') or '').strip()
+        if reply_id:
+            return reply_id
+    return ''
+
+
+def reply_targets_snowluma_self(
+    message_segments: list[dict] | None,
+    self_id: str,
+    *,
+    get_message: Callable[[str], Any],
+    is_self_user_id: Callable[[Any], bool],
+) -> tuple[bool, dict[str, Any]]:
+    """Resolve a provider reply segment without leaking OneBot wrappers to AIR."""
+
+    reply_id = _extract_reply_segment_id(message_segments)
+    if not reply_id or not re.fullmatch(r'-?\d+', reply_id):
+        return False, {}
+    info: dict[str, Any] = {'quote_message_id': reply_id}
+    try:
+        result = get_message(reply_id)
+    except Exception as exc:
+        info.update({'ok': False, 'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
+        return False, info
+    body = result.get('body') if isinstance(result, dict) else {}
+    if not isinstance(body, dict):
+        body = result if isinstance(result, dict) else {}
+    data = body.get('data') if isinstance(body.get('data'), dict) else body.get('message')
+    if not isinstance(data, dict):
+        data = body if isinstance(body.get('user_id'), (str, int)) or isinstance(body.get('sender'), dict) else {}
+    if not isinstance(data, dict):
+        info.update({'ok': False, 'error': 'quoted_message_missing'})
+        return False, info
+    sender = data.get('sender') if isinstance(data.get('sender'), dict) else {}
+    quoted_user_id = str(
+        data.get('user_id')
+        or data.get('sender_id')
+        or sender.get('user_id')
+        or sender.get('uin')
+        or sender.get('id')
+        or ''
+    ).strip()
+    info.update({
+        'ok': True,
+        'quoted_user_id': quoted_user_id,
+        'quoted_nickname': str(sender.get('nickname') or '')[:80],
+        'quoted_sender_card': str(sender.get('card') or '')[:80],
+    })
+    normalized_self_id = str(self_id or '').strip()
+    return bool(quoted_user_id and (quoted_user_id == normalized_self_id or is_self_user_id(quoted_user_id))), info
 
 
 def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[str, Any]:
