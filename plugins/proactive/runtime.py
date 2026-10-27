@@ -829,9 +829,24 @@ def _sealed_batch(group_id: str, rows: list[dict[str, Any]], *, seal_reason: str
 
 def _trim_group_batch_history(state: dict[str, Any]) -> None:
     history = state['history'] if isinstance(state.get('history'), list) else []
-    unfinished = [item for item in history if isinstance(item, dict) and not (item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded')]
-    completed = [item for item in history if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded']
-    state['history'] = unfinished + completed[-GROUP_TICK_BATCH_HISTORY_LIMIT:]
+    completed_indices = [
+        index
+        for index, item in enumerate(history)
+        if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded'
+    ]
+    kept_completed = set(completed_indices[-GROUP_TICK_BATCH_HISTORY_LIMIT:])
+    state['history'] = [
+        item
+        for index, item in enumerate(history)
+        if isinstance(item, dict)
+        and (
+            index in kept_completed
+            or not (
+                item.get('tick_status') == 'succeeded'
+                and item.get('l2_status') == 'succeeded'
+            )
+        )
+    ]
 
 def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str, Any]]:
     state = _group_batch_state(data)

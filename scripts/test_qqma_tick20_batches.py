@@ -185,6 +185,30 @@ def test_unfinished_batches_are_never_evicted_and_snapshot_source_facts(tmp_path
     assert data['history'][0]['messages'][0]['source_facts'][0]['path'] == '/tmp/x.png'
 
 
+def test_newest_batch_survives_transition_from_unfinished_to_completed() -> None:
+    completed = [
+        {
+            'batch_id': f'legacy-{index}',
+            'tick_status': 'succeeded',
+            'l2_status': 'succeeded',
+        }
+        for index in range(scheduler.GROUP_TICK_BATCH_HISTORY_LIMIT)
+    ]
+    newest = {'batch_id': 'newest', 'tick_status': 'running', 'l2_status': 'succeeded'}
+    state = {'history': ['malformed', *completed, newest]}
+
+    scheduler._trim_group_batch_history(state)
+    assert 'malformed' not in state['history']
+    assert [item['batch_id'] for item in state['history']][-1] == 'newest'
+    assert len(state['history']) == scheduler.GROUP_TICK_BATCH_HISTORY_LIMIT + 1
+
+    newest['tick_status'] = 'succeeded'
+    scheduler._trim_group_batch_history(state)
+    assert len(state['history']) == scheduler.GROUP_TICK_BATCH_HISTORY_LIMIT
+    assert state['history'][0]['batch_id'] == 'legacy-1'
+    assert state['history'][-1]['batch_id'] == 'newest'
+
+
 def test_duplicate_alyx_and_cross_group_are_isolated(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     with patch.object(scheduler, 'STATE_PATH', state_path):
