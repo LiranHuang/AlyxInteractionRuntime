@@ -36,9 +36,21 @@ class PluginServices:
             self.logger(event_type, payload)
 
     def economy_service(self) -> EconomyService:
-        if self.economy is None:
+        """Resolve the one configured economy provider.
+
+        A legacy explicit provider is retained for isolated embeddings and
+        tests.  Normal plugin-runtime composition deliberately resolves the
+        economy plugin through the host service registry, so the framework
+        never needs to own or import economy-domain implementation code.
+        """
+        if self.economy is not None:
+            return self.economy
+        if self.service_lookup is None:
             raise RuntimeError('economy service is not configured')
-        return self.economy
+        service = self.plugin_service('economy')
+        if not isinstance(service, EconomyService):
+            raise RuntimeError('economy_plugin_service_invalid')
+        return service
 
     def framework_bridge(self) -> FrameworkBridge:
         if self.framework is None:

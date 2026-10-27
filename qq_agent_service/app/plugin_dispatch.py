@@ -12,7 +12,7 @@ from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.config_service import resolve_plugin_config_path
 from qq_agent_service.app.framework_bridge import build_framework_bridge
 from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
-from qq_agent_service.app.plugin_service_adapters import EconomyServiceAdapter, MemoryServiceAdapter, ProfileServiceAdapter
+from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter, ProfileServiceAdapter
 
 
 def _audit_plugin_event(event_type: str, payload: dict[str, Any]) -> None:
@@ -27,7 +27,6 @@ def _configured_qqma_prompt_fragment_collector(payload: dict[str, Any]) -> list[
 _PLUGIN_RUNTIME = PluginRuntime(config_path=resolve_plugin_config_path(), services=PluginServices(
     logger=_audit_plugin_event,
     framework=build_framework_bridge(),
-    economy=EconomyServiceAdapter(),
     memory=MemoryServiceAdapter(),
     profile=ProfileServiceAdapter(),
     multimodal=build_multimodal_service(),
