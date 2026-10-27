@@ -195,6 +195,24 @@ class MemoryServiceAdapter:
 class ProfileServiceAdapter:
     """QQA implementation of the public profile-state service contract."""
 
+    def update_user_seen(
+        self,
+        *,
+        user_id: str,
+        group_id: str | None,
+        display_name: str = '',
+        card: str = '',
+        message_preview: str = '',
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import update_user_seen
+        return update_user_seen(
+            user_id,
+            group_id,
+            display_name=display_name,
+            card=card,
+            message_preview=message_preview,
+        )
+
     def build_qqma_identity_augmentation(
         self,
         *,

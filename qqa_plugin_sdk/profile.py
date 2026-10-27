@@ -7,6 +7,16 @@ from typing import Any, Protocol, runtime_checkable
 class ProfileService(Protocol):
     """Transport-neutral profile-state contract exposed to plugins."""
 
+    def update_user_seen(
+        self,
+        *,
+        user_id: str,
+        group_id: str | None,
+        display_name: str = '',
+        card: str = '',
+        message_preview: str = '',
+    ) -> dict[str, Any]: ...
+
     def build_qqma_identity_augmentation(
         self,
         *,

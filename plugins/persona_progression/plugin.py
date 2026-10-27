@@ -22,7 +22,6 @@ from qq_agent_service.app.user_profile_service import (
     reset_affinity,
     set_affinity_score,
     summarize_user_profile,
-    update_user_seen,
 )
 
 
@@ -127,9 +126,9 @@ class PersonaProgressionPlugin:
     def _record_user_seen(self, payload: dict[str, Any]) -> PluginResult:
         """Own the nonterminal profile-seen mutation for one inbound message."""
         try:
-            update_user_seen(
-                str(payload.get('user_id') or ''),
-                str(payload.get('group_id') or ''),
+            self.services.profile_service().update_user_seen(
+                user_id=str(payload.get('user_id') or ''),
+                group_id=str(payload.get('group_id') or ''),
                 display_name=str(payload.get('display_name') or ''),
                 card=str(payload.get('card') or ''),
                 message_preview=str(payload.get('message_preview') or ''),

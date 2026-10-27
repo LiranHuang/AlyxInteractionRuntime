@@ -13,6 +13,22 @@ from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
 from plugins.persona_progression import plugin as persona_progression
 
 
+class _Profile:
+    def __init__(self, *, seen=None, identity=None):
+        self.seen = seen
+        self.identity = identity
+
+    def update_user_seen(self, **kwargs):
+        if self.seen is None:
+            raise RuntimeError('seen writer is not configured')
+        return self.seen(**kwargs)
+
+    def build_qqma_identity_augmentation(self, **kwargs):
+        if self.identity is None:
+            raise RuntimeError('identity projection is not configured')
+        return self.identity(**kwargs)
+
+
 def _operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
         '_qqa_internal_operation': persona_progression.QQMA_WARDROBE_METADATA_OPERATION,
@@ -49,31 +65,30 @@ def _record_seen_operation_context(payload: dict) -> PluginContext:
 
 
 def test_plugin_owns_user_seen_write_and_failure_is_typed() -> None:
-    plugin = persona_progression.PersonaProgressionPlugin()
-    original = persona_progression.update_user_seen
-    try:
-        calls: list[tuple] = []
+    calls: list[dict] = []
+    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(
+        profile=_Profile(seen=lambda **kwargs: calls.append(kwargs) or {'private_state': 'must_not_be_returned'}),
+    ))
+    result = plugin.on_message(_record_seen_operation_context({
+        'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
+        'card': 'Card', 'message_preview': 'message',
+    }))
+    assert result.payload['decision'] == {'outcome': 'recorded'}
+    assert calls == [{
+        'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
+        'card': 'Card', 'message_preview': 'message',
+    }]
 
-        def record(user_id, group_id, **kwargs):
-            calls.append((user_id, group_id, kwargs))
-            return {'private_state': 'must_not_be_returned'}
+    failed_plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(
+        profile=_Profile(seen=lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))),
+    ))
+    failed = failed_plugin.on_message(_record_seen_operation_context({'user_id': 'u-1'})).payload['decision']
+    assert failed['outcome'] == 'failed'
+    assert isinstance(failed['error'], str) and failed['error']
 
-        persona_progression.update_user_seen = record
-        result = plugin.on_message(_record_seen_operation_context({
-            'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
-            'card': 'Card', 'message_preview': 'message',
-        }))
-        assert result.payload['decision'] == {'outcome': 'recorded'}
-        assert calls == [('u-1', 'g-1', {
-            'display_name': 'Display', 'card': 'Card', 'message_preview': 'message',
-        })]
-
-        persona_progression.update_user_seen = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))
-        failed = plugin.on_message(_record_seen_operation_context({'user_id': 'u-1'})).payload['decision']
-        assert failed['outcome'] == 'failed'
-        assert isinstance(failed['error'], str) and failed['error']
-    finally:
-        persona_progression.update_user_seen = original
+    source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
+    assert '    update_user_seen,\n' not in source
+    assert '\n            update_user_seen(' not in source
 
 
 def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
@@ -115,39 +130,53 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
         router._request_plugin_decision = original
 
 
-def test_plugin_projects_identity_augmentation_and_failure_is_typed() -> None:
-    plugin = persona_progression.PersonaProgressionPlugin()
-    original_load = persona_progression.load_user_profile
-    original_summary = persona_progression.summarize_user_profile
-    original_affinity = persona_progression.get_affinity_context
-    try:
-        calls: list[dict] = []
-        persona_progression.load_user_profile = lambda user_id: {
-            'user_id': user_id, 'profile_items': [{'topic': 'WOTB'}],
-        }
-        persona_progression.summarize_user_profile = lambda profile, **kwargs: calls.append(kwargs) or 'profile summary'
-        persona_progression.get_affinity_context = lambda _profile: {'score': 71, 'level': 'trusted'}
-        result = plugin.on_message(_profile_context_operation_context({
-            'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
-        }))
-        assert result.type == PluginResultType.REPLY
-        assert result.payload['decision'] == {'outcome': 'available', 'identity': {
-            'user_id': 'u-1',
-            'augmentation': {
-                'enabled': True, 'user_id': 'u-1', 'profile_summary': 'profile summary',
-                'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
-            },
-        }}
-        assert calls == [{'include_private': True, 'current_text': 'hello', 'task_type': 'chat', 'group_id': 'g-1'}]
+def test_profile_service_adapter_forwards_user_seen_without_rewriting_state() -> None:
+    from qqa_plugin_sdk.profile import ProfileService
+    from qq_agent_service.app import user_profile_service
+    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
-        persona_progression.load_user_profile = lambda _user_id: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))
-        failed = plugin.on_message(_profile_context_operation_context({'user_id': 'u-1'})).payload['decision']
-        assert failed['outcome'] == 'failed'
-        assert isinstance(failed['error'], str) and failed['error']
+    calls: list[tuple] = []
+    original = user_profile_service.update_user_seen
+    adapter = ProfileServiceAdapter()
+    try:
+        user_profile_service.update_user_seen = lambda user_id, group_id, **kwargs: calls.append((user_id, group_id, kwargs)) or {'updated': True}
+        result = adapter.update_user_seen(
+            user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
+        )
     finally:
-        persona_progression.load_user_profile = original_load
-        persona_progression.summarize_user_profile = original_summary
-        persona_progression.get_affinity_context = original_affinity
+        user_profile_service.update_user_seen = original
+    assert isinstance(adapter, ProfileService)
+    assert result == {'updated': True}
+    assert calls == [('u-1', 'g-1', {
+        'display_name': 'Display', 'card': 'Card', 'message_preview': 'message',
+    })]
+
+
+def test_plugin_projects_identity_augmentation_and_failure_is_typed() -> None:
+    calls: list[dict] = []
+    identity = {
+        'user_id': 'u-1',
+        'augmentation': {
+            'enabled': True, 'user_id': 'u-1', 'profile_summary': 'profile summary',
+            'profile_items': [{'topic': 'WOTB'}], 'affinity': {'score': 71, 'level': 'trusted'},
+        },
+    }
+    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(
+        profile=_Profile(identity=lambda **kwargs: calls.append(kwargs) or identity),
+    ))
+    result = plugin.on_message(_profile_context_operation_context({
+        'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat',
+    }))
+    assert result.type == PluginResultType.REPLY
+    assert result.payload['decision'] == {'outcome': 'available', 'identity': identity}
+    assert calls == [{'user_id': 'u-1', 'group_id': 'g-1', 'current_text': 'hello', 'task_type': 'chat'}]
+
+    failed_plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(
+        profile=_Profile(identity=lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('profile store unavailable'))),
+    ))
+    failed = failed_plugin.on_message(_profile_context_operation_context({'user_id': 'u-1'})).payload['decision']
+    assert failed['outcome'] == 'failed'
+    assert isinstance(failed['error'], str) and failed['error']
 
 
 def test_router_uses_generic_identity_augmentation_without_persona_reader() -> None:
@@ -218,11 +247,11 @@ def test_plugin_owns_relationship_prompt_fragment_from_router_projection() -> No
 
 def test_router_real_collector_renders_persona_relationship_once() -> None:
     """Exercise router -> configured collector -> plugin -> generic prompt rendering."""
-    from qq_agent_service.app import openclaw_persistent_backend, router
+    from qq_agent_service.app import openclaw_persistent_backend, router, user_profile_service
 
-    original_load = persona_progression.load_user_profile
-    original_summary = persona_progression.summarize_user_profile
-    original_affinity = persona_progression.get_affinity_context
+    original_load = user_profile_service.load_user_profile
+    original_summary = user_profile_service.summarize_user_profile
+    original_affinity = user_profile_service.get_affinity_context
     loads: list[str] = []
     profile_snapshot = {
         'user_id': 'u-router',
@@ -250,11 +279,11 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
     }
 
     try:
-        persona_progression.load_user_profile = lambda user_id: loads.append(user_id) or {
+        user_profile_service.load_user_profile = lambda user_id: loads.append(user_id) or {
             'user_id': user_id, 'profile_items': list(profile_snapshot['profile_items']),
         }
-        persona_progression.summarize_user_profile = lambda _profile, **_kwargs: profile_snapshot['profile_summary']
-        persona_progression.get_affinity_context = lambda _profile: dict(profile_snapshot['affinity'])
+        user_profile_service.summarize_user_profile = lambda _profile, **_kwargs: profile_snapshot['profile_summary']
+        user_profile_service.get_affinity_context = lambda _profile: dict(profile_snapshot['affinity'])
         payload, _context = router._build_qqma_prompt_payload(
             base_payload={'task_type': 'chat', 'message_id': 'm-router'}, task_type='chat',
             current_text='讲讲我们的关系和剧情', raw_content='讲讲我们的关系和剧情',
@@ -314,9 +343,9 @@ def test_router_real_collector_renders_persona_relationship_once() -> None:
         assert '【用户好感度】' not in proactive_rendered
         assert proactive_rendered.count('【QQMA群管上下文】') == 1
     finally:
-        persona_progression.load_user_profile = original_load
-        persona_progression.summarize_user_profile = original_summary
-        persona_progression.get_affinity_context = original_affinity
+        user_profile_service.load_user_profile = original_load
+        user_profile_service.summarize_user_profile = original_summary
+        user_profile_service.get_affinity_context = original_affinity
 
 
 def test_plugin_preserves_wardrobe_helper_receipt() -> None:
@@ -527,6 +556,7 @@ def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
 if __name__ == '__main__':
     test_plugin_owns_user_seen_write_and_failure_is_typed()
     test_router_user_seen_adapter_is_single_attempt_and_nonterminal()
+    test_profile_service_adapter_forwards_user_seen_without_rewriting_state()
     test_plugin_projects_identity_augmentation_and_failure_is_typed()
     test_router_uses_generic_identity_augmentation_without_persona_reader()
     test_plugin_owns_relationship_prompt_fragment_from_router_projection()
