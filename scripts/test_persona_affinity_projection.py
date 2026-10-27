@@ -34,15 +34,77 @@ def _payload(*, source_kind: str, message_id: str, affinity: dict | None = None)
 
 
 class _Profile:
-    def __init__(self, apply):
+    def __init__(self, apply, identity=None):
         self.apply = apply
+        self.identity = identity
 
     def apply_affinity_delta(self, **kwargs):
         return self.apply(**kwargs)
 
+    def build_qqma_identity_augmentation(self, **kwargs):
+        if self.identity is None:
+            raise RuntimeError('identity projection is not configured')
+        return self.identity(**kwargs)
+
 
 def _plugin(apply) -> persona_progression.PersonaProgressionPlugin:
     return persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=_Profile(apply)))
+
+
+def _identity_plugin(project) -> persona_progression.PersonaProgressionPlugin:
+    return persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=_Profile(lambda **_kwargs: {}, identity=project)))
+
+
+def _identity_context(*, user_id: str = 'u-identity', group_id: str = 'g-identity', current_text: str = '继续聊天', task_type: str = 'chat') -> PluginContext:
+    return PluginContext.from_legacy('', {
+        '_qqa_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
+        '_qqa_internal_payload': {
+            'user_id': user_id,
+            'group_id': group_id,
+            'current_text': current_text,
+            'task_type': task_type,
+        },
+    })
+
+
+def test_qqma_identity_augmentation_uses_bound_profile_projection() -> None:
+    calls: list[dict] = []
+    expected = {
+        'user_id': 'u-identity',
+        'augmentation': {
+            'enabled': True,
+            'user_id': 'u-identity',
+            'profile_summary': '私有摘要',
+            'profile_items': [{'key': 'favorite'}],
+            'affinity': {'score': 66},
+        },
+    }
+    plugin = _identity_plugin(lambda **kwargs: calls.append(kwargs) or expected)
+    decision = plugin.on_message(_identity_context()).payload['decision']
+    assert decision == {'outcome': 'available', 'identity': expected}
+    assert calls == [{
+        'user_id': 'u-identity', 'group_id': 'g-identity', 'current_text': '继续聊天', 'task_type': 'chat',
+    }]
+
+    for malformed in ({}, {'user_id': 'u-identity'}, {'user_id': 'other', 'augmentation': {}}, {'user_id': 'u-identity', 'augmentation': []}):
+        decision = _identity_plugin(lambda **_kwargs: malformed).on_message(_identity_context()).payload['decision']
+        assert decision == {'outcome': 'failed', 'error': 'profile_user_mismatch'}
+
+    failed = _identity_plugin(lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('profile unavailable')))
+    decision = failed.on_message(_identity_context()).payload['decision']
+    assert decision['outcome'] == 'failed' and decision['error'].startswith('RuntimeError:')
+
+    no_user_calls: list[dict] = []
+    decision = _identity_plugin(lambda **kwargs: no_user_calls.append(kwargs) or expected).on_message(
+        _identity_context(user_id=''),
+    ).payload['decision']
+    assert decision == {'outcome': 'failed', 'error': 'profile_user_mismatch'}
+    assert no_user_calls == []
+
+    source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
+    method = source[source.index('    def _qqma_identity_augmentation'):source.index('    @staticmethod\n    def _relationship_prompt_lines')]
+    for retired_reader in ('load_user_profile(', 'summarize_user_profile(', 'get_affinity_context('):
+        assert retired_reader not in method
 
 
 def test_plugin_applies_router_and_mirror_sources_with_legacy_equivalent_arguments() -> None:
@@ -147,6 +209,79 @@ def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
     }]
 
 
+def test_profile_service_adapter_builds_private_bound_identity_projection() -> None:
+    from qq_agent_service.app import user_profile_service
+    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+
+    profile = {
+        'user_id': 'u-projection',
+        'profile_items': [{'key': 'favorite', 'value': {'text': '咖啡'}}],
+        'private_field': 'must not escape',
+    }
+    summary_calls: list[dict] = []
+    originals = (
+        user_profile_service.load_user_profile,
+        user_profile_service.summarize_user_profile,
+        user_profile_service.get_affinity_context,
+    )
+    try:
+        user_profile_service.load_user_profile = lambda user_id: profile
+        user_profile_service.summarize_user_profile = lambda value, **kwargs: summary_calls.append({
+            'value': value, **kwargs,
+        }) or '私人摘要'
+        user_profile_service.get_affinity_context = lambda value: {'score': 72, 'key_memories': [{'text': '一起散步'}]}
+        result = ProfileServiceAdapter().build_qqma_identity_augmentation(
+            user_id='u-projection', group_id='g-projection', current_text='继续聊', task_type='chat',
+        )
+    finally:
+        (
+            user_profile_service.load_user_profile,
+            user_profile_service.summarize_user_profile,
+            user_profile_service.get_affinity_context,
+        ) = originals
+    assert summary_calls == [{
+        'value': profile, 'include_private': True, 'current_text': '继续聊', 'task_type': 'chat', 'group_id': 'g-projection',
+    }]
+    assert result == {
+        'user_id': 'u-projection',
+        'augmentation': {
+            'enabled': True, 'user_id': 'u-projection', 'profile_summary': '私人摘要',
+            'profile_items': [{'key': 'favorite', 'value': {'text': '咖啡'}}],
+            'affinity': {'score': 72, 'key_memories': [{'text': '一起散步'}]},
+        },
+    }
+    result['augmentation']['profile_items'][0]['value']['text'] = 'mutated'
+    result['augmentation']['affinity']['key_memories'][0]['text'] = 'mutated'
+    assert profile['profile_items'][0]['value']['text'] == '咖啡'
+
+
+def test_profile_service_adapter_rejects_mismatched_profile_before_private_projection() -> None:
+    from qq_agent_service.app import user_profile_service
+    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+
+    calls: list[str] = []
+    originals = (
+        user_profile_service.load_user_profile,
+        user_profile_service.summarize_user_profile,
+        user_profile_service.get_affinity_context,
+    )
+    try:
+        user_profile_service.load_user_profile = lambda _user_id: {'user_id': 'other-user', 'profile_items': [{'key': 'private'}]}
+        user_profile_service.summarize_user_profile = lambda *_args, **_kwargs: calls.append('summary') or 'must not leak'
+        user_profile_service.get_affinity_context = lambda *_args, **_kwargs: calls.append('affinity') or {'score': 99}
+        result = ProfileServiceAdapter().build_qqma_identity_augmentation(
+            user_id='requested-user', group_id='g', current_text='x', task_type='chat',
+        )
+    finally:
+        (
+            user_profile_service.load_user_profile,
+            user_profile_service.summarize_user_profile,
+            user_profile_service.get_affinity_context,
+        ) = originals
+    assert result == {}
+    assert calls == []
+
+
 def test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback() -> None:
     from qq_agent_service.app import qqma_session_mirror as mirror
     from qq_agent_service.app import router
@@ -241,11 +376,14 @@ def test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id() -> 
 
 
 if __name__ == '__main__':
+    test_qqma_identity_augmentation_uses_bound_profile_projection()
     test_plugin_applies_router_and_mirror_sources_with_legacy_equivalent_arguments()
     test_plugin_suppresses_only_blocked_item_story_progress_without_mutating_input()
     test_plugin_missing_input_is_a_noop_and_failures_are_typed()
     test_router_explicit_empty_affinity_preserves_legacy_default_write()
     test_profile_service_adapter_preserves_canonical_writer_arguments()
+    test_profile_service_adapter_builds_private_bound_identity_projection()
+    test_profile_service_adapter_rejects_mismatched_profile_before_private_projection()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()
     test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch()
     test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id()

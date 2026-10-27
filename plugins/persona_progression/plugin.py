@@ -230,34 +230,26 @@ class PersonaProgressionPlugin:
         current_text = str(payload.get('current_text') or '')
         task_type = str(payload.get('task_type') or '')
         try:
-            profile = load_user_profile(user_id) if user_id else {}
-            profile = profile if isinstance(profile, dict) else {}
-            loaded_profile_user_id = str(profile.get('user_id') or user_id)
-            profile_match = bool(user_id and loaded_profile_user_id == user_id)
-            if not profile_match:
+            if not user_id:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                     'outcome': 'failed', 'error': 'profile_user_mismatch',
                 }})
-            profile_summary = summarize_user_profile(
-                profile,
-                include_private=True,
+            identity = self.services.profile_service().build_qqma_identity_augmentation(
+                user_id=user_id,
                 current_text=current_text,
                 task_type=task_type,
                 group_id=group_id,
-            ) if profile else ''
-            profile_items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
-            affinity = get_affinity_context(profile) if profile else {'score': 50, 'level': 'neutral'}
+            )
+            augmentation = identity.get('augmentation') if isinstance(identity, dict) else None
+            if str(identity.get('user_id') or '').strip() != user_id or not isinstance(augmentation, dict):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'failed', 'error': 'profile_user_mismatch',
+                }})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'available',
                 'identity': {
                     'user_id': user_id,
-                    'augmentation': {
-                        'enabled': True,
-                        'user_id': user_id,
-                        'profile_summary': profile_summary,
-                        'profile_items': profile_items,
-                        'affinity': affinity,
-                    },
+                    'augmentation': dict(augmentation),
                 },
             }})
         except Exception as exc:

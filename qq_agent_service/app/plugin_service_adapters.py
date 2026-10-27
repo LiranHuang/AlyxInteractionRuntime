@@ -195,6 +195,49 @@ class MemoryServiceAdapter:
 class ProfileServiceAdapter:
     """QQA implementation of the public profile-state service contract."""
 
+    def build_qqma_identity_augmentation(
+        self,
+        *,
+        user_id: str,
+        group_id: str,
+        current_text: str,
+        task_type: str,
+    ) -> dict[str, Any]:
+        from copy import deepcopy
+        from qq_agent_service.app.user_profile_service import (
+            get_affinity_context,
+            load_user_profile,
+            summarize_user_profile,
+        )
+
+        requested_user_id = str(user_id or '').strip()
+        if not requested_user_id:
+            return {}
+        profile = load_user_profile(requested_user_id)
+        profile = profile if isinstance(profile, dict) else {}
+        loaded_user_id = str(profile.get('user_id') or requested_user_id).strip()
+        if loaded_user_id != requested_user_id:
+            return {}
+        profile_summary = summarize_user_profile(
+            profile,
+            include_private=True,
+            current_text=current_text,
+            task_type=task_type,
+            group_id=group_id,
+        ) if profile else ''
+        profile_items = profile.get('profile_items') if isinstance(profile.get('profile_items'), list) else []
+        affinity = get_affinity_context(profile) if profile else {'score': 50, 'level': 'neutral'}
+        return {
+            'user_id': requested_user_id,
+            'augmentation': {
+                'enabled': True,
+                'user_id': requested_user_id,
+                'profile_summary': str(profile_summary or ''),
+                'profile_items': deepcopy(profile_items),
+                'affinity': deepcopy(affinity) if isinstance(affinity, dict) else {},
+            },
+        }
+
     def apply_affinity_delta(
         self,
         *,

@@ -7,6 +7,15 @@ from typing import Any, Protocol, runtime_checkable
 class ProfileService(Protocol):
     """Transport-neutral profile-state contract exposed to plugins."""
 
+    def build_qqma_identity_augmentation(
+        self,
+        *,
+        user_id: str,
+        group_id: str,
+        current_text: str,
+        task_type: str,
+    ) -> dict[str, Any]: ...
+
     def apply_affinity_delta(
         self,
         *,
