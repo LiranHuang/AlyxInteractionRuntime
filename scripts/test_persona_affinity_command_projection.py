@@ -43,6 +43,19 @@ def _request_non_at(content: str, **extra: object) -> dict | None:
     )
 
 
+def _request_terminal(content: str, **extra: object) -> dict | None:
+    payload = {
+        'content': content,
+        'scene': 'group',
+        'user_id': 'actor',
+        'group_id': 'group',
+        'message_id': 'message',
+        'message_segments': [],
+    }
+    payload.update(extra)
+    return request_plugin_decision('persona_progression', persona_progression.AFFINITY_COMMAND_OPERATION, payload)
+
+
 def test_real_target_operation_handles_self_and_passes_noncommands() -> None:
     originals = {
         'get_affinity_status_text': user_profile_service.get_affinity_status_text,
@@ -151,6 +164,24 @@ def test_persona_owns_at_target_display_resolution_with_legacy_fallbacks() -> No
             setattr(persona_progression if name in {'is_system_master', 'get_snowluma_client'} else user_profile_service, name, value)
 
 
+def test_terminal_ingress_owns_mention_target_derivation() -> None:
+    originals = {
+        'is_system_master': persona_progression.is_system_master,
+        'is_affinity_external_query_protected': user_profile_service.is_affinity_external_query_protected,
+        'get_affinity_status_text': user_profile_service.get_affinity_status_text,
+    }
+    try:
+        persona_progression.is_system_master = lambda uid: uid == 'master'
+        user_profile_service.is_affinity_external_query_protected = lambda _uid: False
+        user_profile_service.get_affinity_status_text = lambda uid, *, include_score, display_name='': f'status:{uid}:{include_score}:{display_name}'
+        assert _request_terminal('查看 @目标 好感度', user_id='master', message_segments=[
+            {'type': 'at', 'data': {'qq': 'target', 'card': '目标名片'}},
+        ]) == {'outcome': 'handled', 'reply': 'status:target:True:目标名片'}
+    finally:
+        for name, value in originals.items():
+            setattr(persona_progression if name == 'is_system_master' else user_profile_service, name, value)
+
+
 def test_non_at_service_returns_only_a_strict_persona_owned_receipt() -> None:
     originals = {
         'get_affinity_status_text': user_profile_service.get_affinity_status_text,
@@ -240,7 +271,7 @@ def test_persona_affinity_commands_use_the_profile_service_boundary() -> None:
     assert 'get_affinity_context(' not in command
 
 
-def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() -> None:
+def test_router_does_not_own_affinity_command_or_mention_target_policy() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     for retired in (
         'def _parse_affinity_command', 'get_affinity_status_text(', 'get_memory_album_text(',
@@ -248,32 +279,18 @@ def test_router_only_normalizes_transport_context_and_decodes_strict_receipts() 
         'set_affinity_score(', 'reset_affinity(', 'def _affinity_target_display_name',
     ):
         assert retired not in source
-    original = router._request_plugin_decision
-    try:
-        captured: list[dict] = []
-        def handled(_plugin, _operation, payload):
-            captured.append(dict(payload))
-            return {'outcome': 'handled', 'reply': '插件回包'}
-        router._request_plugin_decision = handled
-        assert router._route_affinity_command(content='我的好感度', user_id='u', group_id='g', message_segments=[], audit_events=[]) == '插件回包'
-        assert captured == [{'content': '我的好感度', 'actor_user_id': 'u', 'group_id': 'g', 'message_segments': [], 'target_user_id': ''}]
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
-        assert router._route_affinity_command(content='普通聊天', user_id='u', group_id='g', message_segments=[], audit_events=[]) is None
-        router._request_plugin_decision = lambda *_args, **_kwargs: None
-        assert router._route_affinity_command(content='普通聊天', user_id='u', group_id='g', message_segments=[], audit_events=[]) is None
-        events: list[dict] = []
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': ''}
-        assert router._route_affinity_command(content='我的好感度', user_id='u', group_id='g', message_segments=[], audit_events=events) == '好感度系统暂不可用喵。'
-        assert events and events[-1]['event_type'] == 'affinity_command_plugin_malformed'
-    finally:
-        router._request_plugin_decision = original
+    assert 'extract_acl_target_from_segments' not in source
+    assert 'persona_intent_detected' not in source
+    early = source.index("phase='early'")
+    assert early < source.index('qqma_turn_policy = _configured_qqma_turn_policy')
 
 
 if __name__ == '__main__':
     test_real_target_operation_handles_self_and_passes_noncommands()
     test_real_target_operation_owns_authorization_mutation_and_failure()
     test_persona_owns_at_target_display_resolution_with_legacy_fallbacks()
+    test_terminal_ingress_owns_mention_target_derivation()
     test_non_at_service_returns_only_a_strict_persona_owned_receipt()
     test_persona_affinity_commands_use_the_profile_service_boundary()
-    test_router_only_normalizes_transport_context_and_decodes_strict_receipts()
+    test_router_does_not_own_affinity_command_or_mention_target_policy()
     print('OK: persona affinity command projection passed')

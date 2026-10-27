@@ -739,6 +739,7 @@ plugins:
     name: help-terminal
     operation: help.pre_qqma_terminal_command.v1
     order: 56
+    phase: late
   permissions:
   - help.read
   state_dir: qq_agent_service/state/plugins/help
@@ -899,6 +900,11 @@ plugins:
   factory: create_plugin
   priority: 60
   enabled: true
+  pre_qqma_terminal_command:
+    name: persona-affinity-terminal
+    operation: persona_progression.affinity_command.v1
+    order: 60
+    phase: early
   qqma_prompt_injection:
     operation: persona_progression.qqma_prompt_fragments.v1
   qqma_identity_augmentation:

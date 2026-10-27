@@ -17,14 +17,14 @@ import yaml
 from typing import Any
 
 from app.adapter_runtime import active_qq_adapter_runtime
-from qq_agent_service.app.acl import extract_acl_target_from_segments, has_access, is_leader_or_above, is_system_master, role_members
+from qq_agent_service.app.acl import has_access, is_leader_or_above, is_system_master, role_members
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app import inbound_image_sources
 from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.manager_core import classify_task_type, is_persona_question
+from qq_agent_service.app.manager_core import classify_task_type
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
@@ -69,9 +69,9 @@ def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     return shared_resolve_configured_qqma_turn_policy(payload)
 
 
-def _resolve_pre_qqma_terminal_command(payload: dict[str, Any]) -> str | None:
-    """Compatibility seam for the manifest-declared terminal command hook."""
-    return shared_resolve_configured_pre_qqma_terminal_command(payload)
+def _resolve_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
+    """Compatibility seam for a manifest-declared, framework-neutral command phase."""
+    return shared_resolve_configured_pre_qqma_terminal_command(payload, phase=phase)
 
 
 def _postprocess_qqma_output(
@@ -224,32 +224,6 @@ def _record_user_seen(
         return
     if decision != {'outcome': 'recorded'}:
         return
-
-
-def _route_affinity_command(
-    *, content: str, user_id: str | None, group_id: str | None, message_segments: list[dict] | None, audit_events: list[dict[str, Any]],
-) -> str | None:
-    """Normalize QQ mention context, then delegate all affinity command policy to its plugin."""
-    target_user_id = str(extract_acl_target_from_segments(message_segments or []) or '').strip()
-    decision = _request_plugin_decision('persona_progression', 'persona_progression.affinity_command.v1', {
-        'content': str(content or ''),
-        'actor_user_id': str(user_id or ''),
-        'group_id': str(group_id or ''),
-        'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
-        'target_user_id': target_user_id,
-    })
-    if isinstance(decision, dict) and set(decision) == {'outcome', 'reply'} and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str) and decision['reply'].strip():
-        return decision['reply']
-    if decision == {'outcome': 'pass'}:
-        return None
-    if decision is None:
-        # A disabled/missing plugin must not turn every ordinary inbound message
-        # into an availability reply.  It also cannot authorize a local fallback.
-        return None
-    audit_events.append({'event_type': 'affinity_command_plugin_malformed', 'payload': {
-        'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
-    }})
-    return '好感度系统暂不可用喵。'
 
 
 def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
@@ -2002,16 +1976,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if not has_access(user_id):
         audit_events.append({'event_type': 'acl_entry_gate_bypassed', 'payload': {'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'reason': 'acl_reserved_for_feature_permissions'}})
 
-    affinity_reply = _route_affinity_command(
-        content=content,
-        user_id=user_id,
-        group_id=group_id,
-        message_segments=message_segments,
-        audit_events=audit_events,
-    )
-    if affinity_reply is not None:
-        _append_conversation_turn(user_id, group_id, 'assistant', affinity_reply)
-        return affinity_reply, audit_events
+    terminal_reply = _resolve_pre_qqma_terminal_command({
+        'content': content,
+        'scene': scene,
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'message_id': message_id,
+        'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
+    }, phase='early')
+    if terminal_reply is not None:
+        audit_events.append({'event_type': 'pre_qqma_terminal_command_handled', 'payload': {'phase': 'early'}})
+        _append_conversation_turn(user_id, group_id, 'assistant', terminal_reply)
+        return terminal_reply, audit_events
 
     qqma_turn_policy = _configured_qqma_turn_policy(content, raw_text, group_id, audit_events)
     if debug_skip_rate_limit:
@@ -2031,9 +2007,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     if isinstance(pdf_context, dict) and isinstance(pdf_context.get('prompt'), str) and pdf_context.get('prompt'):
         content = pdf_context['prompt']
         audit_events.append({'event_type': 'pdf_context_injected', 'payload': {'source_name': pdf_context.get('source_name', ''), 'mode': pdf_context.get('mode', '')}})
-    persona_intent = is_persona_question(content)
-    if persona_intent:
-        audit_events.append({'event_type': 'persona_intent_detected', 'payload': {'content': str(content or '')[:120]}})
     recent = get_recent(user_id, group_id, limit=3)
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
     group_member_identity = _read_group_member_identity_for_prompt(
@@ -2142,18 +2115,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             _append_conversation_turn(user_id, group_id, 'assistant', direct_wotb)
             return direct_wotb, audit_events
 
-    if not persona_intent:
-        terminal_reply = _resolve_pre_qqma_terminal_command({
-            'content': content,
-            'scene': scene,
-            'user_id': str(user_id or ''),
-            'group_id': str(group_id or ''),
-            'message_id': message_id,
-        })
-        if terminal_reply is not None:
-            audit_events.append({'event_type': 'pre_qqma_terminal_command_handled', 'payload': {}})
-            _append_conversation_turn(user_id, group_id, 'assistant', terminal_reply)
-            return terminal_reply, audit_events
+    terminal_reply = _resolve_pre_qqma_terminal_command({
+        'content': content,
+        'scene': scene,
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'message_id': message_id,
+        'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
+    }, phase='late')
+    if terminal_reply is not None:
+        audit_events.append({'event_type': 'pre_qqma_terminal_command_handled', 'payload': {'phase': 'late'}})
+        _append_conversation_turn(user_id, group_id, 'assistant', terminal_reply)
+        return terminal_reply, audit_events
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
@@ -2276,8 +2249,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         quota_checked = True
     if str(payload_preview.get('task_type', '') or '') == 'knowledge_native':
         audit_events.append({'event_type': 'knowledge_native_task_routed', 'payload': {'task_type': 'knowledge_native', 'knowledge_context_attached': False, 'source_facts_attached': False}})
-    if persona_intent:
-        audit_events.append({'event_type': 'bypass_busy_for_persona', 'payload': {'conversation_id': conversation_id}})
     audit_events.append({'event_type': 'defer_decision', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_decision': async_enabled, 'defer_task_type': task_type, 'cache_hit': None, 'cache': 'disabled'}})
     _append_ingress_perf(audit_events, stage='qqma_route_decided', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type, async_enabled=async_enabled)
     if debug_sync:

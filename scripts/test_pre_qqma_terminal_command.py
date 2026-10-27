@@ -31,6 +31,7 @@ def main() -> None:
                 '    name: help-terminal\n'
                 '    operation: help.pre_qqma_terminal_command.v1\n'
                 '    order: 56\n'
+                '    phase: late\n'
             ),
         }.items():
             (runtime_root / name).write_text(text, encoding='utf-8')
@@ -48,9 +49,10 @@ def main() -> None:
             from qq_agent_service.app.plugin_dispatch import resolve_configured_pre_qqma_terminal_command
 
             payload = {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'}
-            reply = resolve_configured_pre_qqma_terminal_command(payload)
+            reply = resolve_configured_pre_qqma_terminal_command(payload, phase='late')
             assert isinstance(reply, str) and reply.strip()
-            assert resolve_configured_pre_qqma_terminal_command({**payload, 'content': 'ordinary chat'}) is None
+            assert resolve_configured_pre_qqma_terminal_command({**payload, 'content': 'ordinary chat'}, phase='late') is None
+            assert resolve_configured_pre_qqma_terminal_command(payload, phase='early') is None
         finally:
             for key, value in previous.items():
                 if value is None:
@@ -60,8 +62,9 @@ def main() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'help_path_hit' not in source
     assert "_route_named_plugin('help', content" not in source
-    assert '_resolve_pre_qqma_terminal_command({' in source
-    print('OK: manifest-declared pre-QQMA Help terminal command verified')
+    assert '_route_affinity_command' not in source
+    assert "phase='early'" in source and "phase='late'" in source
+    print('OK: manifest-declared early and late QQMA terminal command phases verified')
 
 
 if __name__ == '__main__':

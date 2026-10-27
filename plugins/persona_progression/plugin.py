@@ -588,8 +588,15 @@ class PersonaProgressionPlugin:
     def _handle_affinity_command(self, payload: dict[str, Any]) -> PluginResult:
         """Own affinity command grammar, policy, state changes, and exact replies."""
         content = ' '.join(str(payload.get('content') or '').strip().split())
-        actor_user_id = str(payload.get('actor_user_id') or '').strip()
+        actor_user_id = str(payload.get('actor_user_id') or payload.get('user_id') or '').strip()
         target_user_id = str(payload.get('target_user_id') or '').strip()
+        if not target_user_id:
+            for segment in payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else []:
+                if not isinstance(segment, dict) or segment.get('type') != 'at':
+                    continue
+                target_user_id = str((segment.get('data') or {}).get('qq') or '').strip()
+                if target_user_id:
+                    break
 
         if content in {'查看我的好感度', '我的好感度'}:
             return self._affinity_command_reply(

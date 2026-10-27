@@ -1243,13 +1243,13 @@ def test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_
             self.payloads.append(context.extras)
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
 
-    spec = {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56}
+    spec = {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56, 'phase': 'late'}
     manifest = PluginManifest(name='help', module='plugins.help', config={}, pre_qqma_terminal_command=spec)
     plugin = TerminalPlugin()
     host = PluginHost([manifest])
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'help', 'priority': 56})()]
     payload = {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'}
-    assert host.resolve_configured_pre_qqma_terminal_command(payload) == 'plugin-owned help'
+    assert host.resolve_configured_pre_qqma_terminal_command(payload, phase='late') == 'plugin-owned help'
     assert plugin.payloads == [{
         '_qqa_internal_operation': 'help.pre_qqma_terminal_command.v1',
         '_qqa_internal_payload': payload,
@@ -1259,20 +1259,47 @@ def test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_
         {'outcome': 'handled', 'reply': 'ok', 'extra': True}, {'outcome': 'pass', 'extra': True},
     ):
         plugin.decision = decision
-        assert host.resolve_configured_pre_qqma_terminal_command(payload) is None
+        assert host.resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
     plugin.decision = {'outcome': 'pass'}
-    assert host.resolve_configured_pre_qqma_terminal_command(payload) is None
-    assert PluginHost([PluginManifest(name='help', module='plugins.help', enabled=False, pre_qqma_terminal_command=spec)]).resolve_configured_pre_qqma_terminal_command(payload) is None
+    assert host.resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
+    assert PluginHost([PluginManifest(name='help', module='plugins.help', enabled=False, pre_qqma_terminal_command=spec)]).resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
     duplicate = PluginManifest(name='second', module='plugins.second', pre_qqma_terminal_command={
-        'name': 'second-terminal', 'operation': 'second.pre_qqma_terminal_command.v1', 'order': 57,
+        'name': 'help-terminal', 'operation': 'second.pre_qqma_terminal_command.v1', 'order': 57, 'phase': 'late',
     })
-    assert PluginHost([manifest, duplicate]).resolve_configured_pre_qqma_terminal_command(payload) is None
+    assert PluginHost([manifest, duplicate]).resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
     for invalid in (
-        {}, {'name': 'help-terminal', 'operation': 'other.pre_qqma_terminal_command.v1', 'order': 56},
-        {'name': 'bad name', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56},
-        {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': True},
+        {}, {'name': 'help-terminal', 'operation': 'other.pre_qqma_terminal_command.v1', 'order': 56, 'phase': 'late'},
+        {'name': 'bad name', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56, 'phase': 'late'},
+        {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': True, 'phase': 'late'},
+        {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56, 'phase': 'invalid'},
     ):
-        assert PluginHost([PluginManifest(name='help', module='plugins.help', pre_qqma_terminal_command=invalid)]).resolve_configured_pre_qqma_terminal_command(payload) is None
+        assert PluginHost([PluginManifest(name='help', module='plugins.help', pre_qqma_terminal_command=invalid)]).resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
+
+    class OrderedTerminalPlugin:
+        def __init__(self, name, decision):
+            self.name = name
+            self.priority = 1
+            self.decision = decision
+            self.calls = []
+
+        def on_message(self, context):
+            self.calls.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    first_spec = {'name': 'first-terminal', 'operation': 'first.pre_qqma_terminal_command.v1', 'order': 10, 'phase': 'early'}
+    second_spec = {'name': 'second-terminal', 'operation': 'second.pre_qqma_terminal_command.v1', 'order': 20, 'phase': 'early'}
+    first_manifest = PluginManifest(name='first', module='plugins.first', pre_qqma_terminal_command=first_spec)
+    second_manifest = PluginManifest(name='second', module='plugins.second', pre_qqma_terminal_command=second_spec)
+    first = OrderedTerminalPlugin('first', {'outcome': 'pass'})
+    second = OrderedTerminalPlugin('second', {'outcome': 'handled', 'reply': 'second owns it'})
+    ordered_host = PluginHost([first_manifest, second_manifest])
+    ordered_host.plugins = [
+        type('Loaded', (), {'manifest': first_manifest, 'instance': first, 'name': 'first', 'priority': 1})(),
+        type('Loaded', (), {'manifest': second_manifest, 'instance': second, 'name': 'second', 'priority': 1})(),
+    ]
+    assert ordered_host.resolve_configured_pre_qqma_terminal_command(payload, phase='early') == 'second owns it'
+    assert len(first.calls) == 1 and len(second.calls) == 1
+    assert ordered_host.resolve_configured_pre_qqma_terminal_command(payload, phase='late') is None
 
 
 def test_runtime_health_projection_facade_delegates_without_translation():
