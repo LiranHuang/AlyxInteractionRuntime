@@ -2770,6 +2770,8 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
     source = (ROOT / 'qq_agent_service/app/group_identity_gate.py').read_text(encoding='utf-8')
     assert "_plugin_service('group_card_audit')" not in source
     assert '.parse_group_card(' not in source and '.list_group_members(' not in source
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'router._request_plugin_decision' not in source
 
 
 def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
@@ -2798,7 +2800,7 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
 
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
-    from qq_agent_service.app import asset_market, manager_core, router
+    from qq_agent_service.app import asset_market, manager_core, plugin_dispatch
     from plugins.pocket_palou.plugin import PocketPalouPlugin
     plugin = PocketPalouPlugin()
     plugin.spend_palou_coins_for_purchase = lambda *_args: ({'palou_coins': 5}, {'tx_id': 't1'})
@@ -2806,19 +2808,28 @@ def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() ->
     spend = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.purchase_spend.v1', '_qqa_internal_payload': {'user_id': 'u1', 'amount': 3, 'reason': 'r'}})).to_legacy()
     help_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.help_text.v1'})).to_legacy()
     assert isinstance(spend, dict) and spend['decision']['ok'] is True and isinstance(help_result, dict) and help_result['decision']['text'] == 'palou help'
-    original = router._route_named_plugin
+    original = plugin_dispatch.request_plugin_decision
+    requests: list[tuple[str, str, dict]] = []
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'text': 'plugin help'}}
+        plugin_dispatch.request_plugin_decision = lambda plugin, operation, payload: requests.append((plugin, operation, dict(payload))) or {'text': 'plugin help'}
         assert manager_core._topic_help_reply('palou', False) == 'plugin help'
-        router._route_named_plugin = lambda *_args, **_kwargs: None
+        assert requests == [('pocket_palou', 'pocket_palou.help_text.v1', {})]
+        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: None
         assert manager_core._topic_help_reply('palou', False) == '口袋帕佬插件当前不可用喵。'
     finally:
-        router._route_named_plugin = original
+        plugin_dispatch.request_plugin_decision = original
     for path in (ROOT / 'qq_agent_service/app/asset_market.py', ROOT / 'qq_agent_service/app/manager_core.py'):
         source = path.read_text(encoding='utf-8')
         assert "_plugin_service('pocket_palou')" not in source
     assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'qq_agent_service/app/asset_market.py').read_text(encoding='utf-8')
     assert '.help_text(' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
+
+
+def test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch() -> None:
+    source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'router._request_plugin_decision' not in source
 
 
 def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant() -> None:
@@ -3696,6 +3707,7 @@ if __name__ == '__main__':
     test_group_card_audit_operations_are_plugin_owned()
     test_title_product_catalog_is_plugin_owned_and_fails_closed()
     test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()
+    test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch()
     test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant()
     test_active_ingress_has_no_direct_route_runtime_owner()
     test_auxiliary_plugin_services_expose_only_typed_framework_contracts()

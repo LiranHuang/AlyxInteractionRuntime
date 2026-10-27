@@ -465,7 +465,7 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
     if not source:
         return
     try:
-        from qq_agent_service.app.router import _request_plugin_decision
+        from qq_agent_service.app.plugin_dispatch import request_plugin_decision
         signal = {
             'source_kind': 'model_final',
             'subtype': source,
@@ -475,7 +475,7 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
             'route_scene': 'private' if not gid else 'group',
             'group_id': gid,
         }
-        decision = _request_plugin_decision(
+        decision = request_plugin_decision(
             'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
         )
         if not isinstance(decision, dict):

@@ -55,8 +55,8 @@ def _entry_from_member(member: dict[str, Any], bindings: dict[str, Any]) -> tupl
     uid = str(member.get('user_id') or '').strip()
     card = str(member.get('card') or '').strip()
     nick = str(member.get('nickname') or '').strip()
-    from qq_agent_service.app.router import _request_plugin_decision
-    decision = _request_plugin_decision('group_card_audit', 'group_card_audit.parse_card.v1', {'card': card, 'expected_game_id': ''})
+    from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+    decision = request_plugin_decision('group_card_audit', 'group_card_audit.parse_card.v1', {'card': card, 'expected_game_id': ''})
     parsed = decision.get('parsed') if isinstance(decision, dict) else {}
     game_id = str(parsed.get('game_id') or '').strip() if isinstance(parsed, dict) and parsed.get('valid') is True else ''
     norm = normalize_game_id_for_uniqueness(game_id)
@@ -91,8 +91,8 @@ def build_group_card_identity_index(group_id: str, *, force_refresh: bool = Fals
                 return cached
     _log('group_identity_index_cache_miss', {'group_id': gid, 'force_refresh': bool(force_refresh)})
     _log('group_identity_index_build_started', {'group_id': gid})
-    from qq_agent_service.app.router import _request_plugin_decision
-    decision = _request_plugin_decision('group_card_audit', 'group_card_audit.list_members.v1', {'group_id': gid, 'refresh': bool(force_refresh)})
+    from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+    decision = request_plugin_decision('group_card_audit', 'group_card_audit.list_members.v1', {'group_id': gid, 'refresh': bool(force_refresh)})
     members = decision.get('members') if isinstance(decision, dict) else None
     err = decision.get('error') if isinstance(decision, dict) else None
     if not isinstance(members, list) or not isinstance(err, str):

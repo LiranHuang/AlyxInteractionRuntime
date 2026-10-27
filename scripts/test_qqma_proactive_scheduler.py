@@ -676,11 +676,12 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
 
 
 def test_memory_build_framework_uses_named_proactive_operation() -> None:
-    from qq_agent_service.app import router
+    from qq_agent_service.app import plugin_dispatch
 
     calls: list[tuple[str, str, dict]] = []
     audits: list[tuple[str, dict]] = []
-    original_dispatch = router._request_plugin_decision
+    original_dispatch = plugin_dispatch.request_plugin_decision
+    original_mirror_dispatch = qqma_session_mirror.request_plugin_decision
 
     def dispatch(plugin: str, operation: str, payload: dict) -> dict:
         calls.append((plugin, operation, payload))
@@ -692,7 +693,8 @@ def test_memory_build_framework_uses_named_proactive_operation() -> None:
         'evidence_message_ids': ['1825072663'],
         'confidence': 0.9,
     }
-    router._request_plugin_decision = dispatch
+    plugin_dispatch.request_plugin_decision = dispatch
+    qqma_session_mirror.request_plugin_decision = dispatch
     try:
         openclaw_persistent_backend._enqueue_memory_build_from_metadata(
             {'memory_build_evidence': evidence},
@@ -714,7 +716,8 @@ def test_memory_build_framework_uses_named_proactive_operation() -> None:
 
         calls.clear()
         audits.clear()
-        router._request_plugin_decision = lambda *_args, **_kwargs: None
+        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: None
+        qqma_session_mirror.request_plugin_decision = lambda *_args, **_kwargs: None
         with Patch(qqma_session_mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
             qqma_session_mirror._enqueue_memory_build_from_output(
                 {'memory_build_evidence': evidence},
@@ -723,7 +726,8 @@ def test_memory_build_framework_uses_named_proactive_operation() -> None:
             )
         assert not audits
     finally:
-        router._request_plugin_decision = original_dispatch
+        plugin_dispatch.request_plugin_decision = original_dispatch
+        qqma_session_mirror.request_plugin_decision = original_mirror_dispatch
 
 
 def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:

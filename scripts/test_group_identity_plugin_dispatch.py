@@ -5,11 +5,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'qq_agent_service')]
 from qq_agent_service.app import group_identity_gate as gate
-from qq_agent_service.app import router
+from qq_agent_service.app import plugin_dispatch
 
 
 def main() -> None:
-    originals = (gate._load_json, gate._load_bindings_bucket, gate._cache_path, gate._log, router._route_named_plugin)
+    originals = (gate._load_json, gate._load_bindings_bucket, gate._cache_path, gate._log, plugin_dispatch.request_plugin_decision)
     writes: list[str] = []
     calls: list[tuple] = []
 
@@ -26,35 +26,38 @@ def main() -> None:
         gate._cache_path = lambda _gid: cache
         gate._log = lambda *_args, **_kwargs: None
 
-        def valid_dispatch(name, _content, context):
-            calls.append((name, context['_qqa_internal_operation'], context['_qqa_internal_payload']))
-            if context['_qqa_internal_operation'].endswith('list_members.v1'):
-                return {'decision': {'members': [{'user_id': 'u1', 'card': 'Alpha', 'nickname': 'N'}], 'error': ''}}
-            return {'decision': {'parsed': {'valid': True, 'game_id': 'Alpha'}}}
+        def valid_dispatch(name, operation, payload):
+            calls.append((name, operation, payload))
+            if operation.endswith('list_members.v1'):
+                return {'members': [{'user_id': 'u1', 'card': 'Alpha', 'nickname': 'N'}], 'error': ''}
+            return {'parsed': {'valid': True, 'game_id': 'Alpha'}}
 
-        router._route_named_plugin = valid_dispatch
+        plugin_dispatch.request_plugin_decision = valid_dispatch
         out = gate.build_group_card_identity_index('g1', force_refresh=True)
         assert out['index']['alpha']['members'][0]['bound_match_card'] is True
         assert calls[0] == ('group_card_audit', 'group_card_audit.list_members.v1', {'group_id': 'g1', 'refresh': True})
         assert calls[1][2]['card'] == 'Alpha' and writes == ['cache_write']
 
         writes.clear(); calls.clear()
-        def malformed_list(name, _content, context):
-            calls.append((name, context['_qqa_internal_operation']))
-            return {'decision': {'members': 'bad', 'error': ''}}
-        router._route_named_plugin = malformed_list
+        def malformed_list(name, operation, _payload):
+            calls.append((name, operation))
+            return {'members': 'bad', 'error': ''}
+        plugin_dispatch.request_plugin_decision = malformed_list
         assert gate.build_group_card_identity_index('g2', force_refresh=True)['error'] == 'group_card_audit_plugin_unavailable'
         assert writes == [] and calls == [('group_card_audit', 'group_card_audit.list_members.v1')]
 
         writes.clear()
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'members': [], 'error': 'upstream_error'}}
+        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: {'members': [], 'error': 'upstream_error'}
         assert gate.build_group_card_identity_index('g3', force_refresh=True)['error'] == 'upstream_error' and writes == ['cache_write']
 
         writes.clear()
-        router._route_named_plugin = lambda _name, _content, context: {'decision': {'members': [{'user_id': 'u1', 'card': 'Alpha'}], 'error': ''}} if context['_qqa_internal_operation'].endswith('list_members.v1') else {'decision': {'parsed': {'valid': 'yes', 'game_id': 'Alpha'}}}
+        plugin_dispatch.request_plugin_decision = lambda _name, operation, _payload: {'members': [{'user_id': 'u1', 'card': 'Alpha'}], 'error': ''} if operation.endswith('list_members.v1') else {'parsed': {'valid': 'yes', 'game_id': 'Alpha'}}
         assert gate.build_group_card_identity_index('g4', force_refresh=True)['index'] == {}
     finally:
-        gate._load_json, gate._load_bindings_bucket, gate._cache_path, gate._log, router._route_named_plugin = originals
+        gate._load_json, gate._load_bindings_bucket, gate._cache_path, gate._log, plugin_dispatch.request_plugin_decision = originals
+    source = (ROOT / 'qq_agent_service' / 'app' / 'group_identity_gate.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'router._request_plugin_decision' not in source
     print('OK: group identity index fails closed on malformed plugin decisions')
 
 
