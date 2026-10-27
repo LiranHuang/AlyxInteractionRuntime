@@ -46,6 +46,7 @@ _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled'
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
 _QQMA_OUTPUT_POSTPROCESSOR_NAME = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _OUTBOUND_PRESENTATION_TOKEN_NAMESPACE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 _NEUTRAL_QQMA_TURN_POLICY = {
@@ -89,6 +90,10 @@ class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
 
 class ConfiguredPluginQQMATurnPolicyError(ValueError):
     """A manifest-declared QQMA turn policy is malformed or ambiguous."""
+
+
+class ConfiguredPluginPreQQMATerminalCommandError(ValueError):
+    """A manifest-declared pre-QQMA terminal command is malformed or ambiguous."""
 
 
 class ConfiguredPluginPublicAssetError(ValueError):
@@ -1373,6 +1378,78 @@ class PluginHost:
         self.services.audit('configured_qqma_turn_policy_invalid_receipt', plugin=manifest.name)
         return dict(_NEUTRAL_QQMA_TURN_POLICY)
 
+    @classmethod
+    def _validate_pre_qqma_terminal_command_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.pre_qqma_terminal_command
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'name', 'operation', 'order'}:
+            raise ConfiguredPluginPreQQMATerminalCommandError(f'pre_qqma_terminal_command_spec_invalid:{manifest.name}')
+        name = raw.get('name')
+        operation = raw.get('operation')
+        order = raw.get('order')
+        if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
+            raise ConfiguredPluginPreQQMATerminalCommandError(f'pre_qqma_terminal_command_name_invalid:{manifest.name}')
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginPreQQMATerminalCommandError(f'pre_qqma_terminal_command_operation_invalid:{manifest.name}')
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise ConfiguredPluginPreQQMATerminalCommandError(f'pre_qqma_terminal_command_order_invalid:{manifest.name}')
+        return {'name': name, 'operation': operation, 'order': order}
+
+    def resolve_configured_pre_qqma_terminal_command(self, payload: Any) -> str | None:
+        """Run the one configured conversational command hook before QQMA.
+
+        A broken or ambiguous declaration deliberately behaves as no match: it
+        must never manufacture a reply or swallow an ordinary conversation.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        try:
+            for manifest in self.manifests:
+                spec = self._validate_pre_qqma_terminal_command_spec(manifest)
+                if spec is not None and manifest.enabled:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginPreQQMATerminalCommandError as exc:
+            self.services.audit('configured_pre_qqma_terminal_command_invalid', error=str(exc))
+            return None
+        if not declarations:
+            return None
+        names = [item[1]['name'] for item in declarations]
+        operations = [item[1]['operation'] for item in declarations]
+        orders = [item[1]['order'] for item in declarations]
+        if len(declarations) != 1 or len(set(names)) != len(names) or len(set(operations)) != len(operations) or len(set(orders)) != len(orders):
+            self.services.audit('configured_pre_qqma_terminal_command_ambiguous', plugins=[item[0].name for item in declarations])
+            return None
+        manifest, spec = declarations[0]
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': dict(payload) if isinstance(payload, dict) else {},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_pre_qqma_terminal_command_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+            return None
+        if result.type == PluginResultType.PASS:
+            return None
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+            return None
+        if (
+            isinstance(decision, dict)
+            and set(decision) == {'outcome', 'reply'}
+            and decision.get('outcome') == 'handled'
+            and isinstance(decision.get('reply'), str)
+            and bool(decision['reply'].strip())
+            and len(decision['reply']) <= _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS
+        ):
+            return decision['reply']
+        self.services.audit('configured_pre_qqma_terminal_command_invalid_receipt', plugin=manifest.name)
+        return None
+
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
         if expected_type == 'mapping':
@@ -1608,6 +1685,9 @@ class PluginRuntime:
 
     def resolve_configured_qqma_turn_policy(self, payload: Any) -> dict[str, Any]:
         return self.host().resolve_configured_qqma_turn_policy(payload)
+
+    def resolve_configured_pre_qqma_terminal_command(self, payload: Any) -> str | None:
+        return self.host().resolve_configured_pre_qqma_terminal_command(payload)
 
     def collect_configured_health_projections(self) -> dict[str, dict[str, Any]]:
         return self.host().collect_configured_health_projections()

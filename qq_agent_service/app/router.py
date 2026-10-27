@@ -41,6 +41,7 @@ from qq_agent_service.app.plugin_dispatch import (
     dispatch_named_plugin_legacy,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
+    resolve_configured_pre_qqma_terminal_command as shared_resolve_configured_pre_qqma_terminal_command,
     resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
     request_plugin_decision as shared_request_plugin_decision,
     run_qqma_output_postprocessors,
@@ -66,6 +67,11 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
 def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     """Compatibility seam for the closed manifest-declared QQMA policy projection."""
     return shared_resolve_configured_qqma_turn_policy(payload)
+
+
+def _resolve_pre_qqma_terminal_command(payload: dict[str, Any]) -> str | None:
+    """Compatibility seam for the manifest-declared terminal command hook."""
+    return shared_resolve_configured_pre_qqma_terminal_command(payload)
 
 
 def _postprocess_qqma_output(
@@ -2138,13 +2144,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             _append_conversation_turn(user_id, group_id, 'assistant', direct_wotb)
             return direct_wotb, audit_events
 
-    if not persona_intent and _is_help_command(content, message_segments):
-        help_reply = _route_named_plugin('help', content, {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': message_id})
-        reply_text = str(help_reply.get('reply') or '') if isinstance(help_reply, dict) else str(help_reply or '')
-        audit_events.append({'event_type': 'help_path_hit', 'payload': {}})
-        if reply_text:
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-        return reply_text, audit_events
+    if not persona_intent:
+        terminal_reply = _resolve_pre_qqma_terminal_command({
+            'content': content,
+            'scene': scene,
+            'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''),
+            'message_id': message_id,
+        })
+        if terminal_reply is not None:
+            audit_events.append({'event_type': 'pre_qqma_terminal_command_handled', 'payload': {}})
+            _append_conversation_turn(user_id, group_id, 'assistant', terminal_reply)
+            return terminal_reply, audit_events
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')

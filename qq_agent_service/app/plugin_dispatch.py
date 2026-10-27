@@ -181,6 +181,11 @@ def resolve_configured_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, An
     return _PLUGIN_RUNTIME.resolve_configured_qqma_turn_policy(deepcopy(payload if isinstance(payload, dict) else {}))
 
 
+def resolve_configured_pre_qqma_terminal_command(payload: dict[str, Any]) -> str | None:
+    """Resolve the one manifest-declared conversational terminal command hook."""
+    return _PLUGIN_RUNTIME.resolve_configured_pre_qqma_terminal_command(deepcopy(payload if isinstance(payload, dict) else {}))
+
+
 def collect_qqma_prompt_context(
     payload: dict[str, Any],
     *,

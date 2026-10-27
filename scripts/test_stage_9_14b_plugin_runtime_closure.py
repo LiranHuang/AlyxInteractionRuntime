@@ -833,6 +833,26 @@ def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
     assert '.is_help_command(' not in source
 
 
+def test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook() -> None:
+    from qq_agent_service.app import router
+    from plugins.help.plugin import HelpPlugin
+
+    plugin = HelpPlugin()
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'help.pre_qqma_terminal_command.v1',
+        '_qqa_internal_payload': {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
+    })).to_legacy()
+    assert isinstance(result, dict)
+    decision = result.get('decision')
+    assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
+    assert isinstance(decision.get('reply'), str) and decision['reply'].strip()
+
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'help_path_hit' not in source
+    assert "_route_named_plugin('help', content" not in source
+    assert '_resolve_pre_qqma_terminal_command({' in source
+
+
 def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() -> None:
     from qq_agent_service.app import router
     from plugins.team_match.plugin import TeamMatchPlugin
@@ -3705,6 +3725,7 @@ if __name__ == '__main__':
     test_team_match_due_task_processing_is_plugin_owned_and_nonblocking()
     test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
     test_help_command_classification_is_plugin_owned_and_fails_closed()
+    test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_context_extraction_is_plugin_owned_and_malformed_results_are_ignored()
     test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()

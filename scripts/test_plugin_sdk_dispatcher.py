@@ -1119,6 +1119,51 @@ def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     }]
 
 
+def test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_failure():
+    class TerminalPlugin:
+        name = 'help'
+        priority = 56
+
+        def __init__(self):
+            self.payloads = []
+            self.decision = {'outcome': 'handled', 'reply': 'plugin-owned help'}
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56}
+    manifest = PluginManifest(name='help', module='plugins.help', config={}, pre_qqma_terminal_command=spec)
+    plugin = TerminalPlugin()
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'help', 'priority': 56})()]
+    payload = {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'}
+    assert host.resolve_configured_pre_qqma_terminal_command(payload) == 'plugin-owned help'
+    assert plugin.payloads == [{
+        '_qqa_internal_operation': 'help.pre_qqma_terminal_command.v1',
+        '_qqa_internal_payload': payload,
+    }]
+    for decision in (
+        {}, {'outcome': 'handled'}, {'outcome': 'handled', 'reply': ''},
+        {'outcome': 'handled', 'reply': 'ok', 'extra': True}, {'outcome': 'pass', 'extra': True},
+    ):
+        plugin.decision = decision
+        assert host.resolve_configured_pre_qqma_terminal_command(payload) is None
+    plugin.decision = {'outcome': 'pass'}
+    assert host.resolve_configured_pre_qqma_terminal_command(payload) is None
+    assert PluginHost([PluginManifest(name='help', module='plugins.help', enabled=False, pre_qqma_terminal_command=spec)]).resolve_configured_pre_qqma_terminal_command(payload) is None
+    duplicate = PluginManifest(name='second', module='plugins.second', pre_qqma_terminal_command={
+        'name': 'second-terminal', 'operation': 'second.pre_qqma_terminal_command.v1', 'order': 57,
+    })
+    assert PluginHost([manifest, duplicate]).resolve_configured_pre_qqma_terminal_command(payload) is None
+    for invalid in (
+        {}, {'name': 'help-terminal', 'operation': 'other.pre_qqma_terminal_command.v1', 'order': 56},
+        {'name': 'bad name', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': 56},
+        {'name': 'help-terminal', 'operation': 'help.pre_qqma_terminal_command.v1', 'order': True},
+    ):
+        assert PluginHost([PluginManifest(name='help', module='plugins.help', pre_qqma_terminal_command=invalid)]).resolve_configured_pre_qqma_terminal_command(payload) is None
+
+
 def test_runtime_health_projection_facade_delegates_without_translation():
     class HealthHost:
         def __init__(self):
@@ -1186,6 +1231,7 @@ if __name__ == '__main__':
     test_configured_admitted_message_actions_are_closed_and_targeted()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
     test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
+    test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_failure()
     test_runtime_health_projection_facade_delegates_without_translation()
     test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive()
     print('OK: plugin SDK dispatcher verified')
