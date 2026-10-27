@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_plugin_sdk import PluginContext, PluginResultType
+from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
 from plugins.persona_progression import plugin as persona_progression
 
 
@@ -369,35 +369,38 @@ def test_plugin_failure_is_typed_and_nonempty() -> None:
 
 
 def test_plugin_preserves_possible_scene_helper_receipt_and_failure() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l1_packet
-
-    plugin = persona_progression.PersonaProgressionPlugin()
-    original = build_l1_packet.update_possible_scene
-    calls: list[dict] = []
     expected = {'updated': False, 'reason': 'low_confidence', 'number': 2}
-    try:
-        def fake_apply(**kwargs):
+    calls: list[dict] = []
+
+    class _Memory:
+        def update_possible_scene(self, **kwargs):
             calls.append(kwargs)
             return dict(expected)
 
-        build_l1_packet.update_possible_scene = fake_apply
-        result = plugin.on_message(_possible_scene_operation_context({
-            'user_id': 'u-1', 'group_id': 'g-1', 'scene': {'name': 'library'}, 'source_message_id': 'm-6',
-        }))
-        assert result.payload['decision'] == {'outcome': 'applied', 'result': expected}
-        assert calls == [{
-            'user_id': 'u-1', 'group_id': 'g-1', 'scene': {'name': 'library'}, 'source_message_id': 'm-6',
-        }]
+    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(memory=_Memory()))
+    result = plugin.on_message(_possible_scene_operation_context({
+        'user_id': 'u-1', 'group_id': 'g-1', 'scene': {'name': 'library'}, 'source_message_id': 'm-6',
+    }))
+    assert result.payload['decision'] == {'outcome': 'applied', 'result': expected}
+    assert calls == [{
+        'user_id': 'u-1', 'group_id': 'g-1', 'scene': {'name': 'library'}, 'source_message_id': 'm-6',
+    }]
 
-        build_l1_packet.update_possible_scene = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('sqlite unavailable'))
-        result = plugin.on_message(_possible_scene_operation_context({
-            'user_id': 'u-1', 'group_id': 'g-1', 'scene': {}, 'source_message_id': 'm-7',
-        }))
-        decision = result.payload['decision']
-        assert decision['outcome'] == 'failed'
-        assert isinstance(decision['error'], str) and decision['error']
-    finally:
-        build_l1_packet.update_possible_scene = original
+    class _FailingMemory:
+        def update_possible_scene(self, **_kwargs):
+            raise RuntimeError('sqlite unavailable')
+
+    failed_plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(memory=_FailingMemory()))
+    result = failed_plugin.on_message(_possible_scene_operation_context({
+        'user_id': 'u-1', 'group_id': 'g-1', 'scene': {}, 'source_message_id': 'm-7',
+    }))
+    decision = result.payload['decision']
+    assert decision['outcome'] == 'failed'
+    assert isinstance(decision['error'], str) and decision['error']
+
+    source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
+    assert 'build_l1_packet import update_possible_scene' not in source
+    assert '\n            result = update_possible_scene(' not in source
 
 
 def test_router_receipts_do_not_fallback_to_direct_wardrobe_mutation() -> None:

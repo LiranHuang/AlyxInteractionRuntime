@@ -770,10 +770,8 @@ class PersonaProgressionPlugin:
         })
 
     def _apply_possible_scene_metadata(self, payload: dict[str, Any]) -> PluginResult:
-        from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
-
         try:
-            result = update_possible_scene(
+            result = self.services.memory_service().update_possible_scene(
                 user_id=payload.get('user_id'),
                 group_id=payload.get('group_id'),
                 scene=payload.get('scene'),

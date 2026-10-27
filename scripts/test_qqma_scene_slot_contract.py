@@ -140,6 +140,44 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
             os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = old_scene
 
 
+def test_memory_service_adapter_writes_and_reads_scene_scope() -> None:
+    old_scene = os.environ.get('QQMA_POSSIBLE_SCENE_DB_PATH')
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'scene.sqlite3'
+            os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = str(path)
+            memory = MemoryServiceAdapter()
+
+            group = memory.update_possible_scene(
+                user_id='u1', group_id='g1',
+                scene={'number': 1, 'text': '群共享场景', 'confidence': 0.96},
+                source_message_id='source-group',
+            )
+            private = memory.update_possible_scene(
+                user_id='u1', group_id='',
+                scene={'number': 1, 'text': 'u1 私聊场景', 'confidence': 0.95},
+                source_message_id='source-private',
+            )
+
+            assert group['updated'] and private['updated']
+            assert memory.get_possible_scenes(user_id='u2', group_id='g1')[0]['text'] == '群共享场景'
+            assert memory.get_possible_scenes(user_id='u1', group_id='')[0]['text'] == 'u1 私聊场景'
+            assert memory.get_possible_scenes(user_id='u2', group_id='') == []
+            with closing(sqlite3.connect(path)) as con:
+                rows = con.execute(
+                    'SELECT scope, source_message_id FROM possible_scene ORDER BY scope'
+                ).fetchall()
+            assert rows == [
+                ('group:g1', 'source-group'),
+                ('private:u1', 'source-private'),
+            ]
+    finally:
+        if old_scene is None:
+            os.environ.pop('QQMA_POSSIBLE_SCENE_DB_PATH', None)
+        else:
+            os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = old_scene
+
+
 def test_add_and_set_current_is_atomic_idempotent_and_owner_authorized() -> None:
     old_wardrobe = os.environ.get('QQMA_ALYX_WARDROBE_PATH')
     try:
@@ -265,5 +303,6 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
 
 if __name__ == '__main__':
     test_wardrobe_and_scene_state_have_one_prompt_owner()
+    test_memory_service_adapter_writes_and_reads_scene_scope()
     test_legacy_per_user_group_scenes_migrate_once_to_group_scope()
     print('PASS: QQMA wardrobe/current outfit/current scene/potential scene injection')

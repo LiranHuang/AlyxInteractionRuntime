@@ -59,6 +59,15 @@ class MemoryService(Protocol):
         group_id: str = '',
     ) -> list[dict[str, Any]]: ...
 
+    def update_possible_scene(
+        self,
+        *,
+        user_id: str = '',
+        group_id: str = '',
+        scene: dict[str, Any] | None = None,
+        source_message_id: str = '',
+    ) -> dict[str, Any]: ...
+
     def assemble_front_prompt(
         self,
         *,

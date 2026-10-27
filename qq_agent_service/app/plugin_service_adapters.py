@@ -111,6 +111,22 @@ class MemoryServiceAdapter:
         scenes = get_possible_scenes(user_id=user_id, group_id=group_id)
         return [dict(scene) for scene in scenes if isinstance(scene, dict)] if isinstance(scenes, list) else []
 
+    def update_possible_scene(
+        self,
+        *,
+        user_id: str = '',
+        group_id: str = '',
+        scene: dict[str, Any] | None = None,
+        source_message_id: str = '',
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+        return update_possible_scene(
+            user_id=user_id,
+            group_id=group_id,
+            scene=scene,
+            source_message_id=source_message_id,
+        )
+
     def assemble_front_prompt(
         self,
         *,
