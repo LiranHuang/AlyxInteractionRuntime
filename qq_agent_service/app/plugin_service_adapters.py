@@ -257,6 +257,25 @@ class ProfileServiceAdapter:
             operator_user_id=operator_user_id,
         )
 
+    def chapter_unlock_notice_text(
+        self,
+        *,
+        user_id: str,
+        affinity_ret: dict[str, Any] | None = None,
+    ) -> str:
+        from qq_agent_service.app.user_profile_service import get_chapter_unlock_notice_text
+        return get_chapter_unlock_notice_text(user_id, affinity_ret if isinstance(affinity_ret, dict) else {})
+
+    def cutscene_story_context(self, *, user_id: str) -> dict[str, Any]:
+        from copy import deepcopy
+        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        affinity = get_affinity_context(load_user_profile(user_id))
+        storyline = affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {}
+        return {
+            'storyline': deepcopy(storyline),
+            'chapter_progress': deepcopy(affinity.get('chapter_progress')),
+        }
+
     def update_user_seen(
         self,
         *,

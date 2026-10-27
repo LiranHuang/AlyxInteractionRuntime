@@ -267,6 +267,46 @@ def test_profile_service_adapter_preserves_affinity_command_projection_contract(
     ]
 
 
+def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profile() -> None:
+    from qqa_plugin_sdk.profile import ProfileService
+    from qq_agent_service.app import user_profile_service
+    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+
+    profile = {'user_id': 'u-cutscene', 'private': 'do not expose'}
+    storyline = {'animation_node': 'scene-a', 'animation_title': '第一幕'}
+    calls: list[tuple[str, tuple, dict]] = []
+    originals = (
+        user_profile_service.get_chapter_unlock_notice_text,
+        user_profile_service.load_user_profile,
+        user_profile_service.get_affinity_context,
+    )
+    try:
+        user_profile_service.get_chapter_unlock_notice_text = lambda *args, **kwargs: calls.append(('notice', args, kwargs)) or '【章节解锁】'
+        user_profile_service.load_user_profile = lambda *args, **kwargs: calls.append(('load', args, kwargs)) or profile
+        user_profile_service.get_affinity_context = lambda *args, **kwargs: calls.append(('context', args, kwargs)) or {
+            'storyline': storyline, 'chapter_progress': 28,
+        }
+        adapter = ProfileServiceAdapter()
+        assert isinstance(adapter, ProfileService)
+        assert adapter.chapter_unlock_notice_text(user_id='u-cutscene', affinity_ret={'chapter': 2}) == '【章节解锁】'
+        context = adapter.cutscene_story_context(user_id='u-cutscene')
+    finally:
+        (
+            user_profile_service.get_chapter_unlock_notice_text,
+            user_profile_service.load_user_profile,
+            user_profile_service.get_affinity_context,
+        ) = originals
+    assert calls == [
+        ('notice', ('u-cutscene', {'chapter': 2}), {}),
+        ('load', ('u-cutscene',), {}),
+        ('context', (profile,), {}),
+    ]
+    assert context == {'storyline': storyline, 'chapter_progress': 28}
+    context['storyline']['animation_title'] = 'mutated'
+    assert storyline['animation_title'] == '第一幕'
+    assert 'private' not in context
+
+
 def test_profile_service_adapter_builds_private_bound_identity_projection() -> None:
     from qq_agent_service.app import user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
@@ -441,6 +481,7 @@ if __name__ == '__main__':
     test_router_explicit_empty_affinity_preserves_legacy_default_write()
     test_profile_service_adapter_preserves_canonical_writer_arguments()
     test_profile_service_adapter_preserves_affinity_command_projection_contract()
+    test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profile()
     test_profile_service_adapter_builds_private_bound_identity_projection()
     test_profile_service_adapter_rejects_mismatched_profile_before_private_projection()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()

@@ -183,21 +183,24 @@ def test_mirror_sends_private_chapter_unlock_notice_from_affinity_result():
 
 
 def test_chapter_unlock_notice_is_persona_owned_and_mirror_fail_closed():
-    from qqa_plugin_sdk import PluginContext, PluginResultType
+    from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
 
-    plugin = persona_progression.PersonaProgressionPlugin()
-    old_notice = persona_progression.get_chapter_unlock_notice_text
+    calls = []
+    class Profile:
+        def chapter_unlock_notice_text(self, **kwargs):
+            calls.append(dict(kwargs))
+            return '【章节解锁】C4'
+
+    plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(profile=Profile()))
     old_request = mirror.request_plugin_decision
     try:
-        calls = []
-        persona_progression.get_chapter_unlock_notice_text = lambda user_id, affinity_ret: calls.append((user_id, affinity_ret)) or '【章节解锁】C4'
         result = plugin.on_message(PluginContext.from_legacy('', {
             '_qqa_internal_operation': persona_progression.CHAPTER_UNLOCK_NOTICE_OPERATION,
             '_qqa_internal_payload': {'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4}},
         }))
         assert result.type == PluginResultType.REPLY
         assert result.payload['decision'] == {'outcome': 'available', 'result': {'text': '【章节解锁】C4'}}
-        assert calls == [('u-1', {'chapter_unlocked': True, 'chapter': 4})]
+        assert calls == [{'user_id': 'u-1', 'affinity_ret': {'chapter_unlocked': True, 'chapter': 4}}]
 
         requests = []
         def available(plugin_name, operation, payload):
@@ -215,11 +218,14 @@ def test_chapter_unlock_notice_is_persona_owned_and_mirror_fail_closed():
         mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
         assert mirror._chapter_unlock_notice_text('u-1', {'chapter_unlocked': True}) == ''
     finally:
-        persona_progression.get_chapter_unlock_notice_text = old_notice
         mirror.request_plugin_decision = old_request
 
     source = __import__('pathlib').Path(mirror.__file__).read_text(encoding='utf-8')
     assert 'get_chapter_unlock_notice_text' not in source
+    persona_source = __import__('pathlib').Path(persona_progression.__file__).read_text(encoding='utf-8')
+    notice_method = persona_source[persona_source.index('    def _chapter_unlock_notice'):persona_source.index('    def _record_user_seen')]
+    assert 'self.services.profile_service().chapter_unlock_notice_text' in notice_method
+    assert 'get_chapter_unlock_notice_text(' not in notice_method
 
 
 def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():

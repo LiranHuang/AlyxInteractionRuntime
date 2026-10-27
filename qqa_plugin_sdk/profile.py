@@ -40,6 +40,15 @@ class ProfileService(Protocol):
         operator_user_id: str | None = None,
     ) -> dict[str, Any]: ...
 
+    def chapter_unlock_notice_text(
+        self,
+        *,
+        user_id: str,
+        affinity_ret: dict[str, Any] | None = None,
+    ) -> str: ...
+
+    def cutscene_story_context(self, *, user_id: str) -> dict[str, Any]: ...
+
     def update_user_seen(
         self,
         *,

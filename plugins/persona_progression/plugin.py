@@ -12,8 +12,6 @@ from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_ward
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
-    get_affinity_context,
-    get_chapter_unlock_notice_text,
     load_user_profile,
 )
 
@@ -104,9 +102,9 @@ class PersonaProgressionPlugin:
     def _chapter_unlock_notice(self, payload: dict[str, Any]) -> PluginResult:
         """Own chapter-unlock notice interpretation and profile-state access."""
         try:
-            notice = get_chapter_unlock_notice_text(
-                str(payload.get('user_id') or ''),
-                payload.get('affinity_ret') if isinstance(payload.get('affinity_ret'), dict) else {},
+            notice = self.services.profile_service().chapter_unlock_notice_text(
+                user_id=str(payload.get('user_id') or ''),
+                affinity_ret=payload.get('affinity_ret') if isinstance(payload.get('affinity_ret'), dict) else {},
             )
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'available', 'result': {'text': str(notice or '')},
@@ -165,10 +163,9 @@ class PersonaProgressionPlugin:
         if not bool(apply_ret.get('updated', False)):
             return self._cutscene_decision('pass')
         try:
-            profile = load_user_profile(user_id)
-            affinity_ctx = get_affinity_context(profile)
-            storyline = affinity_ctx.get('storyline') if isinstance(affinity_ctx.get('storyline'), dict) else {}
-            chapter_progress = int(apply_ret.get('chapter_progress') or affinity_ctx.get('chapter_progress') or 0)
+            story_context = self.services.profile_service().cutscene_story_context(user_id=user_id)
+            storyline = story_context.get('storyline') if isinstance(story_context.get('storyline'), dict) else {}
+            chapter_progress = int(apply_ret.get('chapter_progress') or story_context.get('chapter_progress') or 0)
             chapter = self._chapter_by_progress(chapter_progress)
             animation_node = str(chapter.get('animation_node') or storyline.get('animation_node') or '').strip()
             animation_title = str(chapter.get('animation_title') or storyline.get('animation_title') or '').strip()

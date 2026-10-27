@@ -22,6 +22,15 @@ class FakeWAI:
         return {'ok': True, 'contract': request['contract'], 'prompt_id': 'cutscene-1', 'media_path': '/tmp/cutscene-test.png'}
 
 
+class FakeProfile:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def cutscene_story_context(self, **kwargs) -> dict:
+        self.calls.append(dict(kwargs))
+        return {'storyline': {}, 'chapter_progress': 0}
+
+
 def _context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
         '_qqa_internal_operation': persona_progression.QQMA_CUTSCENE_OPERATION,
@@ -31,17 +40,15 @@ def _context(payload: dict) -> PluginContext:
 
 def main() -> None:
     fake = FakeWAI()
+    profile = FakeProfile()
     audit_events: list[dict] = []
     plugin = persona_progression.PersonaProgressionPlugin(services=PluginServices(
+        profile=profile,
         service_lookup=lambda name: fake if name == 'comfyui_wai' else None,
         logger=lambda event_type, payload: audit_events.append({'event_type': event_type, 'payload': payload}),
     ))
-    original_load = persona_progression.load_user_profile
-    original_affinity = persona_progression.get_affinity_context
     original_decision = router._request_plugin_decision
     try:
-        persona_progression.load_user_profile = lambda _user_id: {}
-        persona_progression.get_affinity_context = lambda _profile: {'storyline': {}}
         decision = plugin.on_message(_context({
             'user_id': 'u-cutscene', 'group_id': 'g1', 'message_id': 'm1',
             'effective_affinity': {'event_type': 'relationship_positive', 'scene_id': 'cat_toy_teaser_wand'},
@@ -65,6 +72,7 @@ def main() -> None:
         assert 'Chapter unlock: yes' in request['prompt']
         assert any(event['event_type'] == 'cutscene_generation_started' for event in audit_events)
         assert any(event['event_type'] == 'cutscene_generation_succeeded' for event in audit_events)
+        assert profile.calls == [{'user_id': 'u-cutscene'}]
 
         router._request_plugin_decision = lambda *_args, **_kwargs: decision
         assert router._persona_generated_media_path(
@@ -80,10 +88,13 @@ def main() -> None:
         source = Path(router.__file__).read_text(encoding='utf-8')
         for retired in ('from qq_agent_service.app.user_profile_service import', '_chapter_by_progress', '_try_force_cutscene_media', 'CUTSCENE_OUTPUT_DIR', 'comfyui_wai.generate.v1'):
             assert retired not in source, f'router retained persona cutscene policy: {retired}'
+        persona_source = Path(persona_progression.__file__).read_text(encoding='utf-8')
+        cutscene_method = persona_source[persona_source.index('    def _generate_qqma_cutscene'):persona_source.index('    def _qqma_identity_augmentation')]
+        assert 'self.services.profile_service().cutscene_story_context' in cutscene_method
+        assert 'load_user_profile(' not in cutscene_method
+        assert 'get_affinity_context(' not in cutscene_method
         print('OK: persona plugin owns cutscene policy and router maps only strict media receipts')
     finally:
-        persona_progression.load_user_profile = original_load
-        persona_progression.get_affinity_context = original_affinity
         router._request_plugin_decision = original_decision
 
 
