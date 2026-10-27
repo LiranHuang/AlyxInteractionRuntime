@@ -96,7 +96,9 @@ def _affinity_self_service_try_handle(content: str, context: dict[str, Any] | No
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any]) -> str | dict[str, Any] | None:
     """Invoke the framework dispatcher with the explicitly prepared context."""
     dispatcher = context.get('_plugin_dispatch_named')
-    return dispatcher(name, content, context) if callable(dispatcher) else None
+    forwarded_context = dict(context)
+    forwarded_context.pop('_framework_audit', None)
+    return dispatcher(name, content, forwarded_context) if callable(dispatcher) else None
 
 
 def _configured_named_plugin(name: str, content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:

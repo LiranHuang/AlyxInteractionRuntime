@@ -131,6 +131,7 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     original_named_operation = non_at_group_commands._named_operation
     original_handlers = non_at_group_commands._HANDLERS
     events: list[tuple[str, dict]] = []
+    dispatched_contexts: list[dict] = []
     try:
         non_at_group_commands._HANDLERS = ()
 
@@ -156,6 +157,17 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     assert event_type == 'wotb_auto_bind_confirm_non_at_failed'
     assert payload['group_id'] == 'g-affinity'
     assert payload['user_id'] == 'u-affinity'
+
+    dispatch_context = _ctx()
+    dispatch_context['_framework_audit'] = lambda *_args, **_kwargs: None
+    dispatch_context['_plugin_dispatch_named'] = lambda _name, _content, forwarded_context: dispatched_contexts.append(dict(forwarded_context)) or None
+    non_at_group_commands._configured_named_plugin('downstream', 'ordinary', dispatch_context)
+    non_at_group_commands._named_operation('downstream', 'downstream.operation.v1', {'key': 'value'}, dispatch_context)
+    assert len(dispatched_contexts) == 2
+    assert all('_framework_audit' not in dispatched for dispatched in dispatched_contexts)
+    assert '_qqa_internal_operation' not in dispatched_contexts[0]
+    assert dispatched_contexts[1]['_qqa_internal_operation'] == 'downstream.operation.v1'
+    assert dispatched_contexts[1]['_qqa_internal_payload'] == {'key': 'value'}
 
     callback_context = _ctx()
     callback_context['_framework_audit'] = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('audit unavailable'))
