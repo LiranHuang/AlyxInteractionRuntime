@@ -63,14 +63,6 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
-from app.adapters.qqbot_adapter import (
-    QQBotUserIdentityUnresolved,
-    is_qqbot_self,
-    load_qqbot_adapter_config,
-    qqbot_onebot_overlap_suppression,
-    qqbot_payload_to_snowluma,
-)
-from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
 from app.adapter_runtime import build_qq_adapter_runtime
@@ -133,9 +125,6 @@ def _non_at_business_ingress_decision(content: str, context: dict[str, Any], *, 
 QQ_ADAPTER_RUNTIME = build_qq_adapter_runtime(
     public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
 )
-
-QQBOT_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
-
 
 @app.post('/internal/qqma-source-reply-event')
 async def internal_qqma_source_reply_event(request: Request):
@@ -942,7 +931,7 @@ async def send_message(request: Request):
     return {'accepted': True, 'adapter_response': result}
 
 
-def _json_request(body: dict[str, Any], *, path: str, headers: dict[str, str]) -> Request:
+def _internal_json_request(body: dict[str, Any], *, path: str, headers: dict[str, str]) -> Request:
     encoded = json.dumps(body, ensure_ascii=False).encode('utf-8')
     delivered = False
 
@@ -969,92 +958,27 @@ def _json_request(body: dict[str, Any], *, path: str, headers: dict[str, str]) -
     return Request(scope, receive)
 
 
-def _qqbot_ingress_done(task: asyncio.Task[Any]) -> None:
-    QQBOT_INGRESS_TASKS.discard(task)
-    try:
-        response = task.result()
-        status_code = int(getattr(response, 'status_code', 200) or 200)
-        if status_code >= 400:
-            audit('qqbot_ingress_processing_failed', {'status_code': status_code})
-    except Exception as exc:
-        audit('qqbot_ingress_processing_failed', {
-            'exception_type': exc.__class__.__name__,
-            'error_preview': str(exc)[:500],
-        })
-
-
-@app.post('/api/v1/webhooks/qqbot')
-async def qqbot_webhook(request: Request):
-    cfg = load_qqbot_adapter_config()
-    if not bool(cfg.get('enabled', False)):
-        raise HTTPException(status_code=503, detail='qqbot_adapter_disabled')
-    inbound_cfg = cfg.get('inbound') if isinstance(cfg.get('inbound'), dict) else {}
-    expected_token = str(inbound_cfg.get('token') or '').strip()
-    if not expected_token or request.headers.get('x-qqagent-token', '') != expected_token:
-        raise HTTPException(status_code=401, detail='bad_qqbot_token')
-    try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail='invalid_payload')
-    native_user_id = str(payload.get('sender_openid') or '').strip()
-    if is_qqbot_self(native_user_id):
-        return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'})
-    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, snowluma_cfg={QQ_ADAPTER_RUNTIME.provider_id: dict(QQ_ADAPTER_RUNTIME.provider_config)})
-    if bool(overlap.get('suppressed')):
-        audit('qqbot_ingress_suppressed_onebot_active', {
-            'message_id': str(payload.get('message_id') or ''),
-            'group_id': str(overlap.get('group_id') or ''),
-            'native_group_id': str(overlap.get('native_group_id') or ''),
-            'native_user_id': native_user_id,
-            'account_id': str(payload.get('account_id') or ''),
-            'reason': str(overlap.get('reason') or ''),
-        })
-        return JSONResponse({
-            'accepted': True,
-            'ignored': True,
-            'suppressed': True,
-            'reason': str(overlap.get('reason') or 'onebot_runtime_active'),
-            'group_id': str(overlap.get('group_id') or ''),
-            'message_id': str(payload.get('message_id') or ''),
-        }, status_code=202)
-    try:
-        body = qqbot_payload_to_snowluma(payload)
-    except QQBotUserIdentityUnresolved as exc:
-        audit('qqbot_user_identity_unresolved', {
-            'native_user_id': exc.native_user_id,
-            'sender_name': exc.sender_name,
-            'group_id': exc.group_id,
-            'message_id': str(payload.get('message_id') or ''),
-        })
-        return JSONResponse({
-            'accepted': True,
-            'ignored': True,
-            'reason': 'qqbot_user_identity_unresolved',
-            'message_id': str(payload.get('message_id') or ''),
-        })
-    synthetic_request = _json_request(
+async def _submit_adapter_inbound(body: dict[str, Any], transport: str) -> Any:
+    synthetic_request = _internal_json_request(
         body,
         path='/api/v1/webhooks/snowluma',
         headers={
             QQ_ADAPTER_RUNTIME.auth.header_name: QQ_ADAPTER_RUNTIME.auth.token,
-            'x-qqagent-transport': 'qqbot',
+            'x-qqagent-transport': str(transport or ''),
         },
     )
-    task = asyncio.create_task(snowluma_webhook(synthetic_request), name=f"qqbot-ingress-{str(body.get('message_id') or '')[:40]}")
-    QQBOT_INGRESS_TASKS.add(task)
-    task.add_done_callback(_qqbot_ingress_done)
-    audit('qqbot_ingress_adapted', {
-        'message_id': str(body.get('message_id') or ''),
-        'message_type': str(body.get('message_type') or ''),
-        'group_id': str(body.get('group_id') or ''),
-        'user_id': str(body.get('user_id') or ''),
-        'account_id': str(payload.get('account_id') or ''),
-        'mentioned': bool(payload.get('mentioned')),
-        'media_count': len(payload.get('media_urls') or payload.get('media_paths') or []),
-    })
-    return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(body.get('message_id') or '')}, status_code=202)
+    return await snowluma_webhook(synthetic_request)
+
+
+@app.post('/api/v1/webhooks/qqbot')
+async def qqbot_webhook(request: Request):
+    result = await QQ_ADAPTER_RUNTIME.handle_qqbot_inbound(
+        headers=request.headers,
+        read_json=request.json,
+        submit_to_air=_submit_adapter_inbound,
+        audit=audit,
+    )
+    return JSONResponse(result.body, status_code=result.status_code)
 
 
 @app.post('/api/v1/webhooks/snowluma')

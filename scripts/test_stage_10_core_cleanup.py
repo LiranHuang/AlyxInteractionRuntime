@@ -147,6 +147,21 @@ def test_core_webhook_delegates_provider_admission_to_adapter_runtime() -> None:
     assert not (ROOT / 'bridge' / 'envelope.py').exists()
 
 
+def test_core_qqbot_webhook_delegates_provider_ingress_to_adapter_runtime() -> None:
+    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    inbound = next(
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'qqbot_webhook'
+    )
+    inbound_source = ast.get_source_segment(source, inbound) or ''
+    assert 'QQ_ADAPTER_RUNTIME.handle_qqbot_inbound(' in inbound_source
+    for retired in (
+        'load_qqbot_adapter_config', 'is_qqbot_self', 'qqbot_onebot_overlap_suppression',
+        'qqbot_payload_to_snowluma', 'QQBotUserIdentityUnresolved', 'asyncio.create_task',
+    ):
+        assert retired not in inbound_source
+
+
 def test_public_runtime_packages_stay_transport_neutral() -> None:
     forbidden = ('app', 'qq_agent_service', 'plugins')
     for package in ('qqa_core', 'qqa_plugin_sdk'):
@@ -173,6 +188,7 @@ if __name__ == '__main__':
     test_backend_fallbacks_are_disabled()
     test_outbound_facing_envelope_contract_is_canonical()
     test_core_webhook_delegates_provider_admission_to_adapter_runtime()
+    test_core_qqbot_webhook_delegates_provider_ingress_to_adapter_runtime()
     test_public_runtime_packages_stay_transport_neutral()
     test_production_router_uses_core_directly()
     print('OK: Stage 10 core cleanup gate passed')

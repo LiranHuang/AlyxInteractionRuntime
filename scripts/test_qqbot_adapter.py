@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 import json
@@ -388,6 +389,71 @@ class QQBotAdapterTests(unittest.TestCase):
         })
         self.assertFalse(inactive_result['suppressed'])
         self.assertEqual(inactive_result['reason'], 'onebot_runtime_inactive')
+
+    def test_provider_owned_http_ingress_preserves_statuses_and_single_handoff(self) -> None:
+        async def invoke(headers, payload, *, submit=None):
+            events: list[tuple[str, dict]] = []
+            handoffs: list[tuple[dict, str]] = []
+
+            async def read_json():
+                if isinstance(payload, BaseException):
+                    raise payload
+                return payload
+
+            async def submit_to_air(body, transport):
+                handoffs.append((dict(body), str(transport)))
+                if submit is not None:
+                    return await submit(body, transport)
+                return type('Response', (), {'status_code': 200})()
+
+            result = await qqbot_adapter.handle_qqbot_inbound(
+                headers=headers,
+                read_json=read_json,
+                snowluma_config={'snowluma': {'runtime': 'snowluma', 'webhook': {'enabled': True}}},
+                submit_to_air=submit_to_air,
+                audit=lambda event, detail: events.append((event, dict(detail))),
+            )
+            await asyncio.sleep(0)
+            return result, handoffs, events
+
+        disabled = yaml.safe_load(qqbot_adapter.CONFIG_PATH.read_text(encoding='utf-8'))
+        disabled['enabled'] = False
+        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(disabled), encoding='utf-8')
+        result, handoffs, _events = asyncio.run(invoke({}, {}))
+        self.assertEqual((result.status_code, result.body), (503, {'detail': 'qqbot_adapter_disabled'}))
+        self.assertEqual(handoffs, [])
+
+        disabled['enabled'] = True
+        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(disabled), encoding='utf-8')
+        result, handoffs, _events = asyncio.run(invoke({}, {}))
+        self.assertEqual((result.status_code, result.body), (401, {'detail': 'bad_qqbot_token'}))
+        self.assertEqual(handoffs, [])
+        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, ValueError('bad json')))
+        self.assertEqual((result.status_code, result.body), (400, {'detail': 'invalid_json'}))
+        self.assertEqual(handoffs, [])
+        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, ['not-an-object']))
+        self.assertEqual((result.status_code, result.body), (400, {'detail': 'invalid_payload'}))
+        self.assertEqual(handoffs, [])
+        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {'sender_openid': 'BOT'}))
+        self.assertEqual((result.status_code, result.body), (200, {'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'}))
+        self.assertEqual(handoffs, [])
+
+        result, handoffs, events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {
+            'scene': 'group', 'group_openid': 'GROUP', 'sender_openid': 'LEON', 'message_id': 'suppressed',
+        }))
+        self.assertEqual(result.status_code, 202)
+        self.assertTrue(result.body['suppressed'])
+        self.assertEqual(handoffs, [])
+        self.assertIn('qqbot_ingress_suppressed_onebot_active', [event for event, _detail in events])
+
+        result, handoffs, events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {
+            'scene': 'private', 'sender_openid': 'LEON', 'sender_name': 'Leon', 'message_id': 'accepted', 'text': 'hello',
+        }))
+        self.assertEqual((result.status_code, result.body), (202, {'accepted': True, 'queued': True, 'message_id': 'accepted'}))
+        self.assertEqual(len(handoffs), 1)
+        self.assertEqual(handoffs[0][1], 'qqbot')
+        self.assertEqual(handoffs[0][0]['message_id'], 'accepted')
+        self.assertIn('qqbot_ingress_adapted', [event for event, _detail in events])
 
     def test_qqbot_sender_name_is_not_invented_as_group_card(self) -> None:
         body = qqbot_adapter.qqbot_payload_to_snowluma({

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from dataclasses import dataclass
 import hashlib
 import json
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable, Mapping
 
 import yaml
 from qq_agent_service.app.config_service import (
@@ -19,6 +21,13 @@ CONFIG_PATH = get_qqbot_adapter_config_path()
 SNOWLUMA_CONFIG_PATH = get_snowluma_adapter_config_path()
 REGISTRY_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'qqbot_identity_registry.json'
 _LOCK = threading.RLock()
+_INGRESS_TASKS: set[asyncio.Task[Any]] = set()
+
+
+@dataclass(frozen=True, slots=True)
+class QQBotInboundResult:
+    status_code: int
+    body: dict[str, Any]
 
 
 class QQBotUserIdentityUnresolved(ValueError):
@@ -43,6 +52,88 @@ def load_snowluma_adapter_config() -> dict[str, Any]:
     except Exception:
         data = {}
     return data if isinstance(data, dict) else {}
+
+
+async def handle_qqbot_inbound(
+    *,
+    headers: Mapping[str, Any],
+    read_json: Callable[[], Awaitable[Any]],
+    snowluma_config: Mapping[str, Any],
+    submit_to_air: Callable[[dict[str, Any], str], Awaitable[Any]],
+    audit: Callable[[str, dict[str, Any]], None],
+) -> QQBotInboundResult:
+    """Authenticate, normalize and asynchronously submit QQBot ingress once."""
+
+    cfg = load_qqbot_adapter_config()
+    if not bool(cfg.get('enabled', False)):
+        return QQBotInboundResult(503, {'detail': 'qqbot_adapter_disabled'})
+    inbound_cfg = cfg.get('inbound') if isinstance(cfg.get('inbound'), dict) else {}
+    expected_token = str(inbound_cfg.get('token') or '').strip()
+    if not expected_token or str(headers.get('x-qqagent-token') or '') != expected_token:
+        return QQBotInboundResult(401, {'detail': 'bad_qqbot_token'})
+    try:
+        payload = await read_json()
+    except Exception:
+        return QQBotInboundResult(400, {'detail': 'invalid_json'})
+    if not isinstance(payload, dict):
+        return QQBotInboundResult(400, {'detail': 'invalid_payload'})
+    native_user_id = str(payload.get('sender_openid') or '').strip()
+    if is_qqbot_self(native_user_id):
+        return QQBotInboundResult(200, {'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'})
+    overlap = qqbot_onebot_overlap_suppression(payload, cfg=cfg, snowluma_cfg=dict(snowluma_config))
+    if bool(overlap.get('suppressed')):
+        audit('qqbot_ingress_suppressed_onebot_active', {
+            'message_id': str(payload.get('message_id') or ''),
+            'group_id': str(overlap.get('group_id') or ''),
+            'native_group_id': str(overlap.get('native_group_id') or ''),
+            'native_user_id': native_user_id,
+            'account_id': str(payload.get('account_id') or ''),
+            'reason': str(overlap.get('reason') or ''),
+        })
+        return QQBotInboundResult(202, {
+            'accepted': True, 'ignored': True, 'suppressed': True,
+            'reason': str(overlap.get('reason') or 'onebot_runtime_active'),
+            'group_id': str(overlap.get('group_id') or ''),
+            'message_id': str(payload.get('message_id') or ''),
+        })
+    try:
+        body = qqbot_payload_to_snowluma(payload)
+    except QQBotUserIdentityUnresolved as exc:
+        audit('qqbot_user_identity_unresolved', {
+            'native_user_id': exc.native_user_id,
+            'sender_name': exc.sender_name,
+            'group_id': exc.group_id,
+            'message_id': str(payload.get('message_id') or ''),
+        })
+        return QQBotInboundResult(200, {
+            'accepted': True, 'ignored': True, 'reason': 'qqbot_user_identity_unresolved',
+            'message_id': str(payload.get('message_id') or ''),
+        })
+
+    async def deliver() -> None:
+        try:
+            response = await submit_to_air(body, 'qqbot')
+            status_code = int(getattr(response, 'status_code', 200) or 200)
+            if status_code >= 400:
+                audit('qqbot_ingress_processing_failed', {'status_code': status_code})
+        except Exception as exc:
+            audit('qqbot_ingress_processing_failed', {
+                'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500],
+            })
+
+    task = asyncio.create_task(deliver(), name=f"qqbot-ingress-{str(body.get('message_id') or '')[:40]}")
+    _INGRESS_TASKS.add(task)
+    task.add_done_callback(_INGRESS_TASKS.discard)
+    audit('qqbot_ingress_adapted', {
+        'message_id': str(body.get('message_id') or ''),
+        'message_type': str(body.get('message_type') or ''),
+        'group_id': str(body.get('group_id') or ''),
+        'user_id': str(body.get('user_id') or ''),
+        'account_id': str(payload.get('account_id') or ''),
+        'mentioned': bool(payload.get('mentioned')),
+        'media_count': len(payload.get('media_urls') or payload.get('media_paths') or []),
+    })
+    return QQBotInboundResult(202, {'accepted': True, 'queued': True, 'message_id': str(body.get('message_id') or '')})
 
 
 def _read_registry() -> dict[str, Any]:
