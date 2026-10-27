@@ -86,6 +86,45 @@ def test_plugin_host_routes_team_match_through_canonical_chain() -> None:
         team_match.try_handle = original_try_handle
 
 
+def test_team_match_sender_uses_plugin_setup_framework_bridge() -> None:
+    sent: list[tuple[str, list[dict], dict]] = []
+    old_bridge = team_match._FRAMEWORK_BRIDGE
+    old_dedupe = team_match._should_suppress_outbound_duplicate
+
+    def sender(group_id: str, segments: list[dict], **kwargs) -> dict:
+        sent.append((group_id, segments, kwargs))
+        return {'success': True}
+
+    try:
+        TeamMatchPlugin().setup(_services(sender))
+        team_match._should_suppress_outbound_duplicate = lambda *_args, **_kwargs: False
+        assert team_match._send_group_text(
+            '1072756612', '匹配已开始', ['534612161'], send_source='bridge_test', user_id='534612161',
+        ) is True
+        assert sent == [(
+            '1072756612',
+            [
+                {'type': 'at', 'data': {'qq': '534612161'}},
+                {'type': 'text', 'data': {'text': ' 匹配已开始'}},
+            ],
+            {'source': 'team_match_bridge_test'},
+        )]
+        assert team_match._send_group_text(
+            '1072756612', '仅预览', ['534612161'], dry_run=True, send_source='dry_run',
+        ) is True
+        assert len(sent) == 1
+        team_match.configure_framework_bridge(None)
+        try:
+            team_match._send_group_text('1072756612', '必须失败', send_source='missing_bridge')
+        except RuntimeError as exc:
+            assert str(exc) == 'team match framework bridge is not configured'
+        else:
+            raise AssertionError('missing framework bridge must fail closed')
+    finally:
+        team_match.configure_framework_bridge(old_bridge)
+        team_match._should_suppress_outbound_duplicate = old_dedupe
+
+
 def test_non_at_team_match_uses_top_level_plugin_boundary() -> None:
     calls: list[str] = []
     original_try_handle = team_match.try_handle
@@ -123,6 +162,7 @@ if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_team_match_plugin_claims_only_team_commands()
     test_plugin_host_routes_team_match_through_canonical_chain()
+    test_team_match_sender_uses_plugin_setup_framework_bridge()
     test_non_at_team_match_uses_top_level_plugin_boundary()
     test_team_match_admin_schema()
     print('OK: team match plugin verified')
