@@ -3551,57 +3551,27 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     assert 'def record_forward_incident(payload:' in memory_source
 
 
-def test_router_delegates_direct_memory_fact_resolution_to_memory_plugin() -> None:
-    from qq_agent_service.app import router
-    from plugins.memory.plugin import MemoryPlugin
-
-    plugin = MemoryPlugin()
-    handled = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
-        '_qqa_internal_payload': {
-            'current_text': '贩鸡是谁？',
-            'identity_augmentation': {
-                'user_id': 'u-1',
-                'augmentation': {'profile_summary': '贩鸡（饭鸡）是 24k 的严父。'},
-            },
-        },
-    })).to_legacy()
-    assert isinstance(handled, dict)
-    assert handled['decision'] == {
-        'outcome': 'handled',
-        'reply': '记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。',
-        'fact': '贩鸡（饭鸡）是 24k 的严父',
-    }
-    passed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'memory.resolve_router_direct_fact.v1',
-        '_qqa_internal_payload': {'current_text': '普通问题', 'identity_augmentation': {}},
-    })).to_legacy()
-    assert isinstance(passed, dict) and passed['decision'] == {'outcome': 'pass'}
-
-    original = router._route_named_plugin
-    try:
-        router._route_named_plugin = lambda *_args, **_kwargs: handled
-        assert router._resolve_direct_memory_fact(
-            current_text='贩鸡是谁？', identity_augmentation={'user_id': 'u-1', 'augmentation': {}}, audit_events=[],
-        ) == ('记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。', '贩鸡（饭鸡）是 24k 的严父')
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'reply': 'bad'}}
-        assert router._resolve_direct_memory_fact(
-            current_text='贩鸡是谁？', identity_augmentation={'user_id': 'u-1', 'augmentation': {}}, audit_events=[],
-        ) == ('', '')
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'pass'}}
-        assert router._resolve_direct_memory_fact(
-            current_text='普通问题', identity_augmentation={}, audit_events=[],
-        ) == ('', '')
-    finally:
-        router._route_named_plugin = original
-
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
-    assert 'memory.resolve_router_direct_fact.v1' in source
-    assert 'def _extract_direct_memory_fact(' not in source
-    assert '贩鸡（饭鸡）是 24k 的严父' not in source
-    assert 'ROUTER_DIRECT_FACT_OPERATION' in memory_source
-    assert 'def resolve_router_direct_fact(' in memory_source
+def test_retired_direct_memory_fact_capability_is_absent() -> None:
+    retired = (
+        'memory.resolve_router_direct_fact.v1',
+        'ROUTER_DIRECT_FACT_OPERATION',
+        'resolve_router_direct_fact',
+        'direct_fact',
+        'qqma_direct_response_resolver',
+        'qqma_direct_response_resolvers',
+        'memory.qqma_direct_response.v1',
+    )
+    for relative_path in (
+        'qq_agent_service/app/router.py',
+        'plugins/memory/plugin.py',
+        'qq_agent_service/app/plugin_dispatch.py',
+        'qqa_core/plugin_host.py',
+        'qqa_plugin_sdk/manifest.py',
+        'qq_agent_service/config/plugins.yaml',
+    ):
+        source = (ROOT / relative_path).read_text(encoding='utf-8')
+        for retired_symbol in retired:
+            assert retired_symbol not in source, (relative_path, retired_symbol)
 
 
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:
@@ -3767,7 +3737,7 @@ if __name__ == '__main__':
     test_session_mirror_uses_typed_moderation_event_results()
     test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
     test_router_delegates_forward_incident_persistence_to_memory_plugin()
-    test_router_delegates_direct_memory_fact_resolution_to_memory_plugin()
+    test_retired_direct_memory_fact_capability_is_absent()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     test_qqma_session_control_is_framework_native_and_single_owned()
     test_router_uses_generic_plugin_prompt_context_enrichment()

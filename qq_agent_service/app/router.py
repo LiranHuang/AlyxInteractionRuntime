@@ -714,12 +714,6 @@ def _build_qqma_prompt_payload(
         'identity_augmentation': identity_augmentation,
         'plugin_contexts': plugin_contexts,
     })
-    direct_reply, direct_fact = _resolve_direct_memory_fact(
-        current_text=current_text,
-        identity_augmentation=identity_augmentation,
-        audit_events=audit_events,
-    )
-
     payload.update({
         '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
         'task_type': effective_task_type,
@@ -768,8 +762,6 @@ def _build_qqma_prompt_payload(
     return payload, {
         'recent_user_memory_count': recent_user_memory_count,
         'identity_augmentation': identity_augmentation,
-        'direct_reply': direct_reply,
-        'direct_fact': direct_fact,
         'mentioned_users': referenced_users,
         'recent': recent_list,
         'quoted_context_obj': quoted_context_obj,
@@ -866,40 +858,6 @@ def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
     if ('贩鸡' in out or '饭鸡' in out or 'Heaven_Is_A_PlaceOnEarth' in out) and ('水母陆战队' in keys):
         return False, 'stale_topic_answer'
     return False, 'missing_current_topic_keywords'
-
-
-def _resolve_direct_memory_fact(
-    *,
-    current_text: str,
-    identity_augmentation: dict[str, Any],
-    audit_events: list[dict[str, Any]],
-) -> tuple[str, str]:
-    try:
-        decision = _request_plugin_decision(
-            'memory',
-            'memory.resolve_router_direct_fact.v1',
-            {'current_text': str(current_text or ''), 'identity_augmentation': dict(identity_augmentation or {})},
-        )
-    except Exception as exc:
-        audit_events.append({'event_type': 'direct_memory_fact_resolution_unavailable', 'payload': {
-            'error_type': exc.__class__.__name__,
-        }})
-        return '', ''
-    if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
-        return '', ''
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'reply', 'fact'}
-        and decision.get('outcome') == 'handled'
-        and isinstance(decision.get('reply'), str)
-        and str(decision['reply']).strip()
-        and isinstance(decision.get('fact'), str)
-        and str(decision['fact']).strip()
-    ):
-        return str(decision['reply']).strip(), str(decision['fact']).strip()
-    if decision is not None:
-        audit_events.append({'event_type': 'direct_memory_fact_resolution_invalid', 'payload': {}})
-    return '', ''
 
 
 def _configured_qqma_turn_policy(
@@ -2349,8 +2307,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         _append_ingress_perf(audit_events, stage='qqma_payload_built', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type)
         recent_user_memory_count = int(payload_context.get('recent_user_memory_count') or 0)
         identity_augmentation = payload_context.get('identity_augmentation') if isinstance(payload_context.get('identity_augmentation'), dict) else {}
-        direct_reply = str(payload_context.get('direct_reply') or '')
-        direct_fact = str(payload_context.get('direct_fact') or '')
         _audit_main_qqma_payload_context(
             audit_events,
             group_id=group_id,
@@ -2378,10 +2334,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'quoted_image_source_count': len(quoted_attachments),
                 'quoted_image_source_items': quoted_attachment_audit[:4],
             }})
-        if direct_fact:
-            audit_events.append({'event_type': 'direct_memory_fact_found', 'payload': {'fact_preview': direct_fact[:120], 'current_text': current_text[:120]}})
-            audit_events.append({'event_type': 'fuzzy_inference_suppressed_by_direct_fact', 'payload': {'current_text': current_text[:120]}})
-            return direct_reply, audit_events
         image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:QQMA_IMAGE_TOOL_SOURCE_LIMIT]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
         if bool(payload.get('image_tool_required')):

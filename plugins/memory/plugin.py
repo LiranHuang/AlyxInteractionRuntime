@@ -21,7 +21,6 @@ GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
 ROUTER_TURN_CONTEXT_OPERATION = 'memory.record_router_turn_context.v1'
 ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_interaction.v1'
 FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
-ROUTER_DIRECT_FACT_OPERATION = 'memory.resolve_router_direct_fact.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -101,15 +100,6 @@ class MemoryPlugin:
                     'recorded': bool(incident.get('recorded')),
                     'event_id': str(incident.get('event_id') or ''),
                 },
-            })
-        if operation == ROUTER_DIRECT_FACT_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
-            if not isinstance(payload, dict):
-                return PluginResult.pass_(plugin=self.name, reason='router_direct_fact_invalid')
-            decision = self.resolve_router_direct_fact(payload)
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'memory_operation': operation,
-                'decision': decision,
             })
         if operation == GROUP_CAPTURE_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
@@ -195,26 +185,6 @@ class MemoryPlugin:
                 )
             except Exception as exc:
                 self.services.audit('router_turn_user_memory_append_failed', error_type=exc.__class__.__name__)
-
-    @staticmethod
-    def resolve_router_direct_fact(payload: dict[str, Any]) -> dict[str, str]:
-        current_text = payload.get('current_text')
-        identity = payload.get('identity_augmentation')
-        profile = identity.get('augmentation') if isinstance(identity, dict) and isinstance(identity.get('augmentation'), dict) else {}
-        profile_summary = profile.get('profile_summary')
-        if not isinstance(current_text, str) or not isinstance(profile_summary, str):
-            return {'outcome': 'pass'}
-        if '贩鸡' not in current_text or '谁' not in current_text:
-            return {'outcome': 'pass'}
-        if '贩鸡（饭鸡）是 24k 的严父' not in profile_summary and not (
-            '贩鸡' in profile_summary and '24k' in profile_summary and '严父' in profile_summary
-        ):
-            return {'outcome': 'pass'}
-        return {
-            'outcome': 'handled',
-            'reply': '记忆里明确记录：贩鸡（饭鸡）是 24k 的严父。',
-            'fact': '贩鸡（饭鸡）是 24k 的严父',
-        }
 
     def mark_router_instruction_interaction(self, payload: dict[str, Any]) -> bool:
         """Upgrade the current L1 user turn without writing stable memory.
