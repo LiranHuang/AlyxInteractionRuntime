@@ -8,11 +8,26 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit, preview_text
-
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
-STICKER_ROOT = (SERVICE_ROOT / 'assets' / 'stickers').resolve()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+STICKER_ROOT = (PROJECT_ROOT / 'qq_agent_service' / 'assets' / 'stickers').resolve()
 MANIFEST_PATH = STICKER_ROOT / 'manifest.json'
+
+
+def _noop_audit(_event_type: str, **_payload: Any) -> None:
+    return None
+
+
+audit = _noop_audit
+
+
+def configure_audit(callback) -> None:
+    """Bind persona-owned telemetry without importing a framework module."""
+    global audit
+    audit = callback if callable(callback) else _noop_audit
+
+
+def preview_text(value: object, limit: int = 120) -> str:
+    return str(value or '').replace('\n', ' ').replace('\r', ' ')[:max(1, int(limit or 1))]
 STICKER_TOKEN_ID_PATTERN = r'[A-Za-z0-9_\-\u4e00-\u9fff]{1,64}'
 TOKEN_RE = re.compile(rf'(\[\[\s*sticker\s*:\s*({STICKER_TOKEN_ID_PATTERN})\s*\]\]|\[\s*STICKER\s*:\s*({STICKER_TOKEN_ID_PATTERN})\s*\])', re.I)
 ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}
@@ -511,6 +526,18 @@ def resolve_sticker_path(sticker_id: str, *, affinity_level: str | None = None) 
         _remember_sticker(sid, picked_file)
         audit('sticker_tag_alias_resolved', sticker_id=sid, picked_id=picked_id, candidate_count=len(candidates), fresh_candidate_count=len(fresh_candidates), recent_avoidance_used=bool(fresh_candidates), file=preview_text(str(path), 160))
     return path
+
+
+def resolve_sticker_asset(sticker_id: str, *, affinity_level: str | None = None) -> str | None:
+    """Resolve one semantic sticker to a manifest-relative declared asset."""
+    path = resolve_sticker_path(sticker_id, affinity_level=affinity_level)
+    if path is None:
+        return None
+    try:
+        return path.relative_to(STICKER_ROOT).as_posix()
+    except ValueError:
+        audit('sticker_id_rejected', sticker_id=preview_text(sticker_id, 80), reason='resolved_outside_root')
+        return None
 
 
 def has_sticker_token(text: str) -> bool:

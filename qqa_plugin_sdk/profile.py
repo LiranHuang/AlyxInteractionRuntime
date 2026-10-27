@@ -23,6 +23,8 @@ class ProfileService(Protocol):
 
     def current_affinity_score(self, *, user_id: str) -> int: ...
 
+    def current_affinity_level(self, *, user_id: str) -> str: ...
+
     def set_affinity_score(
         self,
         *,

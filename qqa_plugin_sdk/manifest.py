@@ -39,6 +39,9 @@ class PluginManifest:
     # these stages receive and return a narrow mutable output state so one
     # plugin's validated result may become the next stage's input.
     qqma_output_postprocessors: Any = None
+    # Closed plugin-owned token namespaces rendered by the neutral outbound
+    # presentation layer (for example, persona stickers).
+    outbound_presentation_tokens: Any = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'PluginManifest':
@@ -66,6 +69,7 @@ class PluginManifest:
             qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
             qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
             qqma_output_postprocessors=data.get('qqma_output_postprocessors'),
+            outbound_presentation_tokens=data.get('outbound_presentation_tokens'),
         )
 
     @classmethod

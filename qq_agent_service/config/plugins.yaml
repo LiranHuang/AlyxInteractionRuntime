@@ -904,6 +904,15 @@ plugins:
     operation: persona_progression.qqma_prompt_fragments.v1
   qqma_identity_augmentation:
     operation: persona_progression.qqma_identity_augmentation.v1
+  public_asset_roots:
+  - name: persona-stickers
+    root: qq_agent_service/assets/stickers
+    public_path: persona-stickers
+    outbound: false
+  outbound_presentation_tokens:
+  - namespace: sticker
+    operation: persona_progression.resolve_outbound_presentation_token.v1
+    asset_root: persona-stickers
   qqma_output_postprocessors:
   - name: persona_scene_wardrobe
     operation: persona_progression.qqma_output_scene_wardrobe.v1

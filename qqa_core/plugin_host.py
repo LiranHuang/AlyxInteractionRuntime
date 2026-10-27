@@ -47,6 +47,7 @@ _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_OUTPUT_POSTPROCESSOR_NAME = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_OUTBOUND_PRESENTATION_TOKEN_NAMESPACE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 _NEUTRAL_QQMA_TURN_POLICY = {
     'rate_limit_exempt': False,
     'quota_exempt': False,
@@ -92,6 +93,10 @@ class ConfiguredPluginQQMATurnPolicyError(ValueError):
 
 class ConfiguredPluginPublicAssetError(ValueError):
     """A manifest-declared public asset root is malformed or ambiguous."""
+
+
+class ConfiguredPluginPresentationTokenError(ValueError):
+    """A manifest-declared outbound presentation-token resolver is invalid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -813,6 +818,47 @@ class PluginHost:
                 'manifest_position': self._manifest_position(manifest.name),
             })
         return contributors
+
+    def outbound_presentation_token_resolvers(self) -> list[dict[str, str | int]]:
+        """Return the closed registry for plugin-owned outbound token semantics.
+
+        Core renders only text and a host-validated declared asset.  Namespace
+        ownership, token interpretation and eligibility remain in the plugin.
+        """
+        roots = self.configured_public_asset_roots()
+        resolvers: list[dict[str, str | int]] = []
+        namespaces: set[str] = set()
+        for manifest in self.manifests:
+            raw = manifest.outbound_presentation_tokens
+            if raw is None:
+                continue
+            if not isinstance(raw, list) or not raw or len(raw) > 8:
+                raise ConfiguredPluginPresentationTokenError(f'outbound_presentation_tokens_invalid:{manifest.name}')
+            for item in raw:
+                if not isinstance(item, dict) or set(item) != {'namespace', 'operation', 'asset_root'}:
+                    raise ConfiguredPluginPresentationTokenError(f'outbound_presentation_token_invalid:{manifest.name}')
+                namespace, operation, asset_root = item.get('namespace'), item.get('operation'), item.get('asset_root')
+                if (
+                    not isinstance(namespace, str)
+                    or not _OUTBOUND_PRESENTATION_TOKEN_NAMESPACE.fullmatch(namespace)
+                    or not isinstance(operation, str)
+                    or not operation.startswith(f'{manifest.name}.')
+                    or not _VERSIONED_OPERATION.fullmatch(operation)
+                    or not isinstance(asset_root, str)
+                    or not _PUBLIC_ASSET_PATH.fullmatch(asset_root)
+                    or not any(root.plugin == manifest.name and root.public_path == asset_root for root in roots)
+                    or namespace in namespaces
+                ):
+                    raise ConfiguredPluginPresentationTokenError(f'outbound_presentation_token_invalid:{manifest.name}')
+                namespaces.add(namespace)
+                if manifest.enabled:
+                    resolvers.append({
+                        'plugin': manifest.name,
+                        'namespace': namespace,
+                        'operation': operation,
+                        'asset_root': asset_root,
+                    })
+        return resolvers
 
     def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
         """Return closed, target-only context contributors for a QQMA turn."""
@@ -1586,6 +1632,9 @@ class PluginRuntime:
 
     def qqma_output_postprocessors(self) -> list[dict[str, str | int]]:
         return self.host().qqma_output_postprocessors()
+
+    def outbound_presentation_token_resolvers(self) -> list[dict[str, str | int]]:
+        return self.host().outbound_presentation_token_resolvers()
 
     def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
         return self.host().qqma_identity_augmentation_provider()

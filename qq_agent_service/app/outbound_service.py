@@ -13,12 +13,10 @@ from typing import Any
 from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
-from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
-from qq_agent_service.app.sticker_service import has_sticker_token, split_text_and_stickers, sticker_ids
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
 from qq_agent_service.app.state import append_turn
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
@@ -961,20 +959,8 @@ def build_image_segment(
 
 
 def reply_has_sticker_tokens(text: str) -> bool:
-    return has_sticker_token(text)
-
-
-def _affinity_level_for_reply(*, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
-    uid = _reply_user_id(target_id, is_group, context)
-    if not uid:
-        return 'neutral'
-    try:
-        profile = load_user_profile(uid)
-        ctx = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
-        return str(ctx.get('level') or 'neutral')
-    except Exception as exc:
-        audit('outbound_sticker_affinity_level_load_failed', user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return 'neutral'
+    from qq_agent_service.app.plugin_dispatch import has_outbound_presentation_tokens
+    return has_outbound_presentation_tokens(text)
 
 
 def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any] | None = None, mention_user_ids: list[str] | None = None, mention_sender: bool = False, target_id: str = '', is_group: bool = False) -> list[dict[str, Any]]:
@@ -985,15 +971,19 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
     for uid in resolved_mentions:
         segments.append({'type': 'at', 'data': {'qq': str(uid)}})
         segments.append({'type': 'text', 'data': {'text': ' '}})
-    sticker_count = 0
+    presentation_asset_count = 0
     text_count = 0
-    affinity_level = _affinity_level_for_reply(target_id=target_id, is_group=is_group, context=context)
-    for part in split_text_and_stickers(text, affinity_level=affinity_level):
-        if part.get('type') == 'sticker':
+    presentation_context = dict(context or {})
+    presentation_context.setdefault('user_id', _reply_user_id(target_id, is_group, context))
+    presentation_context.setdefault('target_id', str(target_id or ''))
+    presentation_context.setdefault('is_group', bool(is_group))
+    from qq_agent_service.app.plugin_dispatch import split_outbound_presentation_tokens
+    for part in split_outbound_presentation_tokens(text, presentation_context):
+        if part.get('type') == 'asset':
             path = str(part.get('path') or '').strip()
             if path:
                 segments.append({'type': 'image', 'data': {'file': path}})
-                sticker_count += 1
+                presentation_asset_count += 1
         else:
             value = str(part.get('text') or '')
             if value:
@@ -1004,7 +994,7 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
                 else:
                     segments.append({'type': 'text', 'data': {'text': value}})
                 text_count += 1
-    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=sticker_count, text_segment_count=text_count, segment_count=len(segments), sticker_ids=sticker_ids()[:20], affinity_level=affinity_level, text_mention_user_ids=text_mentions[:8])
+    audit('outbound_sticker_reply_segments_built', source=str(source or ''), sticker_count=presentation_asset_count, text_segment_count=text_count, segment_count=len(segments), text_mention_user_ids=text_mentions[:8])
     return segments
 
 

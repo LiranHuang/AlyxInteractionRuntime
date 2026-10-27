@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import sticker_service
+from plugins.persona_progression import sticker_presentation
 
 MANIFEST_PATH = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'assets' / 'stickers' / 'manifest.json'
 STICKER_ROOT = MANIFEST_PATH.parent
@@ -75,7 +75,7 @@ def test_visual_consolidations_and_splits_are_canonical() -> None:
     finger = stickers['alyx_shy_finger_bite_blush']
     assert len(_variants(finger)) == 5
     assert all('finger_bite_blush' in path for path in _variants(finger))
-    assert {'alyx_liked_confession_blush_heartbeat', 'alyx_shy_attention', 'alyx_shy_averted', 'alyx_shy_nervous'} & set(sticker_service.LEGACY_STICKER_ALIASES)
+    assert {'alyx_liked_confession_blush_heartbeat', 'alyx_shy_attention', 'alyx_shy_averted', 'alyx_shy_nervous'} & set(sticker_presentation.LEGACY_STICKER_ALIASES)
 
     assert len(_variants(stickers['alyx_shocked_clutch_blush'])) == 1
     assert len(_variants(stickers['alyx_uneasy_clutch_blush'])) == 3
@@ -94,7 +94,7 @@ def test_happy_routes_to_every_intended_alyx_expression() -> None:
     }
     assert expected <= set(data['categories']['happy'])
     resolved = {
-        sticker_service.resolve_sticker_path('happy', affinity_level='neutral').name
+        sticker_presentation.resolve_sticker_path('happy', affinity_level='neutral').name
         for _ in range(120)
     }
     expected_files = {
@@ -116,15 +116,15 @@ def test_thanks_is_a_random_multi_child_alyx_family() -> None:
     assert all(data['stickers'][sid]['identity'] == 'alyx_self' for sid in expected)
     assert all('thanks' in data['stickers'][sid]['tags'] for sid in expected)
 
-    sticker_service._RECENT_STICKERS.clear()
+    sticker_presentation._RECENT_STICKERS.clear()
     try:
-        with patch.object(sticker_service.random, 'choice', side_effect=lambda pool: pool[-1]) as choose:
-            resolved = sticker_service.resolve_sticker_path('thanks', affinity_level='neutral')
+        with patch.object(sticker_presentation.random, 'choice', side_effect=lambda pool: pool[-1]) as choose:
+            resolved = sticker_presentation.resolve_sticker_path('thanks', affinity_level='neutral')
         candidates = choose.call_args.args[0]
         assert len({sid for sid, _file in candidates}) == len(expected)
         assert resolved and resolved.is_file()
     finally:
-        sticker_service._RECENT_STICKERS.clear()
+        sticker_presentation._RECENT_STICKERS.clear()
 
 
 def test_manifest_items_and_legacy_tokens_resolve() -> None:
@@ -141,8 +141,14 @@ def test_manifest_items_and_legacy_tokens_resolve() -> None:
         'alyx_shy_attention', 'alyx_shy_averted', 'alyx_shy_bedroom', 'alyx_shy_nervous',
         'alyx_smug_sparkle', 'alyx_bestfriend_osakaka_smug_sparkle',
     ):
-        path = sticker_service.resolve_sticker_path(legacy)
+        path = sticker_presentation.resolve_sticker_path(legacy)
         assert path and path.is_file(), legacy
+
+
+def test_resolved_asset_is_manifest_relative() -> None:
+    relative = sticker_presentation.resolve_sticker_asset('cat_shy', affinity_level='neutral')
+    assert relative and not Path(relative).is_absolute() and '..' not in Path(relative).parts
+    assert (STICKER_ROOT / relative).is_file()
 
 
 if __name__ == '__main__':
@@ -152,4 +158,5 @@ if __name__ == '__main__':
     test_happy_routes_to_every_intended_alyx_expression()
     test_thanks_is_a_random_multi_child_alyx_family()
     test_manifest_items_and_legacy_tokens_resolve()
+    test_resolved_asset_is_manifest_relative()
     print('OK: Alyx multifamily sticker manifest verified')

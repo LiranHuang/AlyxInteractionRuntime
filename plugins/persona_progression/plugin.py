@@ -9,6 +9,7 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
+from plugins.persona_progression import sticker_presentation
 from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.user_profile_service import (
     CHAPTER_STORYLINE,
@@ -28,6 +29,7 @@ QQMA_OUTPUT_SCENE_WARDROBE_OPERATION = 'persona_progression.qqma_output_scene_wa
 QQMA_OUTPUT_AFFINITY_OPERATION = 'persona_progression.qqma_output_affinity.v1'
 RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
 CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
+OUTBOUND_PRESENTATION_TOKEN_OPERATION = 'persona_progression.resolve_outbound_presentation_token.v1'
 CUTSCENE_TIMEOUT_SECONDS = 240
 CUTSCENE_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'assets' / 'nfsw_image'
 _WARDROBE_DETAIL_MARKERS = (
@@ -52,6 +54,7 @@ class PersonaProgressionPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        sticker_presentation.configure_audit(services.audit)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
@@ -68,6 +71,7 @@ class PersonaProgressionPlugin:
             QQMA_OUTPUT_AFFINITY_OPERATION,
             RECORD_USER_SEEN_OPERATION,
             CHAPTER_UNLOCK_NOTICE_OPERATION,
+            OUTBOUND_PRESENTATION_TOKEN_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
@@ -105,7 +109,31 @@ class PersonaProgressionPlugin:
             return self._record_user_seen(payload)
         if operation == CHAPTER_UNLOCK_NOTICE_OPERATION:
             return self._chapter_unlock_notice(payload)
+        if operation == OUTBOUND_PRESENTATION_TOKEN_OPERATION:
+            return self._resolve_outbound_presentation_token(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _resolve_outbound_presentation_token(self, payload: dict[str, Any]) -> PluginResult:
+        if str(payload.get('namespace') or '').strip().lower() != 'sticker':
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': 'unsupported_presentation_namespace',
+            }})
+        context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+        user_id = str(context.get('user_id') or context.get('speaker_user_id') or '').strip()
+        try:
+            affinity_level = self.services.profile_service().current_affinity_level(user_id=user_id) if user_id else 'neutral'
+        except Exception:
+            affinity_level = 'neutral'
+        asset_path = sticker_presentation.resolve_sticker_asset(
+            str(payload.get('token_id') or ''), affinity_level=affinity_level,
+        )
+        if not asset_path:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'failed', 'error': 'sticker_unavailable',
+            }})
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+            'outcome': 'resolved', 'asset': {'path': asset_path},
+        }})
 
     def _chapter_unlock_notice(self, payload: dict[str, Any]) -> PluginResult:
         """Own chapter-unlock notice interpretation and profile-state access."""

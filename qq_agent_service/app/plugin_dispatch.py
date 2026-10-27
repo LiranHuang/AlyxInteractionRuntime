@@ -46,6 +46,81 @@ _QQMA_OUTPUT_MAX_AUDIT_EVENTS = 32
 _QQMA_OUTPUT_MAX_MEDIA = 4
 _QQMA_OUTPUT_MAX_MEDIA_CHARS = 2_048
 _QQMA_OUTPUT_MAX_BYTES = 48_000
+_OUTBOUND_PRESENTATION_TOKEN = re.compile(
+    r'(\[\[\s*([A-Za-z][A-Za-z0-9_-]{0,31})\s*:\s*([^\]\r\n]{1,64})\s*\]\]|\[\s*([A-Za-z][A-Za-z0-9_-]{0,31})\s*:\s*([^\]\r\n]{1,64})\s*\])',
+    re.I,
+)
+
+
+def has_outbound_presentation_tokens(text: str, *, runtime: Any | None = None) -> bool:
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    namespaces = {
+        str(item.get('namespace') or '').lower()
+        for item in selected_runtime.outbound_presentation_token_resolvers()
+        if isinstance(item, dict)
+    }
+    return any(
+        str(match.group(2) or match.group(4) or '').strip().lower() in namespaces
+        for match in _OUTBOUND_PRESENTATION_TOKEN.finditer(str(text or ''))
+    )
+
+
+def split_outbound_presentation_tokens(
+    text: str,
+    context: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> list[dict[str, str]]:
+    """Resolve only manifest-declared presentation tokens to validated assets."""
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    resolvers = {
+        str(item.get('namespace') or '').lower(): dict(item)
+        for item in selected_runtime.outbound_presentation_token_resolvers()
+        if isinstance(item, dict)
+    }
+    source = str(text or '')
+    parts: list[dict[str, str]] = []
+    position = 0
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    for match in _OUTBOUND_PRESENTATION_TOKEN.finditer(source):
+        namespace = str(match.group(2) or match.group(4) or '').strip().lower()
+        token_id = str(match.group(3) or match.group(5) or '').strip()
+        resolver = resolvers.get(namespace)
+        if resolver is None:
+            continue
+        if match.start() > position:
+            parts.append({'type': 'text', 'text': source[position:match.start()]})
+        plugin = str(resolver.get('plugin') or '')
+        operation = str(resolver.get('operation') or '')
+        asset_root = str(resolver.get('asset_root') or '')
+        try:
+            decision = request_plugin_decision(
+                plugin,
+                operation,
+                {'namespace': namespace, 'token_id': token_id, 'context': deepcopy(context if isinstance(context, dict) else {})},
+                dispatch=target_dispatch,
+            )
+            asset = decision.get('asset') if isinstance(decision, dict) else None
+            if not (
+                isinstance(decision, dict)
+                and set(decision) == {'outcome', 'asset'}
+                and decision.get('outcome') == 'resolved'
+                and isinstance(asset, dict)
+                and set(asset) == {'path'}
+                and isinstance(asset.get('path'), str)
+            ):
+                raise ValueError('presentation_token_receipt_invalid')
+            path = selected_runtime.resolve_configured_public_asset(asset_root, asset['path'])
+            if path is None:
+                raise ValueError('presentation_token_asset_invalid')
+            parts.append({'type': 'asset', 'path': str(path), 'namespace': namespace, 'token_id': token_id})
+        except Exception as exc:
+            plugin_audit('outbound_presentation_token_dropped', plugin=plugin, namespace=namespace, error_type=exc.__class__.__name__)
+        position = match.end()
+    if position < len(source):
+        parts.append({'type': 'text', 'text': source[position:]})
+    return [part for part in parts if part.get('type') != 'text' or str(part.get('text') or '').strip()]
 
 
 def _valid_qqma_context(value: Any) -> dict[str, Any] | None:

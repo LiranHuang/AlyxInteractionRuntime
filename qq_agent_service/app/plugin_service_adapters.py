@@ -227,6 +227,12 @@ class ProfileServiceAdapter:
         affinity = get_affinity_context(profile)
         return int(affinity.get('score', 50) or 50)
 
+    def current_affinity_level(self, *, user_id: str) -> str:
+        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        profile = load_user_profile(user_id)
+        affinity = get_affinity_context(profile)
+        return str(affinity.get('level') or 'neutral')
+
     def set_affinity_score(
         self,
         *,

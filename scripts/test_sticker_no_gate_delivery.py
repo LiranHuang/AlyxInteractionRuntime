@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from qq_agent_service.app import outbound_service as outbound
-from qq_agent_service.app import sticker_service
+from plugins.persona_progression import sticker_presentation
 
 TOKEN = '[[sticker:alyx_bestfriend_osakaka_shy_bedroom]]'
 
@@ -62,7 +62,7 @@ def test_neutral_private_sticker_resolves_to_image_segment() -> None:
 
 
 def test_live_cat_shy_alias_resolves_to_image_segment() -> None:
-    assert sticker_service.has_sticker_token('害羞喵 [sticker:cat_shy]')
+    assert sticker_presentation.has_sticker_token('害羞喵 [sticker:cat_shy]')
     segments = outbound.build_reply_segments(
         '害羞喵 [sticker:cat_shy]',
         source='test_sticker_no_gate',
