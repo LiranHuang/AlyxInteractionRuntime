@@ -13,7 +13,7 @@ from qqa_core.plugin_host import (
     PluginRuntime,
     build_default_plugin_host,
 )
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginServices
 
 
 class PassPlugin:
@@ -30,6 +30,32 @@ class ReplyPlugin:
 
     def on_message(self, context):
         return PluginResult.reply_('handled:' + context.content, plugin=self.name)
+
+
+def test_framework_bridge_exposes_persistent_qqma_and_group_reply_capabilities():
+    submissions = []
+    replies = []
+    bridge = FrameworkBridge(
+        feature_config=lambda _feature: {},
+        project_root=ROOT,
+        service_root=ROOT,
+        session_key=lambda value: value,
+        audit_event=lambda _event, _payload: None,
+        preview_text=lambda value, _limit: value,
+        safe_group_id=lambda value: value,
+        worker_post_json=lambda *_args: {},
+        send_group_text=lambda *_args, **_kwargs: {},
+        mark_group_essence=lambda _message_id: {},
+        persistent_qqma_submitter=lambda payload, timeout_seconds: submissions.append((payload, timeout_seconds)) or {'reply': 'ok'},
+        group_reply_sender=lambda group_id, text, **kwargs: replies.append((group_id, text, kwargs)) or {'success': True},
+    )
+    assert bridge.submit_persistent_qqma({'task': 'review'}, 45) == {'reply': 'ok'}
+    assert submissions == [({'task': 'review'}, 45)]
+    assert bridge.send_group_reply('469117293', 'manual review', source='join_request_qqma_manual_review', context={'flag': 'f1'}, dedupe_ttl_seconds=21600) == {'success': True}
+    assert replies == [(
+        '469117293', 'manual review',
+        {'source': 'join_request_qqma_manual_review', 'context': {'flag': 'f1'}, 'dedupe_ttl_seconds': 21600, 'mention_user_ids': None, 'mention_sender': False},
+    )]
 
 
 def test_dispatcher_orders_plugins_and_stops_on_reply():

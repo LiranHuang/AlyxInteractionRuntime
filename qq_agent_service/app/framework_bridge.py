@@ -11,7 +11,8 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
-from qq_agent_service.app.outbound_service import send_group_text
+from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
+from qq_agent_service.app.outbound_service import send_group_reply, send_group_text
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 
@@ -58,4 +59,6 @@ def build_framework_bridge() -> FrameworkBridge:
         leader_or_above_lookup=is_leader_or_above,
         system_master_lookup=is_system_master,
         group_member_info_lookup=_group_member_info,
+        persistent_qqma_submitter=generate_reply_via_persistent_session,
+        group_reply_sender=send_group_reply,
     )

@@ -25,6 +25,14 @@ class GroupMemberInfoFact(Protocol):
     def __call__(self, group_id: str, user_id: str, refresh: bool) -> dict[str, Any]: ...
 
 
+class PersistentQQMASubmitter(Protocol):
+    def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
+
+
+class GroupReplySender(Protocol):
+    def __call__(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class FrameworkBridge:
     """Typed, fail-closed framework capabilities made available to plugins."""
@@ -46,6 +54,8 @@ class FrameworkBridge:
     leader_or_above_lookup: UserRoleFact | None = None
     system_master_lookup: UserRoleFact | None = None
     group_member_info_lookup: GroupMemberInfoFact | None = None
+    persistent_qqma_submitter: PersistentQQMASubmitter | None = None
+    group_reply_sender: GroupReplySender | None = None
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
@@ -86,4 +96,24 @@ class FrameworkBridge:
         if self.group_member_info_lookup is None:
             raise RuntimeError('group member info lookup is not configured')
         value = self.group_member_info_lookup(str(group_id), str(user_id), bool(refresh))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+        if self.persistent_qqma_submitter is None:
+            raise RuntimeError('persistent QQMA submitter is not configured')
+        value = self.persistent_qqma_submitter(dict(payload), int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def send_group_reply(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
+        if self.group_reply_sender is None:
+            raise RuntimeError('group reply sender is not configured')
+        value = self.group_reply_sender(
+            str(group_id),
+            str(text),
+            source=str(source),
+            context=dict(context),
+            dedupe_ttl_seconds=int(dedupe_ttl_seconds),
+            mention_user_ids=list(mention_user_ids) if mention_user_ids is not None else None,
+            mention_sender=bool(mention_sender),
+        )
         return dict(value) if isinstance(value, dict) else {}

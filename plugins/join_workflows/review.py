@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from qqa_plugin_sdk import FrameworkBridge
+
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
-from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
-from qq_agent_service.app.outbound_service import send_group_reply
 from plugins.wotb import runtime as wotb_stats
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -370,7 +370,7 @@ def _division_from_hint_or_clan(hint: str, clan: str, tag_to_div: dict[str, str]
     return ''
 
 
-def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id: str, flag: str) -> dict[str, Any]:
+def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBridge, group_id: str, user_id: str, flag: str) -> dict[str, Any]:
     _log(audit, 'join_request_qqma_review_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': bool(payload.get('is_core_strict_group', False))})
     ask = {
         'task_type': 'join_request_review',
@@ -394,7 +394,7 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, group_id: str, user_id:
         '_ingress_started_at': time.time(),
     }
     try:
-        result = generate_reply_via_persistent_session(ask, 45)
+        result = framework.submit_persistent_qqma(ask, 45)
         text = str(result.get('reply') or '').strip()
         try:
             parsed = json.loads(text)
@@ -455,7 +455,7 @@ def _manual_review_notice_text(*, group_id: str, user_id: str, flag: str, commen
     return '\n'.join(lines)
 
 
-def _notify_qqma_manual_review(*, audit, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> dict[str, Any]:
+def _notify_qqma_manual_review(*, audit, framework: FrameworkBridge, group_id: str, user_id: str, flag: str, comment: str, parsed: dict[str, Any], wotb: dict[str, Any], qqma_review: dict[str, Any], final_reason: str) -> dict[str, Any]:
     if not _qqma_manual_review_notice_required(qqma_review, final_reason=final_reason):
         return {'sent': False, 'reason': 'qqma_decision_not_manual_review'}
     text = _manual_review_notice_text(
@@ -468,7 +468,7 @@ def _notify_qqma_manual_review(*, audit, group_id: str, user_id: str, flag: str,
         qqma_review=qqma_review,
         final_reason=final_reason,
     )
-    sent = send_group_reply(
+    sent = framework.send_group_reply(
         MANUAL_REVIEW_NOTIFY_GROUP_ID,
         text,
         source='join_request_qqma_manual_review',
@@ -656,7 +656,7 @@ def _core_unmanaged_clan_reject_reason(*, is_core: bool, division: str, game_id:
     return f'主群要求游戏ID在受管理军团内；{nickname} 当前未验证到军团，请先加入对应分团后再申请。'
 
 
-def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
+def handle_group_add_request(event: dict[str, Any], *, audit, framework: FrameworkBridge) -> dict[str, Any]:
     group_id = str(event.get('group_id') or '')
     user_id = str(event.get('user_id') or '')
     flag = str(event.get('flag') or '')
@@ -759,7 +759,7 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
 
     qqma_review = {}
     if bool(cfg.get('qqma_assist_enabled', True)):
-        qqma_review = _call_qqma_review(qqma_payload, audit=audit, group_id=group_id, user_id=user_id, flag=flag)
+        qqma_review = _call_qqma_review(qqma_payload, audit=audit, framework=framework, group_id=group_id, user_id=user_id, flag=flag)
 
     # qqma candidate retry
     if (not wotb.get('success')) and isinstance(qqma_review, dict):
@@ -878,6 +878,7 @@ def handle_group_add_request(event: dict[str, Any], *, audit) -> dict[str, Any]:
         qqma_review_for_notice = dict(qqma_review) if isinstance(qqma_review, dict) else {}
         notice = _notify_qqma_manual_review(
             audit=audit,
+            framework=framework,
             group_id=group_id,
             user_id=user_id,
             flag=flag,

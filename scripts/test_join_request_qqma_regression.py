@@ -24,7 +24,7 @@ from qqa_plugin_sdk import FrameworkBridge, PluginServices
 from plugins.join_workflows import review as m
 
 
-def _join_request_admin_framework(*, leader: bool) -> FrameworkBridge:
+def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=None, group_reply_sender=None) -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=Path.cwd(),
@@ -37,6 +37,8 @@ def _join_request_admin_framework(*, leader: bool) -> FrameworkBridge:
         send_group_text=lambda *_args, **_kwargs: {},
         mark_group_essence=lambda _message_id: {},
         leader_or_above_lookup=lambda _user_id: leader,
+        persistent_qqma_submitter=persistent_qqma_submitter,
+        group_reply_sender=group_reply_sender,
     )
 
 
@@ -103,6 +105,25 @@ def run() -> dict:
         m.wotb_stats._load_bindings = lambda: {m.wotb_stats.GLOBAL_BINDINGS_KEY: {}}
         send_calls = []
         m.send_group_reply = lambda group_id, text, **kwargs: send_calls.append((str(group_id), str(text), dict(kwargs))) or {'success': True}
+        m.generate_reply_via_persistent_session = lambda *_args, **_kwargs: {'reply': ''}
+        bridge_submissions = []
+        bridge_replies = []
+
+        def persistent_qqma_submitter(payload, timeout_seconds):
+            bridge_submissions.append((dict(payload), int(timeout_seconds)))
+            return m.generate_reply_via_persistent_session(payload, timeout_seconds)
+
+        def group_reply_sender(group_id, text, **kwargs):
+            bridge_replies.append((str(group_id), str(text), dict(kwargs)))
+            return m.send_group_reply(group_id, text, **kwargs)
+
+        framework = _join_request_admin_framework(
+            leader=True,
+            persistent_qqma_submitter=persistent_qqma_submitter,
+            group_reply_sender=group_reply_sender,
+        )
+        review_handle_group_add_request = m.handle_group_add_request
+        m.handle_group_add_request = lambda event, *, audit: review_handle_group_add_request(event, audit=audit, framework=framework)
 
         def test_case(name, fn):
             try:
@@ -118,6 +139,8 @@ def run() -> dict:
             m.generate_reply_via_persistent_session = lambda *a, **k: {'reply': json.dumps({'suggested_decision': 'approve', 'confidence': 0.88, 'parsed': {'division_hint': 'V团', 'game_id': 'CN_BlackOrWhite'}, 'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 CN_BlackOrWhite'}, ensure_ascii=False)}
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u1', 'flag': 'f1', 'comment': 'V团 CN_BlackOrWhite'}, audit=audit)
             assert r.get('status') == 'approved'
+            assert bridge_submissions[-1][0]['task_type'] == 'join_request_review'
+            assert bridge_submissions[-1][1] == 45
 
         # 2 core missing game id
         def t2():
@@ -129,6 +152,13 @@ def run() -> dict:
             assert r.get('qqma_review', {}).get('suggested_decision') == 'manual_review'
             assert r.get('manual_review_notice', {}).get('sent') is True
             assert send_calls and send_calls[0][0] == '469117293'
+            assert bridge_replies[-1][2] == {
+                'source': 'join_request_qqma_manual_review',
+                'context': {'source_group_id': '111840729', 'join_user_id': 'u2', 'flag': 'f2', 'final_reason': 'qqma_manual_review'},
+                'dedupe_ttl_seconds': 6 * 60 * 60,
+                'mention_user_ids': None,
+                'mention_sender': False,
+            }
             notice = send_calls[0][1]
             assert '入群审核：需要人工确认' in notice
             assert '申请：群 111840729 / QQ u2 / flag f2' in notice

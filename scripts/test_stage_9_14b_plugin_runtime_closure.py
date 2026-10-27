@@ -2132,6 +2132,10 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
     assert 'def _cleanup' not in admin_source
     assert 'from qq_agent_service.app.acl import' not in admin_source
     assert '_framework().is_leader_or_above(uid)' in admin_source
+    assert 'qq_agent_service.app.openclaw_persistent_backend' not in review_source
+    assert 'qq_agent_service.app.outbound_service' not in review_source
+    assert 'framework.submit_persistent_qqma(' in review_source
+    assert 'framework.send_group_reply(' in review_source
 
 
 def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:
