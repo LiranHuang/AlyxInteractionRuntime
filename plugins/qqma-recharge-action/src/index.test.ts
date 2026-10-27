@@ -175,6 +175,22 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
+  it("exposes Chinese paged-family controls in the model-facing schema", async () => {
+    const publicSchemaText = JSON.stringify(RECORDING_PRODUCT_PARAMETERS);
+    const normalizer = await loadOpenAIToolSchemaNormalizer();
+    const normalizedSchemaText = JSON.stringify(normalizer.normalizeOpenAIStrictToolParameters(
+      normalizer.normalizeToolParameterSchema(ARSENAL_CATALOG_ACTION_PARAMETERS, { modelProvider: "openai", modelId: "gpt-5.6-terra" }),
+      false,
+    ));
+
+    for (const schemaText of [publicSchemaText, normalizedSchemaText]) {
+      for (const label of ["“上个”", "“上一个”", "“下个”", "“下一个”"]) {
+        expect(schemaText).toContain(label);
+      }
+      expect(schemaText).not.toContain("Next/previous controls");
+    }
+  });
+
   it("exposes nine closed arsenal_catalog_action variants", () => {
     expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
     expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
