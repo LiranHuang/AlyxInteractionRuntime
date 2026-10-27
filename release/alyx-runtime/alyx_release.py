@@ -320,11 +320,41 @@ def _validated_deploy_instance(
             raise ReleaseContractError(f'compose_environment_cross_instance_path:{key}')
     for key in ('QQAGENT_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'QQAGENT_WORKER_SESSION_KEY'):
         _require_real_environment_value(values, key)
+    runtime = root / 'runtime'
     for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, SNOWLUMA_CONFIG_FILENAME, PLUGIN_CONFIG_FILENAME):
-        if not (root / 'runtime' / name).is_file():
+        if not (runtime / name).is_file():
             raise ReleaseContractError(f'runtime_artifact_missing:{name}')
-    if not (root / 'openclaw' / 'openclaw.json').is_file():
+    try:
+        runtime_config = yaml.safe_load((runtime / RUNTIME_CONFIG_FILENAME).read_text(encoding='utf-8'))
+        bridge = yaml.safe_load((runtime / BRIDGE_CONFIG_FILENAME).read_text(encoding='utf-8'))
+        snowluma = yaml.safe_load((runtime / SNOWLUMA_CONFIG_FILENAME).read_text(encoding='utf-8'))
+        plugins = yaml.safe_load((runtime / PLUGIN_CONFIG_FILENAME).read_text(encoding='utf-8'))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ReleaseContractError('runtime_configuration_invalid') from exc
+    if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(snowluma, dict) or not isinstance(plugins, dict):
+        raise ReleaseContractError('runtime_configuration_invalid')
+    if not isinstance((runtime_config.get('acl') or {}).get('allowed_groups'), list) or not runtime_config['acl']['allowed_groups']:
+        raise ReleaseContractError('runtime_acl_incomplete')
+    if str(((runtime_config.get('persistent_backend') or {}).get('worker_url') or '')).strip() != 'http://worker:18916':
+        raise ReleaseContractError('runtime_worker_url_invalid')
+    if not str(((bridge.get('trigger') or {}).get('self_id') or '')).strip():
+        raise ReleaseContractError('runtime_bridge_incomplete')
+    adapter = snowluma.get('snowluma') if isinstance(snowluma.get('snowluma'), dict) else {}
+    auth = adapter.get('auth') if isinstance(adapter.get('auth'), dict) else {}
+    account = (adapter.get('accounts') or {}).get('default') if isinstance(adapter.get('accounts'), dict) else {}
+    if not all(str(value or '').strip() for value in (auth.get('token'), (account or {}).get('self_id'), (account or {}).get('token'), adapter.get('onebot_base'))):
+        raise ReleaseContractError('runtime_snowluma_incomplete')
+    if not isinstance(plugins.get('plugins'), list) or not plugins['plugins']:
+        raise ReleaseContractError('runtime_plugins_incomplete')
+    openclaw_path = root / 'openclaw' / 'openclaw.json'
+    if not openclaw_path.is_file():
         raise ReleaseContractError('openclaw_configuration_missing')
+    try:
+        openclaw = json.loads(openclaw_path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ReleaseContractError('openclaw_configuration_invalid') from exc
+    if not isinstance(openclaw, dict) or not openclaw:
+        raise ReleaseContractError('openclaw_configuration_invalid')
     return root, values
 
 
@@ -357,7 +387,7 @@ def deploy_instance(
             raise ReleaseDeploymentError(f'compose_{phase}_failed')
         completed.append(phase)
     return {
-        'deployed': True,
+        'compose_started': True,
         'selection': {'inbound': inbound_id, 'llm': llm_id},
         'instance_name': values['ALYX_INSTANCE'],
         'instance_root': str(root),
@@ -366,7 +396,7 @@ def deploy_instance(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Render a secret-free Alyx Runtime release plan; no deployment is performed.')
+    parser = argparse.ArgumentParser(description='Render an AIR plan or validate and start one completed external instance.')
     parser.add_argument('--inbound', required=True)
     parser.add_argument('--llm', required=True)
     parser.add_argument('--mode', choices=sorted(_PLAN_MODES), default='plan')

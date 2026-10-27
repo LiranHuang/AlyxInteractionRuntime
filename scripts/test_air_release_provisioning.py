@@ -87,7 +87,12 @@ def main() -> None:
         base = Path(temporary_directory)
         target = base / 'ready'
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='ready_1', instance_root=target, qqa_port=18920)
-        (target / 'openclaw' / 'openclaw.json').write_text('{}', encoding='utf-8')
+        runtime = target / 'runtime'
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\npersistent_backend:\n  worker_url: http://worker:18916\n', encoding='utf-8')
+        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "1"\n', encoding='utf-8')
+        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    token: auth\n  accounts:\n    default:\n      self_id: "1"\n      token: account\n  onebot_base: http://snowluma\n', encoding='utf-8')
+        (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
+        (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         environment = environment.replace('replace-with-instance-gateway-url', 'ws://gateway.example:18789')
         environment = environment.replace('replace-with-secret-store-value', 'secret-managed-elsewhere')
@@ -97,11 +102,14 @@ def main() -> None:
         class Result:
             returncode = 0
         receipt = release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda argv: commands.append(argv) or Result())
-        assert receipt['deployed'] is True and receipt['instance_name'] == 'ready_1'
+        assert receipt['compose_started'] is True and receipt['instance_name'] == 'ready_1'
         assert receipt['compose_phases'] == ['config', 'up', 'ps']
         assert [command[-1] for command in commands] == ['config', '--build', 'ps']
         assert commands[1][-3:] == ['up', '-d', '--build']
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'selection_not_production_deployable')
+        (runtime / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_snowluma_incomplete')
+        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    token: auth\n  accounts:\n    default:\n      self_id: "1"\n      token: account\n  onebot_base: http://snowluma\n', encoding='utf-8')
         (target / 'compose.env').write_text(environment.replace('secret-managed-elsewhere', 'replace-with-secret-store-value'), encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_placeholder:OPENCLAW_GATEWAY_TOKEN')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
