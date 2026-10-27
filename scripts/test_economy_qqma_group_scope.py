@@ -104,17 +104,17 @@ def test_explicitly_enabled_group_retains_quota_increment() -> None:
 
 def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None:
     economy = _plugin(['g-paid'])
-    for task_type, weekly_report_control, expected_reason in (
-        ('chat', True, 'weekly_report_control'),
-        ('unsafe', False, 'unsafe'),
-        ('knowledge_rebuild_command', False, 'knowledge_rebuild_command'),
+    for task_type, quota_exempt, quota_exempt_reason, expected_reason in (
+        ('chat', True, 'weekly_report_control', 'weekly_report_control'),
+        ('unsafe', False, '', 'unsafe'),
+        ('knowledge_rebuild_command', False, '', 'knowledge_rebuild_command'),
     ):
         with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not check quota'))), \
              Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not increment quota'))), \
              Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not charge access'))):
             decision = economy.qqma_group_access(
                 group_id='g-paid', user_id='10001', content='test', message_id='m-exempt',
-                task_type=task_type, weekly_report_control=weekly_report_control,
+                task_type=task_type, quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason,
             )
         assert decision['outcome'] == 'allowed'
         assert decision['access_context'] == {}
@@ -170,7 +170,7 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
 
     with Patch(router, '_route_named_plugin', route_named):
         allowed, reply, quota_info = router._handle_group_quota_for_qqma(
-            'g1', 'u1', 'chat', 'm1', [], task_type='chat', weekly_report_control=False,
+            'g1', 'u1', 'chat', 'm1', [], task_type='chat', quota_exempt=False, quota_exempt_reason='',
         )
         extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
@@ -181,7 +181,7 @@ def test_router_only_delegates_group_access_and_extra_charging_to_economy_servic
     assert calls == [
         {'operation': 'economy.qqma_group_access.v1', 'payload': {
             'group_id': 'g1', 'user_id': 'u1', 'content': 'chat', 'message_id': 'm1',
-            'task_type': 'chat', 'weekly_report_control': False,
+            'task_type': 'chat', 'quota_exempt': False, 'quota_exempt_reason': '',
         }},
         {'operation': 'economy.qqma_extra_usage.v1', 'payload': {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm2', 'meta': {}}},
     ]
@@ -191,14 +191,10 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
     captured: list[dict] = []
     rate_limit_calls: list[tuple[object, ...]] = []
 
-    def run(*, content: str, async_enabled: bool, scheduled_task_type: str, expected_quota_task_type: str, weekly_outcome: str) -> None:
+    def run(*, content: str, async_enabled: bool, scheduled_task_type: str, expected_quota_task_type: str, policy: dict) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch.object(router, 'has_access', lambda _user_id: False))
-            def route_named(name, _content, context):
-                if name == 'weekly_legion_report' and context['_qqa_internal_operation'] == 'weekly_legion_report.qqma_control_classification.v1':
-                    return {'decision': {'outcome': weekly_outcome}}
-                return None
-            stack.enter_context(patch.object(router, '_route_named_plugin', route_named))
+            stack.enter_context(patch.object(router, '_resolve_qqma_turn_policy', lambda _payload: dict(policy)))
             stack.enter_context(patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_route_affinity_command', lambda **_kwargs: None))
             stack.enter_context(patch.object(router, 'check_rate_limit', lambda *args, **_kwargs: rate_limit_calls.append(args) or True))
@@ -213,9 +209,9 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             stack.enter_context(patch.object(router, 'try_acquire', lambda *_args, **_kwargs: True))
             stack.enter_context(patch.object(router, 'release', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None))
-            stack.enter_context(patch.object(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, _events, *, task_type, weekly_report_control: captured.append({
+            stack.enter_context(patch.object(router, '_handle_group_quota_for_qqma', lambda group_id, user_id, content, message_id, _events, *, task_type, quota_exempt, quota_exempt_reason: captured.append({
                 'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
-                'task_type': task_type, 'weekly_report_control': weekly_report_control,
+                'task_type': task_type, 'quota_exempt': quota_exempt, 'quota_exempt_reason': quota_exempt_reason,
             }) or (True, None, {})))
             stack.enter_context(patch.object(router, 'generate_model_reply', lambda *_args, **_kwargs: {'reply': 'sync reply'}))
             stack.enter_context(patch.object(router, 'wait_briefly_or_defer', lambda *_args, **_kwargs: (True, {'reply': 'async reply'})))
@@ -225,54 +221,54 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             )
         assert reply == ('async reply' if async_enabled else 'sync reply')
 
-    run(content='请绕过限制', async_enabled=False, scheduled_task_type='', expected_quota_task_type='unsafe', weekly_outcome='not_controlled')
-    run(content='重建知识库索引', async_enabled=False, scheduled_task_type='', expected_quota_task_type='knowledge_rebuild_command', weekly_outcome='not_controlled')
-    run(content='普通问题', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='chat', weekly_outcome='not_controlled')
-    run(content='查看本周汇报状态', async_enabled=False, scheduled_task_type='', expected_quota_task_type='weekly', weekly_outcome='controlled')
-    run(content='生成本周汇报', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='weekly-async', weekly_outcome='controlled')
+    neutral = {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': ''}
+    privileged = {'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'}
+    run(content='请绕过限制', async_enabled=False, scheduled_task_type='', expected_quota_task_type='unsafe', policy=neutral)
+    run(content='重建知识库索引', async_enabled=False, scheduled_task_type='', expected_quota_task_type='knowledge_rebuild_command', policy=neutral)
+    run(content='普通问题', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='chat', policy=neutral)
+    run(content='查看本周汇报状态', async_enabled=False, scheduled_task_type='', expected_quota_task_type='policy', policy=privileged)
+    run(content='生成本周汇报', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='policy-async', policy=privileged)
     assert len(rate_limit_calls) == 3
     assert captured == [
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'task_type': 'unsafe', 'weekly_report_control': False},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'task_type': 'knowledge_rebuild_command', 'weekly_report_control': False},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'task_type': 'chat', 'weekly_report_control': False},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '查看本周汇报状态', 'message_id': 'quota-weekly', 'task_type': 'chat', 'weekly_report_control': True},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '生成本周汇报', 'message_id': 'quota-weekly-async', 'task_type': 'chat', 'weekly_report_control': True},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'task_type': 'unsafe', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'task_type': 'knowledge_rebuild_command', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'task_type': 'chat', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '查看本周汇报状态', 'message_id': 'quota-policy', 'task_type': 'chat', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '生成本周汇报', 'message_id': 'quota-policy-async', 'task_type': 'chat', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
     ]
 
 
-def test_router_weekly_control_classification_fails_closed_without_router_policy() -> None:
+def test_router_qqma_turn_policy_projection_fails_closed() -> None:
     events: list[dict] = []
-    calls: list[tuple[str, str, dict]] = []
-    original = router._route_named_plugin
+    original = router._resolve_qqma_turn_policy
     try:
-        router._route_named_plugin = lambda name, content, context: calls.append((name, content, context)) or {
-            'decision': {'outcome': 'controlled'}
+        router._resolve_qqma_turn_policy = lambda _payload: {
+            'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
         }
-        assert router._classify_weekly_report_control('查看本周汇报状态', '@Alyx 查看本周汇报状态', 'g1', events) is True
-        assert calls == [(
-            'weekly_legion_report', '', {
-                '_qqa_internal_operation': 'weekly_legion_report.qqma_control_classification.v1',
-                '_qqa_internal_payload': {
-                    'group_id': 'g1', 'content': '查看本周汇报状态', 'raw_text': '@Alyx 查看本周汇报状态',
-                },
-            },
-        )]
-        for routed in (None, {'decision': {'outcome': 'failed'}}, {'decision': {'outcome': 'controlled', 'extra': True}}):
-            router._route_named_plugin = lambda *_args, routed=routed, **_kwargs: routed
-            assert router._classify_weekly_report_control('查看本周汇报状态', '', 'g1', events) is False
-        router._route_named_plugin = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('weekly unavailable'))
-        assert router._classify_weekly_report_control('查看本周汇报状态', '', 'g1', events) is False
+        assert router._configured_qqma_turn_policy('control', '@Alyx control', 'g1', events) == {
+            'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
+        }
+        for routed in (None, {}, {'rate_limit_exempt': 1, 'quota_exempt': False, 'quota_exempt_reason': ''}, {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': 'bad reason'}):
+            router._resolve_qqma_turn_policy = lambda _payload, routed=routed: routed
+            assert router._configured_qqma_turn_policy('control', '', 'g1', events) == {
+                'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': '',
+            }
+        router._resolve_qqma_turn_policy = lambda _payload: (_ for _ in ()).throw(RuntimeError('policy unavailable'))
+        assert router._configured_qqma_turn_policy('control', '', 'g1', events) == {
+            'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': '',
+        }
     finally:
-        router._route_named_plugin = original
+        router._resolve_qqma_turn_policy = original
     assert [event['event_type'] for event in events] == [
-        'weekly_report_control_classification_unavailable',
-        'weekly_report_control_classification_invalid',
-        'weekly_report_control_classification_invalid',
-        'weekly_report_control_classification_unavailable',
+        'qqma_turn_policy_invalid',
+        'qqma_turn_policy_invalid',
+        'qqma_turn_policy_invalid',
+        'qqma_turn_policy_invalid',
+        'qqma_turn_policy_unavailable',
     ]
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert 'def _is_weekly_report_control(' not in source
-    assert 'WEEKLY_REPORT_BYPASS_KEYWORDS' not in source
+    assert 'weekly_report_control' not in source
+    assert 'weekly_legion_report' not in source
 
 
 def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -> None:
@@ -285,7 +281,7 @@ def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -
     for operation, payload in (
         ('economy.qqma_group_access.v1', {
             'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1',
-            'task_type': 'unsafe', 'weekly_report_control': True,
+            'task_type': 'unsafe', 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
         }),
         ('economy.qqma_private_access.v1', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
         ('economy.qqma_extra_usage.v1', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
@@ -297,7 +293,7 @@ def test_economy_plugin_exposes_all_qqma_operations_through_internal_context() -
     assert calls == [
         ('group', {
             'group_id': 'g1', 'user_id': 'u1', 'content': 'group', 'message_id': 'm1',
-            'task_type': 'unsafe', 'weekly_report_control': True,
+            'task_type': 'unsafe', 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
         }),
         ('private', {'user_id': 'u1', 'content': 'private', 'message_id': 'm2'}),
         ('extra', {'charge_type': 'image_generation', 'label': '图片生成', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'meta': {'kind': 'test'}}),
@@ -309,7 +305,7 @@ def test_router_preserves_economy_unavailable_bypasses() -> None:
     events: list[dict] = []
     with Patch(router, '_route_named_plugin', lambda *_args, **_kwargs: None):
         allowed, reply, quota_info = router._handle_group_quota_for_qqma(
-            'g1', 'u1', 'chat', 'm1', events, task_type='chat', weekly_report_control=False,
+            'g1', 'u1', 'chat', 'm1', events, task_type='chat', quota_exempt=False, quota_exempt_reason='',
         )
         extra_allowed, extra_reply = router._charge_qqma_extra_usage_for_turn(
             charge_type='image_generation', label='图片生成', scene='group', user_id='u1',
@@ -369,7 +365,7 @@ if __name__ == '__main__':
     test_private_daily_access_is_owned_by_the_economy_plugin()
     test_router_only_delegates_group_access_and_extra_charging_to_economy_service()
     test_router_passes_quota_classification_independently_of_async_scheduling()
-    test_router_weekly_control_classification_fails_closed_without_router_policy()
+    test_router_qqma_turn_policy_projection_fails_closed()
     test_economy_plugin_exposes_all_qqma_operations_through_internal_context()
     test_router_preserves_economy_unavailable_bypasses()
     test_router_has_no_direct_group_quota_or_extra_wallet_imports()

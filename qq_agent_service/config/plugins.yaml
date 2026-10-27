@@ -514,6 +514,11 @@ plugins:
     outbound: true
   config:
     legacy_handler: plugins.weekly_legion_report.runtime.try_handle
+    qqma_turn_policy:
+      operation: weekly_legion_report.qqma_turn_policy.v1
+      rate_limit_exempt: true
+      quota_exempt: true
+      quota_exempt_reason: weekly_report_control
     scope:
       default: enabled
       enabled_groups: []

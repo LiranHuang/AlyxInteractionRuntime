@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -29,6 +30,7 @@ QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_PROMPT_CONTEXT_OPERATION = 'economy.qqma_prompt_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
 QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES = frozenset({'unsafe', 'knowledge_rebuild_command'})
+_QQMA_QUOTA_EXEMPT_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
@@ -149,14 +151,16 @@ class EconomyPlugin:
         content: str,
         message_id: str | None,
         task_type: str | None = None,
-        weekly_report_control: bool = False,
+        quota_exempt: bool = False,
+        quota_exempt_reason: str | None = None,
     ) -> dict[str, Any]:
         """Own QQMA group quota admission and merit charging for opted-in groups only."""
         gid = str(group_id or '').strip()
         uid = str(user_id or '').strip()
+        supplied_reason = str(quota_exempt_reason or '').strip()
         bypass_reason = (
-            'weekly_report_control'
-            if weekly_report_control is True
+            supplied_reason
+            if quota_exempt is True and _QQMA_QUOTA_EXEMPT_REASON.fullmatch(supplied_reason)
             else str(task_type or '').strip()
             if str(task_type or '').strip() in QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES
             else ''
@@ -474,7 +478,8 @@ class EconomyPlugin:
             decision = self.qqma_group_access(
                 group_id=payload.get('group_id'), user_id=payload.get('user_id'),
                 content=str(payload.get('content') or ''), message_id=payload.get('message_id'),
-                task_type=payload.get('task_type'), weekly_report_control=payload.get('weekly_report_control') is True,
+                task_type=payload.get('task_type'), quota_exempt=payload.get('quota_exempt') is True,
+                quota_exempt_reason=payload.get('quota_exempt_reason'),
             )
         elif operation == QQMA_PRIVATE_ACCESS_OPERATION:
             decision = self.qqma_private_access(

@@ -10,7 +10,7 @@ WEEKLY_LEGION_REPORT_HANDLER_KEY = 'plugins.weekly_legion_report.runtime.try_han
 WEEKLY_LIFECYCLE_START_OPERATION = 'weekly_legion_report.lifecycle_start.v1'
 WEEKLY_LIFECYCLE_STOP_OPERATION = 'weekly_legion_report.lifecycle_stop.v1'
 WEEKLY_ADMIN_STATUS_OPERATION = 'weekly_legion_report.admin_status.v1'
-WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION = 'weekly_legion_report.qqma_control_classification.v1'
+WEEKLY_QQMA_TURN_POLICY_OPERATION = 'weekly_legion_report.qqma_turn_policy.v1'
 WEEKLY_REPORT_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 
 
@@ -44,7 +44,7 @@ class WeeklyLegionReportPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
         operation = str(extras.get('_qqa_internal_operation') or '').strip()
-        if operation == WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION:
+        if operation == WEEKLY_QQMA_TURN_POLICY_OPERATION:
             payload = extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             group_id = str(payload.get('group_id') or '').strip()
@@ -60,7 +60,7 @@ class WeeklyLegionReportPlugin:
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'weekly_legion_report_operation': operation,
-                'decision': {'outcome': 'controlled' if controlled else 'not_controlled'},
+                'decision': {'outcome': 'apply' if controlled else 'pass'},
             })
         if operation == WEEKLY_ADMIN_STATUS_OPERATION:
             try:

@@ -95,6 +95,11 @@ def request_plugin_decision(
     return dict(decision) if isinstance(decision, dict) else None
 
 
+def resolve_configured_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the one manifest-declared QQMA policy through the runtime facade."""
+    return _PLUGIN_RUNTIME.resolve_configured_qqma_turn_policy(deepcopy(payload if isinstance(payload, dict) else {}))
+
+
 def collect_qqma_prompt_context(
     payload: dict[str, Any],
     *,

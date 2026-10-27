@@ -825,6 +825,79 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     assert configured_plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
 
 
+def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure():
+    class PolicyPlugin:
+        name = 'policy'
+        priority = 10
+
+        def __init__(self):
+            self.payloads = []
+            self.decision = {'outcome': 'apply'}
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {
+        'operation': 'policy.qqma_turn_policy.v1',
+        'rate_limit_exempt': True,
+        'quota_exempt': True,
+        'quota_exempt_reason': 'policy_reason',
+    }
+    manifest = PluginManifest(name='policy', module='plugins.policy', config={'qqma_turn_policy': spec})
+    plugin = PolicyPlugin()
+    host = PluginHost([manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'policy', 'priority': 10})()]
+    payload = {'group_id': 'g1', 'content': 'control', 'raw_text': '@Alyx control'}
+    assert host.resolve_configured_qqma_turn_policy(payload) == {
+        'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
+    }
+    assert plugin.payloads == [{'_qqa_internal_operation': 'policy.qqma_turn_policy.v1', '_qqa_internal_payload': payload}]
+    neutral = {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': ''}
+    for decision in ({}, {'outcome': 'failed'}, {'outcome': 'apply', 'extra': True}, {'outcome': 'pass', 'extra': True}):
+        plugin.decision = decision
+        assert host.resolve_configured_qqma_turn_policy(payload) == neutral
+    plugin.decision = {'outcome': 'pass'}
+    assert host.resolve_configured_qqma_turn_policy(payload) == neutral
+    assert PluginHost([PluginManifest(name='policy', module='plugins.policy', enabled=False, config={'qqma_turn_policy': spec})]).resolve_configured_qqma_turn_policy(payload) == neutral
+    for invalid in (
+        {'operation': 'other.qqma_turn_policy.v1', 'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason'},
+        {'operation': 'policy.qqma_turn_policy.v1', 'rate_limit_exempt': 1, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason'},
+        {'operation': 'policy.qqma_turn_policy.v1', 'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'not a token'},
+        {'operation': 'policy.qqma_turn_policy.v1', 'rate_limit_exempt': True, 'quota_exempt': True},
+    ):
+        assert PluginHost([PluginManifest(name='policy', module='plugins.policy', config={'qqma_turn_policy': invalid})]).resolve_configured_qqma_turn_policy(payload) == neutral
+    duplicate = PluginManifest(name='second', module='plugins.second', config={'qqma_turn_policy': {
+        'operation': 'second.qqma_turn_policy.v1', 'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'second_reason',
+    }})
+    assert PluginHost([manifest, duplicate]).resolve_configured_qqma_turn_policy(payload) == neutral
+
+    configured_host = build_default_plugin_host()
+    configured = [item for item in configured_host.manifests if isinstance(item.config, dict) and 'qqma_turn_policy' in item.config]
+    assert [(item.name, item.config['qqma_turn_policy']) for item in configured] == [('weekly_legion_report', {
+        'operation': 'weekly_legion_report.qqma_turn_policy.v1',
+        'rate_limit_exempt': True,
+        'quota_exempt': True,
+        'quota_exempt_reason': 'weekly_report_control',
+    })]
+    configured_manifest = configured[0]
+    configured_plugin = PolicyPlugin()
+    configured_plugin.name = configured_manifest.name
+    configured_host.plugins = [type('Loaded', (), {
+        'manifest': configured_manifest,
+        'instance': configured_plugin,
+        'name': configured_manifest.name,
+        'priority': configured_manifest.priority,
+    })()]
+    assert configured_host.resolve_configured_qqma_turn_policy(payload) == {
+        'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control',
+    }
+    assert configured_plugin.payloads == [{
+        '_qqa_internal_operation': 'weekly_legion_report.qqma_turn_policy.v1',
+        '_qqa_internal_payload': payload,
+    }]
+
+
 def test_runtime_health_projection_facade_delegates_without_translation():
     class HealthHost:
         def __init__(self):
@@ -889,6 +962,7 @@ if __name__ == '__main__':
     test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
     test_configured_admitted_message_actions_are_closed_and_targeted()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
+    test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     test_runtime_health_projection_facade_delegates_without_translation()
     test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive()
     print('OK: plugin SDK dispatcher verified')

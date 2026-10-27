@@ -14,7 +14,7 @@ from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.weekly_legion_report import runtime as weekly
 from plugins.weekly_legion_report import plugin as weekly_plugin_module
 from plugins.weekly_legion_report.plugin import (
-    WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+    WEEKLY_QQMA_TURN_POLICY_OPERATION,
     WeeklyLegionReportPlugin,
 )
 from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
@@ -44,7 +44,7 @@ def test_followup_prompt_appended_once():
     assert weekly._with_weekly_followup_prompt(text) == text
 
 
-def test_qqma_control_classification_is_owned_by_weekly_plugin() -> None:
+def test_qqma_turn_policy_is_owned_by_weekly_plugin() -> None:
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=Path('.'), service_root=Path('.'),
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
@@ -55,24 +55,24 @@ def test_qqma_control_classification_is_owned_by_weekly_plugin() -> None:
     )
     plugin = WeeklyLegionReportPlugin(services=PluginServices(framework=bridge))
     controlled = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
         '_qqa_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
     })).to_legacy()
     disabled = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
         '_qqa_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
     })).to_legacy()
     unrelated = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
         '_qqa_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
     })).to_legacy()
     unavailable = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_CONTROL_CLASSIFICATION_OPERATION,
+        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
         '_qqa_internal_payload': {'group_id': 'g1', 'content': '生成本周汇报', 'raw_text': ''},
     })).to_legacy()
-    assert controlled['decision'] == {'outcome': 'controlled'}
-    assert disabled['decision'] == {'outcome': 'not_controlled'}
-    assert unrelated['decision'] == {'outcome': 'not_controlled'}
+    assert controlled['decision'] == {'outcome': 'apply'}
+    assert disabled['decision'] == {'outcome': 'pass'}
+    assert unrelated['decision'] == {'outcome': 'pass'}
     assert unavailable['decision'] == {'outcome': 'failed', 'error': 'RuntimeError'}
     source = Path(weekly_plugin_module.__file__).read_text(encoding='utf-8')
     assert 'qq_agent_service.app.group_registry' not in source
@@ -1768,7 +1768,7 @@ def test_weekly_qqma_summary_timeout_budget_is_300_seconds():
 
 if __name__ == '__main__':
     test_followup_prompt_appended_once()
-    test_qqma_control_classification_is_owned_by_weekly_plugin()
+    test_qqma_turn_policy_is_owned_by_weekly_plugin()
     test_main_group_id_uses_single_weekly_report_config_owner()
     test_snowluma_album_upload_uses_shared_local_path()
     test_snowluma_webui_album_upload_keeps_base64_transport()

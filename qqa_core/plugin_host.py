@@ -45,6 +45,12 @@ _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
+_QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_NEUTRAL_QQMA_TURN_POLICY = {
+    'rate_limit_exempt': False,
+    'quota_exempt': False,
+    'quota_exempt_reason': '',
+}
 
 
 class ConfiguredPluginLifecycleError(RuntimeError):
@@ -77,6 +83,10 @@ class ConfiguredPluginAdmittedMessageActionError(ValueError):
 
 class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
     """A manifest-declared post-normalization message gate is malformed or ambiguous."""
+
+
+class ConfiguredPluginQQMATurnPolicyError(ValueError):
+    """A manifest-declared QQMA turn policy is malformed or ambiguous."""
 
 
 class ConfiguredPluginPublicAssetError(ValueError):
@@ -1176,6 +1186,79 @@ class PluginHost:
             return status, dict(body)
         return None
 
+    @classmethod
+    def _validate_qqma_turn_policy_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('qqma_turn_policy') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {
+            'operation', 'rate_limit_exempt', 'quota_exempt', 'quota_exempt_reason',
+        }:
+            raise ConfiguredPluginQQMATurnPolicyError(f'qqma_turn_policy_spec_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginQQMATurnPolicyError(f'qqma_turn_policy_operation_invalid:{manifest.name}')
+        rate_limit_exempt = raw.get('rate_limit_exempt')
+        quota_exempt = raw.get('quota_exempt')
+        if type(rate_limit_exempt) is not bool or type(quota_exempt) is not bool:
+            raise ConfiguredPluginQQMATurnPolicyError(f'qqma_turn_policy_exemptions_invalid:{manifest.name}')
+        quota_exempt_reason = raw.get('quota_exempt_reason')
+        if not isinstance(quota_exempt_reason, str) or not _QQMA_TURN_POLICY_REASON.fullmatch(quota_exempt_reason):
+            raise ConfiguredPluginQQMATurnPolicyError(f'qqma_turn_policy_reason_invalid:{manifest.name}')
+        return {
+            'operation': operation,
+            'rate_limit_exempt': rate_limit_exempt,
+            'quota_exempt': quota_exempt,
+            'quota_exempt_reason': quota_exempt_reason,
+        }
+
+    def resolve_configured_qqma_turn_policy(self, payload: Any) -> dict[str, Any]:
+        """Project one manifest-declared plugin policy into transport-neutral QQMA facts."""
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        try:
+            for manifest in self.manifests:
+                spec = self._validate_qqma_turn_policy_spec(manifest)
+                if spec is not None and manifest.enabled:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginQQMATurnPolicyError as exc:
+            self.services.audit('configured_qqma_turn_policy_invalid', error=str(exc))
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        if not declarations:
+            self.services.audit('configured_qqma_turn_policy_neutral', classification='missing')
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        if len(declarations) != 1:
+            self.services.audit('configured_qqma_turn_policy_ambiguous', plugins=[item[0].name for item in declarations])
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        manifest, spec = declarations[0]
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': dict(payload) if isinstance(payload, dict) else {},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_qqma_turn_policy_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        if result.type == PluginResultType.PASS:
+            self.services.audit('configured_qqma_turn_policy_neutral', plugin=manifest.name, classification='pass')
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+            self.services.audit('configured_qqma_turn_policy_neutral', plugin=manifest.name, classification='pass')
+            return dict(_NEUTRAL_QQMA_TURN_POLICY)
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'apply':
+            return {
+                'rate_limit_exempt': spec['rate_limit_exempt'],
+                'quota_exempt': spec['quota_exempt'],
+                'quota_exempt_reason': spec['quota_exempt_reason'],
+            }
+        self.services.audit('configured_qqma_turn_policy_invalid_receipt', plugin=manifest.name)
+        return dict(_NEUTRAL_QQMA_TURN_POLICY)
+
     @staticmethod
     def _lifecycle_value_matches(value: Any, expected_type: str) -> bool:
         if expected_type == 'mapping':
@@ -1408,6 +1491,9 @@ class PluginRuntime:
 
     def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
         return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)
+
+    def resolve_configured_qqma_turn_policy(self, payload: Any) -> dict[str, Any]:
+        return self.host().resolve_configured_qqma_turn_policy(payload)
 
     def collect_configured_health_projections(self) -> dict[str, dict[str, Any]]:
         return self.host().collect_configured_health_projections()

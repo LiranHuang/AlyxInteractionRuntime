@@ -41,6 +41,7 @@ from qq_agent_service.app.plugin_dispatch import (
     dispatch_named_plugin_legacy,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
+    resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
     request_plugin_decision as shared_request_plugin_decision,
 )
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
@@ -59,6 +60,11 @@ def _route_named_plugin(name: str, content: str, context: dict[str, Any] | None 
 def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Compatibility seam for legacy router callers and focused regression patches."""
     return shared_request_plugin_decision(plugin, operation, payload, dispatch=_route_named_plugin)
+
+
+def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compatibility seam for the closed manifest-declared QQMA policy projection."""
+    return shared_resolve_configured_qqma_turn_policy(payload)
 
 
 def _acl_admin_command_classified(content: str) -> bool:
@@ -963,37 +969,36 @@ def _resolve_direct_memory_fact(
     return '', ''
 
 
-def _classify_weekly_report_control(
+def _configured_qqma_turn_policy(
     content: str,
     raw_text: str,
     group_id: str | None,
     audit_events: list[dict[str, Any]],
-) -> bool:
-    """Accept only the Weekly plugin's exact no-bypass control receipt."""
+) -> dict[str, Any]:
+    """Accept only the framework-neutral projection from one configured plugin policy."""
+    neutral = {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': ''}
     try:
-        decision = _request_plugin_decision(
-            'weekly_legion_report',
-            'weekly_legion_report.qqma_control_classification.v1',
-            {
-                'group_id': str(group_id or ''),
-                'content': str(content or ''),
-                'raw_text': str(raw_text or ''),
-            },
-        )
+        decision = _resolve_qqma_turn_policy({
+            'group_id': str(group_id or ''),
+            'content': str(content or ''),
+            'raw_text': str(raw_text or ''),
+        })
     except Exception as exc:
-        audit_events.append({'event_type': 'weekly_report_control_classification_unavailable', 'payload': {
+        audit_events.append({'event_type': 'qqma_turn_policy_unavailable', 'payload': {
             'group_id': str(group_id or ''), 'error_type': exc.__class__.__name__,
         }})
-        return False
-    if decision == {'outcome': 'controlled'}:
-        return True
-    if decision == {'outcome': 'not_controlled'}:
-        return False
-    audit_events.append({'event_type': (
-        'weekly_report_control_classification_unavailable'
-        if decision is None else 'weekly_report_control_classification_invalid'
-    ), 'payload': {'group_id': str(group_id or '')}})
-    return False
+        return neutral
+    if (
+        isinstance(decision, dict)
+        and set(decision) == set(neutral)
+        and type(decision.get('rate_limit_exempt')) is bool
+        and type(decision.get('quota_exempt')) is bool
+        and isinstance(decision.get('quota_exempt_reason'), str)
+        and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', decision['quota_exempt_reason'])
+    ):
+        return dict(decision)
+    audit_events.append({'event_type': 'qqma_turn_policy_invalid', 'payload': {'group_id': str(group_id or '')}})
+    return neutral
 
 
 def _is_private_qq_auto_reply(scene: str | None, content: str, raw_text: str = '') -> bool:
@@ -1110,11 +1115,13 @@ def _handle_group_quota_for_qqma(
     audit_events: list[dict],
     *,
     task_type: str,
-    weekly_report_control: bool,
+    quota_exempt: bool,
+    quota_exempt_reason: str,
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
     decision = _request_plugin_decision('economy', 'economy.qqma_group_access.v1', {
         'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
-        'task_type': str(task_type or ''), 'weekly_report_control': weekly_report_control is True,
+        'task_type': str(task_type or ''), 'quota_exempt': quota_exempt is True,
+        'quota_exempt_reason': str(quota_exempt_reason or ''),
     })
     receipt = _economy_receipt_or_none(decision)
     if receipt is None:
@@ -2061,15 +2068,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         _append_conversation_turn(user_id, group_id, 'assistant', affinity_reply)
         return affinity_reply, audit_events
 
-    weekly_report_control = _classify_weekly_report_control(content, raw_text, group_id, audit_events)
+    qqma_turn_policy = _configured_qqma_turn_policy(content, raw_text, group_id, audit_events)
     if debug_skip_rate_limit:
         audit_events.append({'event_type': 'debug_skip_rate_limit_used', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
     rate_limit_interval = 0.1 if scene == 'private' else 0.9
-    if not weekly_report_control and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit, min_interval_seconds=rate_limit_interval):
+    if not qqma_turn_policy['rate_limit_exempt'] and not check_rate_limit(user_id, group_id, skip=debug_skip_rate_limit, min_interval_seconds=rate_limit_interval):
         audit_events.append({'event_type': 'rate_limit_rejected', 'payload': {'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'min_interval_seconds': rate_limit_interval, 'message_id': str(message_id or '')}})
         return '现在消息有点多，稍后再试。', audit_events
-    if weekly_report_control:
-        audit_events.append({'event_type': 'weekly_report_rate_limit_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
+    if qqma_turn_policy['rate_limit_exempt']:
+        audit_events.append({'event_type': 'qqma_turn_policy_rate_limit_exempt', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
 
     pdf_decision = _request_plugin_decision('pdf_reader', 'pdf_reader.extract_context.v1', {
         'content': content,
@@ -2329,7 +2336,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not newcomer_direct_qqma_chat:
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
                 group_id, user_id, content, message_id, audit_events,
-                task_type=quota_task_type, weekly_report_control=weekly_report_control,
+                task_type=quota_task_type,
+                quota_exempt=qqma_turn_policy['quota_exempt'],
+                quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
             )
             qqma_delivery_state = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
@@ -2363,7 +2372,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not newcomer_direct_qqma_chat:
             quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
                 group_id, user_id, content, message_id, audit_events,
-                task_type=quota_task_type, weekly_report_control=weekly_report_control,
+                task_type=quota_task_type,
+                quota_exempt=qqma_turn_policy['quota_exempt'],
+                quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
             )
             qqma_delivery_state = _quota_info
             payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
