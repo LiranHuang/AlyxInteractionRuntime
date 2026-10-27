@@ -2496,7 +2496,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
             if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
         )
         plugin = NonAtBusinessPlugin(services=PluginServices(framework=bridge))
-        result = plugin.on_message(PluginContext(content='注入', extras={
+        result = plugin.on_message(PluginContext.from_legacy('注入', {
             '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
             '_qqa_internal_payload': {'content': '注入'},
             **context,
@@ -2506,7 +2506,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
         orchestration_calls: list[str] = []
         runtime.orchestrate_ingress = lambda *_args, **_kwargs: orchestration_calls.append('called') or None
         unavailable = NonAtBusinessPlugin()
-        assert unavailable.on_message(PluginContext(content='注入', extras={
+        assert unavailable.on_message(PluginContext.from_legacy('注入', {
             '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
             '_qqa_internal_payload': {'content': '注入'},
             **context,
