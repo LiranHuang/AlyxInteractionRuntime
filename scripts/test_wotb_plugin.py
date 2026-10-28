@@ -106,6 +106,7 @@ def test_wotb_post_context_terminal_handler_preserves_mention_stripped_classific
             },
         })
         plugin = WotbPlugin(services=services)
+        plugin.service.handle_priority = lambda *_args: None
         host = PluginHost([manifest], services=services)
         host.plugins = [LoadedPlugin(manifest, plugin)]
         payload = {
@@ -131,6 +132,40 @@ def test_wotb_post_context_terminal_handler_preserves_mention_stripped_classific
         wotb_runtime.try_handle = original_try_handle
 
 
+def test_wotb_terminal_prioritizes_unbind_and_binding_confirmation() -> None:
+    services = PluginServices()
+    plugin = WotbPlugin(services=services)
+    manifest = PluginManifest(name='wotb', module='plugins.wotb.plugin', config={
+        'admitted_message_terminal_handler': {
+            'name': 'wotb-post-context-terminal', 'operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+            'order': 30, 'phase': 'post_context',
+        },
+    })
+    host = PluginHost([manifest], services=services)
+    host.plugins = [LoadedPlugin(manifest, plugin)]
+    payload = {**_ctx(), 'sender_role': 'owner', 'content': '确认绑定', 'mention_stripped_content': '确认绑定', 'recent': [{'role': 'user'}]}
+    seen = []
+    plugin.service.handle_priority = lambda text, context: (seen.append((text, context)) or {'handled': True, 'reply': ''})
+    plugin.service.looks_like_command = lambda *_args: (_ for _ in ()).throw(AssertionError('priority must terminate'))
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='post_context') == {'plugin': 'wotb', 'reply': ''}
+    assert seen[0][0] == '确认绑定'
+    assert seen[0][1]['sender_role'] == 'owner'
+    assert 'recent' not in seen[0][1] and 'mention_stripped_content' not in seen[0][1]
+    plugin.service.handle_priority = lambda *_args: {'handled': True, 'reply': '已解绑'}
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='post_context') == {'plugin': 'wotb', 'reply': '已解绑'}
+
+    original_try_handle = wotb_runtime.try_handle
+    try:
+        wotb_runtime.try_handle = lambda text, context: {'handled': True, 'reply': f'executed:{text}'}
+        plugin.service.looks_like_command = lambda text, context: text == '确认绑定'
+        for priority in (lambda *_args: None, lambda *_args: (_ for _ in ()).throw(RuntimeError('priority unavailable'))):
+            plugin.service.handle_priority = priority
+            result = host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='post_context')
+            assert result and result['reply'] == 'executed:确认绑定'
+    finally:
+        wotb_runtime.try_handle = original_try_handle
+
+
 def test_non_wotb_ping_plugin_still_routes() -> None:
     result = router._route_plugins('ping', {'scene': 'private'})
     assert result == {'handled': True, 'reply': 'pong', 'plugin': 'ping'}
@@ -150,6 +185,7 @@ if __name__ == '__main__':
     test_wotb_plugin_claims_query_and_binding_commands()
     test_plugin_host_routes_wotb_through_canonical_chain()
     test_wotb_post_context_terminal_handler_preserves_mention_stripped_classification_and_original_execution_context()
+    test_wotb_terminal_prioritizes_unbind_and_binding_confirmation()
     test_non_wotb_ping_plugin_still_routes()
     test_wotb_admin_schema()
     print('OK: unified WOTB plugin verified')

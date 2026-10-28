@@ -2037,20 +2037,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
     is_at_bot = has_bot_mention
 
-    wotb_context = {
-        'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
-        'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title,
-        'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [],
-        'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run,
-    }
-    priority_decision = _request_plugin_decision('wotb', 'wotb.priority_handle.v1', {'content': content, 'context': wotb_context})
-    priority_wotb = priority_decision.get('result') if isinstance(priority_decision, dict) else None
-    if isinstance(priority_wotb, dict) and priority_wotb.get('handled'):
-        reply_text = str(priority_wotb.get('reply') or '')
-        if reply_text:
-            _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-        return reply_text, audit_events
-
     post_context_terminal = _dispatch_admitted_message_terminal_handlers({
         'recent': recent,
         'scene': scene,
@@ -2060,6 +2046,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'sender_card': sender_card,
         'nickname': nickname,
         'sender_title': sender_title,
+        'sender_role': sender_role,
         'raw_text': raw_text,
         'media': media or {},
         'message_segments': message_segments or [],

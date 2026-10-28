@@ -180,6 +180,17 @@ class WotbPlugin:
             command_text = str(payload.get('mention_stripped_content') or '').strip()
             execution_context = dict(payload)
             execution_context.pop('mention_stripped_content', None)
+            priority_context = dict(execution_context)
+            priority_context.pop('recent', None)
+            try:
+                priority = self.service.handle_priority(str(execution_context.get('content') or ''), priority_context)
+            except Exception as exc:
+                self.services.audit('wotb_priority_handler_error', error_type=exc.__class__.__name__, message_id=context.message_id)
+                priority = None
+            if isinstance(priority, dict) and priority.get('handled'):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'handled', 'reply': str(priority.get('reply') or ''),
+                }})
             if not self.service.looks_like_command(command_text, execution_context):
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
             self.services.audit(
