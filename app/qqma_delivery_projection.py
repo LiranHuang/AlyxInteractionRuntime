@@ -9,6 +9,8 @@ from typing import Any
 _QQMA_OUTPUT_DELIVERY_KEY = re.compile(r'^[0-9a-f]{64}$')
 _QQMA_OUTPUT_DELIVERY_MAX_EFFECTS = 8
 _QQMA_OUTPUT_DELIVERY_MAX_CHARS = 12_000
+_POST_PRIMARY_DELIVERY_PLUGIN = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
+_POST_PRIMARY_DELIVERY_JOB_ID = re.compile(r'^[A-Za-z0-9:_-]{1,160}$')
 
 
 def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -95,6 +97,30 @@ def skill_reply_delivery_payload(audit_events: list[dict]) -> dict[str, Any]:
     return _first_event_payload(audit_events, 'skill_reply_delivery')
 
 
+def post_primary_delivery_receipts(audit_events: list[dict]) -> list[dict[str, Any]]:
+    """Project opaque plugin jobs that wait for the primary outbound receipt."""
+    receipts: list[dict[str, Any]] = []
+    for event in audit_events or []:
+        if not isinstance(event, dict) or event.get('event_type') != 'post_primary_delivery_deferred':
+            continue
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        if (
+            set(payload) != {'plugin', 'job_id', 'owns_job'}
+            or not isinstance(payload.get('plugin'), str)
+            or _POST_PRIMARY_DELIVERY_PLUGIN.fullmatch(payload['plugin']) is None
+            or not isinstance(payload.get('job_id'), str)
+            or _POST_PRIMARY_DELIVERY_JOB_ID.fullmatch(payload['job_id']) is None
+            or type(payload.get('owns_job')) is not bool
+        ):
+            continue
+        receipts.append({
+            'plugin': payload['plugin'],
+            'job_id': payload['job_id'],
+            'owns_job': payload['owns_job'],
+        })
+    return receipts
+
+
 def qqma_output_delivery_effects(audit_events: list[dict]) -> list[dict[str, Any]]:
     """Project Router's opaque, bounded plugin follow-up delivery plan.
 
@@ -144,17 +170,6 @@ def outbound_result_confirms_delivery(result: dict[str, Any]) -> bool:
         and not bool(result.get('skipped'))
         and str(result.get('reason') or '') != 'duplicate_suppressed'
     )
-
-
-def private_main_menu_proactive_job(audit_events: list[dict]) -> dict[str, Any]:
-    for event in audit_events or []:
-        if not isinstance(event, dict) or event.get('event_type') != 'private_main_menu_proactive_qqma_deferred':
-            continue
-        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-        job_id = str(payload.get('job_id') or '').strip()
-        if job_id:
-            return {'job_id': job_id, 'owns_job': bool(payload.get('owns_job'))}
-    return {}
 
 
 def tail_runtime_from_log(log_path: Path) -> dict[str, Any]:

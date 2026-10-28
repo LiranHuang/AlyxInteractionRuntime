@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import copy
 import html
 import importlib.util
 import mimetypes
@@ -12,7 +11,6 @@ import urllib.request
 import urllib.error
 import uuid
 import hashlib
-import threading
 import yaml
 from typing import Any
 
@@ -28,7 +26,6 @@ from qq_agent_service.app.manager_core import classify_task_type
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
-from qq_agent_service.app.outbound_service import send_private_reply
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -97,7 +94,12 @@ def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, pha
         return None
     if (
         isinstance(decision, dict)
-        and set(decision) in ({'plugin', 'reply'}, {'plugin', 'reply', 'audit_events'})
+        and set(decision) in (
+            {'plugin', 'reply'},
+            {'plugin', 'reply', 'audit_events'},
+            {'plugin', 'reply', 'post_primary_delivery'},
+            {'plugin', 'reply', 'audit_events', 'post_primary_delivery'},
+        )
         and isinstance(decision.get('plugin'), str)
         and decision['plugin'].strip()
         and isinstance(decision.get('reply'), str)
@@ -121,6 +123,8 @@ def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, pha
                 {'event_type': event['event_type'], 'payload': dict(event['payload'])}
                 for event in decision['audit_events']
             ]
+        if isinstance(decision.get('post_primary_delivery'), dict):
+            response['post_primary_delivery'] = dict(decision['post_primary_delivery'])
         return response
     return None
 
@@ -237,23 +241,6 @@ def _record_user_seen(
         return
 
 
-def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
-    decision = _resolve_router_capability('private-passthrough-classification', {
-        'user_id': str(user_id or ''),
-    })
-    candidate = decision.get('passthrough') if isinstance(decision, dict) else None
-    return candidate if isinstance(candidate, bool) else None
-
-
-def _arsenal_private_main_menu(user_id: str | None, originating_user_text: str) -> dict[str, Any] | None:
-    decision = _resolve_router_capability('private-main-menu', {
-        'user_id': str(user_id or ''),
-        'content': str(originating_user_text or ''),
-    })
-    menu = decision.get('menu') if isinstance(decision, dict) else None
-    return dict(menu) if isinstance(menu, dict) else None
-
-
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
     """Broadcast a framework-neutral plugin event and return listener outcomes."""
     return shared_emit_plugin_event(event_type, payload)
@@ -268,6 +255,30 @@ def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: l
         'error_count': sum(item.result.type.value == 'ERROR' for item in outcomes),
     }})
     return outcomes
+
+
+def _append_post_primary_delivery_receipt(
+    audit_events: list[dict],
+    *,
+    plugin: Any,
+    receipt: Any,
+) -> None:
+    """Project a plugin-owned deferred job through one generic AIR receipt."""
+    provider = str(plugin or '').strip()
+    if (
+        not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', provider)
+        or not isinstance(receipt, dict)
+        or set(receipt) != {'job_id', 'owns_job'}
+        or not isinstance(receipt.get('job_id'), str)
+        or re.fullmatch(r'[A-Za-z0-9:_-]{1,160}', receipt['job_id']) is None
+        or type(receipt.get('owns_job')) is not bool
+    ):
+        return
+    audit_events.append({'event_type': 'post_primary_delivery_deferred', 'payload': {
+        'plugin': provider,
+        'job_id': receipt['job_id'],
+        'owns_job': receipt['owns_job'],
+    }})
 
 
 def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | None) -> bool:
@@ -334,20 +345,6 @@ def _record_forward_incident_via_memory(
         'recorded': decision['recorded'],
         'event_id': decision['event_id'],
     }
-
-
-PRIVATE_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS = 5 * 60
-PRIVATE_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS = 1800
-_PRIVATE_MENU_PROACTIVE_QQMA_PENDING: dict[str, tuple[float, dict[str, Any]]] = {}
-_PRIVATE_MENU_PROACTIVE_QQMA_LOCK = threading.Lock()
-
-def _validated_private_menu_proactive_content(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    content = value.strip()
-    if not content or len(content) > PRIVATE_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS:
-        return None
-    return content
 
 
 def _group_session_refusal(
@@ -428,7 +425,7 @@ def _append_conversation_turn(
         pass
 
 
-def _record_arsenal_instruction_interaction(
+def _record_plugin_instruction_interaction(
     skill_reply: Any,
     *,
     user_id: str | None,
@@ -1069,251 +1066,6 @@ def _trace_id_for_message(message_id: str | None, ingress_started_at: float = 0.
             return f'qqa-{clean}'
     seed = f'{float(ingress_started_at or 0.0):.6f}' if ingress_started_at > 0 else uuid.uuid4().hex
     return f'qqa-{hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]}'
-
-
-def _submit_private_main_menu_proactive_qqma(
-    *,
-    user_id: str | None,
-    group_id: str | None,
-    message_id: str | None,
-    recent: list[dict],
-    current_speaker: dict[str, Any],
-    display_name: str,
-    sender_card: str,
-    nickname: str,
-    proactive_qqma_content: str,
-    dry_run: bool,
-    debug_backend: str,
-    debug_force_persistent_fail: bool,
-    audit_events: list[dict],
-    cfg: dict,
-) -> dict[str, Any]:
-    uid = str(user_id or '').strip()
-    if not uid:
-        ret = {'submitted': False, 'reason': 'missing_user_id'}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
-        return ret
-    content = str(proactive_qqma_content or '').strip()
-    if not content:
-        ret = {'submitted': False, 'reason': 'missing_proactive_content'}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': ret})
-        return ret
-    payload = build_manager_payload(content=content, recent=recent, user_id=uid, role='user', group_id='', allowed=True)
-    payload['private_main_menu_auto_greeting'] = {
-        'enabled': True,
-        'source_message_id': str(message_id or ''),
-        'menu_already_sent': True,
-        'digits_are_qqa_owned': True,
-    }
-    _allowed, _reply, context_state = _apply_qqma_turn_entitlement(
-        phase='context', scene='private', user_id=uid, group_id='', content=content,
-        message_id=message_id, delivery_state=None, audit_events=audit_events,
-    )
-    payload['turn_prompt_context'] = context_state['prompt_context']
-    payload['delivery_effect'] = None
-    payload, _payload_context = _build_qqma_prompt_payload(
-        base_payload=payload,
-        task_type=str(payload.get('task_type') or 'chat'),
-        current_text=content,
-        raw_content=content,
-        user_id=uid,
-        group_id='',
-        display_name=display_name,
-        sender_card=sender_card,
-        nickname=nickname,
-        current_speaker=current_speaker,
-        recent=recent,
-        quoted_context_obj={},
-        quoted_context='',
-        debug_backend=debug_backend,
-        debug_force_persistent_fail=debug_force_persistent_fail,
-        audit_events=audit_events,
-    )
-    payload['private_main_menu_auto_greeting'] = {
-        'enabled': True,
-        'source_message_id': str(message_id or ''),
-        'menu_already_sent': True,
-        'digits_are_qqa_owned': True,
-    }
-    if dry_run:
-        ret = {'submitted': False, 'dry_run': True, 'content_preview': content[:120]}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_dry_run', 'payload': ret})
-        return ret
-    try:
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_submit_started', 'payload': {'user_id': uid, 'message_id': str(message_id or '')}})
-        result = generate_model_reply(payload, int((cfg.get('manager') or {}).get('timeout_seconds', 45) or 45))
-        if not isinstance(result, dict):
-            ret = {'submitted': False, 'reason': 'non_dict_result'}
-            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': ret})
-            return ret
-        if bool(result.get('reply_suppressed', False)):
-            ret = {
-                'submitted': True,
-                'reply_suppressed': True,
-                'session_key': str(result.get('session_key') or ''),
-                'run_id': str(result.get('run_id') or ''),
-            }
-            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_submitted', 'payload': ret})
-            return ret
-        reply = final_outbound_text_guard(str(result.get('reply') or '').strip())
-        if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
-            sent = send_private_reply(uid, reply, source='private_main_menu_proactive_qqma', context={'message_id': str(message_id or ''), 'run_id': str(result.get('run_id') or '')})
-            ret = {
-                'submitted': True,
-                'reply_suppressed': False,
-                'sent': bool(sent.get('success')),
-                'run_id': str(result.get('run_id') or ''),
-            }
-            audit_events.append({'event_type': 'private_main_menu_proactive_qqma_sent', 'payload': ret})
-            return ret
-        ret = {'submitted': True, 'reply_suppressed': False, 'empty_reply': True, 'run_id': str(result.get('run_id') or '')}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_empty', 'payload': ret})
-        return ret
-    except Exception as exc:
-        ret = {'submitted': False, 'reason': exc.__class__.__name__, 'error': str(exc)[:240]}
-        audit_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': ret})
-        return ret
-
-
-def _defer_private_main_menu_proactive_qqma(
-    *,
-    user_id: str | None,
-    group_id: str | None,
-    message_id: str | None,
-    recent: list[dict],
-    current_speaker: dict[str, Any],
-    display_name: str,
-    sender_card: str,
-    nickname: str,
-    proactive_qqma_content: str,
-    dry_run: bool,
-    debug_backend: str,
-    debug_force_persistent_fail: bool,
-    audit_events: list[dict],
-    cfg: dict,
-) -> dict[str, Any]:
-    if dry_run:
-        return _submit_private_main_menu_proactive_qqma(
-            user_id=user_id,
-            group_id=group_id,
-            message_id=message_id,
-            recent=recent,
-            current_speaker=current_speaker,
-            display_name=display_name,
-            sender_card=sender_card,
-            nickname=nickname,
-            proactive_qqma_content=proactive_qqma_content,
-            dry_run=True,
-            debug_backend=debug_backend,
-            debug_force_persistent_fail=debug_force_persistent_fail,
-            audit_events=audit_events,
-            cfg=cfg,
-        )
-    uid = str(user_id or '').strip()
-    inbound_id = str(message_id or '').strip() or uuid.uuid4().hex
-    job_id = f'private-menu:{uid}:{inbound_id}'
-    now = time.time()
-    job = {
-        'user_id': user_id,
-        'group_id': group_id,
-        'message_id': message_id,
-        'recent': copy.deepcopy(recent),
-        'current_speaker': copy.deepcopy(current_speaker),
-        'display_name': display_name,
-        'sender_card': sender_card,
-        'nickname': nickname,
-        'proactive_qqma_content': proactive_qqma_content,
-        'dry_run': False,
-        'debug_backend': debug_backend,
-        'debug_force_persistent_fail': debug_force_persistent_fail,
-        'cfg': copy.deepcopy(cfg),
-    }
-    with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
-        expired = [
-            key
-            for key, (created_at, _pending) in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.items()
-            if now - created_at > PRIVATE_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS
-        ]
-        for key in expired:
-            _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(key, None)
-        already_pending = job_id in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING
-        if not already_pending:
-            _PRIVATE_MENU_PROACTIVE_QQMA_PENDING[job_id] = (now, job)
-    ret = {
-        'deferred': True,
-        'job_id': job_id,
-        'owns_job': not already_pending,
-        'already_pending': already_pending,
-        'expired_jobs_pruned': len(expired),
-    }
-    audit_events.append({'event_type': 'private_main_menu_proactive_qqma_deferred', 'payload': ret})
-    return ret
-
-
-def _run_private_main_menu_proactive_qqma(job_id: str, job: dict[str, Any]) -> None:
-    background_events: list[dict] = []
-    try:
-        result = _submit_private_main_menu_proactive_qqma(
-            **job,
-            audit_events=background_events,
-        )
-    except Exception as exc:
-        result = {'submitted': False, 'reason': exc.__class__.__name__, 'error': str(exc)[:240]}
-        background_events.append({'event_type': 'private_main_menu_proactive_qqma_failed', 'payload': result})
-    for event in background_events:
-        if not isinstance(event, dict):
-            continue
-        event_type = str(event.get('event_type') or '').strip()
-        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-        if event_type:
-            plugin_audit(event_type, job_id=job_id, **payload)
-    plugin_audit(
-        'private_main_menu_proactive_qqma_async_completed',
-        job_id=job_id,
-        submitted=bool(result.get('submitted')),
-        sent=bool(result.get('sent')),
-        reason=str(result.get('reason') or ''),
-        run_id=str(result.get('run_id') or ''),
-    )
-
-
-def complete_private_main_menu_proactive_qqma(
-    job_id: str | None,
-    *,
-    menu_sent: bool,
-    owns_job: bool = True,
-) -> dict[str, Any]:
-    key = str(job_id or '').strip()
-    if not key:
-        return {'started': False, 'reason': 'missing_job_id'}
-    if not owns_job:
-        return {'started': False, 'reason': 'not_owner', 'job_id': key}
-    with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
-        pending = _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(key, None)
-    if pending is None:
-        return {'started': False, 'reason': 'not_pending', 'job_id': key}
-    if not menu_sent:
-        plugin_audit('private_main_menu_proactive_qqma_cancelled', job_id=key, reason='menu_not_sent')
-        return {'started': False, 'reason': 'menu_not_sent', 'job_id': key}
-    _created_at, job = pending
-    thread = threading.Thread(
-        target=_run_private_main_menu_proactive_qqma,
-        args=(key, job),
-        name=f'private-menu-qqma-{key[:32]}',
-        daemon=True,
-    )
-    try:
-        plugin_audit('private_main_menu_proactive_qqma_async_started', job_id=key)
-        thread.start()
-    except Exception as exc:
-        plugin_audit(
-            'private_main_menu_proactive_qqma_async_start_failed',
-            job_id=key,
-            error_type=exc.__class__.__name__,
-            error=str(exc)[:240],
-        )
-        return {'started': False, 'reason': 'thread_start_failed', 'job_id': key}
-    return {'started': True, 'job_id': key, 'thread_name': thread.name}
 
 
 def _strip_mentions(text: str, message_segments: list[dict] | None) -> str:
@@ -2036,6 +1788,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     }, phase='post_context')
     if post_context_terminal is not None:
         audit_events.extend(post_context_terminal.get('audit_events', []))
+        _append_post_primary_delivery_receipt(
+            audit_events,
+            plugin=post_context_terminal.get('plugin'),
+            receipt=post_context_terminal.get('post_primary_delivery'),
+        )
         audit_events.append({'event_type': 'admitted_message_terminal_handler_handled', 'payload': {
             'phase': 'post_context', 'plugin': post_context_terminal['plugin'],
         }})
@@ -2058,7 +1815,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
         reply_text = str(skill_reply.get('reply') or '')
-        _record_arsenal_instruction_interaction(
+        _record_plugin_instruction_interaction(
             skill_reply,
             user_id=user_id,
             group_id=group_id,
@@ -2074,65 +1831,45 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'skill_reply_delivery', 'payload': reply_delivery})
         if reply_text:
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text, instruction_interaction=instruction_reply)
-        if scene == 'private' and bool(skill_reply.get('proactive_qqma_after_menu')):
-            proactive_content = _validated_private_menu_proactive_content(skill_reply.get('proactive_qqma_content'))
-            if proactive_content is None:
-                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': {'submitted': False, 'reason': 'plugin_proactive_content_invalid'}})
-            else:
-                proactive_ret = _defer_private_main_menu_proactive_qqma(
-                    user_id=user_id,
-                    group_id=group_id,
-                    message_id=message_id,
-                    recent=recent,
-                    current_speaker=current_speaker,
-                    display_name=display_name,
-                    sender_card=sender_card,
-                    nickname=nickname,
-                    proactive_qqma_content=proactive_content,
-                    dry_run=dry_run,
-                    debug_backend=debug_backend,
-                    debug_force_persistent_fail=debug_force_persistent_fail,
-                    audit_events=audit_events,
-                    cfg=cfg,
-                )
-                audit_events.append({'event_type': 'private_main_menu_return_proactive_qqma_result', 'payload': proactive_ret})
+        _append_post_primary_delivery_receipt(
+            audit_events,
+            plugin=skill_reply.get('plugin'),
+            receipt=skill_reply.get('post_primary_delivery'),
+        )
         return reply_text, audit_events
     if skill_reply:
         _append_conversation_turn(user_id, group_id, 'assistant', skill_reply)
         return skill_reply, audit_events
 
-    initial_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
-    if scene == 'private' and initial_arsenal_passthrough is False:
-        private_menu = _arsenal_private_main_menu(user_id, content)
-        if private_menu is None:
-            initial_arsenal_passthrough = None
-        else:
-            menu_reply = str(private_menu.get('reply') or '')
-            auto_chat = private_menu.get('auto_chat')
-            audit_events.append({'event_type': 'private_main_menu_default', 'payload': {'message_id': str(message_id or ''), 'user_id': str(user_id or ''), 'auto_qqma_chat': auto_chat}})
-            _append_conversation_turn(user_id, group_id, 'assistant', menu_reply, scene=scene)
-            proactive_content = _validated_private_menu_proactive_content(private_menu.get('proactive_qqma_content'))
-            if proactive_content is None:
-                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_skipped', 'payload': {'submitted': False, 'reason': 'plugin_proactive_content_invalid'}})
-            else:
-                proactive_ret = _defer_private_main_menu_proactive_qqma(
-                    user_id=user_id,
-                    group_id=group_id,
-                    message_id=message_id,
-                    recent=recent,
-                    current_speaker=current_speaker,
-                    display_name=display_name,
-                    sender_card=sender_card,
-                    nickname=nickname,
-                    proactive_qqma_content=proactive_content,
-                    dry_run=dry_run,
-                    debug_backend=debug_backend,
-                    debug_force_persistent_fail=debug_force_persistent_fail,
-                    audit_events=audit_events,
-                    cfg=cfg,
-                )
-                audit_events.append({'event_type': 'private_main_menu_proactive_qqma_result', 'payload': proactive_ret})
-            return menu_reply, audit_events
+    post_plugin_terminal = _dispatch_admitted_message_terminal_handlers({
+        'content': content,
+        'scene': scene,
+        'user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'display_name': display_name,
+        'sender_card': sender_card,
+        'nickname': nickname,
+        'sender_title': sender_title,
+        'sender_role': sender_role,
+        'raw_text': raw_text,
+        'message_id': message_id,
+        'timestamp': timestamp,
+        'recent': recent,
+        'dry_run': dry_run,
+    }, phase='post_plugin')
+    if post_plugin_terminal is not None:
+        audit_events.extend(post_plugin_terminal.get('audit_events', []))
+        _append_post_primary_delivery_receipt(
+            audit_events,
+            plugin=post_plugin_terminal.get('plugin'),
+            receipt=post_plugin_terminal.get('post_primary_delivery'),
+        )
+        audit_events.append({'event_type': 'admitted_message_terminal_handler_handled', 'payload': {
+            'phase': 'post_plugin', 'plugin': post_plugin_terminal['plugin'],
+        }})
+        if post_plugin_terminal['reply']:
+            _append_conversation_turn(user_id, group_id, 'assistant', post_plugin_terminal['reply'], scene=scene)
+        return post_plugin_terminal['reply'], audit_events
 
 
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
@@ -2165,8 +1902,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal['category'], 'route': 'direct_mention'}})
         _append_conversation_turn(user_id, group_id, 'assistant', group_refusal['reply'])
         return group_refusal['reply'], audit_events
-    private_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
-    if scene == 'private' and private_arsenal_passthrough is True and not dry_run:
+    if scene == 'private' and not dry_run:
         private_allowed, private_reply, private_delivery_state = _handle_private_turn_entitlement(user_id, content, message_id, audit_events)
         qqma_delivery_state = private_delivery_state
         payload_preview['turn_prompt_context'] = private_delivery_state.get('prompt_context', {})

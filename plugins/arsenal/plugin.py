@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +33,7 @@ from plugins.arsenal import runtime as ironblood_arsenal
 ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
 ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
-ARSENAL_PRIVATE_PASSTHROUGH_OPERATION = 'arsenal.private_passthrough_classification.v1'
-ARSENAL_PRIVATE_MAIN_MENU_OPERATION = 'arsenal.private_main_menu.v1'
+ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION = 'arsenal.private_entry_terminal.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_QQMA_RECHARGE_ACTION_OPERATION = 'arsenal.qqma_recharge_action.v1'
@@ -62,6 +65,9 @@ ARSENAL_PRODUCT_HINT_PATTERN = re.compile(r'(军火库|代充|充值|氪金|商�
 ARSENAL_PRONOUN_PURCHASE_PATTERN = re.compile(r'(买|购买|下单|想要|想买|我要|来一).{0,6}(这个|那个|这[个款份单]?|那[个款份单]?|它|礼包|商品|坦克|箱子|战令)')
 ARSENAL_GENERIC_RECHARGE_PATTERN = re.compile(r'(军火库|代充|充值|氪金|查看商品|军火库商品)')
 PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS = 1800
+PRIVATE_MAIN_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS = 5 * 60
+_PRIVATE_MENU_PROACTIVE_QQMA_PENDING: dict[str, tuple[float, dict[str, Any]]] = {}
+_PRIVATE_MENU_PROACTIVE_QQMA_LOCK = threading.Lock()
 
 
 def _private_main_menu_proactive_qqma_content(originating_user_text: str) -> str:
@@ -216,8 +222,6 @@ class ArsenalRouteService:
         return {
             'reply': ironblood_arsenal.private_main_menu_reply(),
             'auto_chat': ironblood_arsenal.activate_private_main_menu_chat(user_id),
-            'proactive_qqma_after_menu': True,
-            'proactive_qqma_content': _private_main_menu_proactive_qqma_content(originating_user_text),
         }
 
     def record_catalog_product(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -505,17 +509,8 @@ class ArsenalPlugin:
                 'arsenal_operation': operation,
                 'decision': {'outcome': 'available', 'fragments': fragments if isinstance(fragments, list) else []},
             })
-        if operation == ARSENAL_PRIVATE_PASSTHROUGH_OPERATION:
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'passthrough': self.service.is_passthrough_chat(user_id)},
-            })
-        if operation == ARSENAL_PRIVATE_MAIN_MENU_OPERATION:
-            menu = self.service.private_main_menu(user_id, str(payload.get('content') or ''))
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'menu': dict(menu) if isinstance(menu, dict) else None},
-            })
+        if operation == ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION:
+            return self._private_entry_terminal(context)
         if operation == ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION:
             request = payload.get('request')
             try:
@@ -732,7 +727,14 @@ class ArsenalPlugin:
         if isinstance(result, dict) and result.get('handled'):
             payload = dict(result)
             if payload.get('proactive_qqma_after_menu') is True:
-                payload['proactive_qqma_content'] = _private_main_menu_proactive_qqma_content(context.content)
+                payload.pop('proactive_qqma_after_menu', None)
+                payload.pop('proactive_qqma_content', None)
+                receipt = self._defer_private_menu_followup(
+                    context,
+                    _private_main_menu_proactive_qqma_content(context.content),
+                )
+                if receipt is not None:
+                    payload['post_primary_delivery'] = receipt
             payload.setdefault('arsenal_handler', 'ironblood_arsenal')
             payload['qqma_unread_instruction_interaction'] = _qqma_unread_instruction_interaction(
                 payload.get('action'), scene=context.scene,
@@ -763,10 +765,205 @@ class ArsenalPlugin:
             command=text[:80],
         )
 
+    def _defer_private_menu_followup(self, context: PluginContext, content: str) -> dict[str, Any] | None:
+        """Keep Arsenal's deferred follow-up state with the plugin that owns it."""
+        if str(context.scene or '').strip().lower() != 'private' or context.flags.get('dry_run') is True:
+            return None
+        user_id = str(context.user_id or '').strip()
+        followup = str(content or '').strip()
+        if not user_id or not followup or len(followup) > PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS:
+            return None
+        inbound_id = str(context.message_id or '').strip() or uuid.uuid4().hex
+        job_id = f'private-menu:{user_id}:{inbound_id}'
+        job = {
+            'user_id': user_id,
+            'message_id': str(context.message_id or ''),
+            'recent': copy.deepcopy([item for item in context.recent if isinstance(item, dict)]),
+            'current_speaker': {
+                'card': str(context.sender_card or ''),
+                'nickname': str(context.nickname or ''),
+                'title': str(context.sender_title or ''),
+                'group_role': str(context.sender_role or ''),
+            },
+            'display_name': str(context.display_name or ''),
+            'sender_card': str(context.sender_card or ''),
+            'nickname': str(context.nickname or ''),
+            'content': followup,
+            'debug_backend': str(context.extras.get('debug_backend') or ''),
+            'debug_force_persistent_fail': context.extras.get('debug_force_persistent_fail') is True,
+        }
+        now = time.time()
+        with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
+            expired = [
+                key for key, (created_at, _pending) in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.items()
+                if now - created_at > PRIVATE_MAIN_MENU_PROACTIVE_QQMA_PENDING_TTL_SECONDS
+            ]
+            for key in expired:
+                _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(key, None)
+            owns_job = job_id not in _PRIVATE_MENU_PROACTIVE_QQMA_PENDING
+            if owns_job:
+                _PRIVATE_MENU_PROACTIVE_QQMA_PENDING[job_id] = (now, job)
+        self.services.audit(
+            'arsenal_private_menu_followup_deferred',
+            job_id=job_id,
+            owns_job=owns_job,
+            expired_jobs_pruned=len(expired),
+        )
+        return {'job_id': job_id, 'owns_job': owns_job}
+
+    def _submit_private_menu_followup(self, job_id: str, job: dict[str, Any]) -> dict[str, Any]:
+        framework = self.services.framework_bridge()
+        user_id = str(job.get('user_id') or '').strip()
+        content = str(job.get('content') or '').strip()
+        if not user_id or not content:
+            return {'submitted': False, 'reason': 'invalid_job'}
+        recent = [dict(item) for item in list(job.get('recent') or []) if isinstance(item, dict)]
+        payload = framework.build_qqma_request(content, recent=recent, user_id=user_id, group_id='')
+        payload['private_main_menu_auto_greeting'] = {
+            'enabled': True,
+            'source_message_id': str(job.get('message_id') or ''),
+            'menu_already_sent': True,
+            'digits_are_qqa_owned': True,
+        }
+        turn_context = framework.prepare_qqma_turn_context(
+            phase='context', scene='private', user_id=user_id, group_id='', content=content,
+            message_id=str(job.get('message_id') or ''), private_access_requested=True,
+        )
+        for event in turn_context.get('audit_events') or []:
+            if isinstance(event, dict) and isinstance(event.get('event_type'), str) and isinstance(event.get('payload'), dict):
+                self.services.audit(event['event_type'], job_id=job_id, **event['payload'])
+        payload['turn_prompt_context'] = dict(turn_context.get('prompt_context') or {})
+        payload['delivery_effect'] = None
+        payload, _payload_context = framework.build_qqma_prompt_payload(
+            base_payload=payload,
+            task_type=str(payload.get('task_type') or 'chat'),
+            current_text=content,
+            raw_content=content,
+            user_id=user_id,
+            group_id='',
+            display_name=str(job.get('display_name') or ''),
+            sender_card=str(job.get('sender_card') or ''),
+            nickname=str(job.get('nickname') or ''),
+            current_speaker=dict(job.get('current_speaker') or {}),
+            recent=recent,
+            quoted_context_obj={},
+            quoted_context='',
+            debug_backend=str(job.get('debug_backend') or ''),
+            debug_force_persistent_fail=job.get('debug_force_persistent_fail') is True,
+            audit_events=[],
+        )
+        payload['private_main_menu_auto_greeting'] = {
+            'enabled': True,
+            'source_message_id': str(job.get('message_id') or ''),
+            'menu_already_sent': True,
+            'digits_are_qqa_owned': True,
+        }
+        cfg = framework.runtime_config()
+        timeout_seconds = int((cfg.get('manager') or {}).get('timeout_seconds', 45) or 45)
+        self.services.audit('arsenal_private_menu_followup_submit_started', job_id=job_id, user_id=user_id)
+        result = framework.generate_qqma_reply(payload, timeout_seconds=timeout_seconds)
+        if bool(result.get('reply_suppressed', False)):
+            return {
+                'submitted': True,
+                'reply_suppressed': True,
+                'run_id': str(result.get('run_id') or ''),
+            }
+        reply = framework.normalize_outbound_text(str(result.get('reply') or '').strip())
+        if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
+            sent = framework.send_private_reply(
+                user_id,
+                reply,
+                source='arsenal_private_menu_followup',
+                context={'message_id': str(job.get('message_id') or ''), 'run_id': str(result.get('run_id') or '')},
+            )
+            return {
+                'submitted': True,
+                'reply_suppressed': False,
+                'sent': bool(sent.get('success')),
+                'run_id': str(result.get('run_id') or ''),
+            }
+        return {
+            'submitted': True,
+            'reply_suppressed': False,
+            'empty_reply': True,
+            'run_id': str(result.get('run_id') or ''),
+        }
+
+    def _run_private_menu_followup(self, job_id: str, job: dict[str, Any]) -> None:
+        try:
+            result = self._submit_private_menu_followup(job_id, job)
+        except Exception as exc:
+            result = {'submitted': False, 'reason': exc.__class__.__name__, 'error': str(exc)[:240]}
+        self.services.audit(
+            'arsenal_private_menu_followup_completed',
+            job_id=job_id,
+            submitted=bool(result.get('submitted')),
+            sent=bool(result.get('sent')),
+            reason=str(result.get('reason') or ''),
+            run_id=str(result.get('run_id') or ''),
+        )
+
+    def _private_entry_terminal(self, context: PluginContext) -> PluginResult:
+        if str(context.scene or '').strip().lower() != 'private':
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+        if self.service.is_passthrough_chat(context.user_id) is not False:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+        if looks_like_arsenal_command(context.content, context.user_id):
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+        menu = self.service.private_main_menu(context.user_id, context.content)
+        reply = str(menu.get('reply') or '') if isinstance(menu, dict) else ''
+        if not reply:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+        receipt = self._defer_private_menu_followup(
+            context,
+            _private_main_menu_proactive_qqma_content(context.content),
+        )
+        decision: dict[str, Any] = {
+            'outcome': 'handled',
+            'reply': reply,
+            'audit_events': [{
+                'event_type': 'arsenal_private_menu_default',
+                'payload': {'message_id': str(context.message_id or ''), 'user_id': str(context.user_id or '')},
+            }],
+        }
+        if receipt is not None:
+            decision['post_primary_delivery'] = receipt
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
+
     def on_command(self, context: PluginContext) -> PluginResult:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
+        if str(event.get('event_type') or '') != 'air.primary_delivery_completed.v1':
+            return PluginResult.pass_(plugin=self.name)
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        if str(payload.get('plugin') or '') != self.name:
+            return PluginResult.pass_(plugin=self.name)
+        job_id = str(payload.get('job_id') or '').strip()
+        owns_job = payload.get('owns_job') is True
+        if not job_id or not owns_job:
+            return PluginResult.pass_(plugin=self.name)
+        with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
+            pending = _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.pop(job_id, None)
+        if pending is None:
+            self.services.audit('arsenal_private_menu_followup_release_skipped', job_id=job_id, reason='not_pending')
+            return PluginResult.pass_(plugin=self.name)
+        if payload.get('primary_delivered') is not True:
+            self.services.audit('arsenal_private_menu_followup_cancelled', job_id=job_id, reason='primary_not_delivered')
+            return PluginResult.pass_(plugin=self.name)
+        _created_at, job = pending
+        thread = threading.Thread(
+            target=self._run_private_menu_followup,
+            args=(job_id, job),
+            name=f'arsenal-followup-{job_id[:32]}',
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except Exception as exc:
+            self.services.audit('arsenal_private_menu_followup_start_failed', job_id=job_id, error_type=exc.__class__.__name__)
+            return PluginResult.pass_(plugin=self.name)
+        self.services.audit('arsenal_private_menu_followup_started', job_id=job_id, thread_name=thread.name)
         return PluginResult.pass_(plugin=self.name)
 
     def on_tick(self) -> None:

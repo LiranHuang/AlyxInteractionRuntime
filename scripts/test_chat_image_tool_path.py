@@ -16,7 +16,7 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     original_download = inbound_image_sources._download_inbound_image
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router._arsenal_private_passthrough
+    original_terminal_dispatch = router._dispatch_admitted_message_terminal_handlers
     captured: dict = {}
 
     def fake_generate(payload: dict, timeout_seconds: int) -> dict:
@@ -28,7 +28,7 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
         inbound_image_sources._download_inbound_image = lambda _url, _message_id, _idx: (str(image), image.name)
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router._arsenal_private_passthrough = lambda _user_id: True
+        router._dispatch_admitted_message_terminal_handlers = lambda *_args, **_kwargs: None
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -44,7 +44,7 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
         inbound_image_sources._download_inbound_image = original_download
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router._arsenal_private_passthrough = original_passthrough
+        router._dispatch_admitted_message_terminal_handlers = original_terminal_dispatch
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
@@ -179,7 +179,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     original_resolve = router._resolve_quoted_message
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router._arsenal_private_passthrough
+    original_terminal_dispatch = router._dispatch_admitted_message_terminal_handlers
     captured: dict = {}
 
     def fake_generate(payload: dict, timeout_seconds: int) -> dict:
@@ -210,7 +210,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
         router._resolve_quoted_message = lambda _segments, _message_id: (quoted, [quoted_source], [{'source': 'local_path', 'name': image.name, 'mime_type': 'image/jpeg', 'image_context': 'quoted_message', 'is_quoted_image': True}])
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router._arsenal_private_passthrough = lambda _user_id: True
+        router._dispatch_admitted_message_terminal_handlers = lambda *_args, **_kwargs: None
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -226,7 +226,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
         router._resolve_quoted_message = original_resolve
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router._arsenal_private_passthrough = original_passthrough
+        router._dispatch_admitted_message_terminal_handlers = original_terminal_dispatch
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'
@@ -254,7 +254,7 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
     original_download = inbound_image_sources._download_inbound_image
     original_generate = router.generate_model_reply
     original_rate = router.check_rate_limit
-    original_passthrough = router._arsenal_private_passthrough
+    original_terminal_dispatch = router._dispatch_admitted_message_terminal_handlers
     captured: dict = {}
     download_calls: list[str] = []
 
@@ -271,7 +271,7 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
         inbound_image_sources._download_inbound_image = fake_download
         router.generate_model_reply = fake_generate
         router.check_rate_limit = lambda *args, **kwargs: True
-        router._arsenal_private_passthrough = lambda _user_id: True
+        router._dispatch_admitted_message_terminal_handlers = lambda *_args, **_kwargs: None
         reply, events = router.handle_message(
             'private',
             '534612161',
@@ -287,7 +287,7 @@ def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
         inbound_image_sources._download_inbound_image = original_download
         router.generate_model_reply = original_generate
         router.check_rate_limit = original_rate
-        router._arsenal_private_passthrough = original_passthrough
+        router._dispatch_admitted_message_terminal_handlers = original_terminal_dispatch
         image.unlink(missing_ok=True)
 
     assert reply == '__NO_REPLY__'

@@ -49,9 +49,10 @@ _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled'
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _ADMITTED_MESSAGE_ACTION_RECEIPT_FIELD_TYPES = frozenset({'boolean', 'string'})
 _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
-_ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context'})
+_ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context', 'post_plugin'})
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_BYTES_MAX = 16_384
+_POST_PRIMARY_DELIVERY_JOB_ID = re.compile(r'^[A-Za-z0-9:_-]{1,160}$')
 _FAIL_CLOSED_TERMINAL_COMMAND_PHASES = frozenset({'pre_gate'})
 _FAIL_CLOSED_TERMINAL_COMMAND_PREFIXES_MAX = 16
 _FAIL_CLOSED_TERMINAL_COMMAND_PREFIX_MAX_CHARS = 96
@@ -1742,6 +1743,21 @@ class PluginHost:
             return None
         return normalized
 
+    @staticmethod
+    def _normalize_post_primary_delivery(value: Any) -> dict[str, Any] | None:
+        """Accept one opaque, bounded post-primary-delivery receipt from a plugin."""
+        if value is None:
+            return None
+        if (
+            not isinstance(value, dict)
+            or set(value) != {'job_id', 'owns_job'}
+            or not isinstance(value.get('job_id'), str)
+            or _POST_PRIMARY_DELIVERY_JOB_ID.fullmatch(value['job_id']) is None
+            or type(value.get('owns_job')) is not bool
+        ):
+            return None
+        return {'job_id': value['job_id'], 'owns_job': value['owns_job']}
+
     def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
         """Run ordered plugin-owned terminal handlers for one AIR ingress phase.
 
@@ -1789,9 +1805,16 @@ class PluginHost:
                 continue
             if isinstance(decision, dict) and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str) and len(decision['reply']) <= _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS:
                 audit_events = self._normalize_admitted_message_terminal_audit_events(decision.get('audit_events', []))
+                post_primary_delivery = self._normalize_post_primary_delivery(decision.get('post_primary_delivery'))
+                expected_keys = {'outcome', 'reply'}
+                if 'audit_events' in decision:
+                    expected_keys.add('audit_events')
+                if 'post_primary_delivery' in decision:
+                    expected_keys.add('post_primary_delivery')
                 if (
-                    set(decision) in ({'outcome', 'reply'}, {'outcome', 'reply', 'audit_events'})
+                    set(decision) == expected_keys
                     and audit_events is not None
+                    and ('post_primary_delivery' not in decision or post_primary_delivery is not None)
                 ):
                     response: dict[str, Any] = {'plugin': manifest.name, 'reply': decision['reply']}
                     if audit_events:
@@ -1799,6 +1822,8 @@ class PluginHost:
                             {'event_type': event['event_type'], 'payload': dict(event['payload'])}
                             for event in audit_events
                         ]
+                    if post_primary_delivery is not None:
+                        response['post_primary_delivery'] = post_primary_delivery
                     return response
             self.services.audit('configured_admitted_message_terminal_handler_invalid_receipt', plugin=manifest.name)
         return None

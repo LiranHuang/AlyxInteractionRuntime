@@ -61,17 +61,20 @@ def _request(*, scene: str = 'group') -> AdapterTurnRequest:
 def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] | None = None,
              send_error: bool = False, primary_delivered: bool = True,
              effect_send_error: bool = False) -> tuple[AirTurnRuntime, dict]:
-    calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'completions': []}
+    calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'events': []}
     adapter = FakeAdapter()
-    audit_events = list(events or [])
+    audit_events = list(events if events is not None else [{
+        'event_type': 'post_primary_delivery_deferred',
+        'payload': {'plugin': 'example_plugin', 'job_id': 'job-1', 'owns_job': True},
+    }])
 
     def handle_message(*args, **kwargs):
         calls['router'].append((args, kwargs))
         return reply, audit_events
 
-    def complete(job_id: str, *, menu_sent: bool, owns_job: bool) -> dict:
-        calls['completions'].append((job_id, menu_sent, owns_job))
-        return {'job_id': job_id, 'released': True}
+    def emit(event_type: str, payload: dict):
+        calls['events'].append((event_type, dict(payload)))
+        return []
 
     def group_send(*args, **kwargs):
         calls['group_sends'].append((args, kwargs))
@@ -96,8 +99,7 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
         direct_reply_marked=lambda _events: True,
         direct_reply_user_id=lambda _events: 'direct-user',
         skill_reply_delivery=lambda _events: {'suppress_quote': True},
-        private_menu_job=lambda _events: {'job_id': 'menu-1', 'owns_job': True},
-        complete_private_menu_job=complete,
+        emit_plugin_event=emit,
         outbound_result_confirms_delivery=lambda result: bool(result.get('delivered')),
         send_group_reply=group_send,
         send_private_reply=private_send,
@@ -125,7 +127,11 @@ def test_group_turn_uses_router_delivery_context_and_releases_after_delivery() -
     assert send_kwargs['context']['qqma_reply'] is True
     assert send_kwargs['context']['qqma_reply_user_id'] == 'direct-user'
     assert send_kwargs['context']['suppress_quote'] is True
-    assert calls['completions'] == [('menu-1', True, True)]
+    assert calls['events'] == [('air.primary_delivery_completed.v1', {
+        'plugin': 'example_plugin', 'job_id': 'job-1', 'owns_job': True,
+        'primary_delivered': True, 'scene': 'group', 'user_id': 'user-1',
+        'group_id': 'group-2', 'message_id': 'inbound-7',
+    })]
 
 
 def test_private_dry_run_keeps_quote_and_never_sends() -> None:
@@ -136,14 +142,14 @@ def test_private_dry_run_keeps_quote_and_never_sends() -> None:
     envelope, scene = calls['adapter'].payloads[0]
     assert scene == 'private'
     assert envelope['metadata']['quoted_message_id'] == 'quoted-3'
-    assert calls['completions'] == [('menu-1', False, True)]
+    assert calls['events'][0][1]['primary_delivered'] is False
 
 
 def test_suppressed_reply_releases_without_delivery() -> None:
     runtime, calls = _runtime(reply='__no_reply__')
     runtime.execute(_request())
     assert calls['group_sends'] == []
-    assert calls['completions'] == [('menu-1', False, True)]
+    assert calls['events'][0][1]['primary_delivered'] is False
 
 
 def test_air_runtime_preserves_always_send_dedupe_key_contract() -> None:
@@ -157,7 +163,7 @@ def test_air_runtime_preserves_always_send_dedupe_key_contract() -> None:
 def test_guarded_send_failure_records_error_and_releases() -> None:
     runtime, calls = _runtime(send_error=True)
     runtime.guarded(_request())
-    assert calls['completions'] == [('menu-1', False, True)]
+    assert calls['events'][0][1]['primary_delivered'] is False
     failures = [payload for event, payload in calls['audits'] if event == 'adapter_message_processing_failed']
     assert failures and failures[0]['exception_type'] == 'RuntimeError'
 
@@ -176,7 +182,7 @@ def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
         assert kwargs['context']['qqma_reply'] is False
         assert kwargs['context']['qqma_output_delivery_effect_key'] == key
         assert kwargs['dedupe_ttl_seconds'] == 3600
-    assert calls['completions'] == [('menu-1', True, True)]
+    assert calls['events'] == []
 
     private_runtime, private_calls = _runtime(events=effects)
     private_runtime.execute(_request(scene='private'))
@@ -189,12 +195,12 @@ def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_ru
     runtime, calls = _runtime(events=effects, primary_delivered=False)
     runtime.execute(_request())
     assert len(calls['group_sends']) == 1
-    assert calls['completions'] == [('menu-1', False, True)]
+    assert calls['events'] == []
 
     dry_runtime, dry_calls = _runtime(events=effects, dry_run=True)
     dry_runtime.execute(_request())
     assert dry_calls['group_sends'] == []
-    assert dry_calls['completions'] == [('menu-1', False, True)]
+    assert dry_calls['events'] == []
 
 
 def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:
@@ -202,7 +208,7 @@ def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:
     runtime, calls = _runtime(events=effects, effect_send_error=True)
     runtime.execute(_request())
     assert len(calls['group_sends']) == 2
-    assert calls['completions'] == [('menu-1', True, True)]
+    assert calls['events'] == []
     assert any(event == 'qqma_output_delivery_effect_send_failed' for event, _payload in calls['audits'])
 
 

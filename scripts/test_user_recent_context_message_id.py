@@ -238,7 +238,7 @@ def main() -> None:
             router.shared_dispatch_configured_admitted_message_action = lambda action, payload: dispatched_instruction.update({
                 'action': action, 'payload': payload,
             }) or True  # type: ignore[assignment]
-            assert router._record_arsenal_instruction_interaction(
+            assert router._record_plugin_instruction_interaction(
                 {'qqma_unread_instruction_interaction': True},
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
             ) is True
@@ -246,11 +246,11 @@ def main() -> None:
             payload = dispatched_instruction['payload']
             assert isinstance(payload, dict) and payload['role'] == 'user' and payload['message_id'] == '1440273786'
             router.shared_dispatch_configured_admitted_message_action = lambda *_args, **_kwargs: False  # type: ignore[assignment]
-            assert router._record_arsenal_instruction_interaction(
+            assert router._record_plugin_instruction_interaction(
                 {'qqma_unread_instruction_interaction': True},
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
             ) is False
-            assert router._record_arsenal_instruction_interaction(
+            assert router._record_plugin_instruction_interaction(
                 {'qqma_unread_instruction_interaction': False},
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
             ) is False

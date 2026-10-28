@@ -9,7 +9,7 @@ from app.qqma_delivery_projection import (
     direct_reply_user_id,
     events_mark_direct_reply,
     outbound_result_confirms_delivery,
-    private_main_menu_proactive_job,
+    post_primary_delivery_receipts,
     runtime_from_events,
     skill_reply_delivery_payload,
 )
@@ -69,8 +69,8 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
         {'event_type': 'qqma_direct_reply_ready', 'payload': 'malformed'},
         {'event_type': 'qqma_direct_reply_ready', 'payload': {'reply_user_id': ' 42 ', 'reply': 'first'}},
         {'event_type': 'qqma_direct_reply_ready', 'payload': {'reply_user_id': '99', 'reply': 'second'}},
-        {'event_type': 'private_main_menu_proactive_qqma_deferred', 'payload': {}},
-        {'event_type': 'private_main_menu_proactive_qqma_deferred', 'payload': {'job_id': ' job-1 ', 'owns_job': 1}},
+        {'event_type': 'post_primary_delivery_deferred', 'payload': {}},
+        {'event_type': 'post_primary_delivery_deferred', 'payload': {'plugin': 'arsenal', 'job_id': 'job-1', 'owns_job': True}},
         {'event_type': 'manager_tool_observation', 'payload': {
             'tool_names': [str(index) for index in range(12)],
             'knowledge_sources': [str(index) for index in range(12)],
@@ -80,7 +80,7 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
     assert direct_reply_payload(events) == {}
     assert events_mark_direct_reply(events) is False
     assert direct_reply_user_id(events) == ''
-    assert private_main_menu_proactive_job(events) == {'job_id': 'job-1', 'owns_job': True}
+    assert post_primary_delivery_receipts(events) == [{'plugin': 'arsenal', 'job_id': 'job-1', 'owns_job': True}]
     runtime = runtime_from_events(events, 'group', True)
     assert runtime['route_type'] == 'chat' and runtime['dry_run'] is True
     assert runtime['manager_tools']['tool_names'] == [str(index) for index in range(10)]
@@ -111,6 +111,7 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
     assert 'from app.main' not in projection_source
     assert 'qq_agent_service.app.router' not in projection_source
     assert 'plugins.' not in projection_source
+    assert 'private_main_menu_proactive_job' not in projection_source
 
 
 def test_main_composes_but_does_not_own_air_turn_execution() -> None:

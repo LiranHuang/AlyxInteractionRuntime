@@ -7,7 +7,7 @@ import json
 import time
 from typing import Any, Callable
 
-from app.qqma_delivery_projection import qqma_output_delivery_effects
+from app.qqma_delivery_projection import post_primary_delivery_receipts, qqma_output_delivery_effects
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
@@ -41,8 +41,7 @@ class AirTurnDependencies:
     direct_reply_marked: Callable[[list[dict[str, Any]]], bool]
     direct_reply_user_id: Callable[[list[dict[str, Any]]], str]
     skill_reply_delivery: Callable[[list[dict[str, Any]]], dict[str, Any]]
-    private_menu_job: Callable[[list[dict[str, Any]]], dict[str, Any]]
-    complete_private_menu_job: Callable[..., dict[str, Any]]
+    emit_plugin_event: Callable[[str, dict[str, Any]], Any]
     outbound_result_confirms_delivery: Callable[[dict[str, Any]], bool]
     send_group_reply: Callable[..., dict[str, Any]]
     send_private_reply: Callable[..., dict[str, Any]]
@@ -85,17 +84,31 @@ class AirTurnRuntime:
         for event in audit_events:
             if isinstance(event, dict) and 'event_type' in event:
                 deps.audit(event.get('event_type', 'unknown'), event.get('payload', {}))
-        proactive_job = deps.private_menu_job(audit_events)
-        proactive_job_id = str(proactive_job.get('job_id') or '')
-        proactive_job_owner = bool(proactive_job.get('owns_job'))
+        post_primary_receipts = post_primary_delivery_receipts(audit_events)
 
-        def release(menu_sent: bool) -> None:
-            nonlocal proactive_job_id
-            if not proactive_job_id:
-                return
-            receipt = deps.complete_private_menu_job(proactive_job_id, menu_sent=menu_sent, owns_job=proactive_job_owner)
-            deps.audit('private_main_menu_proactive_qqma_release_result', receipt)
-            proactive_job_id = ''
+        def release(primary_delivered: bool) -> None:
+            for receipt in post_primary_receipts:
+                payload = {
+                    **receipt,
+                    'primary_delivered': bool(primary_delivered),
+                    'scene': request.scene,
+                    'user_id': request.user_id,
+                    'group_id': request.group_id,
+                    'message_id': inbound_message_id,
+                }
+                try:
+                    outcomes = deps.emit_plugin_event('air.primary_delivery_completed.v1', payload)
+                except Exception as exc:
+                    deps.audit('post_primary_delivery_event_failed', {
+                        'plugin': receipt['plugin'], 'job_id': receipt['job_id'],
+                        'error_type': exc.__class__.__name__,
+                    })
+                    continue
+                deps.audit('post_primary_delivery_event_emitted', {
+                    'plugin': receipt['plugin'], 'job_id': receipt['job_id'],
+                    'primary_delivered': bool(primary_delivered),
+                    'listener_count': len(outcomes) if isinstance(outcomes, list) else 0,
+                })
 
         normalized_reply = deps.normalize_reply(reply)
         if bool(normalized_reply.get('no_reply', False)):

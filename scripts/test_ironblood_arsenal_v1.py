@@ -4644,7 +4644,7 @@ def test_private_default_menu_and_qqma_passthrough():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'generate_model_reply', generate_model_reply),
         ]
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
@@ -4674,9 +4674,9 @@ def test_private_default_menu_and_qqma_passthrough():
             assert '铁血军火库代充' not in reply
             assert 'Alyx基础功能' not in reply
             assert '回复数字使用服务\n回复0或#返回当前主菜单\n回复88关闭聊天模式\n即将进入Alyx聊天模式❤️' in reply
-            assert any(e.get('event_type') == 'private_main_menu_default' for e in events)
-            assert any(e.get('event_type') == 'private_main_menu_default' and e.get('payload', {}).get('auto_qqma_chat') for e in events)
-            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_dry_run' for e in events)
+            assert any(e.get('event_type') == 'arsenal_private_menu_default' for e in events)
+            assert any(e.get('event_type') == 'admitted_message_terminal_handler_handled' and e.get('payload', {}).get('phase') == 'post_plugin' for e in events)
+            assert not any(e.get('event_type') == 'post_primary_delivery_deferred' for e in events)
             assert ironblood_arsenal.is_passthrough_chat('10001')
 
             help_reply = assert_handled(route('7'), 'Alyx 基础指令')
@@ -4707,7 +4707,7 @@ def test_private_default_menu_and_qqma_passthrough():
                 assert_handled(route('0'), '军团服务')
             reply2, events2 = router.handle_message('private', '10001', '', '继续聊天', message_id='m2', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' not in reply2
-            assert not any(e.get('event_type') == 'private_main_menu_default' for e in events2)
+            assert not any(e.get('event_type') == 'arsenal_private_menu_default' for e in events2)
             assert any(e.get('event_type') == 'persistent_dispatch_dry_run_skipped' for e in events2)
             assert not any(e.get('event_type') == 'persistent_direct_dispatch' for e in events2)
             assert model_calls == []
@@ -4717,7 +4717,7 @@ def test_private_default_menu_and_qqma_passthrough():
             assert not any(e.get('event_type') == 'persistent_dispatch_dry_run_skipped' for e in close_events)
             reply3, events3 = router.handle_message('private', '10001', '', '继续聊天', message_id='m3', debug_skip_rate_limit=True, dry_run=True, debug_sync=True)
             assert '军团服务' in reply3
-            assert any(e.get('event_type') == 'private_main_menu_default' for e in events3)
+            assert any(e.get('event_type') == 'arsenal_private_menu_default' for e in events3)
             assert len(model_calls) == 0
 
 
@@ -4757,7 +4757,7 @@ def test_private_arsenal_shop_front_normal_text_forwards_to_qqma():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'generate_model_reply', generate_model_reply),
             Patch(router, 'charge_daily_qqma_access', charge_private),
         ]
@@ -4814,7 +4814,7 @@ def test_private_arsenal_shop_front_normal_text_forwards_to_qqma():
             assert model_payloads, events
             assert model_payloads[0][0].get('current_user_message') == '今天正常聊天不要打开商品列表', model_payloads[0][0]
             assert not reply.startswith('【铁血军火库｜精选商品】')
-            assert not any(e.get('event_type') == 'private_main_menu_default' for e in events), events
+            assert not any(e.get('event_type') == 'arsenal_private_menu_default' for e in events), events
             assert ironblood_arsenal.is_passthrough_chat('10001')
             session = arsenal_orders.get_session('10001') or {}
             assert session.get('step') == 'qqma_chat', session
@@ -4882,7 +4882,7 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'generate_model_reply', generate_model_reply),
             Patch(router, 'charge_daily_qqma_access', lambda *args, **kwargs: {'ok': True, 'amount': 0, 'wallet_available': 10, 'already_unlocked': True}),
         ]
@@ -4916,7 +4916,7 @@ def test_private_qq_auto_reply_does_not_disrupt_arsenal_discount_session():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             wallet_patch,
             deduct_patch,
             grant_patch,
@@ -4988,18 +4988,17 @@ def test_private_default_menu_returns_without_proactive_qqma_greeting():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'generate_model_reply', generate_model_reply),
             Patch(router, 'send_private_reply', send_private_reply),
         ]
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
             reply, events = router.handle_message('private', '10001', '', '随便说点', message_id='m-proactive', debug_skip_rate_limit=True, dry_run=False)
             assert '军团服务' in reply
-            assert len(payloads) == 1, events
-            assert len(sent) == 1, sent
-            assert sent[0][1] == '我在这里喵，想聊天或用菜单都可以。', sent
-            assert any(e.get('event_type') == 'private_main_menu_default' for e in events), events
-            assert any(e.get('event_type') == 'private_main_menu_proactive_qqma_sent' for e in events), events
+            assert payloads == [], events
+            assert sent == [], sent
+            assert any(e.get('event_type') == 'arsenal_private_menu_default' for e in events), events
+            assert any(e.get('event_type') == 'post_primary_delivery_deferred' for e in events), events
 
 
 def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
@@ -5029,7 +5028,7 @@ def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', append_turn),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'generate_model_reply', generate_model_reply),
             Patch(router, 'send_private_reply', send_private_reply),
         ]
@@ -5038,7 +5037,7 @@ def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
             assert '军团服务' in reply
             assert payloads == [], events
             assert sent == [], sent
-            assert not any('private_main_menu_proactive_qqma' in str(e.get('event_type') or '') for e in events), events
+            assert not any(e.get('event_type') == 'post_primary_delivery_deferred' for e in events), events
             assert ironblood_arsenal.is_passthrough_chat('10001')
 
 
@@ -5196,7 +5195,7 @@ def test_private_qqma_passthrough_uses_daily_free_access():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'charge_daily_qqma_access', charge),
             Patch(router, 'generate_model_reply', generate_model_reply),
         ]
@@ -5230,7 +5229,7 @@ def test_private_qqma_insufficient_merit_reply_includes_menu_return_hint():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'charge_daily_qqma_access', charge),
         ]
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
@@ -5264,7 +5263,7 @@ def test_private_qqma_master_bypasses_daily_access_charge():
             Patch(router, '_record_user_seen', lambda *args, **kwargs: None),
             Patch(router, '_append_conversation_turn', lambda *args, **kwargs: None),
             Patch(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
-            Patch(router.wotb_stats, '_looks_like_wotb_command', lambda *args, **kwargs: False),
+            Patch(router, '_bot_self_id', lambda: ''),
             Patch(router, 'is_system_master', lambda user_id: str(user_id or '') == '534612161'),
             Patch(router, 'charge_daily_qqma_access', charge),
             Patch(router, 'generate_model_reply', generate_model_reply),

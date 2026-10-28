@@ -12,9 +12,12 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
+from qq_agent_service.app.manager_client import build_manager_payload
+from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
-from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
+from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text, send_private_reply
 from qq_agent_service.app.qqbot_transport import message_transport
+from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.time_service import beijing_iso
 
 
@@ -118,6 +121,36 @@ def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str,
     return build_payload(**kwargs)
 
 
+def _prepare_qqma_turn_context(**kwargs: Any) -> dict[str, Any]:
+    """Expose the single core turn-policy owner through the plugin bridge."""
+    from qq_agent_service.app.router import _apply_qqma_turn_entitlement
+
+    audit_events: list[dict[str, Any]] = []
+    allowed, reply, state = _apply_qqma_turn_entitlement(
+        phase=str(kwargs.get('phase') or 'context'),
+        scene=str(kwargs.get('scene') or ''),
+        user_id=str(kwargs.get('user_id') or ''),
+        group_id=str(kwargs.get('group_id') or ''),
+        content=str(kwargs.get('content') or ''),
+        message_id=str(kwargs.get('message_id') or ''),
+        task_type=str(kwargs.get('task_type') or ''),
+        quota_exempt=kwargs.get('quota_exempt') is True,
+        quota_exempt_reason=str(kwargs.get('quota_exempt_reason') or ''),
+        private_access_requested=kwargs.get('private_access_requested') is True,
+        usage_kind=str(kwargs.get('usage_kind') or ''),
+        usage_facts=dict(kwargs.get('usage_facts') or {}),
+        delivery_state=None,
+        audit_events=audit_events,
+    )
+    return {
+        'allowed': bool(allowed),
+        'reply': str(reply or ''),
+        'prompt_context': dict(state.get('prompt_context') or {}) if isinstance(state, dict) else {},
+        'delivery_effect': state.get('delivery_effect') if isinstance(state, dict) else None,
+        'audit_events': audit_events,
+    }
+
+
 def _public_asset_url(path: str) -> str:
     """Late-bind the configured asset registry to avoid plugin-runtime cycles."""
     from app.adapters.snowluma_adapter import public_asset_base_url
@@ -155,6 +188,11 @@ def build_framework_bridge() -> FrameworkBridge:
         persistent_qqma_submitter=generate_reply_via_persistent_session,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
+        private_reply_sender=send_private_reply,
+        qqma_request_builder=build_manager_payload,
+        qqma_turn_context_builder=_prepare_qqma_turn_context,
+        qqma_reply_generator=generate_model_reply,
+        outbound_text_normalizer=final_outbound_text_guard,
         persistent_worker_health_probe=_probe_worker_health,
         existing_persistent_session_model_pinner=_pin_existing_persistent_session_model,
         group_image_sender=send_group_image,

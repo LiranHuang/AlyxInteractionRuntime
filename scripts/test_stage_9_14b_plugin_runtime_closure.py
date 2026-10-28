@@ -915,49 +915,41 @@ def test_pdf_plugin_is_fully_retired_from_live_runtime() -> None:
     assert 'pypdf' not in (ROOT / 'requirements.txt').read_text(encoding='utf-8')
 
 
-def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> None:
-    from qq_agent_service.app import router
-    from plugins.arsenal.plugin import ArsenalPlugin
+def test_plugin_owned_private_entry_uses_generic_terminal_and_delivery_contract() -> None:
+    from plugins.arsenal.plugin import ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION, ArsenalPlugin
 
     plugin = ArsenalPlugin()
-    plugin.service.match_explicit_product_names = lambda text, user_id: [{'name': text, 'user_id': user_id}, 'invalid']
-    plugin.service.is_passthrough_chat = lambda user_id: user_id == 'chat-user'
-    plugin.service.private_main_menu = lambda user_id, _content: {'reply': f'menu:{user_id}', 'auto_chat': {'activated': True}}
-    cases = [        ('arsenal.explicit_product_match.v1', {'text': '进阶战令', 'user_id': 'u1'}, {'products': [{'name': '进阶战令', 'user_id': 'u1'}]}),
-        ('arsenal.private_passthrough_classification.v1', {'user_id': 'chat-user'}, {'passthrough': True}),
-        ('arsenal.private_main_menu.v1', {'user_id': 'u1'}, {'menu': {'reply': 'menu:u1', 'auto_chat': {'activated': True}}}),
-    ]
-    for operation, payload, expected in cases:
-        result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
-        })).to_legacy()
-        assert isinstance(result, dict) and result['decision'] == expected
+    plugin.service.is_passthrough_chat = lambda _user_id: False
+    plugin.service.private_main_menu = lambda user_id, _content: {
+        'reply': f'menu:{user_id}', 'auto_chat': {'activated': True},
+    }
+    payload = {
+            'content': 'hello', 'raw_text': 'hello', 'scene': 'private',
+            'user_id': 'u1', 'group_id': '', 'message_id': 'm1', 'recent': [],
+    }
+    result = plugin.on_message(PluginContext.from_legacy('hello', {
+        **payload,
+        '_qqa_internal_operation': ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION,
+        '_qqa_internal_payload': payload,
+    })).to_legacy()
+    assert isinstance(result, dict)
+    decision = result.get('decision')
+    assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
+    assert decision.get('reply') == 'menu:u1'
+    assert decision.get('post_primary_delivery') == {
+        'job_id': 'private-menu:u1:m1', 'owns_job': True,
+    }
 
-    original = router._resolve_router_capability
-    try:
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'passthrough': False}
-        assert router._arsenal_private_passthrough('u1') is False
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'passthrough': 'false'}
-        assert router._arsenal_private_passthrough('u1') is None
-        captured: list[tuple[str, dict]] = []
-        router._resolve_router_capability = lambda capability, payload: captured.append((capability, dict(payload))) or {'menu': {'reply': 'menu', 'auto_chat': {'activated': True}}}
-        assert router._arsenal_private_main_menu('u1', 'menu input') == {'reply': 'menu', 'auto_chat': {'activated': True}}
-        assert captured == [('private-main-menu', {'user_id': 'u1', 'content': 'menu input'})]
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'menu': 'bad'}
-        assert router._arsenal_private_main_menu('u1', 'menu input') is None
-    finally:
-        router._resolve_router_capability = original
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert "_plugin_service('arsenal')" not in source
-    assert '.match_explicit_product_names(' not in source
-    assert '.is_passthrough_chat(' not in source
-    assert '.private_main_menu(' not in source
-    assert '_arsenal_explicit_product_matches' not in source
-    assert '_arsenal_qqa_tool_context' not in source
-    passthrough = source[source.index('def _arsenal_private_passthrough'):source.index('\n\ndef _arsenal_private_main_menu')]
-    menu = source[source.index('def _arsenal_private_main_menu'):source.index('\n\ndef emit_plugin_event')]
-    assert 'arsenal.private_passthrough_classification.v1' not in passthrough
-    assert 'arsenal.private_main_menu.v1' not in menu
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    projection_source = (ROOT / 'app' / 'qqma_delivery_projection.py').read_text(encoding='utf-8')
+    runtime_source = (ROOT / 'app' / 'air_turn_runtime.py').read_text(encoding='utf-8')
+    config_source = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
+    for source in (router_source, projection_source, runtime_source):
+        assert 'arsenal' not in source
+        assert 'private_main_menu' not in source
+    assert 'phase: post_plugin' in config_source
+    assert ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION in config_source
+    assert 'air.primary_delivery_completed.v1' in runtime_source
 
 
 def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> None:
@@ -1872,7 +1864,13 @@ def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
             raise AssertionError('QQBot deletion must not call the selected provider client')
 
     try:
-        app_bridge.active_qq_adapter_runtime = lambda: type('Runtime', (), {'client': SelectedClient()})()
+        app_bridge.active_qq_adapter_runtime = lambda: type('Runtime', (), {
+            'client': SelectedClient(),
+            'perform_action': lambda _self, action, **kwargs: (
+                SnowLumaClient().delete_msg(kwargs['message_id'])
+                if action == 'delete_message' else {}
+            ),
+        })()
         app_bridge.message_transport = lambda group_id, *, is_group, snowluma_client: (
             ('qqbot', QQBotClient()) if str(group_id) == 'g-qqbot' else ('snowluma', SnowLumaClient())
         )
@@ -2252,7 +2250,7 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_event_normalizer(original_normalize)
         main.plugin_runtime = original_runtime
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
+    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == '_adapter_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
     assert "_plugin_route_service('arsenal')" not in inbound_source
     assert '.handle_launch_notice(' not in inbound_source
@@ -2361,7 +2359,7 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
         main.should_suppress_duplicate_inbound = original_dedupe
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
+    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == '_adapter_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
     assert 'QQ_ADAPTER_RUNTIME.classify_inbound_event(' in inbound_source
     assert "if request_type == 'group'" not in inbound_source
@@ -2490,7 +2488,7 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
         main.should_suppress_duplicate_inbound = original_dedupe
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'snowluma_webhook')
+    inbound = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == '_adapter_webhook')
     inbound_source = ast.get_source_segment(source, inbound)
     assert 'QQ_ADAPTER_RUNTIME.classify_inbound_event(' in inbound_source
     assert "if post_type == 'notice' and str(body.get('notice_type', '') or '') == 'group_increase'" not in inbound_source
@@ -2554,7 +2552,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
         feature_enabled_lookup=lambda group_id, feature: bridge_calls.append((group_id, feature)) or (group_id == 'g1' and feature == 'chat_gate'),
     )
     try:
-        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled: (
+        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled, selector=None: (
             {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
             if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
         )
@@ -2575,7 +2573,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
             **context,
         })).to_legacy() is None
         assert orchestration_calls == []
-        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled: (
+        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled, selector=None: (
             {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
             if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
         )
@@ -2647,12 +2645,23 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
         failed = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
         })).to_legacy()
-        assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
+        assert isinstance(failed, dict) and failed.get('decision', {}).get('outcome') == 'failed'
         plugin.service.generate = lambda _request: 'malformed result'
         malformed = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
         })).to_legacy()
-        assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
+        assert isinstance(malformed, dict) and malformed.get('decision', {}).get('outcome') == 'failed'
+    soulx_audits: list[tuple[str, dict]] = []
+    audited_soulx = SoulXSingingPlugin(services=PluginServices(
+        logger=lambda event_type, payload: soulx_audits.append((str(event_type), dict(payload))),
+    ))
+    audited_soulx.service.generate = lambda _request: 'malformed result'
+    audited = audited_soulx.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'soulx_singing.generate.v1',
+        '_qqa_internal_payload': {'request': request},
+    })).to_legacy()
+    assert isinstance(audited, dict) and audited['decision'] == {'outcome': 'failed'}
+    assert soulx_audits == [('soulx_singing_generation_failed', {'error_type': 'invalid_result_type'})]
     original = router._route_named_plugin
     try:
         router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'generated': 'bad'}}
@@ -2872,7 +2881,7 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
     from plugins.economy import asset_market
-    from qq_agent_service.app import manager_core, plugin_dispatch
+    from plugins.help.policy import _topic_help_reply
     from plugins.pocket_palou.plugin import PocketPalouPlugin
     plugin = PocketPalouPlugin()
     plugin.spend_palou_coins_for_purchase = lambda *_args: ({'palou_coins': 5}, {'tx_id': 't1'})
@@ -2880,23 +2889,16 @@ def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() ->
     spend = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.purchase_spend.v1', '_qqa_internal_payload': {'user_id': 'u1', 'amount': 3, 'reason': 'r'}})).to_legacy()
     help_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.help_text.v1'})).to_legacy()
     assert isinstance(spend, dict) and spend['decision']['ok'] is True and isinstance(help_result, dict) and help_result['decision']['text'] == 'palou help'
-    original = plugin_dispatch.request_plugin_decision
-    requests: list[tuple[str, str, dict]] = []
-    try:
-        plugin_dispatch.request_plugin_decision = lambda plugin, operation, payload: requests.append((plugin, operation, dict(payload))) or {'text': 'plugin help'}
-        assert manager_core._topic_help_reply('palou', False) == 'plugin help'
-        assert requests == [('pocket_palou', 'pocket_palou.help_text.v1', {})]
-        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: None
-        assert manager_core._topic_help_reply('palou', False) == '口袋帕佬插件当前不可用喵。'
-    finally:
-        plugin_dispatch.request_plugin_decision = original
+    provider = type('PocketPalouHelp', (), {'help_text': lambda _self: 'plugin help'})()
+    assert _topic_help_reply('palou', False, PluginServices(service_lookup=lambda name: provider if name == 'pocket_palou' else None)) == 'plugin help'
+    assert _topic_help_reply('palou', False, PluginServices(service_lookup=lambda _name: None)) == '口袋帕佬插件当前不可用喵。'
     assert not (ROOT / 'qq_agent_service/app/asset_market.py').exists()
-    for path in (ROOT / 'plugins/economy/asset_market.py', ROOT / 'qq_agent_service/app/manager_core.py'):
+    for path in (ROOT / 'plugins/economy/asset_market.py', ROOT / 'plugins/help/policy.py'):
         source = path.read_text(encoding='utf-8')
         assert "_plugin_service('pocket_palou')" not in source
     assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'plugins/economy/asset_market.py').read_text(encoding='utf-8')
-    assert '.help_text(' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in (ROOT / 'qq_agent_service/app/manager_core.py').read_text(encoding='utf-8')
+    assert '.help_text(' in (ROOT / 'plugins/help/policy.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in (ROOT / 'plugins/help/policy.py').read_text(encoding='utf-8')
 
 
 def test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch() -> None:
@@ -3814,7 +3816,7 @@ if __name__ == '__main__':
     test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook()
     test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
     test_pdf_plugin_is_fully_retired_from_live_runtime()
-    test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed()
+    test_plugin_owned_private_entry_uses_generic_terminal_and_delivery_contract()
     test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
     test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma()
     test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()

@@ -308,6 +308,12 @@ class SoulXSingingPlugin:
     def _decision(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             generated = self.service.generate(payload.get("request") or {})
+            if not isinstance(generated, dict):
+                try:
+                    self.services.audit("soulx_singing_generation_failed", error_type="invalid_result_type")
+                except Exception:
+                    pass
+                return {"outcome": "failed"}
             return {"outcome": "success", "result": generated}
         except (ValueError, SoulXSingingError) as exc:
             return {"outcome": "rejected", "detail": str(exc)[:200]}

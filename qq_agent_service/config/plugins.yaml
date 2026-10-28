@@ -130,11 +130,11 @@ plugins:
   - arsenal.manage
   state_dir: qq_agent_service/state/plugins/arsenal
   config:
-    router_capabilities:
-    - name: private-passthrough-classification
-      operation: arsenal.private_passthrough_classification.v1
-    - name: private-main-menu
-      operation: arsenal.private_main_menu.v1
+    admitted_message_terminal_handler:
+      name: private-entry-menu
+      operation: arsenal.private_entry_terminal.v1
+      order: 35
+      phase: post_plugin
     non_at_handler: {handler_id: arsenal, order: 4, dispatch: message, source: arsenal_non_at, reason: arsenal, mention_sender: true, extract_leading_mentions: false, media_first: false}
     health_projection:
       operation: arsenal.lifecycle_status.v1

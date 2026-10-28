@@ -22,8 +22,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import complete_private_main_menu_proactive_qqma, handle_message  # type: ignore
+from qq_agent_service.app.router import handle_message  # type: ignore
 from qq_agent_service.app.inbound_image_sources import has_qq_image
+from qq_agent_service.app.plugin_dispatch import emit_plugin_event  # type: ignore
 from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
     CONSOLE_ROOT,
@@ -55,7 +56,6 @@ from app.qqma_delivery_projection import (
     direct_reply_user_id,
     events_mark_direct_reply,
     outbound_result_confirms_delivery,
-    private_main_menu_proactive_job,
     runtime_from_events,
     skill_reply_delivery_payload,
 )
@@ -534,8 +534,7 @@ def _run_adapter_turn_guarded(request: AdapterTurnRequest) -> None:
         handle_message=handle_message, normalize_reply=normalize_outbound_reply,
         runtime_from_events=runtime_from_events, direct_reply_marked=events_mark_direct_reply,
         direct_reply_user_id=direct_reply_user_id, skill_reply_delivery=skill_reply_delivery_payload,
-        private_menu_job=private_main_menu_proactive_job,
-        complete_private_menu_job=complete_private_main_menu_proactive_qqma,
+        emit_plugin_event=emit_plugin_event,
         outbound_result_confirms_delivery=outbound_result_confirms_delivery,
         send_group_reply=send_group_reply,
         send_private_reply=send_private_reply, dry_run=staging_outbound_dry_run,
