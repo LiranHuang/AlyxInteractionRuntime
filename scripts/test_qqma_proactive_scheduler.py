@@ -63,11 +63,26 @@ scheduler.arsenal_catalog_update_flow = _ArsenalCatalogTestService()
 scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
 
 
+class _PocketPalouTestService:
+    """Plugin service fixture for proactive scheduler tests."""
+
+    @staticmethod
+    def legendary_announcement_tick() -> dict:
+        return {'sent': 0}
+
+    def process_legendary_announcement(self) -> dict:
+        return self.legendary_announcement_tick()
+
+
+_TEST_POCKET_PALOU_SERVICE = _PocketPalouTestService()
+scheduler._POCKET_PALOU_SERVICE = _TEST_POCKET_PALOU_SERVICE
+
+
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
     stack.enter_context(Patch(scheduler, '_process_farm_crop_reminders', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
-    stack.enter_context(Patch(scheduler.alyx_daily_welfare, 'process_due', lambda now=None: {'claimed': 0, 'started': [], 'enabled_groups': []}))
+    stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
 
 
 def _iso(ts: float) -> str:
@@ -114,16 +129,17 @@ def test_proactive_tick_uses_single_3_minute_window() -> None:
 
 def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
     calls: list[dict] = []
-    original_tick = scheduler.pocket_palou.legendary_announcement_tick
+    scheduler._POCKET_PALOU_SERVICE = _TEST_POCKET_PALOU_SERVICE
+    original_tick = _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick
     try:
-        scheduler.pocket_palou.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
+        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
         scheduler.configure({'pocket_palou_legendary_announcements_enabled': False})
         data: dict = {}
         assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
         assert calls == []
         assert 'pocket_palou_legendary' not in data
     finally:
-        scheduler.pocket_palou.legendary_announcement_tick = original_tick
+        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = original_tick
         scheduler.configure({})
 
 
@@ -139,9 +155,9 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
 
 def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None:
     calls: list[dict] = []
-    original_tick = scheduler.pocket_palou.legendary_announcement_tick
+    original_tick = _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick
     try:
-        scheduler.pocket_palou.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
+        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
         host = build_default_plugin_host()
         assert host.get_service('proactive') is not None
         data: dict = {}
@@ -149,7 +165,7 @@ def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None
         assert calls == []
         assert 'pocket_palou_legendary' not in data
     finally:
-        scheduler.pocket_palou.legendary_announcement_tick = original_tick
+        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = original_tick
         scheduler.configure({})
 
 

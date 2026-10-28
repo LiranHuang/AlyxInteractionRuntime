@@ -880,6 +880,9 @@ plugins:
   depends_on:
   - arsenal
   - economy
+  - farm
+  - pocket_palou
+  - alyx_daily_welfare
   permissions:
   - proactive.schedule
   - proactive.memory_maintenance

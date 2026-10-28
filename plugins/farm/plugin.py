@@ -30,6 +30,10 @@ class FarmPlugin:
             service = None
         ironblood_farm.configure_wotb_service(service)
 
+    def process_crop_completion(self, *, now: Any | None = None) -> dict[str, Any]:
+        """Own Farm's scheduled crop-completion work behind its plugin boundary."""
+        return ironblood_farm.crop_completion_tick(now=now)
+
     def on_message(self, context: PluginContext) -> PluginResult:
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()

@@ -68,6 +68,14 @@ class PocketPalouPlugin:
     def help_text(self) -> str:
         return pocket_palou.help_text()
 
+    def process_work_completion(self) -> dict[str, Any]:
+        """Own Pocket Palou's scheduled work-completion work."""
+        return pocket_palou.work_completion_tick()
+
+    def process_legendary_announcement(self) -> dict[str, Any]:
+        """Own Pocket Palou's scheduled legendary announcement work."""
+        return pocket_palou.legendary_announcement_tick()
+
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         return PluginResult.pass_(plugin=self.name)
 

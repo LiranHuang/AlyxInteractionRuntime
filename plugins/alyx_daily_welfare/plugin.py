@@ -44,7 +44,11 @@ class AlyxDailyWelfarePlugin:
         return PluginResult.pass_(plugin=self.name)
 
     def on_tick(self) -> None:
-        runtime.process_due()
+        self.process_due()
+
+    def process_due(self, *, now: float | None = None) -> dict[str, Any]:
+        """Own the daily-welfare scheduler entry point for other plugins."""
+        return runtime.process_due(now=now)
 
     def shutdown(self) -> None:
         return None

@@ -17,9 +17,6 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
-from plugins.pocket_palou import runtime as pocket_palou
-from plugins.farm import runtime as ironblood_farm
-from plugins.alyx_daily_welfare import runtime as alyx_daily_welfare
 from plugins.moderation.actions import apply_qqma_moderation_actions
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -33,6 +30,9 @@ _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | N
 _ARSENAL_CATALOG_SERVICE: Any | None = None
 _ARSENAL_RECHARGE_SERVICE: Any | None = None
 _ECONOMY_SERVICE: Any | None = None
+_FARM_SERVICE: Any | None = None
+_POCKET_PALOU_SERVICE: Any | None = None
+_DAILY_WELFARE_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 TICK_SECONDS = 15
@@ -1311,10 +1311,14 @@ def configure(
     arsenal_catalog_service: Any | None = None,
     arsenal_recharge_service: Any | None = None,
     economy_service: Any | None = None,
+    farm_service: Any | None = None,
+    pocket_palou_service: Any | None = None,
+    daily_welfare_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
     global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
     global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
+    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
@@ -1323,6 +1327,9 @@ def configure(
     _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
     _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
     _ECONOMY_SERVICE = economy_service
+    _FARM_SERVICE = farm_service
+    _POCKET_PALOU_SERVICE = pocket_palou_service
+    _DAILY_WELFARE_SERVICE = daily_welfare_service
 
 
 def _arsenal_catalog_service() -> Any:
@@ -1343,6 +1350,27 @@ def _economy_service() -> Any:
     service = _ECONOMY_SERVICE
     if service is None:
         raise RuntimeError('economy_service_unavailable')
+    return service
+
+
+def _farm_service() -> Any:
+    service = _FARM_SERVICE
+    if service is None:
+        raise RuntimeError('farm_service_unavailable')
+    return service
+
+
+def _pocket_palou_service() -> Any:
+    service = _POCKET_PALOU_SERVICE
+    if service is None:
+        raise RuntimeError('pocket_palou_service_unavailable')
+    return service
+
+
+def _daily_welfare_service() -> Any:
+    service = _DAILY_WELFARE_SERVICE
+    if service is None:
+        raise RuntimeError('daily_welfare_service_unavailable')
     return service
 
 
@@ -1370,7 +1398,7 @@ def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = No
     if _checked_recently(state, current, POCKET_PALOU_LEGENDARY_TICK_SECONDS):
         return data
     try:
-        result = pocket_palou.legendary_announcement_tick()
+        result = _pocket_palou_service().process_legendary_announcement()
     except Exception as exc:
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         _mark_checked(state, current)
@@ -1392,7 +1420,7 @@ def _process_pocket_palou_work(data: dict[str, Any], now: float | None = None) -
     if _checked_recently(state, current, POCKET_PALOU_WORK_TICK_SECONDS):
         return data
     try:
-        result = pocket_palou.work_completion_tick()
+        result = _pocket_palou_service().process_work_completion()
     except Exception as exc:
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         _mark_checked(state, current)
@@ -1414,7 +1442,7 @@ def _process_farm_crop_reminders(data: dict[str, Any], now: float | None = None)
     if _checked_recently(state, current, FARM_CROP_REMINDER_TICK_SECONDS):
         return data
     try:
-        result = ironblood_farm.crop_completion_tick()
+        result = _farm_service().process_crop_completion()
     except Exception as exc:
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         _mark_checked(state, current)
@@ -1917,7 +1945,10 @@ def run_once() -> dict[str, Any]:
     group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines
-    alyx_welfare_result = alyx_daily_welfare.process_due(now=now)
+    alyx_welfare_result = _run_plugin_maintenance(
+        'alyx_daily_welfare.process_due.v1',
+        lambda: _daily_welfare_service().process_due(now=now),
+    )
     # L2/L3 work can involve model calls and storage maintenance.  Serialize
     # maintenance runs separately, but never make ordinary ingress wait on it.
     with _MAINTENANCE_LOCK:
@@ -1938,7 +1969,7 @@ def run_once() -> dict[str, Any]:
         )
         economy_maintenance = _run_plugin_maintenance(
             'economy.weekly_user_asset_tax.v1',
-            _economy_service().run_weekly_user_asset_tax,
+            lambda: _economy_service().run_weekly_user_asset_tax(),
         )
         with _LOCK:
             data = _merge_processed_group_batches(_read_state(), batch_work)

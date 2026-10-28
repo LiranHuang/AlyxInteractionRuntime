@@ -28,6 +28,9 @@ class ProactivePlugin:
             arsenal_catalog_service=services.plugin_service('arsenal'),
             arsenal_recharge_service=services.plugin_service('arsenal'),
             economy_service=services.plugin_service('economy'),
+            farm_service=services.plugin_service('farm'),
+            pocket_palou_service=services.plugin_service('pocket_palou'),
+            daily_welfare_service=services.plugin_service('alyx_daily_welfare'),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:

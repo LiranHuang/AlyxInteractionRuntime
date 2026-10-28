@@ -357,7 +357,6 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
 
     with patch.object(scheduler, 'STATE_PATH', state_path), \
          patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, claim_sides=True: {'processed': 0}), \
-         patch.object(scheduler.alyx_daily_welfare, 'process_due', lambda **_kwargs: {'processed': 0}), \
          patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l3_build_drain', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l2_lifecycle_maintenance', slow_lifecycle), \
