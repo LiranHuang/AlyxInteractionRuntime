@@ -1007,7 +1007,6 @@ def _scan_route(
             sent = {'success': True, 'dry_run': True}
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
-            proactive_group_topic = str((turn_context or {}).get('task_type') or '').strip() == 'group_proactive_topic'
             metadata_message_id = str(metadata.get('message_id') or '').strip()
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             poke_decision = _proactive_poke_decision(text, metadata, turn_context)
@@ -1073,7 +1072,6 @@ def _scan_route(
             quote_from_metadata_message_id = (
                 bool(metadata_message_id)
                 and not output_is_interim
-                and proactive_group_topic
                 and bool(delivery.get('quote_from_metadata_message_id'))
             )
             direct_bot_mention = bool(delivery.get('direct_bot_mention'))
@@ -1083,7 +1081,7 @@ def _scan_route(
                 quote_message_id = inbound_quote_message_id
             elif quote_from_metadata_message_id:
                 quote_message_id = metadata_message_id
-            quote_with_at = proactive_group_topic and quote_from_metadata_message_id
+            quote_with_at = bool(delivery.get('quote_metadata_with_at')) and quote_from_metadata_message_id
             quote_no_at = (not output_is_interim and (observed_non_at or direct_bot_mention)) or (quote_from_metadata_message_id and not quote_with_at)
             if quote_no_at:
                 mention_ids = []
@@ -1094,7 +1092,7 @@ def _scan_route(
                     'direct_bot_mention_inbound_quote_no_at'
                     if direct_bot_mention
                     else (
-                        'proactive_metadata_message_id_quote_with_at'
+                        'metadata_message_id_quote_with_at'
                         if quote_with_at
                         else ('metadata_message_id_quote_no_at' if quote_from_metadata_message_id else 'reply_text_at_digits_only')
                     )

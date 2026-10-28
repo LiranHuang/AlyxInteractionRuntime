@@ -700,6 +700,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'mention_user_ids': [],
             'mention_from_metadata_user_id': False,
             'quote_from_metadata_message_id': True,
+            'quote_metadata_with_at': True,
         },
     }
     collector = _PROMPT_FRAGMENT_COLLECTOR

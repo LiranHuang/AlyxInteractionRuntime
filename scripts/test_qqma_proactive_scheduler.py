@@ -564,6 +564,8 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     active = scheduler._topic_payload('1072756612', active_recent)
     active_again = scheduler._topic_payload('1072756612', active_recent)
     assert active['reply_delivery']['final_reply_only'] is True
+    assert active['reply_delivery']['quote_from_metadata_message_id'] is True
+    assert active['reply_delivery']['quote_metadata_with_at'] is True
     assert not openclaw_persistent_backend._requires_final_reply_only({'task_type': 'group_proactive_topic'})
     assert openclaw_persistent_backend._requires_final_reply_only({'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/image.jpg'}]})
     assert not qqma_session_mirror._turn_requires_final_reply_only({'task_type': 'group_proactive_topic'})

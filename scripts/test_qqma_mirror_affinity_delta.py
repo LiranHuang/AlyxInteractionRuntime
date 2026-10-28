@@ -836,13 +836,14 @@ def test_mirror_proactive_topic_quotes_metadata_message_id_with_at_fallback():
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
         mirror.turn_for_run = lambda run_id: {
-            'task_type': 'group_proactive_topic',
+            'task_type': 'custom_plugin_topic',
             'speaker_user_id': '',
             'reply_delivery': {
                 'proactive_group_topic': True,
                 'mention_sender': False,
                 'mention_user_ids': [],
                 'quote_from_metadata_message_id': True,
+                'quote_metadata_with_at': True,
             },
         }
         _profile_service_set(lambda **kwargs: {'updated': False})
