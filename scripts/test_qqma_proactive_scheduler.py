@@ -557,6 +557,7 @@ def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
     result = openclaw_persistent_backend.generate_reply_via_persistent_session(payload, 1)
     assert result['reply_suppressed'] is True
     assert len(recorded) == 1 and recorded[0]['reply_delivery']['final_reply_only'] is True
+    assert qqma_session_mirror._turn_delivery_policy(recorded[0])['suppress_terminal_failure_notice'] is True
     assert qqma_session_mirror._turn_requires_final_reply_only(recorded[0])
     assert recorded[0]['reply_delivery']['freshness_ttl_seconds'] == 75
     assert activations[0]['timeout_ms'] == 75_000
@@ -579,6 +580,7 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     assert qqma_session_mirror._turn_requires_final_reply_only({'reply_delivery': active['reply_delivery']})
 
     active_topic = active['group_proactive_topic']
+    assert active['reply_delivery']['_air_delivery_policy']['suppress_terminal_failure_notice'] is True
     assert active_topic['decision_mode'] == 'sealed_batch_pseudorandom_topic_gate'
     assert 0.5 < active_topic['topic_reply_roll'] <= 1.0
     assert active_topic['topic_reply_mode'] == 'active_topic_reply'
@@ -595,6 +597,7 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     observe_recent['batch_message_ids'] = ['9001', '9002']
     observe = scheduler._topic_payload('1072756612', observe_recent)
     observe_topic = observe['group_proactive_topic']
+    assert observe['reply_delivery']['_air_delivery_policy']['suppress_terminal_failure_notice'] is True
 
     assert 0.0 <= observe_topic['topic_reply_roll'] <= 0.5
     assert observe_topic['topic_reply_mode'] == 'observe'

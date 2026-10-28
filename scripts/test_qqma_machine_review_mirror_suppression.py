@@ -206,6 +206,29 @@ def test_terminal_error_notice_respects_plugin_delivery_policy():
     assert completed == [('private:operator', ['catalog-run'], 'listener_error')]
 
 
+def test_terminal_notice_depends_on_policy_not_task_name():
+    route = {'route_key': 'private:operator', 'session_id': 's1', 'scene': 'private', 'user_id': 'operator'}
+    sent = []
+    with Patch(mirror, 'turn_for_run', lambda _run_id: {'task_type': 'group_proactive_topic', 'reply_delivery': {}}), \
+         Patch(mirror, 'send_private_reply', lambda *args, **kwargs: sent.append(args) or {'success': True}), \
+         Patch(mirror, '_complete_terminal_route_runs', lambda *_args, **_kwargs: None), \
+         Patch(mirror, 'update_route_cursor', lambda *_args, **_kwargs: None):
+        assert mirror._handle_terminal_listener_event(route, {'run_id': 'r1', 'terminal_state': 'error', 'event_id': 'e1'}, dry_run=False, stream_id='s', connection_generation=1) == 1
+    assert len(sent) == 1
+
+
+def test_expired_notice_respects_plugin_delivery_policy():
+    route = {'route_key': 'group:g1', 'session_id': 's1', 'scene': 'group', 'group_id': 'g1', 'active_run_ids': ['r1']}
+    marked = []
+    with Patch(mirror, 'expire_pending_routes_without_final', lambda: [route]), \
+         Patch(mirror, 'turn_for_run', lambda _run_id: {'task_type': 'any', 'reply_delivery': {'_air_delivery_policy': {'suppress_terminal_failure_notice': True}}}), \
+         Patch(mirror, 'send_group_reply', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('unexpected notice'))), \
+         Patch(mirror, 'mark_route_run_terminal', lambda key, runs, *, status: marked.append((key, runs, status))), \
+         Patch(mirror, 'audit', lambda *_args, **_kwargs: None):
+        assert mirror._notify_expired_pending_routes() == 0
+    assert marked == [('group:g1', ['r1'], 'expired_suppressed')]
+
+
 if __name__ == '__main__':
     test_join_request_review_schema_detection()
     test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_wrong()

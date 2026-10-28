@@ -706,6 +706,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'silence_token': 'NO_REPLY',
         },
         'reply_delivery': {
+            '_air_delivery_policy': {'suppress_terminal_failure_notice': True},
             'proactive_group_topic': True,
             'final_reply_only': True,
             'freshness_ttl_seconds': PROACTIVE_TOPIC_REPLY_TTL_SECONDS,

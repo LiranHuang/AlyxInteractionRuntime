@@ -1337,8 +1337,7 @@ def _handle_terminal_listener_event(
     delivery_failed = False
     if state == 'error':
         turn_context = turn_for_run(run_id) or {}
-        task_type = str(turn_context.get('task_type') or '').strip()
-        suppress_user_notice = task_type in {'group_proactive_topic', 'observed_group_chat'} or _turn_delivery_policy(turn_context).get('suppress_terminal_failure_notice') is True
+        suppress_user_notice = _turn_delivery_policy(turn_context).get('suppress_terminal_failure_notice') is True
         if not suppress_user_notice:
             text = '这次任务没有成功完成，请重试或让我继续上一轮任务。'
             if dry_run:
@@ -1417,7 +1416,7 @@ def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
         run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
         turn_contexts = [turn_for_run(rid) for rid in run_ids]
         task_types = {str((ctx or {}).get('task_type') or '').strip() for ctx in turn_contexts if isinstance(ctx, dict)}
-        suppress_user_notice = bool(task_types & {'group_proactive_topic', 'observed_group_chat'}) or any(
+        suppress_user_notice = any(
             _turn_delivery_policy(ctx).get('suppress_terminal_failure_notice') is True
             for ctx in turn_contexts if isinstance(ctx, dict)
         )
