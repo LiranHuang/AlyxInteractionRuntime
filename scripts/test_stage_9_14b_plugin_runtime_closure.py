@@ -738,69 +738,26 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     assert isinstance(trusted, dict) and trusted['decision'] == {'outcome': 'allow'}
     assert plugin_audits[-1] == ('chat_gate_identity_trusted_adapter_bypass', {'group_id': 'g1', 'user_id': 'u1', 'identity_source': 'qqbot_explicit_mapping'})
 
-    original = router._resolve_router_capability
-    try:
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'pass'}
-        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'pass'
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'apply'}
-        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'apply'
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'unavailable'}
-        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'unexpected'}
-        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
-        def raise_applicability(*_args, **_kwargs):
-            raise RuntimeError('plugin unavailable')
-        router._resolve_router_capability = raise_applicability
-        assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': 'careful'}
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'allow', 'warn': 'careful'}
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': 'denied'}
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'handled', 'reply': 'denied'}
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': True}
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
-        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'pass'}
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
-        router._resolve_router_capability = lambda *_args, **_kwargs: None
-        assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
-    finally:
-        router._resolve_router_capability = original
+    denied_context = {
+        'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'gate-denied',
+        'content': 'ordinary question', 'mention_stripped_content': 'ordinary question',
+        'help_command': False, 'trusted_identity': False,
+    }
+    plugin.service.chat_gate_identity_check = lambda _context, _content: {'allowed': False, 'reply': '请先完成绑定喵。'}
+    denied = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_qqa_internal_payload': denied_context,
+    })).to_legacy()
+    assert isinstance(denied, dict) and denied['decision'] == {'outcome': 'handled', 'reply': '请先完成绑定喵。'}
 
-    def invoke_gate(gate_result: dict | None, *, applicability: str | None = 'apply') -> tuple[str, list[dict], list[bool]]:
-        original_gate = router._wotb_chat_gate_decision
-        original_applicability = router._wotb_chat_gate_applicability
-        original_help = router._is_help_command
-        original_pre_gate = router._dispatch_fail_closed_terminal_commands
-        original_model = router.generate_model_reply
-        model_calls: list[bool] = []
-        try:
-            router._wotb_chat_gate_decision = lambda *_args, **_kwargs: gate_result
-            router._wotb_chat_gate_applicability = lambda *_args, **_kwargs: applicability
-            router._is_help_command = lambda *_args, **_kwargs: False
-            router._dispatch_fail_closed_terminal_commands = lambda *_args, **_kwargs: None
-            router.generate_model_reply = lambda *_args, **_kwargs: model_calls.append(True) or {'reply': 'MODEL_MUST_NOT_RUN'}
-            reply, events = router.handle_message(
-                'group', 'u1', 'g1', 'ordinary question',
-                message_id='wotb-gate-closed', raw_text='ordinary question',
-                message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
-                dry_run=True,
-            )
-            return reply, events, model_calls
-        finally:
-            router._wotb_chat_gate_decision = original_gate
-            router._wotb_chat_gate_applicability = original_applicability
-            router._is_help_command = original_help
-            router._dispatch_fail_closed_terminal_commands = original_pre_gate
-            router.generate_model_reply = original_model
-
-    reply, _events, model_calls = invoke_gate(None)
-    assert reply == '身份验证服务暂不可用，请稍后再试。'
-    assert model_calls == []
-    reply, _events, model_calls = invoke_gate({'outcome': 'allow'}, applicability=None)
-    assert reply == '身份验证服务暂不可用，请稍后再试。'
-    assert model_calls == []
-    reply, _events, model_calls = invoke_gate({'outcome': 'handled', 'reply': '请先完成绑定喵。'})
-    assert reply == '请先完成绑定喵。'
-    assert model_calls == []
+    plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(RuntimeError('unavailable'))
+    unavailable = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_qqa_internal_payload': denied_context,
+    })).to_legacy()
+    assert isinstance(unavailable, dict) and unavailable['decision'] == {
+        'outcome': 'handled', 'reply': '身份验证服务暂不可用，请稍后再试。',
+    }
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'is_feature_enabled' not in source
     assert 'get_groups_for_feature' not in source
@@ -3694,7 +3651,9 @@ def test_admitted_message_terminal_handler_is_generic_and_pre_observation() -> N
     assert 'wotb.priority_handle.v1' not in router_source
     assert 'priority_wotb' not in router_source
     assert 'wotb.admitted_message_terminal.v1' in (ROOT / 'plugins/wotb/plugin.py').read_text(encoding='utf-8')
-    assert 'phase: post_context' in config_source
+    assert 'wotb-pre-observation-terminal' in config_source
+    assert 'phase: pre_observation' in config_source
+    assert '_wotb_chat_gate_' not in router_source
 
 
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:

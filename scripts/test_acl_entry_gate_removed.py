@@ -20,16 +20,7 @@ class Patch:
         setattr(self.obj, self.name, self.old)
 
 
-def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_result: dict | None = None, gate_applicability: dict | None = None):
-    def capability(capability_name, _payload):
-        if capability_name == 'wotb-chat-gate-applicability':
-            return gate_applicability if gate_applicability is not None else {'outcome': 'apply' if chat_gate_enabled else 'pass'}
-        if capability_name == 'wotb-chat-gate-decision':
-            if isinstance(chat_gate_result, dict) and chat_gate_result.get('allowed') is False:
-                return {'outcome': 'handled', 'reply': str(chat_gate_result.get('reply') or '身份验证失败。')}
-            return {'outcome': 'allow'}
-        return None
-
+def _base_patches(calls: list[dict], *, terminal_handler=None):
     return [
         Patch(router, 'has_access', lambda user_id: False),
         Patch(router, 'check_rate_limit', lambda *a, **k: True),
@@ -39,7 +30,7 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
         Patch(router, '_route_named_plugin', lambda *a, **k: None),
         Patch(router, '_dispatch_fail_closed_terminal_commands', lambda *a, **k: None),
         Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: None),
-        Patch(router, '_resolve_router_capability', capability),
+        Patch(router, '_dispatch_admitted_message_terminal_handlers', terminal_handler or (lambda *_args, **_kwargs: None)),
         Patch(router, '_emit_plugin_event', lambda *a, **k: None),
         Patch(router, '_build_qqma_prompt_payload', lambda **kwargs: (kwargs['base_payload'], {})),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
@@ -50,9 +41,9 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
     ]
 
 
-def test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled():
+def test_acl_no_longer_blocks_group_entry_when_plugin_gate_passes():
     calls: list[dict] = []
-    patches = _base_patches(calls, chat_gate_enabled=False)
+    patches = _base_patches(calls)
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
@@ -63,9 +54,11 @@ def test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled():
     assert any(e.get('event_type') == 'acl_entry_gate_bypassed' for e in events)
 
 
-def test_enabled_wotb_chat_gate_is_the_entry_gate():
+def test_plugin_owned_gate_can_terminate_before_qqma():
     calls: list[dict] = []
-    patches = _base_patches(calls, chat_gate_enabled=True, chat_gate_result={'allowed': False, 'reply': '请先通过WOTB门禁喵。'})
+    patches = _base_patches(calls, terminal_handler=lambda _payload, *, phase: (
+        {'plugin': 'wotb', 'reply': '请先通过WOTB门禁喵。'} if phase == 'pre_observation' else None
+    ))
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
@@ -75,19 +68,19 @@ def test_enabled_wotb_chat_gate_is_the_entry_gate():
     assert not any(e.get('event_type') == 'acl_denied' for e in events)
 
 
-def test_unknown_wotb_chat_gate_applicability_fails_closed():
+def test_absent_plugin_gate_does_not_emit_wotb_specific_framework_error():
     calls: list[dict] = []
-    patches = _base_patches(calls, chat_gate_enabled=False, gate_applicability={'outcome': 'unavailable'})
+    patches = _base_patches(calls)
     with contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
         reply, _events = router.handle_message('group', 'u1', 'g1', '你好', message_id='wotb-disabled-unavailable', raw_text='你好', message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
-    assert reply == '身份验证服务暂不可用，请稍后再试。'
-    assert calls == []
+    assert reply == 'QQMA回答'
+    assert len(calls) == 1
 
 
 if __name__ == '__main__':
-    test_acl_no_longer_blocks_group_entry_when_chat_gate_disabled()
-    test_enabled_wotb_chat_gate_is_the_entry_gate()
-    test_unknown_wotb_chat_gate_applicability_fails_closed()
+    test_acl_no_longer_blocks_group_entry_when_plugin_gate_passes()
+    test_plugin_owned_gate_can_terminate_before_qqma()
+    test_absent_plugin_gate_does_not_emit_wotb_specific_framework_error()
     print('OK: ACL entry gate removed')

@@ -186,27 +186,12 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     plugin.decision = {'large': 'x' * 24_000}
     assert host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
 
-    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
-    wotb_manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'wotb'))
-    plugin.decision = {'binding': {'user_id': 'configured'}}
-    plugin.name = 'wotb'
-    configured_host = PluginHost([wotb_manifest])
-    configured_host.plugins = [type('Loaded', (), {'manifest': wotb_manifest, 'instance': plugin, 'name': 'wotb', 'priority': 1})()]
-    plugin.decision = {'outcome': 'pass'}
-    assert configured_host.resolve_configured_router_capability('wotb-chat-gate-applicability', {'context': {'group_id': 'g1'}}) == {'outcome': 'pass'}
-    assert plugin.received_operation == 'wotb.chat_gate_applicability.v1'
-    plugin.decision = {'outcome': 'allow'}
-    assert configured_host.resolve_configured_router_capability('wotb-chat-gate-decision', {'context': {'group_id': 'g1'}, 'content': 'hi'}) == {'outcome': 'allow'}
-    assert plugin.received_operation == 'wotb.chat_gate_decision.v1'
-
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert '_find_wotb_binding_for_user' not in source
     assert 'speaker-binding-projection' not in source
     assert "'wotb_binding'" not in source
-    chat_gate = source[source.index('def _wotb_chat_gate_decision'):source.index('\n\ndef _read_group_member_identity_for_prompt')]
-    assert "_request_plugin_decision('wotb'" not in chat_gate
-    assert 'wotb.chat_gate_applicability.v1' not in chat_gate
-    assert 'wotb.chat_gate_decision.v1' not in chat_gate
+    assert '_wotb_chat_gate_' not in source
+    assert 'wotb-chat-gate-' not in source
 
 
 def test_non_at_registry_excludes_invalid_and_ambiguous_declarations():

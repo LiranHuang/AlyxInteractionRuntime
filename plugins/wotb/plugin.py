@@ -207,6 +207,40 @@ class WotbPlugin:
             execution_context.pop('mention_stripped_content', None)
             priority_context = dict(execution_context)
             priority_context.pop('recent', None)
+            group_id = str(execution_context.get('group_id') or '')
+            if (
+                str(execution_context.get('scene') or '') == 'group'
+                and self.services.framework_bridge().feature_enabled(group_id, 'chat_gate')
+            ):
+                try:
+                    bypass = self.service.chat_gate_bypass_decision(
+                        command_text,
+                        help_command=payload.get('help_command') is True,
+                        acl_command=False,
+                    )
+                    if bypass != 'bypass' and payload.get('trusted_identity') is not True:
+                        gate = self.service.chat_gate_identity_check(execution_context, str(execution_context.get('content') or ''))
+                        if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
+                            raise RuntimeError('chat_gate_invalid_receipt')
+                        if gate['allowed'] is False:
+                            reply = str(gate.get('reply') or '').strip()
+                            if not reply:
+                                raise RuntimeError('chat_gate_missing_denial_reply')
+                            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                                'outcome': 'handled', 'reply': reply,
+                            }})
+                        warn = str(gate.get('warn') or '').strip()
+                        if warn:
+                            self.services.audit('chat_gate_identity_warn', group_id=group_id, user_id=context.user_id, warn=warn[:160])
+                except Exception as exc:
+                    self.services.audit(
+                        'wotb_service_error_gate_closed', group_id=group_id,
+                        user_id=context.user_id, message_id=context.message_id,
+                        error_type=exc.__class__.__name__,
+                    )
+                    return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                        'outcome': 'handled', 'reply': '身份验证服务暂不可用，请稍后再试。',
+                    }})
             try:
                 priority = self.service.handle_priority(str(execution_context.get('content') or ''), priority_context)
             except Exception as exc:

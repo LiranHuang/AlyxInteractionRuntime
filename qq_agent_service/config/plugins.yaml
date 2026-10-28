@@ -12,16 +12,11 @@ plugins:
   - wotb.identity_gate
   state_dir: qq_agent_service/state/plugins/wotb
   config:
-    router_capabilities:
-    - name: wotb-chat-gate-applicability
-      operation: wotb.chat_gate_applicability.v1
-    - name: wotb-chat-gate-decision
-      operation: wotb.chat_gate_decision.v1
     admitted_message_terminal_handler:
-      name: wotb-post-context-terminal
+      name: wotb-pre-observation-terminal
       operation: wotb.admitted_message_terminal.v1
       order: 30
-      phase: post_context
+      phase: pre_observation
     non_at_handler: {handler_id: wotb, order: 16, dispatch: message, source: wotb_non_at, reason: wotb_non_at, mention_sender: true, extract_leading_mentions: false, media_first: false, timing_audit_prefix: wotb_non_at}
     scope:
       default: enabled
