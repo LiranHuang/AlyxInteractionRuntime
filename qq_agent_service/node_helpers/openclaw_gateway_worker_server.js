@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { callInternalGateway, collectAssistantOutputs, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr } from './openclaw_gateway_worker.js';
+import { callInternalGateway, collectAssistantOutputs, enqueueSessionOutputEvent, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr, waitForSessionEvents } from './openclaw_gateway_worker.js';
 import { airEnvironmentValue } from './air_environment.js';
 
 const HOST = airEnvironmentValue('ALYX_WORKER_HOST', 'QQAGENT_WORKER_HOST', '127.0.0.1');
@@ -175,6 +175,7 @@ function addSourceReplyEvent(body) {
   if (SOURCE_REPLY_EVENT_IDS.has(event.id)) return { ok: true, duplicate: true, event };
   SOURCE_REPLY_EVENTS.push(event);
   SOURCE_REPLY_EVENT_IDS.add(event.id);
+  enqueueSessionOutputEvent(event.session_key, event);
   pruneSourceReplyEvents();
   logTrace('source_reply_event_recorded', {
     session_key: event.session_key,
@@ -285,9 +286,22 @@ const server = http.createServer(async (req, res) => {
       if (event) delete event.session_key;
       return json(res, result.ok ? 200 : 400, { ...result, event });
     }
+    if (req.method === 'POST' && req.url === '/session-events/wait') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const result = await waitForSessionEvents(body);
+      return json(res, 200, result);
+    }
     if (req.method === 'POST' && req.url === '/session-outputs') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
+      if (body.reconcile_history !== true) {
+        return json(res, 400, {
+          ok: false,
+          error_type: 'HistoryReconcileRequired',
+          error_message: 'session_outputs_is_recovery_only',
+        });
+      }
       const sessionKey = String(body.session_key || DEFAULT_SESSION_KEY);
       const afterTimestampMs = Number(body.after_timestamp_ms || 0);
       const historyDeltaCursor = String(body.history_delta_cursor || '').trim();
@@ -374,6 +388,9 @@ const server = http.createServer(async (req, res) => {
           elapsed_ms: Date.now() - started,
           session_key: flow.sessionKey,
           run_id: flow.runId,
+          submit_receipt_recovered: !!flow.submitReceiptRecovered,
+          event_stream_id: flow.eventStreamId,
+          event_connection_generation: flow.eventConnectionGeneration,
           latest_assistant_timestamp: flow.latestAssistantTimestamp,
           session_visible: flow.sessionVisible,
           profile: flow.profile,

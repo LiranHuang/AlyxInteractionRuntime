@@ -9,7 +9,7 @@ from qq_agent_service.app import qqma_session_routes as routes
 from qq_agent_service.app import openclaw_persistent_backend as backend
 
 
-def test_route_activation_observe_and_expiry():
+def test_route_activation_listener_and_expiry():
     old_routes_path = routes.ROUTES_PATH
     old_turns_path = routes.TURNS_PATH
     with tempfile.TemporaryDirectory() as td:
@@ -49,9 +49,9 @@ def test_route_activation_observe_and_expiry():
             assert default_active['qqma_response_user_id'] == '10002'
 
             routes.extend_route_observe_window('private:10001', observe_ms=30_000)
-            observing = next(r for r in routes.active_routes() if r['route_key'] == 'private:10001')
-            assert observing['qqma_poll_state'] == 'observing'
-            assert observing['qqma_observe_until_ms'] > observing['qqma_last_output_ms']
+            pending = next(r for r in routes.active_routes() if r['route_key'] == 'private:10001')
+            assert pending['qqma_poll_state'] == 'pending'
+            assert pending['active_run_ids'] == ['run-1']
 
             data = routes._read_json(routes.ROUTES_PATH)
             data['private:10001']['qqma_observe_until_ms'] = 1
@@ -82,15 +82,16 @@ def test_route_activation_observe_and_expiry():
             completed = routes._read_json(routes.ROUTES_PATH)['private:10001']
             assert completed['active_run_ids'] == []
             assert completed['qqma_final_delivery_by_run']['run-2']['status'] == 'final_delivered'
-            assert completed['qqma_poll_until_ms'] >= active['qqma_last_submit_ms']
+            assert completed['qqma_poll_until_ms'] == 0
             assert completed['qqma_typing_until_ms'] == 0
-            assert completed['qqma_poll_active'] is True
-            assert completed['qqma_poll_state'] == 'observing'
+            assert completed['qqma_poll_active'] is False
+            assert completed['qqma_poll_state'] == 'idle'
 
             routes.extend_route_observe_window('private:10001')
-            default_observing = routes._read_json(routes.ROUTES_PATH)['private:10001']
-            default_delta = default_observing['qqma_observe_until_ms'] - default_observing['qqma_last_output_ms']
-            assert 599_000 <= default_delta <= 601_000
+            still_idle = routes._read_json(routes.ROUTES_PATH)['private:10001']
+            assert still_idle['qqma_poll_active'] is False
+            assert still_idle['qqma_poll_state'] == 'idle'
+            assert routes.active_routes() == []
         finally:
             routes.ROUTES_PATH = old_routes_path
             routes.TURNS_PATH = old_turns_path
@@ -244,7 +245,7 @@ def test_per_run_deadline_expiry_keeps_newer_pending_run_active():
             routes.ROUTES_PATH = old_routes_path
 
 
-def test_bound_group_route_keeps_observing_after_its_last_run_deadline():
+def test_bound_group_route_stops_listening_after_its_last_run_deadline():
     old_routes_path = routes.ROUTES_PATH
     with tempfile.TemporaryDirectory() as td:
         routes.ROUTES_PATH = Path(td) / 'routes.json'
@@ -263,18 +264,19 @@ def test_bound_group_route_keeps_observing_after_its_last_run_deadline():
             data['group:123']['qqma_final_delivery_by_run']['run-delayed']['deadline_ms'] = 1
             routes._write_json(routes.ROUTES_PATH, data)
 
-            assert routes.expire_pending_routes_without_final(now_ms=2) == []
+            expired = routes.expire_pending_routes_without_final(now_ms=2)
+            assert [item['route_key'] for item in expired] == ['group:123']
             retained = routes._read_json(routes.ROUTES_PATH)['group:123']
             assert retained['active_run_ids'] == []
-            assert retained['qqma_poll_active'] is True
-            assert retained['qqma_poll_state'] == 'observing'
+            assert retained['qqma_poll_active'] is False
+            assert retained['qqma_poll_state'] == 'idle'
             assert retained['qqma_final_delivery_by_run']['run-delayed']['status'] == 'expired_without_final'
-            assert routes.active_routes()[0]['route_key'] == 'group:123'
+            assert routes.active_routes() == []
         finally:
             routes.ROUTES_PATH = old_routes_path
 
 
-def test_group_submit_failure_arms_bound_session_for_late_output_recovery():
+def test_group_submit_failure_does_not_create_runless_listener():
     old_routes_path = routes.ROUTES_PATH
     old_cfg = backend._cfg
     old_run_worker = backend._run_subprocess_worker
@@ -299,10 +301,11 @@ def test_group_submit_failure_arms_bound_session_for_late_output_recovery():
             else:
                 raise AssertionError('the simulated Gateway submit failure must propagate')
 
-            active = routes.active_routes()
-            assert [route['route_key'] for route in active] == ['group:123']
-            assert active[0]['qqma_poll_state'] == 'observing'
-            assert active[0]['active_run_ids'] == []
+            assert routes.active_routes() == []
+            stored = routes._read_json(routes.ROUTES_PATH)['group:123']
+            assert stored['qqma_poll_active'] is False
+            assert stored['qqma_poll_state'] == 'idle'
+            assert stored['active_run_ids'] == []
         finally:
             routes.ROUTES_PATH = old_routes_path
             backend._cfg = old_cfg
@@ -423,7 +426,7 @@ def test_main_route_requires_bound_session_and_group_window():
             routes.ROUTES_PATH = old_routes_path
 
 
-def test_observed_route_keeps_existing_active_window_semantics():
+def test_legacy_observed_route_is_not_a_live_listener():
     old_routes_path = routes.ROUTES_PATH
     with tempfile.TemporaryDirectory() as td:
         routes.ROUTES_PATH = Path(td) / 'routes.json'
@@ -444,9 +447,7 @@ def test_observed_route_keeps_existing_active_window_semantics():
                 'qqma_observe_until_ms': 9_999_999_999_999,
             })
             routes._write_json(routes.ROUTES_PATH, data)
-            active = routes.active_routes()
-            assert len(active) == 1
-            assert active[0]['route_key'] == 'group:123'
+            assert routes.active_routes() == []
         finally:
             routes.ROUTES_PATH = old_routes_path
 
@@ -943,13 +944,7 @@ def test_mirror_suppresses_expired_active_run_final_output():
     assert complete_calls == [(('private:1', ['run-old']), {})]
 
 
-def test_mirror_delivers_late_output_from_observing_bound_group_session():
-    old_post = mirror._post_json
-    old_send = mirror.send_group_reply
-    old_cursor = mirror.update_route_cursor
-    old_extend = mirror.extend_route_observe_window
-    send_calls = []
-    cursor_calls = []
+def test_mirror_rejects_late_output_without_an_active_run_listener():
     route = {
         'route_key': 'group:123',
         'session_id': 'sess-group',
@@ -960,38 +955,31 @@ def test_mirror_delivers_late_output_from_observing_bound_group_session():
         'qqma_poll_until_ms': 0,
         'last_seen_timestamp_ms': 100,
         'last_seen_output_ids': [],
-        # The run deadline already elapsed and was retired.  A later genuine
-        # session output must still be forwarded for a bound group session.
+        # The run deadline already elapsed and was retired.  No runless
+        # observer may claim a later event from the shared session.
         'active_run_ids': [],
         'qqma_final_delivery_by_run': {
             'run-delayed': {'required': True, 'status': 'expired_without_final', 'deadline_ms': 1},
         },
     }
-    try:
-        mirror._post_json = lambda *_a, **_k: {'outputs': [{
-            'id': 'out-late',
-            'timestamp_ms': 200,
-            'run_id': 'run-delayed',
-            'text': '{"user_id":"456","reply":"延迟完成的真实回复","safety":"ok"}',
-        }]}
-        mirror.send_group_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
-        mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
-        mirror.extend_route_observe_window = lambda *a, **k: None
-        assert mirror._scan_route(route, worker_url='http://worker') == 1
-    finally:
-        mirror._post_json = old_post
-        mirror.send_group_reply = old_send
-        mirror.update_route_cursor = old_cursor
-        mirror.extend_route_observe_window = old_extend
-    assert send_calls[0][0][:2] == ('123', '延迟完成的真实回复')
-    assert cursor_calls == [(('group:123',), {'output_id': 'out-late', 'timestamp_ms': 200})]
+    event = {
+        'session_key': 'sess-group',
+        'run_id': 'run-delayed',
+        'kind': 'output',
+        'event_id': 'out-late',
+    }
+    with patch.object(mirror, 'route_session_binding_matches', return_value=True):
+        assert mirror._route_for_listener_event([route], event) is None
 
 
 def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_fails():
     old_post = mirror._post_json
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
-    old_apply_affinity = mirror._apply_output_affinity
+    old_postprocess = mirror._postprocess_final_output
+    old_enqueue_memory = mirror._enqueue_memory_build_from_output
+    old_moderation = mirror._moderation_event_results
+    old_plugin_decision = mirror.request_plugin_decision
     old_extend = mirror.extend_route_observe_window
     send_calls = []
     route = {
@@ -1020,7 +1008,15 @@ def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_
                 route['last_seen_output_ids'].append(output_id)
             route['last_seen_timestamp_ms'] = max(route['last_seen_timestamp_ms'], timestamp_ms)
         mirror.update_route_cursor = fake_cursor
-        mirror._apply_output_affinity = lambda *_a, **_k: (_ for _ in ()).throw(OSError('[WinError 1920] profile unavailable'))
+        mirror._postprocess_final_output = lambda output, *_a, **_k: (
+            '第一条' if output['id'] == 'out-1' else '第二条',
+            {'user_id': '456'},
+            [],
+            [],
+        )
+        mirror._enqueue_memory_build_from_output = lambda *_a, **_k: None
+        mirror._moderation_event_results = lambda *_a, **_k: []
+        mirror.request_plugin_decision = lambda *_a, **_k: {'outcome': 'processed', 'result': {}}
         mirror.extend_route_observe_window = lambda *_a, **_k: None
         assert mirror._scan_route(route, worker_url='http://worker') == 2
         assert mirror._scan_route(route, worker_url='http://worker') == 0
@@ -1028,20 +1024,23 @@ def test_two_consecutive_group_final_outputs_deliver_once_when_profile_metadata_
         mirror._post_json = old_post
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
-        mirror._apply_output_affinity = old_apply_affinity
+        mirror._postprocess_final_output = old_postprocess
+        mirror._enqueue_memory_build_from_output = old_enqueue_memory
+        mirror._moderation_event_results = old_moderation
+        mirror.request_plugin_decision = old_plugin_decision
         mirror.extend_route_observe_window = old_extend
     assert [call[0][1] for call in send_calls] == ['第一条', '第二条']
     assert [call[1]['context']['output_id'] for call in send_calls] == ['out-1', 'out-2']
 
 
-def test_private_duplicate_signature_suppresses_before_affinity_and_send():
+def test_private_duplicate_signature_suppresses_before_send():
     old_post = mirror._post_json
     old_claim = mirror.claim_route_delivery_signature
-    old_apply = mirror._apply_output_affinity
+    old_postprocess = mirror._postprocess_final_output
+    old_enqueue_memory = mirror._enqueue_memory_build_from_output
     old_send = mirror.send_private_reply
     old_cursor = mirror.update_route_cursor
     old_extend = mirror.extend_route_observe_window
-    apply_calls = []
     send_calls = []
     cursor_calls = []
     extend_calls = []
@@ -1062,7 +1061,8 @@ def test_private_duplicate_signature_suppresses_before_affinity_and_send():
             'text': '{"user_id":"1","reply":"图来了","safety":"ok","affinity":{"delta_affinity":1}}',
         }]}
         mirror.claim_route_delivery_signature = lambda *a, **k: False
-        mirror._apply_output_affinity = lambda *args, **kwargs: apply_calls.append((args, kwargs)) or {'updated': True}
+        mirror._postprocess_final_output = lambda *_a, **_k: ('图来了', {'user_id': '1'}, [], [])
+        mirror._enqueue_memory_build_from_output = lambda *_a, **_k: None
         mirror.send_private_reply = lambda *a, **k: send_calls.append((a, k)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: cursor_calls.append((a, k))
         mirror.extend_route_observe_window = lambda *a, **k: extend_calls.append((a, k))
@@ -1070,11 +1070,11 @@ def test_private_duplicate_signature_suppresses_before_affinity_and_send():
     finally:
         mirror._post_json = old_post
         mirror.claim_route_delivery_signature = old_claim
-        mirror._apply_output_affinity = old_apply
+        mirror._postprocess_final_output = old_postprocess
+        mirror._enqueue_memory_build_from_output = old_enqueue_memory
         mirror.send_private_reply = old_send
         mirror.update_route_cursor = old_cursor
         mirror.extend_route_observe_window = old_extend
-    assert apply_calls == []
     assert send_calls == []
     assert cursor_calls == [(('private:1',), {'output_id': 'out-dup', 'timestamp_ms': 200})]
     assert extend_calls == [(('private:1',), {})]
@@ -1140,6 +1140,10 @@ def test_mirror_passes_active_run_contexts_to_worker():
     old_turn = mirror.turn_for_run
     old_send = mirror.send_group_reply
     old_cursor = mirror.update_route_cursor
+    old_postprocess = mirror._postprocess_final_output
+    old_enqueue_memory = mirror._enqueue_memory_build_from_output
+    old_moderation = mirror._moderation_event_results
+    old_plugin_decision = mirror.request_plugin_decision
     old_extend = mirror.extend_route_observe_window
     captured = []
     try:
@@ -1168,6 +1172,10 @@ def test_mirror_passes_active_run_contexts_to_worker():
                 'run_id': 'run-a',
             }]}
         mirror._post_json = fake_post
+        mirror._postprocess_final_output = lambda *_a, **_k: ('不算色情', {'user_id': '2316835012'}, [], [])
+        mirror._enqueue_memory_build_from_output = lambda *_a, **_k: None
+        mirror._moderation_event_results = lambda *_a, **_k: []
+        mirror.request_plugin_decision = lambda *_a, **_k: {'outcome': 'processed', 'result': {}}
         mirror.send_group_reply = lambda *a, **k: {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
         mirror.extend_route_observe_window = lambda *a, **k: None
@@ -1179,6 +1187,10 @@ def test_mirror_passes_active_run_contexts_to_worker():
         mirror.turn_for_run = old_turn
         mirror.send_group_reply = old_send
         mirror.update_route_cursor = old_cursor
+        mirror._postprocess_final_output = old_postprocess
+        mirror._enqueue_memory_build_from_output = old_enqueue_memory
+        mirror._moderation_event_results = old_moderation
+        mirror.request_plugin_decision = old_plugin_decision
         mirror.extend_route_observe_window = old_extend
     assert captured[0]['active_run_ids'] == ['run-a', 'run-b']
     assert [ctx['run_id'] for ctx in captured[0]['active_run_contexts']] == ['run-a', 'run-b']
@@ -1227,78 +1239,92 @@ def test_mirror_empty_scan_is_silent_and_does_not_audit_no_active_routes():
 
 
 def test_mirror_listener_wakes_immediately_on_route_activation():
-    old_scan = mirror.scan_once
     old_active = mirror.active_routes
+    old_wait = mirror._wait_for_listener_events
+    old_expiry = mirror._notify_expired_pending_routes
+    active = {'value': False}
     calls = []
     mirror.STOP.clear()
     mirror.POLL_WAKE.clear()
     try:
-        mirror.active_routes = lambda: [{'route_key': 'private:1', 'session_id': 'sess-1', 'scene': 'private', 'user_id': '1'}]
+        route = {
+            'route_key': 'private:1',
+            'session_id': 'sess-1',
+            'scene': 'private',
+            'user_id': '1',
+            'qqma_poll_state': 'pending',
+            'qqma_poll_active': True,
+            'qqma_poll_until_ms': 9_999_999_999_999,
+            'active_run_ids': ['run-1'],
+        }
+        mirror.active_routes = lambda: [route] if active['value'] else []
+        mirror._notify_expired_pending_routes = lambda **_kwargs: 0
 
-        def fake_scan_once(**_kwargs):
-            calls.append(time.time())
-            if len(calls) >= 2:
+        def fake_wait(**kwargs):
+            calls.append((time.time(), kwargs['route_list']))
+            if kwargs['route_list']:
                 mirror.STOP.set()
-            return 0
+            return {'events': [], 'stream_id': 'stream-test', 'connection_generation': 1}
 
-        mirror.scan_once = fake_scan_once
+        mirror._wait_for_listener_events = fake_wait
         thread = threading.Thread(target=mirror._loop, args=('http://worker', 60.0, True, 1), daemon=True)
         thread.start()
         deadline = time.time() + 1.0
         while len(calls) < 1 and time.time() < deadline:
             time.sleep(0.01)
         assert len(calls) == 1
+        assert calls[0][1] == []
+        activated_at = time.time()
+        active['value'] = True
         mirror.notify_route_polling_activated()
         thread.join(timeout=1.0)
         assert len(calls) >= 2
-        assert calls[1] - calls[0] < 1.0
+        assert calls[1][1][0]['active_run_ids'] == ['run-1']
+        assert calls[1][0] - activated_at < 1.0
     finally:
         mirror.STOP.set()
         mirror.POLL_WAKE.set()
-        mirror.scan_once = old_scan
+        mirror._wait_for_listener_events = old_wait
+        mirror._notify_expired_pending_routes = old_expiry
         mirror.active_routes = old_active
 
 
-def test_mirror_pending_fast_cycles_exclude_observing_routes_until_full_scan():
-    old_scan = mirror.scan_once
+def test_mirror_listener_uses_one_blocking_wait_for_exact_pending_run():
     old_active = mirror.active_routes
-    old_wake = mirror.POLL_WAKE
+    old_wait = mirror._wait_for_listener_events
+    old_expiry = mirror._notify_expired_pending_routes
     calls = []
-
-    class Wake:
-        def __init__(self):
-            self.waits = 0
-
-        def clear(self):
-            return None
-
-        def wait(self, seconds):
-            self.waits += 1
-            if self.waits >= 5:
-                mirror.STOP.set()
-            return self.waits == 4
-
-    wake = Wake()
     try:
         mirror.STOP.clear()
-        mirror.POLL_WAKE = wake
         mirror.active_routes = lambda: [
-            {'route_key': 'private:pending', 'qqma_poll_state': 'pending', 'active_run_ids': ['run-1'], 'qqma_poll_until_ms': 9_999_999_999_999},
-            {'route_key': 'group:observing', 'qqma_poll_state': 'observing', 'active_run_ids': [], 'qqma_poll_until_ms': 0},
+            {
+                'route_key': 'private:pending',
+                'session_id': 'sess-pending',
+                'scene': 'private',
+                'user_id': '1',
+                'qqma_poll_state': 'pending',
+                'qqma_poll_active': True,
+                'active_run_ids': ['run-1'],
+                'qqma_poll_until_ms': 9_999_999_999_999,
+            },
         ]
+        mirror._notify_expired_pending_routes = lambda **_kwargs: 0
 
-        def fake_scan_once(**kwargs):
-            calls.append(kwargs.get('poll_states'))
-            return 0
+        def fake_wait(**kwargs):
+            calls.append(kwargs)
+            mirror.STOP.set()
+            return {'events': [], 'stream_id': 'stream-test', 'connection_generation': 1}
 
-        mirror.scan_once = fake_scan_once
+        mirror._wait_for_listener_events = fake_wait
         mirror._loop('http://worker', 2.0, True, 1)
     finally:
         mirror.STOP.set()
-        mirror.POLL_WAKE = old_wake
-        mirror.scan_once = old_scan
+        mirror._wait_for_listener_events = old_wait
+        mirror._notify_expired_pending_routes = old_expiry
         mirror.active_routes = old_active
-    assert calls == [None, frozenset({'pending'}), frozenset({'pending'}), frozenset({'pending'}), None], calls
+    assert len(calls) == 1
+    assert calls[0]['route_list'][0]['active_run_ids'] == ['run-1']
+    assert calls[0]['timeout_ms'] > 0
 
 
 def test_mirror_pending_state_scan_runs_expiry_before_excluding_observing_route():

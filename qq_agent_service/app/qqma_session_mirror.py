@@ -28,8 +28,6 @@ STOP = threading.Event()
 POLL_WAKE = threading.Event()
 THREAD: threading.Thread | None = None
 PRIVATE_TYPING_STATUS_MIN_INTERVAL_MS = 8_000
-MIN_ROUTE_POLL_INTERVAL_SECONDS = 0.5
-ACTIVE_ROUTE_FAST_POLL_SECONDS = 0.5
 IDLE_ROUTE_OUTPUT_POLL_LIMIT = 20
 ACTIVE_ROUTE_OUTPUT_POLL_LIMIT = 100
 _TYPING_STATUS_LOCK = threading.Lock()
@@ -706,7 +704,13 @@ def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', sessio
         return {'success': False, 'error': exc.__class__.__name__}
 
 
-def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False) -> int:
+def _scan_route(
+    route: dict[str, Any],
+    *,
+    worker_url: str,
+    dry_run: bool = False,
+    event_payload: dict[str, Any] | None = None,
+) -> int:
     delivered = 0
     route_key = str(route.get('route_key') or '').strip()
     session_id = str(route.get('session_id') or '').strip()
@@ -734,48 +738,37 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
     }
     if request_payload['active_run_contexts']:
         request_payload['trace_id'] = str(request_payload['active_run_contexts'][0].get('trace_id') or '')
-    _audit_recharge_session_event(
-        'qqma_recharge_session_outputs_poll_started',
-        route,
-        after_timestamp_ms=after_ts,
-        route_is_pending=route_is_pending,
-        worker_url=worker_url,
-        dry_run=bool(dry_run),
-    )
-    outputs_http_started_at = time.time()
     try:
-        payload = _post_json(
-            f"{worker_url.rstrip('/')}/session-outputs",
-            request_payload,
-            timeout_seconds=20,
-        )
+        if event_payload is None:
+            payload = _post_json(
+                f"{worker_url.rstrip('/')}/session-events/wait",
+                {
+                    **request_payload,
+                    'subscriptions': [{
+                        'session_key': session_id,
+                        'active_run_ids': active_run_ids,
+                        'cursor': int(route.get('gateway_event_cursor') or 0),
+                        'stream_id': str(route.get('gateway_event_stream_id') or ''),
+                    }],
+                    'timeout_ms': 0,
+                    'limit': output_limit,
+                },
+                timeout_seconds=20,
+            )
+            raw_events = payload.get('events') if isinstance(payload.get('events'), list) else []
+            event_outputs = [item.get('output') for item in raw_events if isinstance(item, dict) and item.get('kind') == 'output' and isinstance(item.get('output'), dict)]
+            outputs = event_outputs if raw_events else (payload.get('outputs') if isinstance(payload.get('outputs'), list) else [])
+            payload = {
+                **payload,
+                'outputs': outputs,
+                'gateway_event_cursor': max([int(item.get('cursor') or 0) for item in raw_events if isinstance(item, dict)] or [int(route.get('gateway_event_cursor') or 0)]),
+            }
+        else:
+            payload = dict(event_payload)
         outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
         next_history_delta_cursor = str(payload.get('history_delta_cursor') or '').strip()
         history_kind = str(payload.get('history_kind') or '').strip()
-        _audit_recharge_session_event(
-            'qqma_recharge_session_outputs_polled',
-            route,
-            after_timestamp_ms=after_ts,
-            outputs_count=len(outputs),
-            outputs_http_started_at=outputs_http_started_at,
-            outputs_http_elapsed_ms=round((time.time() - outputs_http_started_at) * 1000.0, 1),
-            first_output_id=str((outputs[0] or {}).get('id') or '').strip() if outputs else '',
-            first_output_ts=int((outputs[0] or {}).get('timestamp_ms') or 0) if outputs else 0,
-            last_output_id=str((outputs[-1] or {}).get('id') or '').strip() if outputs else '',
-            last_output_ts=int((outputs[-1] or {}).get('timestamp_ms') or 0) if outputs else 0,
-            history_kind=history_kind,
-            history_cursor_advanced=bool(next_history_delta_cursor and next_history_delta_cursor != history_delta_cursor),
-        )
     except Exception as exc:
-        _audit_recharge_session_event(
-            'qqma_recharge_session_outputs_poll_failed',
-            route,
-            after_timestamp_ms=after_ts,
-            outputs_http_started_at=outputs_http_started_at,
-            outputs_http_elapsed_ms=round((time.time() - outputs_http_started_at) * 1000.0, 1),
-            error_type=exc.__class__.__name__,
-            error_message=str(exc)[:240],
-        )
         audit('qqma_mirror_scan_failed', route_key=route_key, session_id=session_id, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
         return 0
     history_protocol_active = bool(history_kind or next_history_delta_cursor or history_delta_cursor)
@@ -823,6 +816,17 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             continue
         output_type = str(output.get('output_type') or '').strip()
         output_run_id = str(output.get('run_id') or '').strip()
+        if event_payload is not None and not bool(event_payload.get('reconcile_history')) and output_run_id not in active_run_ids:
+            history_batch_consumed = False
+            audit(
+                'qqma_listener_nonactive_run_event_rejected',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                output_run_id=output_run_id,
+                active_run_ids=active_run_ids[:8],
+            )
+            continue
         if output_type == 'tool_activity':
             _audit_recharge_session_event(
                 'qqma_recharge_session_output_observed',
@@ -1342,6 +1346,14 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             history_delta_cursor=next_history_delta_cursor,
             expected_session_id=session_id,
         )
+    if history_batch_consumed and event_payload is not None:
+        update_route_cursor(
+            route_key,
+            gateway_event_cursor=int(payload.get('gateway_event_cursor') or route.get('gateway_event_cursor') or 0),
+            gateway_event_stream_id=str(payload.get('stream_id') or route.get('gateway_event_stream_id') or ''),
+            gateway_connection_generation=int(payload.get('connection_generation') or route.get('gateway_connection_generation') or 0),
+            expected_session_id=session_id,
+        )
     remaining_typing_run_ids = [rid for rid in active_run_ids if rid not in terminal_run_ids]
     state = str(route.get('qqma_poll_state') or '').strip()
     typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)
@@ -1353,6 +1365,164 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
 
 def notify_route_polling_activated() -> None:
     POLL_WAKE.set()
+
+
+def _listener_subscription(route: dict[str, Any]) -> dict[str, Any]:
+    return {
+        'session_key': str(route.get('session_id') or '').strip(),
+        'active_run_ids': [str(value).strip() for value in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(value).strip()],
+        'cursor': max(0, int(route.get('gateway_event_cursor') or 0)),
+        'stream_id': str(route.get('gateway_event_stream_id') or '').strip(),
+        'expires_at_ms': max(0, int(route.get('qqma_poll_until_ms') or 0)),
+    }
+
+
+def _route_for_listener_event(route_list: list[dict[str, Any]], event: dict[str, Any]) -> dict[str, Any] | None:
+    session_id = str(event.get('session_key') or '').strip()
+    run_id = str(event.get('run_id') or '').strip()
+    candidates = [
+        route for route in route_list
+        if str(route.get('session_id') or '').strip() == session_id
+        and route_session_binding_matches(
+            scene=str(route.get('scene') or ''),
+            group_id=route.get('group_id'),
+            user_id=route.get('user_id'),
+            session_id=session_id,
+            lane=str(route.get('lane') or ''),
+        )
+    ]
+    if run_id:
+        candidates = [
+            route for route in candidates
+            if run_id in {str(value).strip() for value in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(value).strip()}
+        ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _reconcile_route_history(
+    route: dict[str, Any],
+    *,
+    worker_url: str,
+    dry_run: bool,
+    listener_event: dict[str, Any],
+    stream_id: str,
+    connection_generation: int,
+) -> int:
+    active_run_ids = [str(value).strip() for value in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(value).strip()]
+    request_payload = {
+        'session_key': str(route.get('session_id') or '').strip(),
+        'after_timestamp_ms': int(route.get('last_seen_timestamp_ms') or 0),
+        'history_delta_cursor': str(route.get('history_delta_cursor') or '').strip(),
+        'limit': _route_output_poll_limit(True),
+        'active_run_ids': active_run_ids,
+        'active_run_contexts': _active_run_contexts(active_run_ids),
+        'reconcile_history': True,
+    }
+    payload = _post_json(
+        f"{worker_url.rstrip('/')}/session-outputs",
+        request_payload,
+        timeout_seconds=20,
+    )
+    payload.update({
+        'reconcile_history': True,
+        'gateway_event_cursor': int(listener_event.get('cursor') or route.get('gateway_event_cursor') or 0),
+        'stream_id': stream_id,
+        'connection_generation': connection_generation,
+    })
+    audit(
+        'qqma_listener_history_reconciled_once',
+        route_key=str(route.get('route_key') or ''),
+        session_id=str(route.get('session_id') or ''),
+        reason=str(listener_event.get('reason') or ''),
+        outputs_count=len(payload.get('outputs') if isinstance(payload.get('outputs'), list) else []),
+    )
+    return _scan_route(route, worker_url=worker_url, dry_run=dry_run, event_payload=payload)
+
+
+def _handle_terminal_listener_event(
+    route: dict[str, Any],
+    event: dict[str, Any],
+    *,
+    dry_run: bool,
+    stream_id: str,
+    connection_generation: int,
+) -> int:
+    route_key = str(route.get('route_key') or '').strip()
+    session_id = str(route.get('session_id') or '').strip()
+    run_id = str(event.get('run_id') or '').strip()
+    state = str(event.get('terminal_state') or '').strip()
+    event_id = str(event.get('event_id') or '').strip()
+    delivered = 0
+    delivery_failed = False
+    if state == 'error':
+        turn_context = turn_for_run(run_id) or {}
+        task_type = str(turn_context.get('task_type') or '').strip()
+        suppress_user_notice = task_type in {'group_proactive_topic', 'observed_group_chat', 'arsenal_catalog_update_dispatch'}
+        if not suppress_user_notice:
+            text = '这次任务没有成功完成，请重试或让我继续上一轮任务。'
+            if dry_run:
+                sent = {'success': True, 'dry_run': True}
+            elif str(route.get('scene') or '') == 'group' and str(route.get('group_id') or '').strip():
+                sent = send_group_reply(
+                    str(route.get('group_id') or ''),
+                    text,
+                    source='qqma_session_listener_error',
+                    context={'session_id': session_id, 'qqma_reply': True, 'route_key': route_key, 'run_id': run_id},
+                    dedupe_ttl_seconds=3600,
+                )
+            elif str(route.get('scene') or '') == 'private' and str(route.get('user_id') or '').strip():
+                sent = send_private_reply(
+                    str(route.get('user_id') or ''),
+                    text,
+                    source='qqma_session_listener_error',
+                    context={'session_id': session_id, 'qqma_reply': True, 'route_key': route_key, 'run_id': run_id},
+                    dedupe_ttl_seconds=3600,
+                )
+            else:
+                sent = {'success': False, 'error': 'missing_target'}
+            if bool(sent.get('success', False)) or _delivery_status_unknown(sent):
+                delivered = 1
+            else:
+                delivery_failed = True
+    if delivery_failed:
+        audit(
+            'qqma_listener_run_terminal_notice_failed',
+            route_key=route_key,
+            session_id=session_id,
+            run_id=run_id,
+            terminal_state=state,
+        )
+        return 0
+    _complete_terminal_route_runs(route_key, [run_id], status=f'listener_{state or "terminal"}', output_id=event_id)
+    update_route_cursor(
+        route_key,
+        output_id=event_id,
+        gateway_event_cursor=int(event.get('cursor') or route.get('gateway_event_cursor') or 0),
+        gateway_event_stream_id=stream_id,
+        gateway_connection_generation=connection_generation,
+        expected_session_id=session_id,
+    )
+    audit(
+        'qqma_listener_run_terminal_handled',
+        route_key=route_key,
+        session_id=session_id,
+        run_id=run_id,
+        terminal_state=state,
+        user_notice_delivered=bool(delivered),
+    )
+    return delivered
+
+
+def _wait_for_listener_events(*, worker_url: str, route_list: list[dict[str, Any]], timeout_ms: int) -> dict[str, Any]:
+    return _post_json(
+        f"{worker_url.rstrip('/')}/session-events/wait",
+        {
+            'subscriptions': [_listener_subscription(route) for route in route_list],
+            'timeout_ms': max(0, min(30_000, int(timeout_ms or 0))),
+            'limit': 200,
+        },
+        timeout_seconds=max(5, int(max(0, timeout_ms) / 1000) + 5),
+    )
 
 
 def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
@@ -1467,58 +1637,90 @@ def scan_once(
     return expired_notices + delivered
 
 
-def _has_pending_route(route_list: list[dict[str, Any]]) -> bool:
-    now_ms = int(time.time() * 1000)
-    for route in route_list:
-        if not isinstance(route, dict):
-            continue
-        if str(route.get('qqma_poll_state') or '').strip() != 'pending':
-            continue
-        if not bool(route.get('active_run_ids')):
-            continue
-        if int(route.get('qqma_poll_until_ms') or 0) > now_ms:
-            return True
-    return False
-
-
 def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: int = 1) -> None:
-    poll_interval_seconds = max(MIN_ROUTE_POLL_INTERVAL_SECONDS, float(interval_seconds or MIN_ROUTE_POLL_INTERVAL_SECONDS))
-    fast_poll_seconds = min(poll_interval_seconds, ACTIVE_ROUTE_FAST_POLL_SECONDS)
-    mirror_workers = max(1, int(max_workers or 1))
-    audit('qqma_mirror_listener_started', worker_url=worker_url, interval_seconds=poll_interval_seconds, fast_poll_seconds=fast_poll_seconds, dry_run=bool(dry_run), polling_mode='pending_fast_observing_normal', max_workers=mirror_workers)
-    next_full_scan_at = 0.0
-    wake_requested = True
+    idle_wait_seconds = max(1.0, float(interval_seconds or 2.0))
+    audit(
+        'qqma_mirror_listener_started',
+        worker_url=worker_url,
+        dry_run=bool(dry_run),
+        delivery_mode='gateway_session_event_wait',
+        normal_history_polling=False,
+    )
+    empty_subscriptions_synced = False
     while not STOP.is_set():
         try:
             POLL_WAKE.clear()
-            now = time.monotonic()
-            # Every listener cycle lets scan_once expire pending runs before it
-            # reads its live route snapshot.  A fast cycle then polls only
-            # genuine pending routes; observing subscriptions keep the normal
-            # cadence unless a source-reply wake explicitly asks for a full
-            # immediate scan.
-            full_scan = wake_requested or now >= next_full_scan_at
-            scan_once(
-                worker_url=worker_url,
-                dry_run=dry_run,
-                max_workers=mirror_workers,
-                poll_states=None if full_scan else frozenset({'pending'}),
-            )
-            if full_scan:
-                next_full_scan_at = time.monotonic() + poll_interval_seconds
-            # Re-read after scanning: expiry can clear the final pending run,
-            # and an old snapshot must not keep the listener at 0.5 seconds.
+            _notify_expired_pending_routes(dry_run=dry_run)
+            if STOP.is_set():
+                break
             route_list = active_routes()
-            now = time.monotonic()
-            wait_seconds = (
-                min(fast_poll_seconds, max(0.0, next_full_scan_at - now))
-                if _has_pending_route(route_list)
-                else max(0.0, next_full_scan_at - now)
+            if not route_list:
+                if not empty_subscriptions_synced:
+                    _wait_for_listener_events(worker_url=worker_url, route_list=[], timeout_ms=0)
+                    empty_subscriptions_synced = True
+                POLL_WAKE.wait(idle_wait_seconds)
+                continue
+            empty_subscriptions_synced = False
+            now_ms = int(time.time() * 1000)
+            nearest_deadline_ms = min(
+                [int(route.get('qqma_poll_until_ms') or 0) for route in route_list if int(route.get('qqma_poll_until_ms') or 0) > now_ms]
+                or [now_ms + 30_000]
             )
+            timeout_ms = max(250, min(30_000, nearest_deadline_ms - now_ms))
+            payload = _wait_for_listener_events(worker_url=worker_url, route_list=route_list, timeout_ms=timeout_ms)
+            events = payload.get('events') if isinstance(payload.get('events'), list) else []
+            stream_id = str(payload.get('stream_id') or '').strip()
+            connection_generation = int(payload.get('connection_generation') or 0)
+            if not events:
+                continue
+            current_routes = active_routes()
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                route = _route_for_listener_event(current_routes, event)
+                if not route:
+                    audit(
+                        'qqma_listener_unbound_event_rejected',
+                        session_id=str(event.get('session_key') or ''),
+                        run_id=str(event.get('run_id') or ''),
+                        event_kind=str(event.get('kind') or ''),
+                        event_id=str(event.get('event_id') or ''),
+                    )
+                    continue
+                kind = str(event.get('kind') or '').strip()
+                if kind == 'reconcile':
+                    _reconcile_route_history(
+                        route,
+                        worker_url=worker_url,
+                        dry_run=dry_run,
+                        listener_event=event,
+                        stream_id=stream_id,
+                        connection_generation=connection_generation,
+                    )
+                elif kind == 'run_terminal':
+                    _handle_terminal_listener_event(
+                        route,
+                        event,
+                        dry_run=dry_run,
+                        stream_id=stream_id,
+                        connection_generation=connection_generation,
+                    )
+                elif kind == 'output' and isinstance(event.get('output'), dict):
+                    _scan_route(
+                        route,
+                        worker_url=worker_url,
+                        dry_run=dry_run,
+                        event_payload={
+                            'outputs': [event['output']],
+                            'gateway_event_cursor': int(event.get('cursor') or 0),
+                            'stream_id': stream_id,
+                            'connection_generation': connection_generation,
+                        },
+                    )
+                current_routes = active_routes()
         except Exception as exc:
             audit('qqma_mirror_listener_error', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-            wait_seconds = poll_interval_seconds
-        wake_requested = POLL_WAKE.wait(wait_seconds)
+            POLL_WAKE.wait(min(5.0, idle_wait_seconds))
     audit('qqma_mirror_listener_stopped')
 
 

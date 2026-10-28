@@ -616,6 +616,43 @@ def _is_transient_connection_error(exc: Exception) -> tuple[bool, str]:
     return False, ''
 
 
+def _is_ambiguous_worker_submit_error(exc: Exception) -> bool:
+    """Return true only when the local worker may have accepted the POST.
+
+    Connection refusal is definitive and must remain an immediate failure. A
+    timeout/reset after dispatch is ambiguous, while the request id still maps
+    deterministically to OpenClaw's idempotent run id.
+    """
+    pending: list[Any] = [exc]
+    seen: set[int] = set()
+    while pending:
+        candidate = pending.pop(0)
+        if not isinstance(candidate, Exception) or id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        name = candidate.__class__.__name__.lower()
+        text = f'{name}: {candidate}'.lower()
+        if 'refused' in text or 'econnrefused' in text or getattr(candidate, 'errno', None) == 111:
+            return False
+        if name in {'timeouterror', 'sockettimeout', 'remotedisconnected', 'connectionreseterror', 'brokenpipeerror'}:
+            return True
+        if any(marker in text for marker in (
+            'timed out',
+            'remote end closed connection without response',
+            'connection reset by peer',
+            'socket hang up',
+        )):
+            return True
+        for related in (
+            getattr(candidate, '__cause__', None),
+            getattr(candidate, '__context__', None),
+            getattr(candidate, 'reason', None),
+        ):
+            if isinstance(related, Exception) and id(related) not in seen:
+                pending.append(related)
+    return False
+
+
 def load_config() -> dict:
     from qq_agent_service.app.config_service import load_runtime_config
     return load_runtime_config()
@@ -1694,8 +1731,41 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
         headers['X-QQAgent-Trace-Id'] = trace_id[:120]
     req = urllib.request.Request(url, data=body, headers=headers, method='POST')
     request_timeout_seconds = int(request_payload.get('timeout_seconds', 0) or 0) + 10
-    with urllib.request.urlopen(req, timeout=request_timeout_seconds) as resp:
-        payload = json.loads(resp.read().decode('utf-8'))
+    try:
+        with urllib.request.urlopen(req, timeout=request_timeout_seconds) as resp:
+            payload = json.loads(resp.read().decode('utf-8'))
+    except Exception as exc:
+        if bool(request_payload.get('submit_only', True)) and _is_ambiguous_worker_submit_error(exc):
+            seed = str(
+                request_payload.get('idempotency_key')
+                or request_payload.get('request_id')
+                or request_payload.get('trace_id')
+                or ''
+            )
+            if seed:
+                run_id = f"qqagent-{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:32]}"
+                _log('worker_http_submit_receipt_uncertain', {
+                    'request_id': str(request_payload.get('request_id') or ''),
+                    'session_key': str(request_payload.get('session_key') or ''),
+                    'run_id': run_id,
+                    'error_type': exc.__class__.__name__,
+                })
+                return {
+                    'reply': '',
+                    'reply_raw': '',
+                    'reply_suppressed': True,
+                    'safety': 'ok',
+                    'reason': 'submit_receipt_uncertain',
+                    'backend_used': 'persistent_worker_server',
+                    'session_key': str(request_payload.get('session_key') or ''),
+                    'run_id': run_id,
+                    'submit_receipt_recovered': True,
+                    'event_stream_id': '',
+                    'event_connection_generation': 0,
+                    'latest_assistant_timestamp': int(time.time() * 1000),
+                    'profile': {'worker_http_receipt_uncertain': True},
+                }
+        raise
     if not payload.get('ok'):
         error_type = str(payload.get('error_type', '') or '')
         error_message = str(payload.get('error_message', 'persistent_worker_server_failed'))[:300]
@@ -1759,15 +1829,15 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     transient_retry_count = int(cfg.get('transient_retry_count', 1) or 1)
     retry_delay_ms = int(cfg.get('retry_delay_ms', 300) or 300)
     if str(group_id or '').strip() and not bool(payload.get('disable_route_polling', False)):
-        # Start durable observation before asking Gateway for a submit receipt.
-        # A submit RPC timeout is ambiguous: the run can still complete in the
-        # bound QQMA session, and must then be forwarded by the mirror.
+        # Persist the exact response binding before the worker subscribes and
+        # submits. This does not create an idle observer: only a returned run id
+        # activates the listener-owned delivery window.
         ensure_bound_group_session_observed(
             group_id=str(group_id),
             session_id=session_key,
             lane=lane,
         )
-        _log('group_session_observation_armed_before_submit', {
+        _log('group_session_listener_binding_prepared', {
             'conversation_id': conversation_id,
             'session_key': session_key,
             'group_id': str(group_id),
@@ -2089,6 +2159,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 lane=lane,
                 run_id=run_id_for_turn,
                 timeout_ms=route_timeout_ms if route_timeout_ms > 0 else DEFAULT_PENDING_TIMEOUT_MS,
+                gateway_event_stream_id=str(parsed.get('event_stream_id') or ''),
+                gateway_connection_generation=int(parsed.get('event_connection_generation') or 0),
             )
             _perf('activate_route_end', activate_route_started, run_id=run_id_for_turn)
             from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated

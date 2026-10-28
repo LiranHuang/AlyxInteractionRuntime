@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { airEnvironmentValue } from './air_environment.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -40,6 +40,234 @@ let gatewayClientState = null;
 let gatewayConnectionGeneration = 0;
 let callGatewayPromise = null;
 let gatewayResetPromise = null;
+
+const SESSION_EVENT_STREAM_ID = randomUUID();
+const SESSION_EVENT_LIMIT = 2000;
+const SESSION_EVENT_SUBSCRIPTIONS = new Map();
+const SESSION_EVENT_LOG = [];
+const SESSION_EVENT_PRUNED_CURSOR = new Map();
+const SESSION_EVENT_HIGH_WATERMARK = new Map();
+const SESSION_EVENT_WAITERS = new Set();
+let sessionEventCursor = 0;
+
+function sessionSubscriptionId(sessionKey) {
+  return `qqagent-${createHash('sha256').update(String(sessionKey || '')).digest('hex').slice(0, 24)}`;
+}
+
+function wakeSessionEventWaiters() {
+  for (const resolve of [...SESSION_EVENT_WAITERS]) {
+    SESSION_EVENT_WAITERS.delete(resolve);
+    try { resolve(); } catch {}
+  }
+}
+
+function appendSessionEvent(event) {
+  const sessionKey = String(event?.session_key || '').trim();
+  if (!sessionKey || !SESSION_EVENT_SUBSCRIPTIONS.has(sessionKey)) return null;
+  const cursor = ++sessionEventCursor;
+  const stored = {
+    ...event,
+    cursor,
+    stream_id: SESSION_EVENT_STREAM_ID,
+  };
+  SESSION_EVENT_LOG.push(stored);
+  SESSION_EVENT_HIGH_WATERMARK.set(sessionKey, cursor);
+  while (SESSION_EVENT_LOG.length > SESSION_EVENT_LIMIT) {
+    const removed = SESSION_EVENT_LOG.shift();
+    const removedKey = String(removed?.session_key || '').trim();
+    const removedCursor = Number(removed?.cursor || 0);
+    if (removedKey && removedCursor > Number(SESSION_EVENT_PRUNED_CURSOR.get(removedKey) || 0)) {
+      SESSION_EVENT_PRUNED_CURSOR.set(removedKey, removedCursor);
+    }
+  }
+  wakeSessionEventWaiters();
+  return stored;
+}
+
+function messageText(message) {
+  if (!message || typeof message !== 'object') return '';
+  return extractAssistantRawText(message).trim();
+}
+
+function normalizeGatewaySessionEvent(frame, connectionGeneration) {
+  const eventName = String(frame?.event || '').trim();
+  const payload = frame?.payload && typeof frame.payload === 'object' ? frame.payload : {};
+  const sessionKey = String(payload.sessionKey || payload.session_key || '').trim();
+  if (!sessionKey || !SESSION_EVENT_SUBSCRIPTIONS.has(sessionKey)) return [];
+  const runId = String(payload.runId || payload.run_id || '').trim();
+  const gatewaySeq = Number.isSafeInteger(frame?.seq) ? Number(frame.seq) : 0;
+  const timestampMs = normalizeOutputTimestamp(payload?.message?.timestamp || payload.ts || Date.now()) || Date.now();
+  const eventBase = {
+    session_key: sessionKey,
+    run_id: runId,
+    connection_generation: Number(connectionGeneration || 0),
+    gateway_seq: gatewaySeq,
+  };
+  if (eventName === 'chat') {
+    const state = String(payload.state || '').trim();
+    if (!['final', 'error', 'aborted'].includes(state)) return [];
+    if (!runId && state === 'final') {
+      return [{
+        ...eventBase,
+        kind: 'reconcile',
+        reason: 'missing_run_id_final',
+        event_id: `gateway:${connectionGeneration}:${gatewaySeq}:missing-run-final:${sessionKey}`,
+      }];
+    }
+    if (state === 'final') {
+      const text = messageText(payload.message) || 'NO_REPLY';
+      return [{
+        ...eventBase,
+        kind: 'output',
+        event_id: `gateway:${connectionGeneration}:${gatewaySeq}:chat:${runId}:${state}`,
+        output: {
+          id: `gateway:${connectionGeneration}:${gatewaySeq}:chat:${runId}:${state}`,
+          text,
+          timestamp_ms: timestampMs,
+          run_id: runId,
+          role: 'assistant',
+          output_type: 'assistant_final',
+        },
+      }];
+    }
+    return [{
+      ...eventBase,
+      kind: 'run_terminal',
+      terminal_state: state,
+      event_id: `gateway:${connectionGeneration}:${gatewaySeq}:chat:${runId}:${state}`,
+      error_message: String(payload.errorMessage || payload.stopReason || state).slice(0, 300),
+    }];
+  }
+  if (eventName === 'agent' && String(payload.stream || '').trim() === 'tool') {
+    const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+    const phase = String(data.phase || '').trim();
+    if (!phase) return [];
+    const toolCallId = String(data.toolCallId || data.tool_call_id || data.callId || '').trim();
+    const toolName = String(data.name || data.toolName || data.tool_name || 'tool').trim();
+    return [{
+      ...eventBase,
+      kind: 'output',
+      event_id: `gateway:${connectionGeneration}:${gatewaySeq}:tool:${runId}:${toolCallId}:${phase}`,
+      output: {
+        id: `gateway:${connectionGeneration}:${gatewaySeq}:tool:${runId}:${toolCallId}:${phase}`,
+        text: `${toolName}:${phase}`,
+        timestamp_ms: timestampMs,
+        run_id: runId,
+        tool_call_id: toolCallId,
+        role: 'assistant',
+        output_type: 'tool_activity',
+      },
+    }];
+  }
+  if (eventName === 'sessions.changed' && String(payload.phase || '').trim() === 'message') {
+    return [{
+      ...eventBase,
+      kind: 'reconcile',
+      reason: 'session_message_discontinuity',
+      event_id: `gateway:${connectionGeneration}:${gatewaySeq}:reconcile:${sessionKey}`,
+    }];
+  }
+  return [];
+}
+
+export function ingestGatewaySessionEvent(frame, connectionGeneration) {
+  for (const event of normalizeGatewaySessionEvent(frame, connectionGeneration)) appendSessionEvent(event);
+}
+
+function markGatewaySessionGap(info, connectionGeneration) {
+  for (const sessionKey of SESSION_EVENT_SUBSCRIPTIONS.keys()) {
+    appendSessionEvent({
+      session_key: sessionKey,
+      run_id: '',
+      kind: 'reconcile',
+      reason: 'gateway_sequence_gap',
+      event_id: `gateway:${connectionGeneration}:gap:${Number(info?.expected || 0)}:${Number(info?.received || 0)}:${sessionKey}`,
+      connection_generation: Number(connectionGeneration || 0),
+      gateway_seq: Number(info?.received || 0),
+    });
+  }
+}
+
+async function subscribeSessionMessages(caller, sessionKey, connectionGeneration, pendingUntilMs = 0, leaseUntilMs = 0) {
+  const key = String(sessionKey || '').trim();
+  if (!key) throw new Error('gateway_event_session_key_required');
+  const current = SESSION_EVENT_SUBSCRIPTIONS.get(key);
+  if (current?.connection_generation === Number(connectionGeneration || 0)) {
+    current.pending_until_ms = Math.max(Number(current.pending_until_ms || 0), Number(pendingUntilMs || 0));
+    current.lease_until_ms = Math.max(Number(current.lease_until_ms || 0), Number(leaseUntilMs || 0));
+    schedulePendingSubscriptionCleanup(caller, current);
+    return current;
+  }
+  clearTimeout(current?.cleanup_timer);
+  const subscriptionId = current?.subscription_id || sessionSubscriptionId(key);
+  const result = await caller('sessions.messages.subscribe', {
+    key,
+    subscriptionId,
+  }, false, 15000);
+  const canonicalKey = String(result?.key || key).trim();
+  const record = {
+    session_key: canonicalKey,
+    agent_id: String(result?.agentId || '').trim(),
+    subscription_id: subscriptionId,
+    connection_generation: Number(connectionGeneration || 0),
+    pending_until_ms: Math.max(Number(current?.pending_until_ms || 0), Number(pendingUntilMs || 0)),
+    lease_until_ms: Math.max(Number(current?.lease_until_ms || 0), Number(leaseUntilMs || 0)),
+  };
+  if (canonicalKey !== key) SESSION_EVENT_SUBSCRIPTIONS.delete(key);
+  SESSION_EVENT_SUBSCRIPTIONS.set(canonicalKey, record);
+  schedulePendingSubscriptionCleanup(caller, record);
+  return record;
+}
+
+function schedulePendingSubscriptionCleanup(caller, record) {
+  clearTimeout(record?.cleanup_timer);
+  const retainUntilMs = Math.max(Number(record?.pending_until_ms || 0), Number(record?.lease_until_ms || 0));
+  const delayMs = retainUntilMs - Date.now();
+  if (delayMs <= 0) return;
+  record.cleanup_timer = setTimeout(() => {
+    record.cleanup_timer = null;
+    const key = String(record?.session_key || '').trim();
+    if (!key || SESSION_EVENT_SUBSCRIPTIONS.get(key) !== record) return;
+    if (Math.max(Number(record?.pending_until_ms || 0), Number(record?.lease_until_ms || 0)) > Date.now()) {
+      schedulePendingSubscriptionCleanup(caller, record);
+      return;
+    }
+    unsubscribeSessionMessages(caller, record).catch((err) => {
+      process.stderr.write(`${JSON.stringify({ event_type: 'gateway_session_pending_subscription_cleanup_failed', payload: { session_key: key, error: safeErr(err) } })}\n`);
+    });
+  }, Math.max(1, delayMs));
+  record.cleanup_timer.unref?.();
+}
+
+async function unsubscribeSessionMessages(caller, record) {
+  const key = String(record?.session_key || '').trim();
+  if (!key) return;
+  clearTimeout(record?.cleanup_timer);
+  if (record) record.cleanup_timer = null;
+  await caller('sessions.messages.unsubscribe', {
+    key,
+    ...(record?.agent_id ? { agentId: record.agent_id } : {}),
+    subscriptionId: record?.subscription_id || sessionSubscriptionId(key),
+  }, false, 15000);
+  if (SESSION_EVENT_SUBSCRIPTIONS.get(key) === record) SESSION_EVENT_SUBSCRIPTIONS.delete(key);
+}
+
+async function resubscribeSessionMessages(caller, connectionGeneration) {
+  const records = [...SESSION_EVENT_SUBSCRIPTIONS.values()];
+  for (const record of records) {
+    record.connection_generation = 0;
+    await subscribeSessionMessages(caller, record.session_key, connectionGeneration, record.pending_until_ms, record.lease_until_ms);
+    appendSessionEvent({
+      session_key: record.session_key,
+      run_id: '',
+      kind: 'reconcile',
+      reason: 'gateway_reconnected',
+      event_id: `gateway:${connectionGeneration}:reconnect:${record.session_key}`,
+      connection_generation: Number(connectionGeneration || 0),
+      gateway_seq: 0,
+    });
+  }
+}
 
 function armGatewayReady(state) {
   state.ready = false;
@@ -87,6 +315,7 @@ async function createPersistentGatewayCaller() {
     resolveReady: null,
     rejectReady: null,
     generation: ++gatewayConnectionGeneration,
+    connectionGeneration: 0,
   };
   armGatewayReady(state);
   const client = new GatewayClient({
@@ -100,8 +329,16 @@ async function createPersistentGatewayCaller() {
     scopes: GATEWAY_SCOPES,
     deviceIdentity: loadOrCreateDeviceIdentity(),
     onHelloOk: () => {
+      state.connectionGeneration = ++gatewayConnectionGeneration;
       state.ready = true;
       state.resolveReady?.();
+      const directCaller = async (method, params, expectFinal, timeoutMs) => await client.request(method, params || {}, {
+        expectFinal: !!expectFinal,
+        timeoutMs,
+      });
+      resubscribeSessionMessages(directCaller, state.connectionGeneration).catch((err) => {
+        process.stderr.write(`${JSON.stringify({ event_type: 'gateway_session_resubscribe_failed', payload: { error: safeErr(err) } })}\n`);
+      });
     },
     onClose: () => {
       if (state.client !== client) return;
@@ -110,6 +347,8 @@ async function createPersistentGatewayCaller() {
     onConnectError: (err) => {
       if (!state.ready) state.rejectReady?.(err instanceof Error ? err : new Error(String(err || 'gateway connect failed')));
     },
+    onEvent: (event) => ingestGatewaySessionEvent(event, state.connectionGeneration),
+    onGap: (info) => markGatewaySessionGap(info, state.connectionGeneration),
   });
   state.client = client;
   gatewayClientState = state;
@@ -169,6 +408,17 @@ export function isRecoverableGatewayTransportError(err) {
   return /persistent gateway client readiness timeout|econnreset|econnrefused|socket hang up|websocket.*closed|gateway_closed|connection reset|connection refused|remote end closed|fetch failed|\b1006\b|\b502\b|bad gateway|\b407\b|proxy authentication required/.test(text);
 }
 
+export function isAmbiguousAgentSubmitError(err) {
+  const code = String(err?.code || '').trim().toUpperCase();
+  const name = String(err?.name || '').trim();
+  if (code === 'CLIENT_TIMEOUT' || /Gateway(?:Protocol)?RequestTimeoutError/.test(name)) {
+    return err?.requestSent !== false;
+  }
+  // Gateway response errors carry an authoritative protocol code.  Only local
+  // transport failures are ambiguous after the bounded reconnect retry.
+  return !String(err?.gatewayCode || '').trim() && isRecoverableGatewayTransportError(err);
+}
+
 export async function executeGatewayRpcWithReconnect(callerProvider, resetClient, method, params, expectFinal, timeoutMs) {
   let lastError;
   for (let attempt = 1; attempt <= GATEWAY_RPC_MAX_ATTEMPTS; attempt += 1) {
@@ -195,7 +445,164 @@ export function gatewayTransportStatus() {
     transport: 'in_process_persistent_gateway_client',
     ready: !!gatewayClientState?.ready,
     connection_generation: Number(gatewayClientState?.generation || 0),
+    event_connection_generation: Number(gatewayClientState?.connectionGeneration || 0),
+    event_stream_id: SESSION_EVENT_STREAM_ID,
+    session_message_subscriptions: SESSION_EVENT_SUBSCRIPTIONS.size,
     openclaw_dist: OPENCLAW_DIST,
+  };
+}
+
+export function enqueueSessionOutputEvent(sessionKey, output) {
+  const key = String(sessionKey || '').trim();
+  const normalized = output && typeof output === 'object' ? { ...output } : null;
+  if (!key || !normalized) return null;
+  const runId = String(normalized.run_id || normalized.runId || '').trim();
+  const eventId = String(normalized.id || '').trim() || `external:${createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 24)}`;
+  return appendSessionEvent({
+    session_key: key,
+    run_id: runId,
+    kind: 'output',
+    event_id: eventId,
+    connection_generation: Number(gatewayClientState?.connectionGeneration || 0),
+    gateway_seq: 0,
+    output: { ...normalized, id: eventId, run_id: runId },
+  });
+}
+
+function requestedSessionEventCursor(subscription) {
+  if (String(subscription?.stream_id || '').trim() !== SESSION_EVENT_STREAM_ID) return 0;
+  const value = Number(subscription?.cursor || 0);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function selectSessionEvents(subscriptions, limit) {
+  const requested = new Map();
+  for (const item of subscriptions) {
+    const sessionKey = String(item?.session_key || item?.sessionKey || '').trim();
+    if (!sessionKey) continue;
+    requested.set(sessionKey, {
+      cursor: requestedSessionEventCursor(item),
+      active_run_ids: new Set(Array.isArray(item?.active_run_ids) ? item.active_run_ids.map((value) => String(value || '').trim()).filter(Boolean) : []),
+    });
+  }
+  const bufferGapKeys = new Set();
+  const gapEvents = [];
+  for (const [sessionKey, request] of requested.entries()) {
+    const prunedCursor = Number(SESSION_EVENT_PRUNED_CURSOR.get(sessionKey) || 0);
+    if (request.cursor >= prunedCursor) continue;
+    bufferGapKeys.add(sessionKey);
+    const highWatermark = Number(SESSION_EVENT_HIGH_WATERMARK.get(sessionKey) || sessionEventCursor);
+    gapEvents.push({
+      session_key: sessionKey,
+      run_id: '',
+      kind: 'reconcile',
+      reason: 'listener_buffer_gap',
+      event_id: `listener:${SESSION_EVENT_STREAM_ID}:buffer-gap:${sessionKey}:${request.cursor}:${prunedCursor}`,
+      connection_generation: Number(gatewayClientState?.connectionGeneration || 0),
+      gateway_seq: 0,
+      cursor: highWatermark,
+      stream_id: SESSION_EVENT_STREAM_ID,
+    });
+  }
+  const retainedEvents = [];
+  for (const event of SESSION_EVENT_LOG) {
+    const request = requested.get(String(event?.session_key || '').trim());
+    if (bufferGapKeys.has(String(event?.session_key || '').trim())) continue;
+    if (!request || Number(event?.cursor || 0) <= request.cursor) continue;
+    const runId = String(event?.run_id || '').trim();
+    if (event?.kind === 'reconcile' || (runId && request.active_run_ids.has(runId))) {
+      retainedEvents.push(event);
+      continue;
+    }
+    if (event?.kind === 'run_terminal' && !runId && request.active_run_ids.size === 1) {
+      const [onlyRunId] = request.active_run_ids;
+      retainedEvents.push({
+        ...event,
+        run_id: onlyRunId,
+        event_id: `${String(event?.event_id || 'terminal')}:bound:${onlyRunId}`,
+      });
+    }
+  }
+  // Return at most one event per session.  The route cursor is the delivery
+  // acknowledgement; keeping per-session order prevents a later successful
+  // event from advancing past an earlier output whose downstream send failed.
+  const selectedKeys = new Set(gapEvents.map((event) => event.session_key));
+  const ordered = [...gapEvents];
+  for (const event of retainedEvents) {
+    const key = String(event?.session_key || '').trim();
+    if (!key || selectedKeys.has(key)) continue;
+    selectedKeys.add(key);
+    ordered.push(event);
+  }
+  return ordered.slice(0, Math.max(1, Math.min(64, Number(limit || 64))));
+}
+
+export async function waitForSessionEvents(request = {}, callerOverride = null) {
+  const subscriptions = Array.isArray(request?.subscriptions) ? request.subscriptions.slice(0, 64) : [];
+  const requestedKeys = new Set(subscriptions.map((item) => String(item?.session_key || item?.sessionKey || '').trim()).filter(Boolean));
+  const canonicalByRequested = new Map();
+  const desiredKeys = new Set();
+  const caller = typeof callerOverride === 'function' ? callerOverride : await getCallGateway();
+  const generation = Number(gatewayClientState?.connectionGeneration || 0);
+  for (const key of requestedKeys) {
+    const leaseUntilMs = Math.max(...subscriptions
+      .filter((item) => String(item?.session_key || item?.sessionKey || '').trim() === key)
+      .map((item) => Number(item?.expires_at_ms || item?.expiresAtMs || 0)), 0);
+    const record = await subscribeSessionMessages(caller, key, generation, 0, leaseUntilMs);
+    canonicalByRequested.set(key, record.session_key);
+    desiredKeys.add(record.session_key);
+    // The route has adopted the exact run, so the short pre-activation fence
+    // is no longer needed.  This lets the next empty desired set unsubscribe
+    // before any downstream session-artifact cleanup.
+    record.pending_until_ms = 0;
+    schedulePendingSubscriptionCleanup(caller, record);
+  }
+  const normalizedSubscriptions = subscriptions.map((item) => {
+    const requestedKey = String(item?.session_key || item?.sessionKey || '').trim();
+    return { ...item, session_key: canonicalByRequested.get(requestedKey) || requestedKey };
+  });
+  for (const item of subscriptions) {
+    const requestedKey = String(item?.session_key || item?.sessionKey || '').trim();
+    const key = canonicalByRequested.get(requestedKey) || requestedKey;
+    if (!key || String(item?.stream_id || '').trim() === SESSION_EVENT_STREAM_ID) continue;
+    appendSessionEvent({
+      session_key: key,
+      run_id: '',
+      kind: 'reconcile',
+      reason: 'listener_stream_reset',
+      event_id: `gateway:${generation}:stream-reset:${key}:${String(item?.stream_id || 'none')}`,
+      connection_generation: generation,
+      gateway_seq: 0,
+    });
+  }
+  const now = Date.now();
+  for (const [key, record] of [...SESSION_EVENT_SUBSCRIPTIONS.entries()]) {
+    if (desiredKeys.has(key) || Number(record?.pending_until_ms || 0) > now) continue;
+    await unsubscribeSessionMessages(caller, record);
+  }
+  let events = selectSessionEvents(normalizedSubscriptions, request?.limit);
+  const timeoutMs = Math.max(0, Math.min(30000, Number(request?.timeout_ms || 0)));
+  if (!events.length && timeoutMs > 0) {
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        SESSION_EVENT_WAITERS.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      SESSION_EVENT_WAITERS.add(done);
+    });
+    events = selectSessionEvents(normalizedSubscriptions, request?.limit);
+  }
+  return {
+    ok: true,
+    stream_id: SESSION_EVENT_STREAM_ID,
+    connection_generation: generation,
+    subscriptions: [...SESSION_EVENT_SUBSCRIPTIONS.keys()],
+    events,
   };
 }
 const RECENT_SESSION_PRECHECK = new Map();
@@ -1253,16 +1660,43 @@ export async function runFlow(caller, req) {
   const agentSubmitStartedAt = Date.now();
   t0 = agentSubmitStartedAt;
   let agentResp;
+  let submitReceiptRecovered = false;
   try {
+    if (submitOnly) {
+      emitPhase('worker_session_listener_subscribe_started', { session_key: sessionKey });
+      await subscribeSessionMessages(
+        caller,
+        sessionKey,
+        Number(gatewayClientState?.connectionGeneration || 0),
+        Date.now() + timeoutMs + 5000,
+      );
+      emitPhase('worker_session_listener_subscribe_success', { session_key: sessionKey });
+    }
     emitPhase(submitOnly ? 'worker_agent_submit_started' : 'worker_agent_sync_started');
     agentResp = await caller('agent', agentParams, !submitOnly, timeoutMs);
     timings.agent_submit_ms = Date.now() - t0;
     emitPhase(submitOnly ? 'worker_agent_submit_success' : 'worker_agent_sync_success', { agent_submit_ms: timings.agent_submit_ms });
   } catch (err) {
-    throw phaseError('agent_submit', err);
+    if (!submitOnly || !isAmbiguousAgentSubmitError(err)) throw phaseError('agent_submit', err);
+    // OpenClaw defines request.idempotencyKey as the run id and deduplicates
+    // repeated submissions by that key.  A locally lost acceptance frame is
+    // therefore recoverable without creating a zero-run observer: retain the
+    // exact subscription and let the canonical run event or route deadline
+    // settle the already identified run.
+    submitReceiptRecovered = true;
+    agentResp = { runId: agentParams.idempotencyKey, status: 'acceptance_uncertain' };
+    timings.agent_submit_ms = Date.now() - t0;
+    emitPhase('worker_agent_submit_receipt_uncertain', {
+      agent_submit_ms: timings.agent_submit_ms,
+      run_id: agentParams.idempotencyKey,
+      error_name: String(err?.name || 'Error'),
+      error_code: String(err?.code || ''),
+    });
   }
   const runId = agentResp?.runId || agentResp?.result?.runId || agentResp?.payload?.runId || agentResp?.run_id || '';
   if (submitOnly && !runId) throw phaseError('agent_submit', new Error('missing_run_id'));
+  const subscription = SESSION_EVENT_SUBSCRIPTIONS.get(sessionKey);
+  if (subscription) subscription.pending_until_ms = Math.max(Number(subscription.pending_until_ms || 0), Date.now() + 5000);
   if (!submitOnly) {
     let reply = extractReply(agentResp);
     let latestAssistantTimestamp = Date.now();
@@ -1289,6 +1723,8 @@ export async function runFlow(caller, req) {
       latestAssistantTimestamp,
       runId,
       sessionKey,
+      eventStreamId: SESSION_EVENT_STREAM_ID,
+      eventConnectionGeneration: Number(gatewayClientState?.connectionGeneration || 0),
       sessionVisible,
       sessionsGetUsed,
       agentWaitPayloadUsed: true,
@@ -1302,7 +1738,10 @@ export async function runFlow(caller, req) {
     replySuppressed: true,
     latestAssistantTimestamp: Date.now(),
     runId,
+    submitReceiptRecovered,
     sessionKey,
+    eventStreamId: SESSION_EVENT_STREAM_ID,
+    eventConnectionGeneration: Number(gatewayClientState?.connectionGeneration || 0),
     sessionVisible,
     sessionsGetUsed,
     agentWaitPayloadUsed: false,
