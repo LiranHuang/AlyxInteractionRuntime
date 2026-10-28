@@ -173,6 +173,7 @@ def build_framework_bridge() -> FrameworkBridge:
         inbound_image_source_preparer=prepare_inbound_image_sources,
         public_asset_url_resolver=_public_asset_url,
         runtime_config_loader=load_runtime_config,
+        self_user_ids_lookup=lambda: active_qq_adapter_runtime().self_user_ids(),
         feature_group_lookup=get_groups_for_feature,
         feature_enabled_lookup=is_feature_enabled,
         leader_or_above_lookup=is_leader_or_above,

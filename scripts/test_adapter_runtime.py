@@ -100,6 +100,19 @@ def test_active_runtime_requires_explicit_registration() -> None:
         raise AssertionError('action consumers must not create a provider fallback runtime')
 
 
+def test_adapter_identity_tracks_active_account_without_local_fallback() -> None:
+    from unittest.mock import patch
+    from qq_agent_service.app import snowluma_account_runtime as accounts
+    active = {'ids': {'10001'}}
+    with patch.object(accounts, 'bot_user_ids', lambda: set(active['ids'])):
+        runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='snowluma')
+        assert runtime.self_user_ids() == {'10001'} and runtime.is_self_user_id('10001')
+        active['ids'] = {'10002'}
+        assert runtime.self_user_ids() == {'10002'} and not runtime.is_self_user_id('10001')
+        active['ids'] = set()
+        assert runtime.self_user_ids() == set()
+
+
 def test_unconfigured_napcat_selection_fails_closed() -> None:
     try:
         build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='napcat')
@@ -166,6 +179,7 @@ def test_snowluma_actions_keep_delivery_generation_and_fail_closed() -> None:
 if __name__ == '__main__':
     test_active_runtime_requires_explicit_registration()
     test_snowluma_runtime_projects_existing_provider_owners()
+    test_adapter_identity_tracks_active_account_without_local_fallback()
     test_unconfigured_napcat_selection_fails_closed()
     test_invalid_auth_configuration_fails_closed()
     test_runtime_replacements_are_immutable_projections()

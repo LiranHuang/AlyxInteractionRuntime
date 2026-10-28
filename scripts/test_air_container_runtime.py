@@ -170,6 +170,21 @@ def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: i
         return json.loads(response.read().decode('utf-8'))
 
 
+def _assert_adapter_self_filter(name: str, self_id: str) -> None:
+    code = (
+        'import json; from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime; '
+        'from qq_agent_service.app.framework_bridge import build_framework_bridge; '
+        'from plugins.interaction_trigger import runtime; '
+        'r=build_qq_adapter_runtime(public_asset_url_resolver=lambda *_: None); register_active_qq_adapter_runtime(r); '
+        'b=build_framework_bridge(); runtime.configure({}, self_user_ids_provider=b.self_user_ids); '
+        f'result=runtime.record_group_batch_message(group_id="987123", user_id="{self_id}", message_id="1", text="self"); '
+        'print(json.dumps({"ids": sorted(b.self_user_ids()), "result": result}))'
+    )
+    result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
+    assert result['ids'] == [self_id]
+    assert result['result']['reason'] == 'excluded_or_missing_id'
+
+
 def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
     event = {
         'post_type': 'message', 'message_type': 'private', 'self_id': int(self_id),
@@ -261,6 +276,8 @@ def main() -> None:
             assert _post_group_message(ports[0], '10001', 1)['reason'] == 'snowluma_account_not_ready'
             _set_account_state(names[0], '10001')
             _set_account_state(names[1], '10002')
+            _assert_adapter_self_filter(names[0], '10001')
+            _assert_adapter_self_filter(names[1], '10002')
             assert _post_group_message(ports[0], '10001', 2, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[1], '10002', 3, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'

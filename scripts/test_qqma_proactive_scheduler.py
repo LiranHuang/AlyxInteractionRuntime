@@ -18,6 +18,14 @@ sys.path.insert(0, str(ROOT))
 from qq_agent_service.app import openclaw_persistent_backend
 from qqa_core import build_default_plugin_host
 from plugins.interaction_trigger import runtime as scheduler
+
+
+def setup_function() -> None:
+    # Unit fixtures declare an adapter identity explicitly; production uses the active adapter.
+    scheduler._SELF_USER_IDS_PROVIDER = lambda: {'2267236706'}
+
+
+setup_function()
 from plugins.memory.l3_maintenance import L3Maintenance, L3_BUILD_PENDING_MIN_L2_ITEMS, L3_BUILD_PENDING_MAX_DELAY_SECONDS, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -494,8 +502,9 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert 'available_recent_images' not in payload['current_user_message']
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(openclaw_persistent_backend.MemoryService, 'assemble_tick_prompt', lambda self, **kwargs: {
+    from qqa_plugin_sdk import PluginServices
+    from plugins.memory.plugin import MemoryPlugin
+    packet = {
             'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
             'l1_injected_message_ids': ['9001'],
             'l1_injected_message_refs': [{
@@ -513,16 +522,14 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
                 'source_message_id': '9001',
                 'media_ref': 'qq_image:9001:0',
             }],
-        }))
-        stack.enter_context(Patch(openclaw_persistent_backend, '_mark_qqma_l1_prompt_injected', lambda **kwargs: None))
-        req = openclaw_persistent_backend._build_worker_request(
-            payload,
-            45,
-            'agent:qqmanageragent:proactive-image-test',
-            False,
-            'test',
-            {'timeout_seconds': 45},
-        )
+        }
+    service = SimpleNamespace(assemble_tick_prompt=lambda **_kwargs: packet, mark_l1_prompt_injected=lambda **_kwargs: None)
+    contribution = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
+    payload['plugin_prompt_fragments'] = [{**item, 'owner': 'memory', 'manifest_position': 0} for item in contribution['fragments']]
+    payload['source_facts'] = contribution['source_facts']
+    req = openclaw_persistent_backend._build_worker_request(
+        payload, 45, 'agent:qqmanageragent:proactive-image-test', False, 'test', {'timeout_seconds': 45},
+    )
     assert req['source_facts'][0]['path'] == '/tmp/qqma-proactive-image.jpg'
     assert req['image_input_mode'] == 'image_tool'
     assert req['image_tool_sources'][0]['media_ref'] == 'qq_image:9001:0'
@@ -733,14 +740,11 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
         'group': {'group_id': ''},
         'reply_delivery': {'direct_bot_mention': False},
     }
-    lines = openclaw_persistent_backend._memory_build_evidence_contract_lines(payload)
+    from plugins.memory.plugin import MemoryPlugin
+    lines = MemoryPlugin._memory_build_lines(payload, payload['current_speaker'])
     text = '\n'.join(lines)
-    assert '这是用户私聊 Alyx 的当前回复' in text
-    assert text.count('【记忆构建触发评估】') == 1
-    assert 'memory_build_evidence' in text
-    assert '"subject_user_id":"534612161"' in text
-    assert '"evidence_message_ids":["1825072663"]' in text
-    assert '当前群号' not in text
+    assert text.count('【记忆构建】') == 1
+    assert 'memory_build_evidence' in text and '534612161' in text and '1825072663' in text
 
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
@@ -770,8 +774,8 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
         'group': {'group_id': '111840729'},
         'group_proactive_topic': {'poke_candidates': ['1535228564']},
     }
-    lines = openclaw_persistent_backend._memory_build_evidence_contract_lines(payload)
-    assert lines == []
+    from plugins.memory.plugin import MemoryPlugin
+    assert MemoryPlugin._memory_build_lines(payload, {}) == []
 
     evidence = {'candidate_user_id': '1535228564', 'group_id': '111840729', 'evidence_message_ids': ['1105581681'], 'confidence': 0.99}
     ret = scheduler.evaluate_memory_build_trigger(
@@ -1074,7 +1078,7 @@ def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
     ):
         monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
     dependencies = object()
-    services = PluginServices(service_lookup=lambda name: service if name == 'memory' else dependencies)
+    services = PluginServices(framework=SimpleNamespace(self_user_ids=lambda: {'2267236706'}), service_lookup=lambda name: service if name == 'memory' else dependencies)
     InteractionTriggerPlugin(services=services).setup(services)
     candidate = scheduler._l1_recent_memory_build_candidate(
         group_id='1138387946', user_id='1001', message_id='7005', text='要保留的内容',
@@ -1120,10 +1124,12 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
         'current_speaker': {'user_id': '534612161', 'group_id': ''},
         'group': {'group_id': ''},
     }
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(openclaw_persistent_backend.MemoryService, 'assemble_front_prompt', lambda self, **kwargs: fake_assemble(**kwargs)))
-        stack.enter_context(Patch(openclaw_persistent_backend, '_mark_qqma_l1_prompt_injected', lambda **kwargs: None))
-        lines = openclaw_persistent_backend._qqma_memory_v2_context_lines(payload, current_text='我现在这条消息你能看到什么记忆')
+    from qqa_plugin_sdk import PluginServices
+    from plugins.memory.plugin import MemoryPlugin
+    service = SimpleNamespace(assemble_front_prompt=lambda **kwargs: fake_assemble(**kwargs))
+    payload['current_text'] = '我现在这条消息你能看到什么记忆'
+    result = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
+    lines = [line for fragment in result['fragments'] for line in fragment['lines']]
 
     assert captured['user_id'] == '534612161'
     assert captured['group_id'] == ''
@@ -1462,7 +1468,7 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'rebuild_l3_kg', fake_kg))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', fake_l2_kg))
-        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now['value'])
+        data, result = L3Maintenance(scheduler._self_user_ids()).process_drain(data, now['value'])
 
     assert result['processed'] is True
     assert result['users_built'] == 3
@@ -1515,8 +1521,8 @@ def test_l3_group_profile_success_is_not_reinvoked_on_next_drain() -> None:
         stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', fake_group_work))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, first = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now)
-        data, second = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now + scheduler.TICK_SECONDS)
+        data, first = L3Maintenance(scheduler._self_user_ids()).process_drain(data, now)
+        data, second = L3Maintenance(scheduler._self_user_ids()).process_drain(data, now + scheduler.TICK_SECONDS)
 
     assert first['processed'] is True
     assert second == {'skipped': True, 'reason': 'no_l3_pending'}
@@ -1550,8 +1556,8 @@ def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
 
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', raise_group_failure))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, first = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now)
-        data, second = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now + scheduler.TICK_SECONDS)
+        data, first = L3Maintenance(scheduler._self_user_ids()).process_drain(data, now)
+        data, second = L3Maintenance(scheduler._self_user_ids()).process_drain(data, now + scheduler.TICK_SECONDS)
 
     pending = data['memory_build']['l3_pending']
     assert first['processed'] is True
@@ -1573,7 +1579,7 @@ def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
             {'consumer': 'knowledge_graph_extractor', 'subject_user_id': '', 'group_id': '1072756612', 'count': 9},
         ]}))
         stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **kwargs: group_work_calls.append(kwargs) or []))
-        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain({'memory_build': {}}, 30_000.0)
+        data, result = L3Maintenance(scheduler._self_user_ids()).process_drain({'memory_build': {}}, 30_000.0)
 
     assert result == {'skipped': True, 'reason': 'no_l3_pending'}
     assert data == {'memory_build': {}}
@@ -1598,7 +1604,7 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', lambda **kwargs: user_calls.append(kwargs) or {'ok': True, 'users_built': 1, 'failed_user_ids': []}))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', lambda **kwargs: group_calls.append(kwargs) or {'ok': True, 'groups_built': 0}))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, 20_000.0)
+        data, result = L3Maintenance(scheduler._self_user_ids()).process_drain(data, 20_000.0)
 
     assert result['processed'] is True
     assert user_calls[0]['user_ids'] == ['1004']

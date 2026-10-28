@@ -23,6 +23,7 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+_SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _ARSENAL_CATALOG_SERVICE: Any | None = None
 _ARSENAL_RECHARGE_SERVICE: Any | None = None
@@ -108,7 +109,18 @@ BEIJING_TZ = ZoneInfo('Asia/Shanghai')
 PROACTIVE_TOPIC_REPLY_THRESHOLD = 0.5
 PROACTIVE_TOPIC_ROLL_SALT = 'qqma-topic-roll-v1'
 _TOPIC_TASK = 'group_proactive_topic'
-BOT_USER_IDS = {'2267236706'}
+
+
+def _self_user_ids() -> set[str]:
+    provider = _SELF_USER_IDS_PROVIDER
+    if provider is None:
+        return set()
+    try:
+        values = provider()
+        return {normalize_decimal_identifier(value) for value in values if normalize_decimal_identifier(value)}
+    except Exception as exc:
+        audit('interaction_trigger_self_identity_unavailable', error_type=exc.__class__.__name__)
+        return set()
 
 
 def _catalog_update_marker_still_blocks_today(
@@ -433,10 +445,13 @@ def _enqueue_memory_build_candidates(candidates: list[dict[str, Any]], *, signal
     threshold = float(policy.get('threshold') or MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD)
     accepted: list[dict[str, Any]] = []
     skipped = 0
+    self_ids = _self_user_ids()
+    if not self_ids:
+        return {'enqueued': 0, 'skipped': True, 'reason': 'self_identity_unavailable'}
     for item in candidates:
         uid = str(item.get('subject_user_id') or '')
         gid = str(item.get('group_id') or '')
-        if uid in BOT_USER_IDS:
+        if uid in self_ids:
             skipped += 1
             continue
         if bool(policy.get('requires_group')) and not gid:
@@ -869,7 +884,9 @@ def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str
 
 def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     gid, uid, mid = _safe_id(group_id), normalize_decimal_identifier(user_id), prompt_message_id(message_id)
-    if not gid or not uid or uid in BOT_USER_IDS or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
+    self_ids = _self_user_ids()
+    if not self_ids: return {'recorded': False, 'reason': 'self_identity_unavailable'}
+    if not gid or not uid or uid in self_ids or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
     now = _now(); sealed: list[dict[str, Any]] = []; count_sealed: list[dict[str, Any]] = []
     with _LOCK:
         data = _read_state(); state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
@@ -1121,7 +1138,8 @@ def record_inbound_activity(*, route_scene: str, group_id: str | None, user_id: 
     gid = _safe_id(group_id)
     uid = normalize_decimal_identifier(user_id)
     mid = prompt_message_id(message_id)
-    if scene not in {'group', 'private'} or not uid or uid in BOT_USER_IDS:
+    self_ids = _self_user_ids()
+    if not self_ids or scene not in {'group', 'private'} or not uid or uid in self_ids:
         return
     if scene == 'group' and not gid:
         return
@@ -1167,7 +1185,8 @@ def _l1_recent_memory_build_candidate(*, group_id: str, user_id: str, message_id
     uid = normalize_decimal_identifier(user_id)
     current_text = str(text or '')
     current_mid = prompt_message_id(message_id)
-    if not gid or not current_text or not uid or uid in BOT_USER_IDS:
+    self_ids = _self_user_ids()
+    if not self_ids or not gid or not current_text or not uid or uid in self_ids:
         return []
     try:
         if _MEMORY_SERVICE_PROVIDER is None:
@@ -1186,7 +1205,7 @@ def _l1_recent_memory_build_candidate(*, group_id: str, user_id: str, message_id
     user_rows = [
         row for row in rows
         if str(row.get('role') or '').strip().lower() == 'user'
-        and normalize_decimal_identifier(row.get('user_id')) not in BOT_USER_IDS
+        and normalize_decimal_identifier(row.get('user_id')) not in self_ids
         and prompt_message_id(row.get('message_id'))
         and str(row.get('text') or '').strip()
     ]
@@ -1214,7 +1233,8 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
     uid = normalize_decimal_identifier(user_id)
     current_text = str(text or '')
     current_mid = prompt_message_id(message_id)
-    if not current_text or not uid or uid in BOT_USER_IDS:
+    self_ids = _self_user_ids()
+    if not self_ids or not current_text or not uid or uid in self_ids:
         return []
     try:
         if _MEMORY_SERVICE_PROVIDER is None:
@@ -1331,6 +1351,7 @@ def configure(
     config: dict[str, Any] | None = None,
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    self_user_ids_provider: Callable[[], set[str]] | None = None,
     memory_service_provider: Callable[[], Any] | None = None,
     arsenal_catalog_service: Any | None = None,
     arsenal_recharge_service: Any | None = None,
@@ -1342,6 +1363,7 @@ def configure(
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
     global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
+    global _SELF_USER_IDS_PROVIDER
     global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
     global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE, _MODERATION_SERVICE
     values = config if isinstance(config, dict) else {}
@@ -1349,6 +1371,7 @@ def configure(
         values.get('pocket_palou_legendary_announcements_enabled', True)
     )
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
+    _SELF_USER_IDS_PROVIDER = self_user_ids_provider
     _MEMORY_SERVICE_PROVIDER = memory_service_provider
     _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
     _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
@@ -1543,6 +1566,9 @@ def _process_memory_build_drain(data: dict[str, Any], now: float) -> tuple[dict[
         state['last_result'] = {'skipped': True, 'reason': 'all_items_blocked', 'queued': len(queue), 'blocked_until_at': blocked_until}
         return data, state['last_result']
 
+    self_ids = _self_user_ids()
+    if not self_ids:
+        return data, {'skipped': True, 'reason': 'self_identity_unavailable', 'queued': len(queue)}
     selected_item['attempts'] = int(selected_item.get('attempts') or 0) + 1
     try:
         result = _run_triggered_memory_build(selected_item)
@@ -1550,7 +1576,7 @@ def _process_memory_build_drain(data: dict[str, Any], now: float) -> tuple[dict[
             service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
             if service is None:
                 raise RuntimeError('memory_plugin_service_unavailable')
-            service.mark_l3_pending(state, item=selected_item, result=result, now=now, excluded_user_ids=BOT_USER_IDS)
+            service.mark_l3_pending(state, item=selected_item, result=result, now=now, excluded_user_ids=self_ids)
     except Exception as exc:
         selected_item['backoff_until_at'] = now + MEMORY_BUILD_BACKOFF_SECONDS
         selected_item['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
@@ -1691,13 +1717,17 @@ def run_once() -> dict[str, Any]:
                 'skipped': True, 'reason': f'memory_service_{memory_state}',
             }
         else:
-            maintenance_work, memory_build_result = _process_memory_build_drain(maintenance_work, now)
-            if bool(memory_build_result.get('processed')):
-                l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
+            self_ids = _self_user_ids()
+            if not self_ids:
+                memory_build_result = l3_build_result = {'skipped': True, 'reason': 'self_identity_unavailable'}
             else:
-                maintenance_work, l3_build_result = memory_service.process_l3_drain(
-                    maintenance_work, now, excluded_user_ids=BOT_USER_IDS,
-                )
+                maintenance_work, memory_build_result = _process_memory_build_drain(maintenance_work, now)
+                if bool(memory_build_result.get('processed')):
+                    l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
+                else:
+                    maintenance_work, l3_build_result = memory_service.process_l3_drain(
+                        maintenance_work, now, excluded_user_ids=self_ids,
+                    )
             maintenance_work, lifecycle_result = memory_service.process_l2_lifecycle(maintenance_work, now)
             maintenance_work, reliability_result = memory_service.process_reliability(maintenance_work, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()

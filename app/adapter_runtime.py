@@ -57,6 +57,7 @@ class QQAdapterRuntime:
     normalize_event: Callable[[dict[str, Any], str], dict[str, Any]]
     validate_inbound_account: Callable[[Any], tuple[bool, str, dict[str, Any]]]
     is_self_user_id: Callable[[Any], bool]
+    self_user_ids: Callable[[], set[str]]
     inbound_admitter: Callable[..., Any]
     enrich_admitted_envelope: Callable[[dict[str, Any], Any], dict[str, Any]]
     reply_target_resolver: Callable[..., tuple[bool, dict[str, Any]]]
@@ -205,7 +206,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     )
 
     from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
-    from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id, validate_snowluma_inbound_account
+    from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id, validate_snowluma_inbound_account
     from qq_agent_service.app.snowluma_client import get_snowluma_client
 
     raw_config = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
@@ -242,6 +243,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         normalize_event=normalize_snowluma_event,
         validate_inbound_account=validate_snowluma_inbound_account,
         is_self_user_id=is_bot_user_id,
+        self_user_ids=bot_user_ids,
         inbound_admitter=admit_snowluma_inbound,
         enrich_admitted_envelope=enrich_snowluma_admitted_envelope,
         reply_target_resolver=reply_targets_snowluma_self,
@@ -301,6 +303,7 @@ def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str
         client=client, message_to_text=napcat_message_to_text,
         parse_segments=parse_napcat_segments, normalize_event=normalize_napcat_event,
         validate_inbound_account=validate_inbound_account, is_self_user_id=lambda value: str(value or '').strip() == self_id,
+        self_user_ids=lambda: {self_id},
         inbound_admitter=admit_napcat_inbound, enrich_admitted_envelope=enrich_napcat_admitted_envelope,
         reply_target_resolver=reply_targets_napcat_self, inbound_route_classifier=classify_napcat_inbound_event,
         inbound_delivery_context=inbound_delivery_context, observed_reply_delivery_context=observed_reply_delivery_context,

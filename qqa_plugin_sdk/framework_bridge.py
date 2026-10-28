@@ -114,6 +114,7 @@ class FrameworkBridge:
     inbound_image_source_preparer: InboundImageSourcePreparer | None = None
     public_asset_url_resolver: PublicAssetUrlResolver | None = None
     runtime_config_loader: Callable[[], dict[str, Any]] | None = None
+    self_user_ids_lookup: Callable[[], set[str]] | None = None
     feature_group_lookup: FeatureGroupLookup | None = None
     feature_enabled_lookup: FeatureEnabledLookup | None = None
     leader_or_above_lookup: UserRoleFact | None = None
@@ -145,6 +146,15 @@ class FrameworkBridge:
     acl_role_members_lookup: AclRoleMembersLookup | None = None
     acl_role_granter: AclRoleMutator | None = None
     acl_role_revoker: AclRoleMutator | None = None
+
+    def self_user_ids(self) -> set[str]:
+        """Return the active adapter's account identifiers without a local fallback."""
+        if self.self_user_ids_lookup is None:
+            raise RuntimeError('adapter_self_identity_unavailable')
+        values = self.self_user_ids_lookup()
+        if not isinstance(values, set):
+            raise RuntimeError('adapter_self_identity_invalid')
+        return {str(value).strip() for value in values if str(value).strip().isdigit()}
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))

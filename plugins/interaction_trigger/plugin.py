@@ -182,6 +182,7 @@ class InteractionTriggerPlugin:
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
+            self_user_ids_provider=getattr(services.framework, 'self_user_ids', None),
             memory_service_provider=services.optional_memory_service,
             arsenal_catalog_service=optional_service('arsenal'),
             arsenal_recharge_service=optional_service('arsenal'),

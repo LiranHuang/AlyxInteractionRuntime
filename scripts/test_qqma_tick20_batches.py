@@ -14,8 +14,32 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from plugins.interaction_trigger import runtime as scheduler
+
+
+def setup_function() -> None:
+    # Unit fixtures declare an adapter identity explicitly; production uses the active adapter.
+    scheduler._SELF_USER_IDS_PROVIDER = lambda: {'2267236706'}
+
+
+setup_function()
 from plugins.memory import assemble_qqma_tick_memory_prompt as assembler
 from plugins.memory import build_l2_memory as l2
+
+
+def test_active_adapter_identity_changes_self_filter_and_unavailable_fails_closed(tmp_path):
+    current = {'ids': {'10001'}}
+    with patch.object(scheduler, 'STATE_PATH', tmp_path / 'state.json'), \
+         patch.object(scheduler, '_SELF_USER_IDS_PROVIDER', lambda: current['ids']):
+        assert scheduler.record_group_batch_message(group_id='g1', user_id='10001', message_id='1')['reason'] == 'excluded_or_missing_id'
+        assert scheduler.record_group_batch_message(group_id='g1', user_id='10002', message_id='2')['recorded'] is True
+        current['ids'] = {'10002'}
+        assert scheduler.record_group_batch_message(group_id='g1', user_id='10002', message_id='3')['reason'] == 'excluded_or_missing_id'
+        assert scheduler.record_group_batch_message(group_id='g1', user_id='10001', message_id='4')['recorded'] is True
+        current['ids'] = set()
+        assert scheduler.record_group_batch_message(group_id='g1', user_id='10003', message_id='5')['reason'] == 'self_identity_unavailable'
+        result = scheduler._enqueue_memory_build_candidates([{'subject_user_id': '10003', 'group_id': 'g1', 'confidence': 1.0}], signal={'subtype': 'active_mention_reply', 'reply_text': 'valid'})
+        assert result['reason'] == 'self_identity_unavailable' and result['enqueued'] == 0
+        assert scheduler._l1_recent_memory_build_candidate(group_id='g1', user_id='10003', message_id='5', text='hello') == []
 
 
 def _state(path: Path) -> dict:
@@ -347,11 +371,11 @@ def test_prior_pending_does_not_lose_next_batch_and_sides_retry_independently(tm
 
 
 def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it() -> None:
-    from qq_agent_service.app.openclaw_persistent_backend import _memory_build_evidence_contract_lines
+    from plugins.memory.plugin import MemoryPlugin
     group_payload = {'current_speaker': {'user_id': '1001', 'group_id': 'g1'}, 'group': {'group_id': 'g1'}, 'message_id': '9001', 'reply_delivery': {'direct_bot_mention': True}}
     private_payload = {'current_speaker': {'user_id': '1001', 'group_id': ''}, 'group': {'group_id': ''}, 'message_id': '9001', 'reply_delivery': {'direct_bot_mention': False}}
-    assert _memory_build_evidence_contract_lines(group_payload) == []
-    assert _memory_build_evidence_contract_lines(private_payload)
+    assert MemoryPlugin._memory_build_lines(group_payload, group_payload['current_speaker']) == []
+    assert MemoryPlugin._memory_build_lines(private_payload, private_payload['current_speaker'])
 
 
 def test_batch_submission_idempotency_key_is_stable_and_scoped() -> None:
@@ -431,9 +455,10 @@ def test_tick_adapter_contract_accepts_batch_ids() -> None:
 
 def test_main_capture_hook_runs_only_after_non_at_local_dispatch() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    assert source.index('session_control = handle_qqma_session_control(') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
-    assert source.index('resolve_configured_admitted_message_ingress_router(tm_ctx)') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
-    assert "if scene == 'group':\n        tm_ctx = {" in source
+    observer = "dispatch_configured_admitted_message_observers('observed-group-message'"
+    assert source.index('session_control = handle_qqma_session_control(') < source.index(observer)
+    assert source.index('resolve_configured_admitted_message_ingress_router(tm_ctx)') < source.index(observer)
+    assert "if str(user_id or '') != str(self_id or ''):" in source
 
 
 def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: Path) -> None:
