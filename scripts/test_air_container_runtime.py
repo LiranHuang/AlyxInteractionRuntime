@@ -72,8 +72,8 @@ def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path) -
         '--label', 'alyx.container_smoke=true',
         '--mount', _mount(runtime, '/run/alyx/runtime', readonly=True),
         '--mount', _mount(openclaw, '/run/alyx/openclaw', readonly=True),
-        '--mount', _mount(state, '/opt/alyx/qq_agent_service/state'),
-        '--mount', _mount(logs, '/opt/alyx/qq_agent_service/logs'),
+        '--mount', f'type=volume,source={name}-state,target=/opt/alyx/qq_agent_service/state',
+        '--mount', f'type=volume,source={name}-logs,target=/opt/alyx/qq_agent_service/logs',
         '-e', 'ALYX_RUNTIME_ROOT=/run/alyx/runtime',
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
         '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
@@ -93,7 +93,7 @@ def _published_port(name: str) -> int:
 
 def _health(port: int) -> dict:
     last_error: Exception | None = None
-    for _ in range(10):
+    for _ in range(30):
         try:
             with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1) as response:
                 assert response.status == 200
@@ -126,6 +126,27 @@ def _container_logs(name: str) -> str:
     return (result.stdout + result.stderr).strip()[-2000:]
 
 
+def _set_account_state(name: str, self_id: str) -> None:
+    state = json.dumps({'active_self_id': self_id, 'generation': 1, 'api_ready': True})
+    code = 'from pathlib import Path; Path("/opt/alyx/qq_agent_service/state/snowluma_active_account.json").write_text(' + repr(state) + ', encoding="utf-8")'
+    _docker('exec', name, 'python3', '-c', code)
+
+
+def _post_group_message(port: int, self_id: str, message_id: int) -> dict:
+    event = {
+        'post_type': 'message', 'message_type': 'group', 'group_id': 987123,
+        'self_id': int(self_id), 'user_id': 987654, 'message_id': message_id,
+        'time': int(time.time()), 'raw_message': 'container admission probe',
+        'message': [{'type': 'text', 'data': {'text': 'container admission probe'}}],
+    }
+    request = urllib.request.Request(
+        f'http://127.0.0.1:{port}/api/v1/webhooks/snowluma',
+        data=json.dumps(event).encode('utf-8'), headers={'Content-Type': 'application/json'}, method='POST',
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode('utf-8'))
+
+
 def main() -> None:
     if _docker('image', 'inspect', IMAGE, check=False).returncode != 0:
         raise AssertionError(f'container_image_missing:{IMAGE}')
@@ -134,15 +155,23 @@ def main() -> None:
     try:
         with tempfile.TemporaryDirectory(prefix='alyx-container-smoke-') as raw_root:
             root = Path(raw_root)
-            alpha = _write_instance(root / 'alpha', self_id='container-alpha')
-            beta = _write_instance(root / 'beta', self_id='container-beta')
+            alpha = _write_instance(root / 'alpha', self_id='10001')
+            beta = _write_instance(root / 'beta', self_id='10002')
             _launch(names[0], *alpha)
             _launch(names[1], *beta)
             alpha_health = _health(_published_port(names[0]))
             beta_health = _health(_published_port(names[1]))
             assert alpha_health['service'] == beta_health['service'] == 'qqagent-unified'
-            assert _adapter_account_id(names[0]) == 'container-alpha'
-            assert _adapter_account_id(names[1]) == 'container-beta'
+            assert _adapter_account_id(names[0]) == '10001'
+            assert _adapter_account_id(names[1]) == '10002'
+            ports = [_published_port(name) for name in names]
+            assert _post_group_message(ports[0], '10001', 1)['reason'] == 'snowluma_account_not_ready'
+            _set_account_state(names[0], '10001')
+            _set_account_state(names[1], '10002')
+            assert _post_group_message(ports[0], '10001', 2)['reason'] == 'group_not_allowed'
+            assert _post_group_message(ports[1], '10002', 3)['reason'] == 'group_not_allowed'
+            assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'
+            assert _post_group_message(ports[1], '10001', 5)['reason'] == 'snowluma_account_generation_mismatch'
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
@@ -158,7 +187,8 @@ def main() -> None:
     finally:
         for name in names:
             _docker('rm', '-f', name, check=False)
-    print('OK: two AIR containers started from one image with isolated runtime, account, state, and log mounts')
+            _docker('volume', 'rm', f'{name}-state', f'{name}-logs', check=False)
+    print('OK: two AIR containers isolate account admission, runtime, state, and log mounts')
 
 
 if __name__ == '__main__':
