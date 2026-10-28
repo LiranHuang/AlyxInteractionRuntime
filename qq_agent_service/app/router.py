@@ -275,7 +275,7 @@ def _record_user_seen(
 
 
 def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
-    decision = _request_plugin_decision('arsenal', 'arsenal.private_passthrough_classification.v1', {
+    decision = _resolve_router_capability('private-passthrough-classification', {
         'user_id': str(user_id or ''),
     })
     candidate = decision.get('passthrough') if isinstance(decision, dict) else None
@@ -283,7 +283,7 @@ def _arsenal_private_passthrough(user_id: str | None) -> bool | None:
 
 
 def _arsenal_private_main_menu(user_id: str | None, originating_user_text: str) -> dict[str, Any] | None:
-    decision = _request_plugin_decision('arsenal', 'arsenal.private_main_menu.v1', {
+    decision = _resolve_router_capability('private-main-menu', {
         'user_id': str(user_id or ''),
         'content': str(originating_user_text or ''),
     })

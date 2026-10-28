@@ -920,7 +920,7 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     plugin = ArsenalPlugin()
     plugin.service.match_explicit_product_names = lambda text, user_id: [{'name': text, 'user_id': user_id}, 'invalid']
     plugin.service.is_passthrough_chat = lambda user_id: user_id == 'chat-user'
-    plugin.service.private_main_menu = lambda user_id: {'reply': f'menu:{user_id}', 'auto_chat': {'activated': True}}
+    plugin.service.private_main_menu = lambda user_id, _content: {'reply': f'menu:{user_id}', 'auto_chat': {'activated': True}}
     cases = [        ('arsenal.explicit_product_match.v1', {'text': '进阶战令', 'user_id': 'u1'}, {'products': [{'name': '进阶战令', 'user_id': 'u1'}]}),
         ('arsenal.private_passthrough_classification.v1', {'user_id': 'chat-user'}, {'passthrough': True}),
         ('arsenal.private_main_menu.v1', {'user_id': 'u1'}, {'menu': {'reply': 'menu:u1', 'auto_chat': {'activated': True}}}),
@@ -931,18 +931,20 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == expected
 
-    original = router._route_named_plugin
+    original = router._resolve_router_capability
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': False}}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'passthrough': False}
         assert router._arsenal_private_passthrough('u1') is False
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'passthrough': 'false'}}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'passthrough': 'false'}
         assert router._arsenal_private_passthrough('u1') is None
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'menu': {'reply': 'menu', 'auto_chat': {'activated': True}}}}
-        assert router._arsenal_private_main_menu('u1') == {'reply': 'menu', 'auto_chat': {'activated': True}}
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'menu': 'bad'}}
-        assert router._arsenal_private_main_menu('u1') is None
+        captured: list[tuple[str, dict]] = []
+        router._resolve_router_capability = lambda capability, payload: captured.append((capability, dict(payload))) or {'menu': {'reply': 'menu', 'auto_chat': {'activated': True}}}
+        assert router._arsenal_private_main_menu('u1', 'menu input') == {'reply': 'menu', 'auto_chat': {'activated': True}}
+        assert captured == [('private-main-menu', {'user_id': 'u1', 'content': 'menu input'})]
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'menu': 'bad'}
+        assert router._arsenal_private_main_menu('u1', 'menu input') is None
     finally:
-        router._route_named_plugin = original
+        router._resolve_router_capability = original
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('arsenal')" not in source
     assert '.match_explicit_product_names(' not in source
@@ -950,6 +952,10 @@ def test_arsenal_private_route_operations_are_plugin_owned_and_fail_closed() -> 
     assert '.private_main_menu(' not in source
     assert '_arsenal_explicit_product_matches' not in source
     assert '_arsenal_qqa_tool_context' not in source
+    passthrough = source[source.index('def _arsenal_private_passthrough'):source.index('\n\ndef _arsenal_private_main_menu')]
+    menu = source[source.index('def _arsenal_private_main_menu'):source.index('\n\ndef emit_plugin_event')]
+    assert 'arsenal.private_passthrough_classification.v1' not in passthrough
+    assert 'arsenal.private_main_menu.v1' not in menu
 
 
 def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> None:
