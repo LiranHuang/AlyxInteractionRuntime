@@ -219,10 +219,16 @@ def test_pending_model_selection_updates_agent_default() -> None:
 
 
 def test_unrecognized_ordinary_content_passes() -> None:
-    assert _decision(content='/sl') is None
     assert _decision(content='/not-a-session-command') is None
     assert _decision(content='/modelsx') is None
     assert _decision(content='普通问题') is None
+
+
+def test_disabled_slash_is_suppressed_without_running_native_command() -> None:
+    with patch.object(runtime, '_handle_command') as command:
+        assert _decision(content='/sl') == {'outcome': 'suppressed', 'reason': 'disabled_command'}
+        assert _decision(content='/sl@qqbot') == {'outcome': 'suppressed', 'reason': 'disabled_command'}
+    command.assert_not_called()
 
 
 def test_registered_command_failure_remains_fail_closed() -> None:
@@ -245,10 +251,20 @@ def test_router_dispatches_native_session_control_before_normal_agent_route_and_
 def test_router_unknown_slash_continues_past_native_session_control() -> None:
     with patch.object(router, 'check_rate_limit', return_value=False):
         reply, events = router.handle_message(
-            scene='private', user_id='534612161', group_id='', content='/sl', raw_text='/sl', message_id='m-sl',
+            scene='private', user_id='534612161', group_id='', content='/slash', raw_text='/slash', message_id='m-unknown-slash',
         )
     assert reply == '现在消息有点多，稍后再试。'
     assert not any(event.get('event_type') == 'qqma_session_control_handled' for event in events)
+
+
+def test_router_suppresses_disabled_slash_without_model_route() -> None:
+    with patch.object(router, 'generate_model_reply') as model:
+        reply, events = router.handle_message(
+            scene='private', user_id='534612161', group_id='', content='/sl', raw_text='/sl', message_id='m-sl-suppressed',
+        )
+    assert reply == ''
+    assert any(event.get('event_type') == 'qqma_session_control_suppressed' for event in events)
+    model.assert_not_called()
 
 
 def _reservation_state() -> tuple[tempfile.TemporaryDirectory[str], object]:
@@ -393,6 +409,54 @@ def test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_u
         main_runtime.audit = originals['audit']
         control_reservations._STATE_PATH = original
         temporary.cleanup()
+
+
+def test_snowluma_non_mentioned_disabled_slash_is_accepted_without_delivery() -> None:
+    sent: list[tuple] = []
+    originals = {
+        'auth_enabled': main_runtime.QQ_ADAPTER_RUNTIME.auth.enabled,
+        'account': main_runtime.QQ_ADAPTER_RUNTIME.validate_inbound_account,
+        'group_gate': main_runtime.group_message_access_decision,
+        'gate': main_runtime._message_user_reception_gate,
+        'dedupe': main_runtime.should_suppress_duplicate_inbound,
+        'control': main_runtime.handle_qqma_session_control,
+        'suppressed': main_runtime.is_disabled_qqma_session_control_input,
+        'runtime': main_runtime.plugin_runtime,
+        'send_group': main_runtime.send_group_text,
+        'audit': main_runtime.audit,
+    }
+    try:
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
+        main_runtime.group_message_access_decision = lambda _group_id: (True, '')
+        main_runtime._message_user_reception_gate = lambda _user_id: (True, '')
+        main_runtime.should_suppress_duplicate_inbound = lambda **_kwargs: False
+        main_runtime.is_disabled_qqma_session_control_input = lambda _content: True
+        main_runtime.plugin_runtime = lambda: (_ for _ in ()).throw(AssertionError('suppressed command must not reach plugins'))
+        main_runtime.send_group_text = lambda *args, **kwargs: sent.append((args, kwargs))
+        main_runtime.audit = lambda *_args, **_kwargs: None
+        response = TestClient(main_runtime.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'message', 'message_type': 'group', 'group_id': 111840729, 'user_id': 534612161,
+            'self_id': 2267236706, 'message_id': 'disabled-sl-main-entry', 'time': int(time.time()),
+            'raw_message': '/sl', 'message': [{'type': 'text', 'data': {'text': '/sl'}}],
+            'sender': {'nickname': 'Leon'},
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == {'accepted': True, 'handled': True, 'reason': 'qqma_session_control_suppressed'}, response.json()
+        assert sent == []
+    finally:
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth_enabled'])
+        main_runtime.QQ_ADAPTER_RUNTIME = main_runtime.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(originals['account'])
+        main_runtime.group_message_access_decision = originals['group_gate']
+        main_runtime._message_user_reception_gate = originals['gate']
+        main_runtime.should_suppress_duplicate_inbound = originals['dedupe']
+        main_runtime.handle_qqma_session_control = originals['control']
+        main_runtime.is_disabled_qqma_session_control_input = originals['suppressed']
+        main_runtime.plugin_runtime = originals['runtime']
+        main_runtime.send_group_text = originals['send_group']
+        main_runtime.audit = originals['audit']
+
+
 def test_snowluma_non_mentioned_group_entry_uses_the_same_native_control() -> None:
     sent: list[tuple] = []
     originals = {
@@ -478,16 +542,19 @@ def main() -> None:
     test_status_falls_back_to_local_pin_when_gateway_lookup_fails()
     test_pending_model_selection_updates_agent_default()
     test_unrecognized_ordinary_content_passes()
+    test_disabled_slash_is_suppressed_without_running_native_command()
     test_registered_command_failure_remains_fail_closed()
     test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed()
     test_router_unknown_slash_continues_past_native_session_control()
+    test_router_suppresses_disabled_slash_without_model_route()
     test_pending_selection_reservation_fails_closed_in_the_native_owner()
     test_legacy_plugin_namespace_reservation_remains_fail_closed_until_expiry()
     test_history_ingress_reservation_is_stable_across_the_router_transport_seam()
     test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_unavailable()
+    test_snowluma_non_mentioned_disabled_slash_is_accepted_without_delivery()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 23/23 passed')
+    print('qqma native session-control tests: 26/26 passed')
 
 
 if __name__ == '__main__':

@@ -59,7 +59,10 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
-from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
+from qq_agent_service.app.qqma_session_control import (
+    handle_qqma_session_control,
+    is_disabled_qqma_session_control_input,
+)
 
 from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime
 from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime
@@ -815,6 +818,15 @@ async def _adapter_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
 
+        if is_disabled_qqma_session_control_input(dedupe_content):
+            audit('qqma_session_control_suppressed', {
+                'scene': scene_for_dedupe,
+                'group_id': str(body.get('group_id') or ''),
+                'user_id': str(body.get('user_id') or ''),
+                'message_id': str(body.get('message_id') or ''),
+            })
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control_suppressed'})
+
         ingress_gate = plugin_runtime().dispatch_configured_admitted_message_ingress_gates(body)
         if (
             isinstance(ingress_gate, dict)
@@ -998,6 +1010,14 @@ async def _adapter_webhook(request: Request):
             message_id=str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
             transport=ingress_transport,
         )
+        if session_control == {'outcome': 'suppressed', 'reason': 'disabled_command'}:
+            audit('qqma_session_control_suppressed', {
+                'scene': scene,
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control_suppressed'})
         if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
             session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
             slash_context = {

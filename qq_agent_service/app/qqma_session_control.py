@@ -41,24 +41,36 @@ OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
 SLASH_COMMANDS = frozenset({'/reset', '/new', '/models', '/status', '/stop', '/restart'})
+# `/sl` was never a supported control command.  Retain an explicit silent
+# tombstone so it cannot reach either the native control error path or QQMA.
+DISABLED_SLASH_COMMANDS = frozenset({'/sl'})
 RESET_ALIASES = {
     '重置本群上下文': 'group',
     '重置我的私聊上下文': 'private',
 }
 
 
-def _is_registered_slash_command(content: str) -> bool:
-    """Recognize only native commands that must remain fail-closed.
-
-    Unknown slash-prefixed text is ordinary QQMA input.  Keeping this parser
-    shared with ``_handle_command`` prevents a new spelling from being blocked
-    by the outer session-control boundary without being handled inside it.
-    """
+def _normalized_slash_command(content: str) -> str:
+    """Return the normalized first slash token, or an empty string."""
     text = str(content or '').strip()
     if not text.startswith('/'):
-        return False
-    command = text.partition(' ')[0].lower().split('@', 1)[0]
-    return command in SLASH_COMMANDS
+        return ''
+    return text.partition(' ')[0].lower().split('@', 1)[0]
+
+
+def _is_registered_slash_command(content: str) -> bool:
+    """Recognize only native commands that must remain fail-closed."""
+    return _normalized_slash_command(content) in SLASH_COMMANDS
+
+
+def _is_disabled_slash_command(content: str) -> bool:
+    """Recognize explicitly retired commands that must be silently consumed."""
+    return _normalized_slash_command(content) in DISABLED_SLASH_COMMANDS
+
+
+def is_disabled_qqma_session_control_input(content: str) -> bool:
+    """Expose the native, side-effect-free disabled-command check to ingress."""
+    return _is_disabled_slash_command(content)
 
 
 def _available_models() -> list[str]:
@@ -283,7 +295,7 @@ def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, co
         return handled, reply, 'pending_model_selection' if handled else 'not_session_control', None
     if not _is_registered_slash_command(text):
         return False, '', 'not_session_control', None
-    cmd = text.partition(' ')[0].lower().split('@', 1)[0]
+    cmd = _normalized_slash_command(text)
     if not is_system_master(user_id):
         _log('qqma_slash_denied', {'command': cmd, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
         return True, '该指令仅限主人使用喵。', 'master_required', None
@@ -355,6 +367,8 @@ def handle_qqma_session_control(
         **reservation_identity,
         'namespace': 'qqma_session_control',
     }
+    if is_disabled_qqma_session_control_input(content):
+        return {'outcome': 'suppressed', 'reason': 'disabled_command'}
     reserved_input = (
         control_reservations.matches(content, **reservation_identity)
         or control_reservations.matches(content, **legacy_reservation_identity)

@@ -1842,6 +1842,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         message_id=str(message_id or ''),
         transport=inbound_transport,
     )
+    if session_control == {'outcome': 'suppressed', 'reason': 'disabled_command'}:
+        audit_events.append({'event_type': 'qqma_session_control_suppressed', 'payload': {
+            'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''),
+            'message_id': str(message_id or ''),
+            'command_preview': str(content or '')[:120],
+        }})
+        return '', audit_events
     if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
         audit_events.append({'event_type': 'qqma_session_control_handled', 'payload': {
             'user_id': str(user_id or ''),
