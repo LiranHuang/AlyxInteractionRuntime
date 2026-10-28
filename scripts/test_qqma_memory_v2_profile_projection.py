@@ -15,11 +15,22 @@ from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory as recall_l2
 from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as recall_l3
-from qq_agent_service.app.qqma_memory_v2 import user_memory
+from plugins.memory import user_memory
 
 
 def _vector(_text: str) -> list[float]:
     return [1.0] + [0.0] * (l2.VECTOR_DIMENSIONS - 1)
+
+
+def test_user_memory_plugin_persists_scoped_entries_and_rejects_sensitive_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(user_memory, 'get_qqmanager_memory_root', lambda: tmp_path)
+    assert user_memory.append_user_memory('u1', '群聊内容', group_id='g1', message_id='123', timestamp='2026-09-21T12:00:00+08:00')
+    assert not user_memory.append_user_memory('u1', '群聊内容', group_id='g1', message_id='123', timestamp='2026-09-21T12:00:00+08:00')
+    assert not user_memory.append_user_memory('u1', 'password: secret', group_id='g1', message_id='124')
+    entries = user_memory.load_user_memory('u1')
+    assert len(entries) == 1
+    assert (entries[0].user_id, entries[0].group_id, entries[0].message_id, entries[0].text) == ('u1', 'g1', '123', '群聊内容')
+    assert not user_memory.load_user_memory('u2')
 
 
 def main() -> None:

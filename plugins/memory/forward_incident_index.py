@@ -11,7 +11,7 @@ from typing import Any, Iterable
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from qq_agent_service.app.message_ids import prompt_message_id
-from qq_agent_service.app.qqma_memory_v2.user_memory import has_sensitive_memory_text, load_user_memory
+from plugins.memory.user_memory import has_sensitive_memory_text, load_user_memory
 
 SCHEMA_VERSION = 'qqma_forward_incident_v1'
 MAX_STORED_PREVIEW_CHARS = 1200

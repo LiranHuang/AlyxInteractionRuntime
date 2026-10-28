@@ -29,7 +29,7 @@ from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
 )
 from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
 from plugins.memory.user_recent_context import get_user_recent_context
-from qq_agent_service.app.qqma_memory_v2.user_memory import parse_user_memory, user_memory_path
+from plugins.memory.user_memory import parse_user_memory, user_memory_path
 
 SCHEMA_VERSION = 'qqma_memory_v2_l2_v6_nomic'
 # QQMA L2 and L3 share this one production semantic-vector owner.

@@ -11,7 +11,7 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from plugins.memory.forward_incident_index import record_forward_incident
 from plugins.memory.group_memory import append_group_memory
 from plugins.memory.group_recent_context import record_group_recent_context
-from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
+from plugins.memory.user_memory import append_user_memory
 from plugins.memory.user_recent_context import record_user_recent_context
 
 
