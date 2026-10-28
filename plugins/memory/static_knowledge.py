@@ -37,6 +37,12 @@ def _load_json(path: Path) -> Any:
         return None
 
 
+def read_knowledge_manifest_snapshot() -> dict[str, Any]:
+    """Read the configured manifest without rebuilding or modifying it."""
+    manifest = _load_json(MANIFEST_PATH)
+    return dict(manifest) if isinstance(manifest, dict) else {}
+
+
 def _contains_denied_token(value: str) -> bool:
     lowered = str(value or '').lower()
     return any(token in lowered for token in PATH_DENY_TOKENS)

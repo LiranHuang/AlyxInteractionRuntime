@@ -5,7 +5,7 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.memory.service import MemoryPluginService
-from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
+from plugins.memory.static_knowledge import read_knowledge_manifest_snapshot, read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from plugins.memory.forward_incident_index import record_forward_incident
@@ -25,6 +25,7 @@ ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_inter
 FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
 STATIC_KNOWLEDGE_SEARCH_OPERATION = 'memory.static_knowledge_search.v1'
 STATIC_KNOWLEDGE_READ_OPERATION = 'memory.static_knowledge_read.v1'
+KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION = 'memory.knowledge_manifest_snapshot.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
@@ -66,6 +67,10 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'manifest': read_knowledge_manifest_snapshot()},
+            })
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):

@@ -655,6 +655,9 @@ plugins:
   - memory.manage
   state_dir: qq_agent_service/state/plugins/memory
   config:
+    internal_http_capabilities:
+      memory-manifest-snapshot:
+        operation: memory.knowledge_manifest_snapshot.v1
     admitted_message_actions:
     - action: router-turn-context
       operation: memory.record_router_turn_context.v1

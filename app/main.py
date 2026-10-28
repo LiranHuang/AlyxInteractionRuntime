@@ -49,7 +49,6 @@ from qq_agent_service.app.outbound_service import send_group_text, send_private_
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
-from qq_agent_service.app.knowledge_base import read_knowledge_manifest_snapshot  # type: ignore
 from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
 from app.qqma_delivery_projection import (
     direct_reply_payload,
@@ -1302,7 +1301,10 @@ async def admin_logs(request: Request):
 @app.get('/admin/api/knowledge')
 async def admin_knowledge(request: Request):
     ensure_admin_request(request)
-    return {'manifest': read_knowledge_manifest_snapshot()}
+    result = plugin_runtime().dispatch_configured_http_capability('memory-manifest-snapshot', {})
+    decision = result.payload.get('decision') if isinstance(result.payload, dict) else None
+    manifest = decision.get('manifest') if isinstance(decision, dict) else None
+    return {'manifest': manifest if isinstance(manifest, dict) else {}}
 
 
 @app.post('/admin/api/smoke-test')
