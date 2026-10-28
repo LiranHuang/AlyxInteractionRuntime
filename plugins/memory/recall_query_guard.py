@@ -1,4 +1,4 @@
-"""Conservative pre-embedding guard for clearly non-memory-bearing chatter."""
+"""Memory-owned pre-embedding guard for clearly non-memory-bearing chatter."""
 from __future__ import annotations
 
 import re
