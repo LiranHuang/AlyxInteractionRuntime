@@ -10,7 +10,7 @@ import uuid
 
 from app.adapters.napcat_adapter import napcat_message_to_text, parse_napcat_segments
 from qq_agent_service.app.qq_at_mentions import has_qq_at
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 
 
 @dataclass(frozen=True, slots=True)

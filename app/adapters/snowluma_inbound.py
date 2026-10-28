@@ -10,7 +10,7 @@ import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
 from qq_agent_service.app.qq_at_mentions import has_qq_at
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 
 
