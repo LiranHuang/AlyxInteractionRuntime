@@ -72,6 +72,63 @@ def main() -> None:
     assert snow_receipt == {'ok': True, 'source_kind': 'url', 'source': 'https://files.invalid/example.txt', 'file_name': 'example.txt'}
 
 
+def test_snowluma_file_copy_uses_only_explicit_instance_container(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.adapters import snowluma_adapter
+
+    class Client:
+        def get_file(self, _file_id):
+            return {'ok': True, 'body': {'data': {'file': '/unshared/file.txt'}}}
+
+    calls = []
+    def copy(args, **kwargs):
+        calls.append(args)
+        Path(args[-1]).write_text('fixture', encoding='utf-8')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(snowluma_adapter.subprocess, 'run', copy)
+    for container in ('snow-one', 'snow-two'):
+        dst = tmp_path / container / 'file.txt'
+        result = build_snowluma_action_dispatcher(Client(), container_name=container)(
+            'resolve_inbound_file', {'file_id': 'id', 'destination': str(dst)}
+        )
+        assert result['ok'] and dst.read_text(encoding='utf-8') == 'fixture'
+        assert calls[-1][2] == f'{container}:/unshared/file.txt'
+    for invalid in ('', '-other', 'other:payload'):
+        result = build_snowluma_action_dispatcher(Client(), container_name=invalid)(
+            'resolve_inbound_file', {'file_id': 'id', 'destination': str(tmp_path / 'denied.txt')}
+        )
+        assert result == {'ok': False, 'error': 'snowluma_container_unconfigured'}
+    assert len(calls) == 2
+
+
+def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app import adapter_runtime
+    from app.adapters import snowluma_adapter
+    from qq_agent_service.app import config_service, snowluma_client
+
+    class Client:
+        def get_file(self, _file_id):
+            return {'ok': True, 'body': {'data': {'file': '/unshared/file.txt'}}}
+
+    config = tmp_path / 'snowluma.yaml'
+    monkeypatch.setattr(config_service, 'get_snowluma_adapter_config_path', lambda: config)
+    monkeypatch.setattr(snowluma_client, 'get_snowluma_client', lambda: Client())
+    calls = []
+    def copy(args, **kwargs):
+        calls.append(args)
+        Path(args[-1]).write_text('fixture', encoding='utf-8')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(snowluma_adapter.subprocess, 'run', copy)
+    runtimes = []
+    for container in ('snow-one', 'snow-two'):
+        config.write_text('snowluma:\n  container_name: ' + container + '\n  auth: {enabled: false, header_name: Authorization, token: ""}\n', encoding='utf-8')
+        runtimes.append(adapter_runtime.build_qq_adapter_runtime(public_asset_url_resolver=lambda *_args: None, adapter_id='snowluma'))
+    for runtime, container in zip(runtimes, ('snow-one', 'snow-two')):
+        result = runtime.perform_action('resolve_inbound_file', file_id='id', destination=str(tmp_path / (container + '.txt')))
+        assert result['ok'] and calls[-1][2] == f'{container}:/unshared/file.txt'
+
+
 if __name__ == '__main__':
     main()
     print('OK: Router consumes provider-owned AIR actions')

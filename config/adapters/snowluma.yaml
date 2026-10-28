@@ -1,4 +1,5 @@
 snowluma:
+  container_name: ''  # Required only when resolving files inside a local SnowLuma container.
   api_base: "http://127.0.0.1:3001"
   send_message_path: "/send_msg"
   timeout_seconds: 45

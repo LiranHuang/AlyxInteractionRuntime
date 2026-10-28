@@ -16,7 +16,7 @@ def public_asset_base_url() -> str:
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
 
-def build_snowluma_action_dispatcher(client: Any) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
+def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '') -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
     """Return the selected SnowLuma provider's outbound action surface."""
     def expected_generation(payload: Mapping[str, Any]) -> int | None:
         context = payload.get('delivery_context') if isinstance(payload.get('delivery_context'), Mapping) else {}
@@ -57,9 +57,12 @@ def build_snowluma_action_dispatcher(client: Any) -> Callable[[str, Mapping[str,
             destination_text = str(payload.get('destination') or '').strip()
             if not destination_text:
                 return {'ok': False, 'error': 'snowluma_file_destination_required'}
+            container = str(container_name or '').strip()
+            if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', container) is None:
+                return {'ok': False, 'error': 'snowluma_container_unconfigured'}
             destination = Path(destination_text).resolve()
             destination.parent.mkdir(parents=True, exist_ok=True)
-            copied = subprocess.run(['docker', 'cp', f'snowluma:{source}', str(destination)], capture_output=True, text=True, timeout=15)
+            copied = subprocess.run(['docker', 'cp', f'{container}:{source}', str(destination)], capture_output=True, text=True, timeout=15)
             if copied.returncode != 0 or not destination.exists() or not destination.is_file():
                 return {'ok': False, 'error': 'snowluma_file_materialization_failed'}
             return {'ok': True, 'source_kind': 'host_file', 'source': str(destination.resolve()), 'file_name': file_name}

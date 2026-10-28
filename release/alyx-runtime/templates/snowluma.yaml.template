@@ -1,5 +1,6 @@
 # External SnowLuma adapter template. Fill instance-local values outside Git.
 snowluma:
+  container_name: ''  # Required only when resolving files inside a local SnowLuma container.
   auth:
     enabled: true
     header_name: Authorization

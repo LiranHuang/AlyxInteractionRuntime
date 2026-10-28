@@ -252,7 +252,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply,
         qqbot_inbound_handler=handle_qqbot_inbound,
-        actions=QQAdapterActions(build_snowluma_action_dispatcher(client)),
+        actions=QQAdapterActions(build_snowluma_action_dispatcher(client, container_name=str(provider_config.get('container_name') or ''))),
     )
 
 
