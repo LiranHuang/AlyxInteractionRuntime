@@ -870,7 +870,35 @@ def _terminal_receipt_fence(record: dict[str, Any], snapshot: dict[str, Any] | N
     if not isinstance(receipt, dict) or receipt.get('source') != 'gateway_terminal':
         receipt = turn.get('gateway_terminal_receipt')
     if not isinstance(receipt, dict) or receipt.get('source') != 'gateway_terminal':
-        return {}
+        mirror_receipt = turn.get('completion_receipt')
+        run_id = str(record.get('openclaw_run_id') or '').strip()
+        output_id = str(turn.get('terminal_output_id') or '').strip()
+        if (
+            not isinstance(snapshot, dict)
+            or not isinstance(mirror_receipt, dict)
+            or mirror_receipt.get('source') != 'mirror_final'
+            or turn.get('final_delivery_status') != 'final_delivered'
+            or str(mirror_receipt.get('terminal_output_id') or '').strip() != output_id
+            or not run_id or not output_id
+            or str(snapshot.get('sessionId') or '').strip() != str(record.get('expected_session_id') or '').strip()
+            or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
+            or str(snapshot.get('lastRunId') or '').strip() != run_id
+            or str(snapshot.get('status') or '').strip() not in {'done', 'failed'}
+            or snapshot.get('abortedLastRun') is not False
+            or not isinstance(snapshot.get('endedAt'), int)
+            or isinstance(snapshot.get('endedAt'), bool)
+            or snapshot.get('endedAt') <= 0
+            or _session_quiescence_blocker(
+                record, snapshot, allow_failed=str(snapshot.get('status') or '').strip() == 'failed')
+        ):
+            return {}
+        return {
+            'source': 'mirror_final_plus_official_snapshot',
+            'openclaw_run_id': run_id,
+            'ended_at': snapshot['endedAt'],
+            'status': str(snapshot.get('status') or '').strip(),
+            'aborted_last_run': False,
+        }
     ended_at = receipt.get('ended_at')
     run_id = str(receipt.get('openclaw_run_id') or '').strip()
     receipt_status = str(receipt.get('status') or '').strip()
@@ -927,7 +955,7 @@ def _refresh_delete_request_after_cas_rejection(
         delete = record.get('delete') if isinstance(record.get('delete'), dict) else {}
         old_request = delete.get('request') if isinstance(delete.get('request'), dict) else {}
         old_updated_at = old_request.get('expectedSessionUpdatedAt')
-        terminal_fence = _terminal_receipt_fence(record)
+        terminal_fence = _terminal_receipt_fence(record, snapshot)
         if (
             record.get('state') != 'IDENTITY_MISMATCH_HELD'
             or not _is_official_cas_changed_error(RuntimeError(str(delete.get('last_error') or '')))
@@ -1016,12 +1044,22 @@ def reverify_changed_cas_rejection(
         if operator != str(record.get('operator_user_id') or '').strip():
             raise LifecycleInvariantError('cas_refresh_operator_mismatch')
         business_facts = _manual_business_facts(record)
-        if not all((
+        successful_business_unchanged = all((
             business_facts['catalog_applied'],
             business_facts['final_apply_unchanged'],
             business_facts['logout_evidence_valid'],
             business_facts['notice_resumable'],
-        )):
+        ))
+        failure_cleanup = record.get('failure_cleanup') if isinstance(record.get('failure_cleanup'), dict) else {}
+        failure_evidence = (
+            failure_cleanup.get('evidence_files')
+            if isinstance(failure_cleanup.get('evidence_files'), dict) else {}
+        )
+        failed_business_unchanged = bool(failure_evidence) and all(
+            Path(str(path)).is_file() and _file_sha256(Path(str(path))) == digest
+            for path, digest in failure_evidence.items()
+        )
+        if not successful_business_unchanged and not failed_business_unchanged:
             raise LifecycleInvariantError('cas_refresh_business_evidence_changed')
         snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
         preservation_baseline = _capture_cleanup_preservation_baseline(
@@ -1991,7 +2029,15 @@ def validate_and_clean(
             Path(path).is_file() and _file_sha256(Path(path)) == expected_hash
             for path, expected_hash in failure_evidence.items()
         )
-        if uses_preservation_window:
+        if uses_preservation_window and failure_cleanup:
+            passed = all((
+                target_absent,
+                preservation_others_unchanged,
+                preservation_files_unchanged,
+                failure_evidence_unchanged,
+                archive_receipt,
+            ))
+        elif uses_preservation_window:
             # The original business hashes/digests remain immutable audit facts.
             # This explicit operator retry instead verifies preservation solely
             # across the new delete window, so a legitimate expiry sweep during

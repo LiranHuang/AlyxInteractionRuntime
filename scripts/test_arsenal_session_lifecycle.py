@@ -1426,6 +1426,73 @@ def test_operator_can_reverify_only_a_held_explicit_cas_rejection(tmp_path, monk
     assert approval['reason'] == 'one-run CAS fence approval'
 
 
+def test_operator_reverify_cleans_failed_mirror_final_cas_hold_and_releases_lease(
+        tmp_path, monkeypatch) -> None:
+    from plugins.arsenal import arsenal_catalog
+    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    status = artifacts / 'runner_status.json'
+    catalog = tmp_path / 'shop_front.json'
+    archive = tmp_path / 'session-1.jsonl.deleted.zst'
+    other = {'key': 'agent:other:main', 'agentId': 'other', 'sessionId': 'other-1'}
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', catalog)
+    _write(status, {'terminal': True, 'run_id': 'run-1', 'status': 'aborted'})
+    _write(catalog, {'products': ['unchanged']})
+    archive.write_bytes(b'official archive')
+    _write(lifecycle.ACTIVE_RUN_PATH, {'run_id': 'run-1'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='master')
+    lifecycle.bind_session_identity('run-1', _snapshot())
+    lifecycle.mark_turn_submitted('run-1', 'turn-1')
+    lifecycle.mark_final_delivered('turn-1', terminal_output_id='mirror-output-1')
+    lifecycle.hold_run('run-1', reason='terminal business failure', state='BUSINESS_FAILED')
+    original = _gateway_done_snapshot(updatedAt=123, activeWriterRunId='')
+    lifecycle.capture_predelete_digest('run-1', [other])
+    lifecycle.build_delete_request('run-1', original)
+    lifecycle.begin_delete('run-1')
+    lifecycle.record_delete_error(
+        'run-1', RuntimeError('gateway_sessions_delete_failed: session changed before deletion'))
+
+    current = _gateway_done_snapshot(updatedAt=456, activeWriterRunId='')
+    deleted = {'value': False}
+
+    def describe(*_args, **_kwargs):
+        if deleted['value']:
+            return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+        return current
+
+    def delete(*_args, **kwargs):
+        assert kwargs['expected_session_updated_at'] == 456
+        deleted['value'] = True
+        return {
+            'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY,
+            'archived': [str(archive)],
+        }
+
+    monkeypatch.setattr(openclaw_cli, 'describe_session_identity', describe)
+    monkeypatch.setattr(openclaw_cli, 'list_session_identities', lambda **_kwargs: [other])
+    monkeypatch.setattr(openclaw_cli, 'delete_session', delete)
+
+    refreshed = lifecycle.reverify_changed_cas_rejection(
+        'run-1', operator_user_id='master', reason='release exact failed mirror-final run')
+    assert refreshed['state'] == 'DELETE_READY'
+    assert refreshed['delete']['terminal_fence']['source'] == 'mirror_final_plus_official_snapshot'
+
+    cleaned = lifecycle.process_run_once('run-1')
+    assert cleaned['state'] == 'CLEANED'
+    assert cleaned['verification']['passed'] is True
+    assert lifecycle.load_lease()['released_at'] is not None
+    assert not lifecycle.ACTIVE_RUN_PATH.exists()
+
+
 @pytest.mark.parametrize('tampered', ['final_apply', 'logout'])
 def test_operator_cas_reverify_rejects_preexisting_immutable_business_tamper(tmp_path, monkeypatch, tampered) -> None:
     from qq_agent_service.app import alyx_session_cli as openclaw_cli
