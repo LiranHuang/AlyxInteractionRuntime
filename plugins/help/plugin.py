@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.help import policy, runtime
@@ -10,8 +10,11 @@ PRE_QQMA_TERMINAL_COMMAND_OPERATION = 'help.pre_qqma_terminal_command.v1'
 
 
 class HelpRouteService:
+    def __init__(self, services: Callable[[], PluginServices]) -> None:
+        self._services = services
+
     def is_help_command(self, text: str) -> bool:
-        return bool(policy.parse_help_command(str(text or '').strip()).get('is_help'))
+        return bool(policy.parse_help_command(str(text or '').strip(), services=self._services()).get('is_help'))
 
 
 class HelpPlugin:
@@ -21,7 +24,7 @@ class HelpPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = HelpRouteService()
+        self.service = HelpRouteService(lambda: self.services)
 
     def setup(self, services: PluginServices) -> None:
         self.services = services

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 
 from qqa_plugin_sdk import PluginContext
 from scripts.help_plugin_test_support import help_services
@@ -91,3 +92,18 @@ if __name__ == '__main__':
     test_leader_help_keeps_economy_commands()
     test_qqma_current_commands_includes_pocket_palou()
     print('OK: help/plugin introduce sync verified')
+
+
+def test_help_mention_uses_active_adapter_account():
+    for self_id, other_id in [('10001', '10002'), ('10002', '10001')]:
+        services = help_services()
+        services.framework = replace(services.framework, self_user_ids_lookup=lambda: {self_id})
+        plugin = HelpPlugin()
+        plugin.setup(services)
+        assert plugin.service.is_help_command(f'@{self_id} help')
+        assert not plugin.service.is_help_command(f'@{other_id} help')
+        assert not plugin.service.is_help_command(f'@{self_id}9 help')
+        result = plugin.on_message(PluginContext(content=f'@{self_id} help', user_id='123'))
+        assert result.type.value == 'REPLY' and result.reply
+        assert not plugin.service.is_help_command('@2267236706 help')
+    assert HelpPlugin(services=help_services()).service.is_help_command('help')

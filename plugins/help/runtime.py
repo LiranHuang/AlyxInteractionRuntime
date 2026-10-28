@@ -16,7 +16,7 @@ def try_handle(
     text = str(content or '').strip()
     if text == 'Alyx帮助':
         text = 'help'
-    parsed = policy.parse_help_command(text)
+    parsed = policy.parse_help_command(text, services=services)
     if not bool(parsed.get('is_help')):
         return None
     reply, kind = policy.get_help_reply(

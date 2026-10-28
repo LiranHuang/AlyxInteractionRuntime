@@ -20,11 +20,17 @@ BRIEF_HELP = (
 )
 
 
-def _normalize_help_command_text(content: str) -> str:
+def _normalize_help_command_text(content: str, services: PluginServices | None = None) -> str:
     text = str(content or '').strip()
-    text = text.replace('@Alyx', '').strip()
-    text = text.replace('@alyx', '').strip()
-    return text.replace('@2267236706', '').strip()
+    text = text.replace('@Alyx', '').replace('@alyx', '').strip()
+    if services is not None:
+        try:
+            self_ids = services.framework_bridge().self_user_ids()
+        except RuntimeError:
+            self_ids = set()
+        for self_id in self_ids:
+            text = re.sub(r'@' + re.escape(self_id) + r'(?!\d)', '', text)
+    return text.strip()
 
 
 def _basic_help_reply(expanded: bool) -> str:
@@ -393,8 +399,8 @@ def _master_help_key(services: PluginServices) -> str:
     return str(cfg.get('master_help_key', MASTER_HELP_SECRET) or MASTER_HELP_SECRET).strip()
 
 
-def parse_help_command(content: str) -> dict[str, Any]:
-    text = _normalize_help_command_text(content)
+def parse_help_command(content: str, *, services: PluginServices | None = None) -> dict[str, Any]:
+    text = _normalize_help_command_text(content, services)
     expanded = '展开' in text
     compact = re.sub(r'\s+', ' ', text).strip()
     if compact in {'help', '帮助', '指令', '功能', '菜单', 'alyx帮助', 'Alyx帮助'} or compact in {'help 展开', '帮助 展开'}:
@@ -421,7 +427,7 @@ def parse_help_command(content: str) -> dict[str, Any]:
 
 
 def get_help_reply(content: str, user_id: str | None, services: PluginServices) -> tuple[str | None, str | None]:
-    parsed = parse_help_command(content)
+    parsed = parse_help_command(content, services=services)
     if not bool(parsed.get('is_help')):
         return None, None
     uid = str(user_id or '')
