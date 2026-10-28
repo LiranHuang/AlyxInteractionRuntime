@@ -172,6 +172,20 @@ def build_payload(*, group_id: str) -> dict:
     return payload
 
 
+def test_retired_observed_path_has_no_framework_prompt() -> None:
+    payload = {
+        'task_type': 'observed_group_chat',
+        'current_speaker': {'user_id': '10001', 'group_id': '10002'},
+        'current_user_message': 'hello',
+        'observed_group_chat': {'team_match_keyword_hit': True, 'high_frequency_user_notice': {'enabled': True}},
+    }
+    message = _message_text_for_payload(payload)
+    assert '【当前用户消息】' in message and 'hello' in message
+    assert '【旁听路径上下文】' not in message
+    assert 'team_match_keyword_detected' not in message
+    assert 'high_frequency_user_notice' not in message
+
+
 def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
     payload = build_payload(group_id='987654321')
     _refresh_persona_relationship_fragment(payload)
@@ -602,27 +616,11 @@ def main() -> None:
     assert group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'quoted context should precede current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
-    _refresh_persona_relationship_fragment(observed_payload)
-    observed_payload['observed_group_chat'] = {
-        'source': 'qqa_observed_non_at_text',
-        'decision_mode': 'autonomous_reply_or_silent',
-        'route': 'current_group_session',
-    }
-    observed_payload.pop('quoted_context', None)
-    observed_payload.pop('quoted_context_text', None)
+    observed_payload['observed_group_chat'] = {'team_match_keyword_hit': True, 'high_frequency_user_notice': {'enabled': True}}
     observed_message = _message_text_for_payload(observed_payload)
-    assert '【当前用户消息】' in observed_message, 'observed non-at should keep current-message injection path'
-    assert observed_message.count('【猫娘发言提醒】') == 0, 'observed non-at should not duplicate stable persona rules'
-    assert observed_message.rstrip().endswith(str(observed_payload['current_user_message'])), 'observed current user message should remain the prompt tail'
-    assert '【Alyx人设】' not in observed_message, 'observed non-at should not inject full Alyx persona block'
-    assert '该用户猫猫士多店库存:' not in observed_message, 'observed non-at should not inject cat-feeding inventory'
-    assert '【群聊上下文】' not in observed_message, 'observed non-at must not inject standalone group chat context'
-    assert observed_message.index('【旁听路径上下文】') < observed_message.index('【当前发言人】') < observed_message.index('【用户好感度】') < observed_message.index('【当前用户消息】')
-    assert 'route: observed_non_at_in_group_session' in observed_message, 'observed group-session route marker missing'
-    assert 'session_scope: current_group' in observed_message, 'observed group-session scope missing'
-    assert 'subsession_lane:' not in observed_message, 'observed payload must not create a subsession lane'
-    assert 'ttl_seconds:' not in observed_message, 'observed payload must not carry a short-session ttl'
-    assert '注入当前群长期会话' in observed_message, 'observed group-session injection rule missing'
+    assert '【旁听路径上下文】' not in observed_message
+    assert 'team_match_keyword_detected' not in observed_message
+    assert 'high_frequency_user_notice' not in observed_message
     recent_context_path = '/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/user_recent_context/534612161.md'
     assert worker_req.get('user_profile_context', {}).get('recent_context_path') == recent_context_path, 'user recent context missing from worker request'
     assert '【群聊上下文】' not in group_message, 'group context must be owned by memory packet, not a standalone block'

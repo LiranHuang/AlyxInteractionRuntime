@@ -111,30 +111,6 @@ def _canonical_group_id(group_id: Any) -> str:
 
 
 
-def _observed_group_chat_context_lines(payload: dict[str, Any]) -> list[str]:
-    if str(payload.get('task_type') or '').strip() != 'observed_group_chat':
-        return []
-    ctx = payload.get('observed_group_chat') if isinstance(payload.get('observed_group_chat'), dict) else {}
-    lines = [
-        '【旁听路径上下文】',
-        'route: observed_non_at_in_group_session',
-        f"source: {str(ctx.get('source') or 'qqa_observed_non_at_special')}",
-        f"decision_mode: {str(ctx.get('decision_mode') or 'autonomous_reply_or_silent')}",
-        'session_scope: current_group',
-        '说明: 这是注入当前群长期会话的非@旁听消息，用于判断是否需要稀有回复；不要把旁听消息误判为用户主动找 Alyx。',
-    ]
-    if bool(ctx.get('team_match_keyword_hit', False)):
-        lines.append('tool_intent: team_match_keyword_detected')
-    high_frequency = ctx.get('high_frequency_user_notice') if isinstance(ctx.get('high_frequency_user_notice'), dict) else {}
-    if bool(high_frequency.get('enabled', False)):
-        count = int(high_frequency.get('count') or 0)
-        threshold = int(high_frequency.get('threshold') or 10)
-        window_seconds = int(high_frequency.get('window_seconds') or 60)
-        lines.append(f'high_frequency_user_notice: 该用户近期发言频繁，{window_seconds}秒内已发送{count}条消息，超过阈值{threshold}条；图片、表情等非文本消息也已计数。')
-        lines.append('high_frequency_response_guidance: 结合最近上下文判断是否需要回应；如果只是低信息量刷屏、表情连发或普通闲聊，保持沉默。')
-    return lines
-
-
 def _current_user_id_from_payload(payload: dict[str, Any]) -> str:
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     return str(speaker.get('user_id') or '').strip()
@@ -1139,7 +1115,6 @@ def _message_text_for_payload(payload: dict) -> str:
         role_text = '/'.join([str(x) for x in roles if str(x).strip()][:3]) or 'normal'
         group_id = _canonical_group_id(speaker.get('group_id') or '')
         is_group = bool(group_id)
-        is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
         for fragment in fragments:
             plan.add(
@@ -1149,7 +1124,6 @@ def _message_text_for_payload(payload: dict) -> str:
                 priority=int(fragment['priority']),
                 selected_reason='plugin_declared_qqma_prompt_fragment',
             )
-        plan.add('observed_context', _observed_group_chat_context_lines(payload), source='payload.observed_group_chat', priority=30)
         plan.add('mentioned_users', _mentioned_user_context_lines(payload), source='payload.mentioned_users', priority=40)
         if quoted_present:
             quote_lines = ['【被引用内容】']
