@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from app.qqma_delivery_projection import runtime_from_events
-from qq_agent_service.app.knowledge_base_tools import read_static_knowledge, search_static_knowledge
+from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.openclaw_persistent_backend import _sanitize_manager_tool_observation
 
 
@@ -16,7 +16,7 @@ ACTIVE_SOURCES = (
     ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker.js',
     ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py',
     ROOT / 'app' / 'main.py',
-    ROOT / 'qq_agent_service' / 'app' / 'knowledge_base_tools.py',
+    ROOT / 'plugins' / 'memory' / 'static_knowledge.py',
     ROOT / 'qq_agent_service' / 'app' / 'manager_core.py',
 )
 

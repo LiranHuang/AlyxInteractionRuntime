@@ -11,7 +11,7 @@ from typing import Any
 
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
-from qq_agent_service.app.knowledge_base_tools import read_static_knowledge, search_static_knowledge
+from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
