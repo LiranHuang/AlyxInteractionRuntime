@@ -234,6 +234,67 @@ def relocate(args: argparse.Namespace) -> dict[str, Any]:
         con.close()
 
 
+def reassign_owner(args: argparse.Namespace) -> dict[str, Any]:
+    """Transfer one active artifact's write owner without changing its lifecycle."""
+    owner = str(args.owner or '').strip()
+    if not owner:
+        raise ValueError('artifact_owner_invalid')
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        meta = con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()
+        row = con.execute(
+            'SELECT owner,entry_revision FROM artifacts WHERE artifact_id=?', (args.artifact_id,)
+        ).fetchone()
+        if row is None:
+            raise RuntimeError('artifact_not_found')
+        current_global = int(meta['global_revision'])
+        current_entry = int(row['entry_revision'])
+        if current_global != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current_global}')
+        if current_entry != args.expected_entry_revision:
+            raise RuntimeError(f'entry_revision_conflict:{current_entry}')
+        previous_owner = str(row['owner'])
+        if previous_owner == owner:
+            raise RuntimeError('artifact_owner_unchanged')
+        now = _now()
+        committed_global = current_global + 1
+        committed_entry = current_entry + 1
+        event_evidence = json.dumps({
+            'from_owner': previous_owner,
+            'to_owner': owner,
+            'reason': str(args.evidence),
+        }, ensure_ascii=False, separators=(',', ':'))
+        con.execute(
+            'UPDATE artifacts SET owner=?,entry_revision=?,updated_at=? WHERE artifact_id=?',
+            (owner, committed_entry, now, args.artifact_id),
+        )
+        con.execute(
+            'UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1',
+            (committed_global, now),
+        )
+        con.execute('''INSERT INTO artifact_events(
+            artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+            committed_global_revision,committed_entry_revision,created_at,evidence
+        ) VALUES (?,?,?,?,?,?,?,?,?)''', (
+            args.artifact_id, args.actor, 'reassign_owner', current_global, current_entry,
+            committed_global, committed_entry, now, event_evidence,
+        ))
+        con.commit()
+        return {
+            'artifact_id': args.artifact_id,
+            'from_owner': previous_owner,
+            'owner': owner,
+            'global_revision': committed_global,
+            'entry_revision': committed_entry,
+        }
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
@@ -257,10 +318,16 @@ def main() -> int:
     move.add_argument('--actor', required=True); move.add_argument('--evidence', required=True)
     move.add_argument('--expected-global-revision', type=int, required=True)
     move.add_argument('--expected-entry-revision', type=int, required=True)
+    reassign = sub.add_parser('reassign-owner')
+    reassign.add_argument('--artifact-id', required=True); reassign.add_argument('--owner', required=True)
+    reassign.add_argument('--actor', required=True); reassign.add_argument('--evidence', required=True)
+    reassign.add_argument('--expected-global-revision', type=int, required=True)
+    reassign.add_argument('--expected-entry-revision', type=int, required=True)
     args = parser.parse_args()
     result = (
         init() if args.command == 'init' else status() if args.command == 'status' else
-        register(args) if args.command == 'register' else transition(args) if args.command == 'transition' else relocate(args)
+        register(args) if args.command == 'register' else transition(args) if args.command == 'transition' else
+        relocate(args) if args.command == 'relocate' else reassign_owner(args)
     )
     print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
 
