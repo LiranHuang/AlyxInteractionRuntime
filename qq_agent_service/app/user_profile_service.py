@@ -4289,7 +4289,13 @@ def get_user_external_identity(
     native_id = str(external_id or '').strip()
     if not uid or not provider_key:
         return None
-    profile = load_user_profile(uid)
+    path = _profile_path(uid)
+    if not path.exists():
+        return None
+    document = _read_json_dict(path)
+    if not document:
+        return None
+    profile = _runtime_profile_from_document(document, user_id=uid)
     external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
     rows = external_ids.get(provider_key) if isinstance(external_ids.get(provider_key), list) else []
     for row in rows:
