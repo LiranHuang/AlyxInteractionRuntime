@@ -16,6 +16,7 @@ def main() -> None:
     assert 'node:24.18.0-bookworm-slim' in dockerfile
     assert 'openclaw@${OPENCLAW_VERSION}' in dockerfile
     assert 'ALYX_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist' in dockerfile
+    assert 'chmod 0755 /opt/alyx/deploy/docker/entrypoint.sh' in dockerfile
     assert 'name: ${ALYX_INSTANCE:?set ALYX_INSTANCE to a unique AIR deployment name}' in compose
     assert 'worker:' in compose and 'air:' in compose
     assert 'account_reconciler:' in compose and 'command: ["reconcile-account"]' in compose
