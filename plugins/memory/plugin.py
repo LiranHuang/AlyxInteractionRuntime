@@ -99,7 +99,13 @@ class MemoryPlugin:
             elif operation == 'memory.manifest_load.v1':
                 result = load_knowledge_manifest()
             else:
-                result = {'available': True}
+                scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
+                group_id = str(payload.get('group_id') or '').strip()
+                enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
+                disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
+                default_enabled = str(scope.get('default') or 'enabled').strip().lower() == 'enabled'
+                available = (group_id not in disabled and (group_id in enabled or default_enabled)) if group_id else bool(scope.get('private_enabled', default_enabled))
+                result = {'available': available}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})
         if operation == KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={

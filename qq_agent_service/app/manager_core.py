@@ -669,11 +669,14 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     if task_type == 'unsafe':
         return '我不能提供这类信息喵。', audit_events
 
+    availability = _request_static_knowledge('memory.index_available.v1', {'group_id': str(group_id or '')})
+    knowledge_enabled = bool(availability.get('available'))
+    if task_type == 'knowledge_rebuild_command' and str(group_id or '').strip() and not knowledge_enabled:
+        task_type = 'chat'
     if task_type == 'knowledge_rebuild_command':
         if str(user_id or '') != MASTER_USER_ID:
             return '这个指令暂时只给主人开放喵。', audit_events
-        availability = _request_static_knowledge('memory.index_available.v1', {})
-        if not availability.get('available'):
+        if not knowledge_enabled:
             return '知识库插件当前不可用，请稍后重试喵。', audit_events
         manifest = rebuild_knowledge_manifest()
         if manifest.get('ok') is False:
@@ -686,10 +689,10 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
 
     knowledge_mode = _knowledge_mode()
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120]}})
-    if str(group_id or '').strip() and _looks_like_knowledge_query_for_gate(content) and not is_feature_enabled(group_id, 'knowledge'):
+    if knowledge_enabled and str(group_id or '').strip() and _looks_like_knowledge_query_for_gate(content) and not is_feature_enabled(group_id, 'knowledge'):
         audit_events.append({'event_type': 'knowledge_feature_denied', 'payload': {'group_id': str(group_id or ''), 'query': str(content or '')[:120], 'stage': 'precheck'}})
         return '该群暂未开启知识库功能喵。', audit_events
-    trigger_details = _knowledge_trigger_details(content)
+    trigger_details = _knowledge_trigger_details(content) if knowledge_enabled else {'triggered': False, 'mode': '', 'matched_terms': []}
     is_knowledge_query = bool(trigger_details.get('triggered'))
     if is_knowledge_query and str(group_id or '').strip() and not is_feature_enabled(group_id, 'knowledge'):
         audit_events.append({'event_type': 'knowledge_feature_denied', 'payload': {'group_id': str(group_id or ''), 'query': str(content or '')[:120]}})
@@ -769,7 +772,7 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
         'search_context': search_context or None,
         'knowledge_context': knowledge_context if (qqagent_retrieval_enabled and knowledge_mode != 'native_tool') else [],
         'answer_draft': answer_draft if (answer_draft_enabled and knowledge_mode != 'native_tool') else '',
-        'knowledge_memory_miss': False if knowledge_mode in {'qqmanager_only', 'native_tool'} else (knowledge_retrieval_required(content) and not bool(knowledge_context)),
+        'knowledge_memory_miss': False if not knowledge_enabled or knowledge_mode in {'qqmanager_only', 'native_tool'} else (knowledge_retrieval_required(content) and not bool(knowledge_context)),
         'knowledge_mode': knowledge_mode,
         'knowledge_native_tool_expected': bool(is_knowledge_query and knowledge_mode == 'native_tool') if knowledge_mode in {'qqmanager_only', 'native_tool'} else bool(is_knowledge_query and knowledge_mode in {'qqmanager_tool', 'hybrid'}),
         'knowledge_native_tool_status': native_tool_status,

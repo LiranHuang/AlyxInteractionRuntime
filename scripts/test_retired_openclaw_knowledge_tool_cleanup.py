@@ -114,6 +114,31 @@ def test_legacy_manager_dialogue_does_not_write_retired_memory(monkeypatch) -> N
     assert not any(event['event_type'] == 'long_term_memory_periodic_update' for event in events)
 
 
+def test_disabled_memory_scope_does_not_intercept_group_dialogue(monkeypatch) -> None:
+    from qq_agent_service.app import manager_core
+
+    plugin = MemoryPlugin(config={'scope': {'default': 'disabled', 'enabled_groups': ['enabled'], 'disabled_groups': ['disabled']}})
+    def dispatch(_plugin, operation, payload):
+        return plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+        })).to_legacy()['decision']
+    monkeypatch.setattr(manager_core, 'request_plugin_decision', dispatch)
+    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'native_tool'}})
+    monkeypatch.setattr(manager_core, 'is_feature_enabled', lambda *_args: False)
+    monkeypatch.setattr(manager_core, '_knowledge_trigger_details', lambda _content: {'triggered': True, 'mode': 'test', 'matched_terms': []})
+    calls = []
+    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda payload, _timeout: calls.append(payload) or {'reply': 'ok', 'backend_used': 'test'})
+    reply, events = manager_core.generate_reply('铁血军团是什么', [], 'u1', 'disabled')
+    assert reply == 'ok' and len(calls) == 1
+    assert not any(event['event_type'] == 'knowledge_feature_denied' for event in events)
+    assert calls[0]['knowledge_context'] == [] and calls[0]['knowledge_memory_miss'] is False
+    reply, _events = manager_core.generate_reply('重建知识库索引', [], 'u1', 'disabled')
+    assert reply == 'ok' and len(calls) == 2 and calls[1]['task_type'] == 'chat'
+    reply, events = manager_core.generate_reply('铁血军团是什么', [], 'u1', 'enabled')
+    assert '未开启知识库' in reply and len(calls) == 2
+    assert any(event['event_type'] == 'knowledge_feature_denied' for event in events)
+
+
 def test_generic_observation_survives_without_retired_tool_fields() -> None:
     observation = _sanitize_manager_tool_observation({
         'memory_search_called': True,
