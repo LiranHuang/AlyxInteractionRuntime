@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import embed_texts
-from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path, parse_group_memory_entries
+from plugins.memory.group_memory import group_memory_path, parse_group_memory_entries
 from qq_agent_service.app.time_service import BEIJING_TZ
 
 SOURCE = 'group_memory_today_nomic'

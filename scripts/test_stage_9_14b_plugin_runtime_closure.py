@@ -3552,6 +3552,7 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     assert 'memory.record_forward_incident.v1' not in source
     assert "shared_resolve_configured_admitted_message_action_receipt('forward-incident-record'" in source
     assert 'from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
+    assert 'from plugins.memory.forward_incident_index import record_forward_incident' not in source
     assert 'FORWARD_INCIDENT_OPERATION' in memory_source
     assert 'def record_forward_incident(payload:' in memory_source
 

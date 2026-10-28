@@ -8,8 +8,8 @@ from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
-from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
-from qq_agent_service.app.qqma_memory_v2.group_memory import append_group_memory
+from plugins.memory.forward_incident_index import record_forward_incident
+from plugins.memory.group_memory import append_group_memory
 from plugins.memory.group_recent_context import record_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import append_user_memory
 from plugins.memory.user_recent_context import record_user_recent_context

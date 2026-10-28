@@ -21,7 +21,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     memory_v2_status,
     run_l2_semantic_quality_review,
 )
-from qq_agent_service.app.qqma_memory_v2.group_memory import parse_group_memory_entries
+from plugins.memory.group_memory import parse_group_memory_entries
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     group_profile_root,
     l3_kg_db_path,

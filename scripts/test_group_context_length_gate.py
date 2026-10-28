@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.qqma_memory_v2 import group_memory
+from plugins.memory import group_memory
 from plugins.memory import group_recent_context
 
 

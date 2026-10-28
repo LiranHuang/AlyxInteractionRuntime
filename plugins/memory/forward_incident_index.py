@@ -1,3 +1,4 @@
+"""Memory plugin index for forwarded-message incidents."""
 from __future__ import annotations
 
 import hashlib

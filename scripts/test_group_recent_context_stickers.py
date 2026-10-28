@@ -13,7 +13,7 @@ sys.path.append(str(ROOT / 'qq_agent_service'))
 import app.main as main
 from plugins.memory import plugin as memory_plugin
 from qqa_plugin_sdk import PluginContext, PluginServices
-from qq_agent_service.app.qqma_memory_v2 import group_memory
+from plugins.memory import group_memory
 
 
 class Patch:

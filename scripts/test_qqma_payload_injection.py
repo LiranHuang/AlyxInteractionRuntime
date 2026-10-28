@@ -9,7 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
-from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
+from plugins.memory.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
     _build_worker_request,
     _extra_system_prompt_for_payload,
