@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import _fair_allocate_recall_candidates, build_memory_recall_query, recall_l2_for_front_prompt, render_front_memory_sections
+from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import _fair_allocate_recall_candidates, build_memory_recall_query, build_memory_recall_query_plan, recall_l2_for_front_prompt, render_front_memory_sections
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
@@ -49,14 +49,17 @@ def assemble_qqma_tick_memory_prompt(
     topic_query = _topic_query(selected_group_entries, fallback=current_text)
     candidates = _candidate_user_ids(candidate_user_ids or [], selected_group_entries, limit=DEFAULT_CANDIDATE_LIMIT)
     recall_query = build_memory_recall_query(user_id='', current_text=topic_query, include_user_profile_terms=False)
-    # Tick/proactive uses the same scoped single-model vector recall as replies.
-    group_l2_packet = recall_l2_for_front_prompt(user_id='', group_id=gid, query=recall_query)
+    identity_plan = build_memory_recall_query_plan(user_id='', group_id=gid, current_text=topic_query, include_user_profile_terms=False, use_llm_query_rewrite=False)
+    batch_subjects = list(dict.fromkeys([*candidates, *(identity_plan.get('resolved_subject_user_ids') or [])]))[:6]
+    batch_plan = {'raw_text': topic_query, 'resolved_subject_user_ids': batch_subjects, 'subject_match_mode': 'tick_batch'}
+    # Keep the original topic for the shared semantic relevance decision.
+    group_l2_packet = recall_l2_for_front_prompt(user_id='', group_id=gid, query=topic_query, query_plan=batch_plan)
     group_l2 = group_l2_packet.get('items') if isinstance(group_l2_packet.get('items'), list) else []
-    candidate_l2 = _candidate_l2(candidates, current_group_id=gid, query=recall_query)
+    candidate_l2 = _candidate_l2(candidates, current_group_id=gid, query=topic_query)
     stable = _dedupe_memory_items([*group_l2, *candidate_l2], text_key='content', limit=8)
     long_term = _dedupe_memory_items([
-        *recall_l3_group_profile(group_id=gid, query=recall_query, top_k=3, prompt_budget_chars=520, seed_l2_items=stable),
-        *_candidate_l3(candidates, query=recall_query, seed_l2_items=candidate_l2),
+        *recall_l3_group_profile(group_id=gid, query=topic_query, top_k=3, prompt_budget_chars=520, seed_l2_items=stable, resolved_subject_user_ids=batch_subjects, subject_match_mode='tick_batch'),
+        *_candidate_l3(candidates, query=topic_query, seed_l2_items=candidate_l2),
     ], text_key='text', limit=6)
     stable, long_term = _fair_allocate_recall_candidates(stable, long_term, total=6)
     temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid, limit=(len(explicit_ids) if explicit_batch else 4))
@@ -215,7 +218,7 @@ def _candidate_l2(candidate_user_ids: list[str], *, current_group_id: str, query
         for item in recalled:
             if str(item.get('subject_user_id') or '') != uid:
                 continue
-            if str(item.get('group_id') or '') != current_group_id:
+            if str(item.get('group_id') or '') not in ('', current_group_id):
                 continue
             out.append(item)
     return out
@@ -417,7 +420,7 @@ def _dedupe_memory_items(items: list[dict[str, Any]], *, text_key: str, limit: i
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in items:
-        key = f"{item.get('subject_user_id') or item.get('profile_user_id') or ''}:{_norm(item.get(text_key))}"
+        key = f"{item.get('subject_user_id') or item.get('profile_user_id') or ''}:{item.get('group_id') or ''}:{item.get('scope') or ''}:{','.join(sorted(str(x) for x in item.get('subject_user_ids') or []))}:{_norm(item.get(text_key))}"
         if not key.strip(':') or key in seen:
             continue
         seen.add(key)

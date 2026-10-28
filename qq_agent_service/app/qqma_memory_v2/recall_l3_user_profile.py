@@ -11,6 +11,7 @@ from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text, embed_texts
 from qq_agent_service.app.qqma_memory_v2.recall_query_guard import should_skip_recall_query
+from qq_agent_service.app.qqma_memory_v2.recall_hybrid import lexical_relevance, rerank_and_admit
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
     GROUP_SECTIONS,
     connect_l3_kg,
@@ -24,12 +25,9 @@ from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
 )
 
 DEFAULT_TOP_K = 6
-DEFAULT_MIN_SCORE = 0.45
+DEFAULT_MIN_SCORE = 0.20
 DEFAULT_PROMPT_BUDGET_CHARS = 1000
 SEMANTIC_ONLY_MIN_SCORE = 0.45
-# Nomic-only unrelated-query abstention, calibrated above the low-signal guard.
-ABSTENTION_MIN_SCORE = 0.52
-ABSTENTION_MIN_MARGIN = 0.025
 KG_BFS_MAX_DEPTH = 2
 KG_BFS_TIMEOUT_MS = 35
 KG_BFS_MAX_SEED_NODES = 24
@@ -85,6 +83,7 @@ def recall_l3_user_profile(
     seed_l2_items: list[dict[str, Any]] | None = None,
     kg_db_path: Path | None = None,
     resolved_subject_user_ids: list[str] | None = None,
+    diagnostics: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     uid = _safe_id(user_id)
     q = ' '.join(str(query or '').split())
@@ -95,21 +94,22 @@ def recall_l3_user_profile(
     path = user_profile_path(uid, root=profile_root_path)
     profile = _read_profile(path, user_id=uid) if path.exists() else {}
     items = _flatten_profile_items(profile) if profile else []
-    query_vec = embed_text(q)
-    item_vectors = _document_vectors(items)
+    try:
+        query_vec = embed_text(q)
+        item_vectors = _document_vectors(items)
+    except Exception:
+        query_vec = []
+        item_vectors = [[] for _ in items]
     del seed_l2_items, kg_path
     scored: list[dict[str, Any]] = []
     for item, item_vec in zip(items, item_vectors):
         score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec)
-        if score < float(min_score):
-            continue
         item['score'] = round(score, 4)
         item['rank_score'] = round(min(1.0, score + _profile_scope_priority(item, current_user_id=uid, resolved_subject_user_ids=resolved_subject_user_ids)), 4)
         item['source'] = 'recall_l3_user_profile'
         item['recall_path'] = recall_path
         scored.append(item)
-    scored = _apply_semantic_abstention(scored)
-    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
+    scored = _hybrid_profile_admission(q, scored, min_score=min_score, diagnostics=diagnostics, anchor_subjects=[uid])
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
     return returned
 
@@ -126,6 +126,7 @@ def debug_recall_l3_profile(
     kg_db_path: Path | None = None,
 ) -> dict[str, Any]:
     started = time.time()
+    decisions: list[dict[str, Any]] = []
     if group_id:
         items = recall_l3_group_profile(
             group_id=group_id,
@@ -135,6 +136,7 @@ def debug_recall_l3_profile(
             prompt_budget_chars=prompt_budget_chars,
             profile_root=profile_root,
             kg_db_path=kg_db_path,
+            diagnostics=decisions,
         )
         profile = _read_group_profile(group_profile_path(_safe_id(group_id), root=profile_root or group_profile_root()), group_id=_safe_id(group_id))
         layer = 'L3_group_profile'
@@ -149,6 +151,7 @@ def debug_recall_l3_profile(
             prompt_budget_chars=prompt_budget_chars,
             profile_root=profile_root,
             kg_db_path=kg_db_path,
+            diagnostics=decisions,
         )
         profile = _read_profile(user_profile_path(_safe_id(user_id), root=profile_root or user_profile_root()), user_id=_safe_id(user_id))
         layer = 'L3_user_profile'
@@ -162,6 +165,7 @@ def debug_recall_l3_profile(
         'embedding_backend': EMBEDDING_BACKEND,
         'l3_kg': l3_kg_status(kg_path=kg_db_path),
         'returned_count': len(items),
+        'admission_decisions': decisions,
         'top_k': max(1, int(top_k or DEFAULT_TOP_K)),
         'min_score': float(min_score),
         'prompt_budget_chars': int(prompt_budget_chars),
@@ -182,6 +186,8 @@ def recall_l3_group_profile(
     kg_db_path: Path | None = None,
     current_user_id: str | None = None,
     resolved_subject_user_ids: list[str] | None = None,
+    diagnostics: list[dict[str, Any]] | None = None,
+    subject_match_mode: str = '',
 ) -> list[dict[str, Any]]:
     gid = _safe_id(group_id)
     q = ' '.join(str(query or '').split())
@@ -192,23 +198,50 @@ def recall_l3_group_profile(
     path = group_profile_path(gid, root=profile_root_path)
     profile = _read_group_profile(path, group_id=gid) if path.exists() else {}
     items = _flatten_group_profile_items(profile) if profile else []
-    query_vec = embed_text(q)
-    item_vectors = _document_vectors(items)
+    resolved = {_safe_id(value) for value in resolved_subject_user_ids or [] if _safe_id(value)}
+    if resolved:
+        retained = []
+        for item in items:
+            endpoints = {str(value) for value in item.get('subject_user_ids') or []}
+            matches = endpoints.issubset(resolved) if subject_match_mode == 'tick_batch' else resolved.issubset(endpoints)
+            if str(item.get('type') or '') == 'relationships' and (not endpoints or not matches):
+                if diagnostics is not None:
+                    diagnostics.append({'id': str(item.get('id') or ''), 'decision': 'rejected', 'reason': 'relation_subject_mismatch', 'score': None})
+                continue
+            retained.append(item)
+        items = retained
+    try:
+        query_vec = embed_text(q)
+        item_vectors = _document_vectors(items)
+    except Exception:
+        query_vec = []
+        item_vectors = [[] for _ in items]
     del seed_l2_items, kg_path
     scored: list[dict[str, Any]] = []
     for item, item_vec in zip(items, item_vectors):
         score, recall_path = _score_item(item, query=q, query_vec=query_vec, document_vec=item_vec)
-        if score < float(min_score):
-            continue
         item['score'] = round(score, 4)
         item['rank_score'] = round(min(1.0, score + _profile_scope_priority(item, current_user_id=current_user_id, resolved_subject_user_ids=resolved_subject_user_ids)), 4)
         item['source'] = 'recall_l3_group_profile'
         item['recall_path'] = recall_path
         scored.append(item)
-    scored = _apply_semantic_abstention(scored)
-    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('updated_at') or '')), reverse=True)
+    scored = _hybrid_profile_admission(q, scored, min_score=min_score, diagnostics=diagnostics, anchor_subjects=list(resolved))
     returned = _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or 4)), prompt_budget_chars=max(200, int(prompt_budget_chars or 800)))
     return returned
+
+
+def _hybrid_profile_admission(query: str, items: list[dict[str, Any]], *, min_score: float, diagnostics: list[dict[str, Any]] | None = None, anchor_subjects: list[str] | None = None) -> list[dict[str, Any]]:
+    """Union semantic and lexical profile candidates before shared admission."""
+    semantic = sorted(items, key=lambda x: float(x.get('score') or 0.0), reverse=True)[:24]
+    lexical = sorted(items, key=lambda x: lexical_relevance(query, str(x.get('text') or '')), reverse=True)[:24]
+    candidates: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in [*semantic, *lexical]:
+        marker = id(item)
+        if marker not in seen:
+            seen.add(marker)
+            candidates.append(item)
+    return rerank_and_admit(query, candidates, min_score=min_score, diagnostics=diagnostics, anchor_subjects=anchor_subjects)
 
 
 def inspect_l3_profile(
@@ -388,18 +421,6 @@ def _score_item(item: dict[str, Any], *, query: str, query_vec: list[float], doc
     """L3 ranking is cosine similarity from the same configured L2 model."""
     del item, query, expansion
     return _cosine(query_vec, document_vec), 'profile_direct'
-
-
-def _apply_semantic_abstention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Use only Nomic score and margin; no lexical or anchor gate."""
-    if not items:
-        return []
-    scores = sorted((float(item.get('score') or 0.0) for item in items), reverse=True)
-    top = scores[0]
-    margin = top - scores[1] if len(scores) > 1 else top
-    if top < ABSTENTION_MIN_SCORE and margin < ABSTENTION_MIN_MARGIN:
-        return []
-    return items
 
 
 def _has_recall_anchor(
@@ -1119,7 +1140,8 @@ def _dedupe_key(item: dict[str, Any]) -> str:
         text = str(item.get('text') or '')
         text = text.split('（来源：', 1)[0]
         return f"{item_type}:text:{' '.join(text.lower().split())}"
-    return f"{item_type}:{' '.join(str(item.get('text') or '').lower().split())}"
+    subjects = ','.join(sorted(str(x) for x in item.get('subject_user_ids') or []))
+    return f"{item_type}:{item.get('subject_user_id') or ''}:{item.get('group_id') or ''}:{subjects}:{' '.join(str(item.get('text') or '').lower().split())}"
 
 
 def _trim_budget(items: list[dict[str, Any]], *, top_k: int, prompt_budget_chars: int) -> list[dict[str, Any]]:

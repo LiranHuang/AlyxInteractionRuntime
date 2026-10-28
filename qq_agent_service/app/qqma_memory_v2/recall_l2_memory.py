@@ -10,15 +10,12 @@ from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, L2_VECTOR_INDEX_BACKEND, L2_VECTOR_INDEX_NUMPY_BACKEND, connect_l2, embed_text, l2_db_path, l2_faiss_index_path, l2_vector_index_path, l2_vector_index_status
 from qq_agent_service.app.qqma_memory_v2.recall_query_guard import should_skip_recall_query
+from qq_agent_service.app.qqma_memory_v2.recall_hybrid import informative_terms, lexical_relevance, rerank_and_admit
 
 DEFAULT_TOP_K = 6
-DEFAULT_MIN_SCORE = 0.45
+DEFAULT_MIN_SCORE = 0.20
 DEFAULT_PROMPT_BUDGET_CHARS = 1200
 SEMANTIC_ONLY_MIN_SCORE = 0.45
-# Nomic-only abstention calibration.  Scope is a ranking preference, never an
-# access filter: group facts belonging to another speaker remain eligible.
-ABSTENTION_MIN_SCORE = 0.52
-ABSTENTION_MIN_MARGIN = 0.025
 # Ranking preferences are deliberately small additions to cosine similarity: all
 # candidates that passed scope and the semantic threshold remain eligible.
 CURRENT_SUBJECT_SCOPE_BONUS = 0.080
@@ -46,6 +43,7 @@ def recall_l2_memory(
     db_path: Path | None = None,
     query_plan: dict[str, Any] | None = None,
     use_vector_index: bool = True,
+    diagnostics: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     context = _recall_context(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
     if not context['query'] or should_skip_recall_query(context['query']):
@@ -53,32 +51,80 @@ def recall_l2_memory(
     path = db_path or l2_db_path()
     if not path.exists():
         return []
-    query_vec = _embed_query_text(context['query'])
+    raw_query = str(context['query_plan'].get('relevance_query') or context['query_plan'].get('raw_text') or context['query'])
+    try:
+        query_vec = _embed_query_text(raw_query)
+    except Exception:
+        query_vec = []
     con = connect_l2(path)
     try:
-        rows, candidate_source = _candidate_rows_for_context(
-            con,
-            path=path,
-            context=context,
-            query_vec=query_vec,
-            use_vector_index=use_vector_index,
-            candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
-        )
+        if query_vec:
+            rows, candidate_source = _candidate_rows_for_context(
+                con,
+                path=path,
+                context=context,
+                query_vec=query_vec,
+                use_vector_index=use_vector_index,
+                candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
+            )
+        else:
+            rows, candidate_source = [], 'lexical_embedding_unavailable'
+        lexical_rows = _candidate_rows(con, uid=context['uid'], gid=context['gid'], target_user_ids=context['target_user_ids'], query=raw_query)
+        relation_rows = _relation_rows(con, gid=context['gid'], target_user_ids=context['target_user_ids'])
     finally:
         con.close()
+    if candidate_source == 'sql_tail':
+        # A missing index must not let the first 240 chronological rows crowd
+        # the lexical lane out of the bounded cross-encoder candidate set.
+        def stored_similarity(row: sqlite3.Row) -> float:
+            try:
+                return _cosine(query_vec, [float(x) for x in _json_list(row['embedding_json'])])
+            except (TypeError, ValueError):
+                return 0.0
+        rows.sort(key=stored_similarity, reverse=True)
+        rows = rows[:max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4)]
     scored: list[dict[str, Any]] = []
-    for row in rows:
+    seen_ids: set[str] = set()
+    vector_ids = {str(row['id']) for row in rows}
+    lexical_rows.sort(key=lambda row: lexical_relevance(raw_query, str(row['content'] or '')), reverse=True)
+    relation_rows.sort(key=lambda row: lexical_relevance(raw_query, str(row['content'] or '')), reverse=True)
+    for row in [*rows[:24], *lexical_rows[:12], *relation_rows[:12]]:
         item = _row_to_item(row)
-        score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
-        if score < float(min_score):
+        if item['id'] in seen_ids:
             continue
+        seen_ids.add(item['id'])
+        if not item.get('metadata_valid'):
+            if diagnostics is not None:
+                diagnostics.append({'id': item['id'], 'decision': 'rejected', 'reason': 'invalid_metadata', 'score': None})
+            continue
+        speaker_query = str(context['query_plan'].get('raw_text') or raw_query)
+        resolved = context['resolved_subject_user_ids']
+        required_subjects = (context['target_user_ids'] if '我' in speaker_query else resolved) if resolved or '我' in speaker_query else []
+        relation_subjects = item.get('subject_user_ids') or []
+        if item.get('type') == 'user_relation' and not item.get('relation_valid'):
+            if diagnostics is not None:
+                diagnostics.append({'id': item['id'], 'decision': 'rejected', 'reason': 'invalid_relation_scope_or_endpoints', 'score': None})
+            continue
+        if context['query_plan'].get('subject_match_mode') == 'tick_batch':
+            relation_matches = not required_subjects or set(relation_subjects).issubset(required_subjects)
+        else:
+            relation_matches = not required_subjects or set(required_subjects).issubset(relation_subjects)
+        if item.get('type') == 'user_relation' and (len(relation_subjects) != 2 or not relation_matches):
+            if diagnostics is not None:
+                diagnostics.append({'id': item['id'], 'decision': 'rejected', 'reason': 'relation_subject_mismatch', 'score': None})
+            continue
+        if required_subjects and item['subject_user_id'] and item['subject_user_id'] not in required_subjects:
+            if diagnostics is not None:
+                diagnostics.append({'id': item['id'], 'decision': 'rejected', 'reason': 'subject_mismatch', 'score': None})
+            continue
+        score = _score_item(item, query=raw_query, query_vec=query_vec, context=context) if query_vec else 0.0
         item['score'] = round(score, 4)
         item['source'] = 'recall_l2_memory'
         item['embedding_backend'] = EMBEDDING_BACKEND
-        item['candidate_source'] = candidate_source
+        item['candidate_source'] = candidate_source if item['id'] in vector_ids else ('relation' if item.get('type') == 'user_relation' else 'lexical')
         scored.append(item)
-    scored = _apply_semantic_abstention(scored)
-    scored.sort(key=lambda item: (float(item.get('rank_score') or item.get('score') or 0.0), float(item.get('confidence') or 0.0), str(item.get('last_seen_at') or '')), reverse=True)
+    anchors = context['resolved_subject_user_ids'] or ([context['uid']] if context['uid'] else [])
+    scored = rerank_and_admit(raw_query, scored, min_score=min_score, diagnostics=diagnostics, anchor_subjects=anchors)
     return _trim_budget(_dedupe(scored), top_k=max(1, int(top_k or DEFAULT_TOP_K)), prompt_budget_chars=max(200, int(prompt_budget_chars or DEFAULT_PROMPT_BUDGET_CHARS)))
 
 
@@ -98,6 +144,7 @@ def debug_recall_l2_memory(
     q = context['query']
     started = time.time()
     path = db_path or l2_db_path()
+    decisions: list[dict[str, Any]] = []
     items = recall_l2_memory(
         user_id=context['uid'],
         group_id=context['gid'],
@@ -108,6 +155,7 @@ def debug_recall_l2_memory(
         db_path=path,
         query_plan=context['query_plan'],
         use_vector_index=use_vector_index,
+        diagnostics=decisions,
     )
     candidate_count = 0
     candidate_source = 'none'
@@ -116,17 +164,26 @@ def debug_recall_l2_memory(
     if path.exists() and q and not should_skip_recall_query(q):
         con = connect_l2(path)
         try:
-            query_vec = _embed_query_text(q)
-            rows, candidate_source = _candidate_rows_for_context(
-                con,
-                path=path,
-                context=context,
-                query_vec=query_vec,
-                use_vector_index=use_vector_index,
-                candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
-            )
-            candidate_count = len(rows)
-            dropped_reasons = _debug_drop_reasons(rows, context=context, query_vec=query_vec, min_score=min_score)
+            try:
+                query_vec = _embed_query_text(q)
+            except Exception:
+                query_vec = []
+            if not query_vec:
+                rows = _candidate_rows(con, uid=context['uid'], gid=context['gid'], target_user_ids=context['target_user_ids'], query=q)
+                candidate_source = 'lexical_embedding_unavailable'
+            else:
+                rows, candidate_source = _candidate_rows_for_context(
+                    con,
+                    path=path,
+                    context=context,
+                    query_vec=query_vec,
+                    use_vector_index=use_vector_index,
+                    candidate_limit=max(DEFAULT_INDEX_CANDIDATE_LIMIT, int(top_k or DEFAULT_TOP_K) * 4),
+                )
+            lexical_rows = _candidate_rows(con, uid=context['uid'], gid=context['gid'], target_user_ids=context['target_user_ids'], query=str(context['query_plan'].get('raw_text') or q))
+            candidate_count = len({str(row['id']) for row in [*rows, *lexical_rows]})
+            if query_vec:
+                candidate_source += '+lexical'
         finally:
             con.close()
     return {
@@ -141,6 +198,7 @@ def debug_recall_l2_memory(
         'candidate_source': candidate_source,
         'candidate_count': candidate_count,
         'dropped_reasons': dropped_reasons,
+        'admission_decisions': decisions,
         'l2_vector_index': index_status,
         'returned_count': len(items),
         'top_k': max(1, int(top_k or DEFAULT_TOP_K)),
@@ -392,7 +450,7 @@ def _index_scope_mask(*, subject_user_ids: Any, group_ids: Any, scopes: Any, con
     if gid:
         return (group_ids == gid) | private_for_targets
     if target_user_ids:
-        return private_for_targets
+        return np.isin(subject_user_ids, target_user_ids)
     return np.zeros(len(subject_user_ids), dtype=bool)
 def _rows_by_ids(con: sqlite3.Connection, ids: list[str], *, vector_scores: dict[str, float] | None = None) -> list[Any]:
     if not ids:
@@ -426,7 +484,7 @@ def _rows_by_ids(con: sqlite3.Connection, ids: list[str], *, vector_scores: dict
     return ordered
 
 
-def _candidate_rows(con: sqlite3.Connection, *, uid: str, gid: str, target_user_ids: list[str] | None = None) -> list[sqlite3.Row]:
+def _candidate_rows(con: sqlite3.Connection, *, uid: str, gid: str, target_user_ids: list[str] | None = None, query: str = '') -> list[sqlite3.Row]:
     scoped_user_ids = _dedupe_ids([uid, *(target_user_ids or [])])
     private_clause = ''
     parameters: list[str] = []
@@ -437,13 +495,44 @@ def _candidate_rows(con: sqlite3.Connection, *, uid: str, gid: str, target_user_
     if gid:
         where = "group_id = ?" + (f" OR {private_clause}" if private_clause else '')
         parameters.insert(0, gid)
-    elif private_clause:
-        where = private_clause
+    elif scoped_user_ids:
+        placeholders = ','.join('?' for _ in scoped_user_ids)
+        where = f'subject_user_id IN ({placeholders})'
+        parameters = list(scoped_user_ids)
     else:
         return []
+    terms = sorted(informative_terms(query), key=lambda term: (-len(term), term))[:24]
+    lexical_clause = ''
+    ordering = 'last_seen_at DESC'
+    if query:
+        if not terms:
+            return []
+        lexical_clause = ' AND (' + ' OR '.join('instr(lower(content), ?) > 0' for _ in terms) + ')'
+        parameters.extend(terms)
+        ordering = '(' + ' + '.join('(instr(lower(content), ?) > 0)' for _ in terms) + ') DESC, last_seen_at DESC'
+        parameters.extend(terms)
     return list(con.execute(
-        f"SELECT * FROM l2_items WHERE status = 'active' AND ({where}) ORDER BY last_seen_at DESC LIMIT 240",
+        f"SELECT * FROM l2_items WHERE status = 'active' AND ({where}){lexical_clause} ORDER BY {ordering} LIMIT 240",
         parameters,
+    ))
+
+
+def _relation_rows(con: sqlite3.Connection, *, gid: str, target_user_ids: list[str]) -> list[sqlite3.Row]:
+    """Fetch only group-owned relationships involving an authorised subject."""
+    subjects = _dedupe_ids(target_user_ids)
+    if not subjects:
+        return []
+    placeholders = ','.join('?' for _ in subjects)
+    params: list[str] = list(subjects)
+    group_clause = ''
+    if gid:
+        group_clause = ' AND group_id = ?'
+        params.append(gid)
+    return list(con.execute(
+        f"""SELECT * FROM l2_items WHERE status = 'active' AND scope = 'group' AND group_id != '' AND json_valid(metadata_json)
+        AND json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{{}}' END, '$.memory_kind') = 'user_relation'
+        AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(l2_items.metadata_json) THEN l2_items.metadata_json ELSE '{{}}' END, '$.related_user_ids') WHERE value IN ({placeholders}))
+        {group_clause} ORDER BY last_seen_at DESC LIMIT 96""", params,
     ))
 def _active_group_ids_for_user(con: sqlite3.Connection, *, uid: str) -> list[str]:
     return _active_group_ids_for_users(con, user_ids={uid})
@@ -475,12 +564,23 @@ def _row_to_item(row: Any) -> dict[str, Any]:
     def value(key: str) -> Any:
         return row.get(key) if is_mapping else row[key]
 
-    metadata = _json_dict(value('metadata_json')) if 'metadata_json' in keys else {}
+    try:
+        metadata = json.loads(str(value('metadata_json') or '{}')) if 'metadata_json' in keys else {}
+        metadata_valid = isinstance(metadata, dict)
+    except (TypeError, ValueError):
+        metadata, metadata_valid = {}, False
+    if not metadata_valid:
+        metadata = {}
     memory_kind = str(metadata.get('memory_kind') or 'user_fact').strip().lower()
+    related = metadata.get('related_user_ids')
+    relation_subjects = _dedupe_ids(related) if memory_kind == 'user_relation' and isinstance(related, list) else []
+    relation_valid = memory_kind == 'user_relation' and str(value('scope') or '') == 'group' and bool(str(value('group_id') or '')) and isinstance(related, list) and len(related) == 2 and len(relation_subjects) == 2 and all(_safe_id(x) == str(x).strip() for x in related)
     return {
         'id': str(value('id') or ''),
         'content': str(value('content') or ''),
         'subject_user_id': str(value('subject_user_id') or ''),
+        'subject_user_ids': relation_subjects,
+        'relation_valid': relation_valid,
         'group_id': str(value('group_id') or ''),
         'scope': str(value('scope') or ''),
         'confidence': float(value('confidence') or 0.0),
@@ -490,10 +590,13 @@ def _row_to_item(row: Any) -> dict[str, Any]:
         'last_seen_at': str(value('last_seen_at') or ''),
         'quality_flags': _json_list(value('quality_flags_json')),
         'metadata': metadata,
+        'metadata_valid': metadata_valid,
         'embedding': [] if '_vector_score' in keys else _json_list(value('embedding_json')),
         'vector_score': float(value('_vector_score')) if '_vector_score' in keys else None,
         'type': (
-            'group_lexicon'
+            'user_relation'
+            if memory_kind == 'user_relation'
+            else 'group_lexicon'
             if memory_kind == 'group_lexicon'
             else 'l2_salient_event'
             if memory_kind == 'salient_event'
@@ -544,31 +647,6 @@ def _scope_priority(item: dict[str, Any], context: dict[str, Any]) -> float:
     if str(item.get('scope') or '') == 'group' and (item_type in {'group_rule', 'rule'} or str(metadata.get('section') or '') == 'rules'):
         return SAME_GROUP_RULE_SCOPE_BONUS
     return 0.0
-
-def _apply_semantic_abstention(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Reject unrelated batches using only Nomic score and top-score margin."""
-    if not items:
-        return []
-    scores = sorted((float(item.get('score') or 0.0) for item in items), reverse=True)
-    top = scores[0]
-    margin = top - scores[1] if len(scores) > 1 else top
-    if top < ABSTENTION_MIN_SCORE and margin < ABSTENTION_MIN_MARGIN:
-        return []
-    return items
-
-def _debug_drop_reasons(rows: list[sqlite3.Row], *, context: dict[str, Any], query_vec: list[float], min_score: float) -> dict[str, int]:
-    reasons: dict[str, int] = {}
-    for row in rows:
-        item = _row_to_item(row)
-        score = _score_item(item, query=context['query'], query_vec=query_vec, context=context)
-        if score < float(min_score):
-            reasons['below_min_score'] = reasons.get('below_min_score', 0) + 1
-            continue
-        reasons['selected_before_budget'] = reasons.get('selected_before_budget', 0) + 1
-    if not rows:
-        reasons['no_scoped_candidates'] = 1
-    return reasons
-
 
 def _cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
@@ -624,10 +702,11 @@ def _subject_binding_anchor_terms(context: dict[str, Any]) -> set[str]:
 
 def _dedupe(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str, str, tuple[str, ...]]] = set()
     for item in items:
-        key = ' '.join(str(item.get('content') or '').lower().split())
-        if not key or key in seen:
+        content = ' '.join(str(item.get('content') or '').lower().split())
+        key = (content, str(item.get('subject_user_id') or ''), str(item.get('group_id') or ''), str(item.get('scope') or ''), tuple(sorted(item.get('subject_user_ids') or [])))
+        if not content or key in seen:
             continue
         seen.add(key)
         out.append(item)

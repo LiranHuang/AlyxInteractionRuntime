@@ -86,9 +86,8 @@ _PROFILE_TERM_HINTS = {
 }
 OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 PROMPT_MEMORY_MIN_SCORE = 0.40
-L2_RECALL_BACKEND_LOCAL = 'single_model_vector'
+L2_RECALL_BACKEND_LOCAL = 'hybrid_local_rerank'
 RECALL_COMBINED_TOP_K = 6
-RECALL_FAIR_MIN_PER_LAYER = 2
 _LLM_QUERY_REWRITE_CACHE: dict[str, tuple[float, str]] = {}
 _ALIAS_GLOBAL_GROUP = '__global__'
 
@@ -118,6 +117,7 @@ def assemble_front_prompt(
         user_profile_context=user_profile_context,
     )
     recall_query = str(recall_plan.get('query') or '')
+    relevance_query = str(recall_plan.get('relevance_query') or recall_plan.get('raw_text') or recall_query)
     if recalled_l2 is not None:
         stable = list(recalled_l2)
         l2_backend = {'mode': 'provided', 'prompt_source': 'provided', 'enabled': False}
@@ -133,10 +133,10 @@ def assemble_front_prompt(
         long_term = [
             *_recall_l3_subject_profiles(
                 subject_user_ids=l3_subject_user_ids,
-                query=recall_query,
+                query=relevance_query,
                 seed_l2_items=stable,
             ),
-            *recall_l3_group_profile(group_id=group_id, query=recall_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable, current_user_id=user_id, resolved_subject_user_ids=l3_subject_user_ids),
+            *recall_l3_group_profile(group_id=group_id, query=relevance_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable, current_user_id=user_id, resolved_subject_user_ids=list(recall_plan.get('resolved_subject_user_ids') or [])),
         ]
     # L1 prompt_messages have already passed the canonical TTL/relevance/role
     # selector. Do not apply the L2/L3 semantic threshold a second time here.
@@ -341,7 +341,7 @@ def recall_l2_for_front_prompt(
     query: str,
     query_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The prompt path has one recall policy: scoped vector similarity."""
+    """The prompt path shares AIR's scoped hybrid recall policy."""
     items = recall_l2_memory(user_id=user_id, group_id=group_id, query=query, query_plan=query_plan)
     return {
         'items': items,
@@ -466,6 +466,19 @@ def _cross_layer_same_fact(lower: dict[str, Any], higher: dict[str, Any]) -> boo
     higher_subject = str(higher.get('subject_user_id') or higher.get('profile_user_id') or higher.get('user_id') or '')
     if lower_subject and higher_subject and lower_subject != higher_subject:
         return False
+    lower_group = str(lower.get('group_id') or '')
+    higher_group = str(higher.get('group_id') or '')
+    if lower_group and higher_group and lower_group != higher_group:
+        return False
+    lower_subjects = {str(value) for value in lower.get('subject_user_ids') or [] if value}
+    higher_subjects = {str(value) for value in higher.get('subject_user_ids') or [] if value}
+    if lower_subjects or higher_subjects:
+        if lower_subjects != higher_subjects:
+            return False
+    if lower_subject and not higher_subject and str(higher.get('subject_type') or '') == 'group':
+        return False
+    if higher_subject and not lower_subject and str(lower.get('subject_type') or '') == 'group':
+        return False
     left = _clean_text(lower.get('content') or lower.get('text') or lower.get('summary') or '')
     right = _clean_text(higher.get('content') or higher.get('text') or higher.get('summary') or '')
     if not left or not right:
@@ -490,7 +503,7 @@ def render_front_memory_sections(
     current_group_id: str | None = None,
 ) -> str:
     # L1 candidates are the selector's final prompt-facing output. The shared
-    # 0.40 scope threshold belongs only to recalled L2/L3 memory.
+    # L1 selector results do not use the L2/L3 relevance threshold.
     l1_items = list(l1_candidates or [])
     l2_items = _filter_prompt_section_items(list(l2_candidates or []))
     l3_items = _filter_prompt_section_items(list(l3_candidates or []))
@@ -512,23 +525,17 @@ def _fair_allocate_recall_candidates(
     *,
     total: int = RECALL_COMBINED_TOP_K,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Allocate combined positions fairly, then rank each layer semantically.
-
-    Each available layer receives a guaranteed floor before remaining positions
-    go to the highest Nomic score. This avoids L2's larger default top-k
-    starving group/user-profile L3 candidates without introducing hybrid logic.
-    """
-    # score is the Nomic acceptance score; rank_score includes only the
-    # calibrated ownership/rule tie-breakers and never removes candidates.
+    """Allocate only admitted items by relevance, without layer quotas."""
+    # Both layers use the same final relevance score after admission.
     rank = lambda x: float(x.get('rank_score') or x.get('score') or 0.0)
     l2 = sorted(l2_items, key=rank, reverse=True)
     l3 = sorted(l3_items, key=rank, reverse=True)
     budget = max(0, int(total))
     if not l2 or not l3:
         return l2[:budget], l3[:budget]
-    floor = min(RECALL_FAIR_MIN_PER_LAYER, budget // 2)
-    selected_l2, selected_l3 = l2[:floor], l3[:floor]
-    remaining_l2, remaining_l3 = l2[floor:], l3[floor:]
+    selected_l2: list[dict[str, Any]] = []
+    selected_l3: list[dict[str, Any]] = []
+    remaining_l2, remaining_l3 = l2, l3
     while len(selected_l2) + len(selected_l3) < budget and (remaining_l2 or remaining_l3):
         if not remaining_l3 or (remaining_l2 and rank(remaining_l2[0]) >= rank(remaining_l3[0])):
             selected_l2.append(remaining_l2.pop(0))
@@ -543,7 +550,10 @@ def _filter_prompt_section_items(items: list[dict[str, Any]]) -> list[dict[str, 
 
 def _passes_prompt_relevance_threshold(item: dict[str, Any]) -> bool:
     score = _prompt_relevance_score(item)
-    return score is None or score >= PROMPT_MEMORY_MIN_SCORE
+    if item.get('relevance_path') == 'local_cross_encoder_margin':
+        return score is not None and score >= 0.015
+    minimum = 0.20 if item.get('relevance_path') in {'local_cross_encoder', 'lexical_fallback'} else PROMPT_MEMORY_MIN_SCORE
+    return score is None or score >= minimum
 
 
 def _prompt_relevance_score(item: dict[str, Any]) -> float | None:
@@ -560,12 +570,18 @@ def _prompt_relevance_score(item: dict[str, Any]) -> float | None:
 
 def _dedupe_section_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str, str, tuple[str, ...]]] = set()
     for item in items:
         text = _clean_text(item.get('content') or item.get('text') or item.get('summary') or '')
-        if not text or text in seen:
+        # Group lexicon profiles frequently contain wording variants of the
+        # same explicit term-to-meaning relation. Keep the strongest result.
+        relation = re.search(r'[“"「]([^”"」]{1,24})[”"」].{0,24}?(?:指代|指|意思是)[“"「]([^”"」]{1,24})[”"」]', text)
+        identity_text = f'lexicon:{relation.group(1)}:{relation.group(2)}' if relation and str(item.get('subject_type') or '') == 'group' else text
+        subjects = tuple(sorted(str(value) for value in item.get('subject_user_ids') or [] if value))
+        key = (identity_text, str(item.get('subject_user_id') or item.get('user_id') or ''), str(item.get('group_id') or ''), str(item.get('subject_type') or ''), subjects)
+        if not text or key in seen:
             continue
-        seen.add(text)
+        seen.add(key)
         out.append(item)
     return out
 
@@ -660,6 +676,7 @@ def build_memory_recall_query_plan(
         'schema_version': 'qqma_recall_query_plan_v1',
         'query': query,
         'raw_text': raw,
+        'relevance_query': ' '.join([raw, *_short_l1_hints(l1_packet)[-2:]])[:MAX_RECALL_QUERY_CHARS] if raw.startswith(('那', '这')) or any(term in raw for term in ('他', '她', '它', '那个', '这件', '刚才', '上次')) else raw,
         'current_user_id': _safe_id(user_id),
         'group_id': _safe_id(group_id),
         'raw_terms': raw_terms,
@@ -719,9 +736,9 @@ def _metadata(item: dict[str, Any], *, current_user_id: str = '', current_group_
             parts.append(f'user_name={display_name}({subject_id[:32]})')
         else:
             parts.append(f'user_name={display_name}')
-    for key in ('subject_type', 'type', 'subject_user_id', 'user_id', 'group_id', 'message_id', 'observed_at', 'provenance_status', 'age_minutes', 'confidence'):
+    for key in ('subject_type', 'type', 'scope', 'subject_user_id', 'subject_user_ids', 'user_id', 'group_id', 'message_id', 'observed_at', 'provenance_status', 'age_minutes', 'confidence'):
         value = item.get(key)
-        if value in (None, ''):
+        if value in (None, '') or (isinstance(value, list) and not value):
             continue
         if key in {'subject_user_id', 'user_id'} and current_user_id and str(value) == current_user_id:
             continue
@@ -1194,6 +1211,7 @@ def _apply_llm_query_rewrite(plan: dict[str, Any], *, l1_packet: dict[str, Any] 
         ]
         out.update({
             'query': ' '.join(_dedupe_strings(query_parts))[:MAX_RECALL_QUERY_CHARS].strip(),
+            'relevance_query': ' '.join(_dedupe_strings([str(out.get('relevance_query') or out.get('raw_text') or ''), semantic_query]))[:MAX_RECALL_QUERY_CHARS].strip(),
             'expanded_terms': expanded_terms,
             'llm_intent_terms': llm_intent_terms,
             'llm_context_terms': llm_context_terms,
