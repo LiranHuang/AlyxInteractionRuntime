@@ -44,6 +44,7 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
     (runtime / 'snowluma.yaml').write_text(
         'snowluma:\n'
         '  auth: {enabled: false, header_name: Authorization, token: ""}\n'
+        '  mapping: {group_scene_route: qq_group_default, private_scene_route: qq_friend_default}\n'
         '  accounts:\n'
         f'    default: {{self_id: "{self_id}", api_base: "http://{mock_host}:3001"}}\n',
         encoding='utf-8',
@@ -124,7 +125,8 @@ def _adapter_account_id(name: str) -> str:
 
 def _container_logs(name: str) -> str:
     result = _docker('logs', '--tail', '30', name, check=False)
-    return (result.stdout + result.stderr).strip()[-2000:]
+    internal = _docker('exec', name, 'sh', '-c', 'tail -n 15 /opt/alyx/qq_agent_service/logs/qqagent.log 2>/dev/null || true', check=False)
+    return (result.stdout + result.stderr + internal.stdout).strip()[-5000:]
 
 
 def _set_account_state(name: str, self_id: str) -> None:
@@ -151,13 +153,27 @@ def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: i
         return json.loads(response.read().decode('utf-8'))
 
 
+def _post_private_ping(port: int, self_id: str, message_id: int) -> dict:
+    event = {
+        'post_type': 'message', 'message_type': 'private', 'self_id': int(self_id),
+        'user_id': 987654, 'message_id': message_id, 'time': int(time.time()),
+        'raw_message': 'ping', 'message': [{'type': 'text', 'data': {'text': 'ping'}}],
+    }
+    request = urllib.request.Request(
+        f'http://127.0.0.1:{port}/api/v1/webhooks/snowluma',
+        data=json.dumps(event).encode('utf-8'), headers={'Content-Type': 'application/json'}, method='POST',
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode('utf-8'))
+
+
 _MOCK_ONEBOT = '''import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Handler(BaseHTTPRequestHandler):
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
-  if self.path == '/send_group_msg': print(json.dumps({'path': self.path, 'body': body}), flush=True)
-  data = {'message_id': 12345} if self.path == '/send_group_msg' else {}
+  if self.path == '/send_private_msg': print(json.dumps({'path': self.path, 'body': body}), flush=True)
+  data = {'message_id': 12345} if self.path == '/send_private_msg' else {}
   raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': data}).encode()
   self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
  def log_message(self, *args): pass
@@ -173,7 +189,7 @@ def _wait_mock_delivery(name: str) -> dict:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get('path') == '/send_group_msg':
+            if event.get('path') == '/send_private_msg':
                 return event['body']
         time.sleep(1)
     raise AssertionError(f'mock_delivery_missing:{name}')
@@ -187,7 +203,7 @@ def main() -> None:
     mocks = [f'alyx-container-smoke-{suffix}-mock-alpha', f'alyx-container-smoke-{suffix}-mock-beta']
     network = f'alyx-container-smoke-{suffix}-network'
     try:
-        _docker('network', 'create', '--internal', network)
+        _docker('network', 'create', network)
         for mock in mocks:
             _docker('run', '-d', '--name', mock, '--network', network, '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_ONEBOT)
         with tempfile.TemporaryDirectory(prefix='alyx-container-smoke-') as raw_root:
@@ -210,9 +226,9 @@ def main() -> None:
             assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'
             assert _post_group_message(ports[1], '10001', 5)['reason'] == 'snowluma_account_generation_mismatch'
             for idx, self_id in enumerate(('10001', '10002')):
-                assert _post_group_message(ports[idx], self_id, 10 + idx, mention=True)['accepted'] is True
+                assert _post_private_ping(ports[idx], self_id, 10 + idx)['accepted'] is True
                 delivery = _wait_mock_delivery(mocks[idx])
-                assert str(delivery.get('group_id')) == '987123' and 'pong' in json.dumps(delivery, ensure_ascii=False)
+                assert str(delivery.get('user_id')) == '987654' and 'pong' in json.dumps(delivery, ensure_ascii=False)
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
