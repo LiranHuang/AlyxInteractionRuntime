@@ -405,8 +405,8 @@ class ArsenalRouteService:
 
     def run_recharge_watchdog(self, *, now: float | None = None) -> dict[str, Any]:
         """Own the recharge watchdog as Arsenal maintenance, not AIR scheduling."""
-        from qq_agent_service.app import qqma_recharge_watchdog
-        return qqma_recharge_watchdog.run_once(now=now)
+        from plugins.arsenal import recharge_watchdog
+        return recharge_watchdog.run_once(now=now)
 
     def resume_catalog_session(self, body: dict[str, Any]) -> dict[str, Any]:
         return arsenal_catalog_update_runner.resume_catalog_session(

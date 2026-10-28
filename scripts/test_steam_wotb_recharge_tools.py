@@ -7110,7 +7110,7 @@ def test_qqma_recharge_tool_normalizes_legacy_select_product_variant_decision() 
 
 
 def test_qqma_recharge_watchdog_observes_idle_tasks_without_poking() -> None:
-    watchdog = load_repo_module("qq_agent_service/app/qqma_recharge_watchdog.py")
+    watchdog = load_repo_module("plugins/arsenal/recharge_watchdog.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         watchdog.RUN_ARTIFACT_ROOT = root
@@ -7148,7 +7148,7 @@ def test_qqma_recharge_watchdog_observes_idle_tasks_without_poking() -> None:
 
 
 def test_qqma_recharge_watchdog_audits_runner_bootstrap_idle_without_poking() -> None:
-    watchdog = load_repo_module("qq_agent_service/app/qqma_recharge_watchdog.py")
+    watchdog = load_repo_module("plugins/arsenal/recharge_watchdog.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         watchdog.RUN_ARTIFACT_ROOT = root
@@ -7188,7 +7188,7 @@ def test_qqma_recharge_watchdog_audits_runner_bootstrap_idle_without_poking() ->
 
 
 def test_qqma_recharge_watchdog_is_disabled_by_default() -> None:
-    watchdog = load_repo_module("qq_agent_service/app/qqma_recharge_watchdog.py")
+    watchdog = load_repo_module("plugins/arsenal/recharge_watchdog.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         watchdog.RUN_ARTIFACT_ROOT = root
