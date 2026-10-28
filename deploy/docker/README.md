@@ -4,12 +4,15 @@ This is the supported container topology for **Alyx Interaction Runtime**:
 one selected inbound adapter (SnowLuma or NapCat) with an independently
 operated external OpenClaw Gateway for each AIR instance.
 
-It starts two containers from one pinned image:
+It starts three containers from one pinned image:
 
 - `air` exposes port `18910` and hosts the Alyx QQ Adapter, Alyx Session Runtime,
   and Alyx Plugin Runtime.
 - `worker` is private to the Compose network on port `18916` and connects to the
   external OpenClaw Gateway.
+- `account_reconciler` probes the selected SnowLuma OneBot endpoint and writes
+  its current login and readiness to this instance's state volume. It exits
+  without a probe when NapCat is selected.
 
 The package does not deploy or configure OpenClaw Gateway, NapCat, Codex,
 DeepSeek harness, WorkBuddy, or a generic API provider. Those selections remain
@@ -71,6 +74,10 @@ curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"
 The worker fails closed when its OpenClaw config mount, gateway URL, gateway
 token, or pinned OpenClaw distribution is absent. AIR fails closed when its
 external runtime, bridge, selected adapter, or OpenClaw config file is absent.
+For SnowLuma, the configured OneBot endpoint must be reachable from the Compose
+network; an address such as `127.0.0.1` refers to the reconciler container, not
+the host or another container. Inbound SnowLuma events are rejected until the
+account probe reports ready.
 
 For a second SnowLuma or NapCat account, use a different environment file with a
 different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,

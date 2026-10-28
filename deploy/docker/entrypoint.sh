@@ -34,6 +34,22 @@ case "$mode" in
     test -d "${ALYX_OPENCLAW_DIST:-}" || { echo 'openclaw_dist_required' >&2; exit 64; }
     exec node /opt/alyx/qq_agent_service/node_helpers/openclaw_gateway_worker_server.js
     ;;
+  reconcile-account)
+    case "${ALYX_INBOUND_ADAPTER:-}" in
+      snowluma)
+        require_file "${ALYX_RUNTIME_ROOT:-/run/alyx/runtime}/snowluma.yaml"
+        require_file "${OPENCLAW_CONFIG_PATH:-/run/alyx/openclaw/openclaw.json}"
+        exec python3 -m scripts.reconcile_snowluma_account --watch
+        ;;
+      napcat)
+        exit 0
+        ;;
+      *)
+        echo 'inbound_adapter_required_or_unsupported' >&2
+        exit 64
+        ;;
+    esac
+    ;;
   *)
     echo "unknown_air_container_mode:$mode" >&2
     exit 64

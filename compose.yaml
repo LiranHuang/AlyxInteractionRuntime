@@ -59,6 +59,25 @@ services:
       timeout: 4s
       retries: 12
 
+  account_reconciler:
+    build:
+      context: .
+      args:
+        OPENCLAW_VERSION: ${ALYX_OPENCLAW_VERSION:-2026.10.5}
+    image: alyx-interaction-runtime:${ALYX_IMAGE_TAG:-local}
+    command: ["reconcile-account"]
+    environment:
+      ALYX_RUNTIME_ROOT: /run/alyx/runtime
+      ALYX_INBOUND_ADAPTER: ${ALYX_INBOUND_ADAPTER:?set ALYX_INBOUND_ADAPTER}
+      OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
+      OPENCLAW_BIN: /usr/local/bin/openclaw
+    volumes:
+      - ${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/run/alyx/runtime:ro
+      - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:ro
+      - alyx-state:/opt/alyx/qq_agent_service/state
+    networks: [alyx_internal]
+    restart: on-failure
+
 networks:
   alyx_internal:
     driver: bridge
