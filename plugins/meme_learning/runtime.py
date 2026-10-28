@@ -174,6 +174,48 @@ def status_summary(state_dir=None) -> dict[str, Any]:
     cs = _candidates(state_dir); ps = _pending(state_dir); counts = {s: sum(1 for x in cs if x.get('status') == s) for s in sorted(CANDIDATE_STATUSES)}
     p = _paths(state_dir); return {'candidate_count': len(cs), 'pending_count': len(ps), 'status_counts': counts, 'persona_path': str(p['persona']), 'state_dir': str(p['root'])}
 
+def normalize_proposal(value: Any) -> dict[str, Any] | None:
+    """Validate the model proposal at its owning plugin boundary."""
+    if not isinstance(value, dict):
+        return None
+    proposals = value.get('proposals', value.get('candidates', []))
+    clean: list[dict[str, Any]] = []
+    if isinstance(proposals, list):
+        for item in proposals[:8]:
+            if not isinstance(item, dict):
+                continue
+            row: dict[str, Any] = {}
+            for name in ('kind', 'decision', 'expression_rule', 'usage_context', 'safety_classification'):
+                if name in item:
+                    row[name] = str(item.get(name) or '').strip()[:500]
+            if 'confidence' in item:
+                try:
+                    row['confidence'] = max(0.0, min(1.0, float(item['confidence'])))
+                except (TypeError, ValueError):
+                    pass
+            for name in ('evidence', 'reason'):
+                if name in item and isinstance(item[name], str):
+                    row[name] = item[name].strip()[:500]
+            ids = item.get('evidence_message_ids')
+            if isinstance(ids, list):
+                row['evidence_message_ids'] = [str(x).strip()[:80] for x in ids[:8] if re.fullmatch(r'\d{1,20}', str(x).strip())]
+            for name in ('avoid_contexts', 'forbidden_contexts'):
+                values = item.get(name)
+                if isinstance(values, list):
+                    unique: list[str] = []
+                    for raw in values:
+                        text = str(raw or '').strip()[:240]
+                        if text and text not in unique:
+                            unique.append(text)
+                        if len(unique) >= 8:
+                            break
+                    if unique:
+                        row[name] = unique
+            if row.get('kind') and row.get('expression_rule'):
+                clean.append(row)
+    return {'learn': bool(value.get('learn', True)), 'decision': str(value.get('decision') or '')[:24], 'proposals': clean}
+
+
 def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: str, message_id: str, text: str, state_dir=None, config: dict[str, Any] | None = None, canonical_verdict: Any = None) -> dict[str, Any]:
     """Canonical QQMA -> plugin return point. Only explicit model proposals are learned."""
     if not group_id or not message_id or not text or not isinstance(metadata, dict): return {'written': False, 'reason': 'ineligible'}
@@ -186,7 +228,7 @@ def observe_qqma_metadata(metadata: dict[str, Any], *, group_id: str, user_id: s
     threshold = int(feedback.get('auto_promote_score') or 3); max_candidates = int(retention.get('max_candidates') or 500); pending_days = int(retention.get('pending_days') or 30)
     enabled = {str(x) for x in (scope.get('enabled_groups') or [])}; disabled = {str(x) for x in (scope.get('disabled_groups') or [])}
     if str(scope.get('default') or 'enabled') != 'enabled' or gid in disabled or (enabled and gid not in enabled): return {'written': False, 'reason': 'group_disabled'}
-    root = metadata.get('meme_learning')
+    root = normalize_proposal(metadata.get('meme_learning'))
     if not isinstance(root, dict) or root.get('learn') is False or str(root.get('decision') or '').upper() in {'NO_LEARN', 'NONE'}: return {'written': False, 'reason': 'no_learn'}
     proposals = root.get('proposals') or root.get('candidates') or []
     if not isinstance(proposals, list): return {'written': False, 'reason': 'no_proposal'}

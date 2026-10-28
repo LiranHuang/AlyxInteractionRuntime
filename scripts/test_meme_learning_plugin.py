@@ -13,8 +13,10 @@ def test_text_lifecycle() -> None:
         model_response = {'reply': '收到', 'canonical_safety_verdict': 'allow', 'meme_learning': {'decision': 'LEARN', 'private_model_note': 'drop', 'proposals': [{'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '这波属于经典反转', 'usage_context': '事情出乎预期时的轻量调侃', 'safety_classification': 'safe', 'private': 'drop'}]}}
         proposal = normalize_model_reply_with_metadata(model_response)['metadata']
         assert proposal['canonical_safety_verdict'] == 'allow'
-        assert 'private_model_note' not in proposal['meme_learning']
-        assert 'private' not in proposal['meme_learning']['proposals'][0]
+        cleaned = ml.normalize_proposal(proposal['meme_learning'])
+        assert 'private_model_note' not in cleaned
+        assert 'private' not in cleaned['proposals'][0]
+        assert ml.normalize_proposal({'proposals': [{'kind': 'hot_meme'}]})['proposals'] == []
         for idx in range(1, 4):
             ret = ml.observe_qqma_metadata(proposal, group_id='g', user_id=f'u{idx}', message_id=f'm{idx}', text='普通群聊文本', state_dir=tmp)
             assert ret['written'] is True

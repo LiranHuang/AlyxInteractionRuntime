@@ -293,8 +293,10 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     memory_build_evidence = _normalize_memory_build_evidence_meta(candidate.get('memory_build_evidence'))
                     if memory_build_evidence:
                         found['memory_build_evidence'] = memory_build_evidence
-                if 'meme_learning' in candidate and 'meme_learning' not in found and isinstance(candidate.get('meme_learning'), dict):
-                    found['meme_learning'] = candidate.get('meme_learning')
+                if 'meme_learning' in candidate and 'meme_learning' not in found:
+                    opaque = _bounded_opaque_metadata(candidate.get('meme_learning'))
+                    if opaque is not None:
+                        found['meme_learning'] = opaque
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -552,41 +554,10 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     memory_build_evidence = _normalize_memory_build_evidence_meta(raw.get('memory_build_evidence')) if 'memory_build_evidence' in raw else None
     if memory_build_evidence:
         out['memory_build_evidence'] = memory_build_evidence
-    # QQMA may explicitly propose reusable group speech style/meme candidates.
-    # Keep this extension bounded and structured; persistence/safety decisions
-    # remain owned by plugins.meme_learning.runtime.
-    for key in ('meme_learning',):
-        value = _jsonish_to_value(raw.get(key)) if key in raw else None
-        if not isinstance(value, dict):
-            continue
-        proposals = value.get('proposals', value.get('candidates', []))
-        clean: list[dict[str, Any]] = []
-        if isinstance(proposals, list):
-            for item in proposals[:8]:
-                if not isinstance(item, dict):
-                    continue
-                row: dict[str, Any] = {}
-                for name in ('kind', 'decision', 'expression_rule', 'usage_context', 'safety_classification'):
-                    if name in item:
-                        row[name] = str(item.get(name) or '').strip()[:500]
-                if 'confidence' in item:
-                    try:
-                        row['confidence'] = max(0.0, min(1.0, float(item['confidence'])))
-                    except (TypeError, ValueError):
-                        pass
-                for name in ('evidence', 'reason'):
-                    if name in item and isinstance(item[name], str):
-                        row[name] = item[name].strip()[:500]
-                ids = item.get('evidence_message_ids')
-                if isinstance(ids, list):
-                    row['evidence_message_ids'] = [str(x).strip()[:80] for x in ids[:8] if re.fullmatch(r'\d{1,20}', str(x).strip())]
-                for name in ('avoid_contexts', 'forbidden_contexts'):
-                    values = _normalize_string_list(item.get(name), limit=8, item_limit=240)
-                    if values:
-                        row[name] = values
-                if row.get('kind') and row.get('expression_rule'):
-                    clean.append(row)
-        out[key] = {'learn': bool(value.get('learn', True)), 'decision': str(value.get('decision') or '')[:24], 'proposals': clean}
+    if 'meme_learning' in raw:
+        opaque = _bounded_opaque_metadata(raw['meme_learning'])
+        if opaque is not None:
+            out['meme_learning'] = opaque
     return out
 
 
