@@ -18,7 +18,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     l2_vector_index_status,
     reembed_l2_nomic_vectors,
 )
-from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
+from plugins.memory.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_user_profile
 
 

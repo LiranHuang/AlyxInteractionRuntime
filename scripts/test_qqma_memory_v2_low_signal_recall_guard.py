@@ -28,7 +28,7 @@ def test_l3_guard_precedes_embedding(monkeypatch, tmp_path) -> None:
 
 
 def test_l2_guard_precedes_database_access(monkeypatch, tmp_path) -> None:
-    from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory as recall_module
+    from plugins.memory import recall_l2_memory as recall_module
 
     def fail_if_database_opened(_path):
         raise AssertionError('low-signal query must be stopped before database access')

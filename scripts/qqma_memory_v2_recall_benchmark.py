@@ -21,7 +21,7 @@ if str(_ROOT) not in sys.path:
 
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_memory_prompt as assembly
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
-from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory as l2_recall
+from plugins.memory import recall_l2_memory as l2_recall
 from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as l3_recall
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import VECTOR_DIMENSIONS, connect_l2
 
