@@ -124,7 +124,7 @@ class MemoryPluginService:
         return mark_l1_prompt_injected_everywhere(user_id=user_id, group_id=group_id, injected_ids=injected_ids, injected_refs=injected_refs)
 
     def daily_audit(self, *, now: float) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.reliability_controls import collect_daily_audit
+        from plugins.memory.reliability_controls import collect_daily_audit
         return collect_daily_audit(now=now)
 
     def process_l2_lifecycle(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -163,7 +163,7 @@ class MemoryPluginService:
 
     def process_reliability(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
         """Memory-owned observability and shadow checks; never mutate production memory."""
-        from qq_agent_service.app.qqma_memory_v2 import reliability_controls
+        from plugins.memory import reliability_controls
 
         state = data.get('memory_reliability') if isinstance(data.get('memory_reliability'), dict) else {}
         result: dict[str, Any] = {}

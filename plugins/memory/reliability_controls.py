@@ -1,3 +1,4 @@
+"""Memory plugin reliability reporting and maintenance controls."""
 from __future__ import annotations
 
 import json

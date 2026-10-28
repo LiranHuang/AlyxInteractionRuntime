@@ -7,7 +7,7 @@ from pathlib import Path
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from plugins.memory import group_memory
-from qq_agent_service.app.qqma_memory_v2.reliability_controls import active_l2_l3_coverage_metrics
+from plugins.memory.reliability_controls import active_l2_l3_coverage_metrics
 
 
 def _turn(index: int, uid: str, text: str) -> dict:

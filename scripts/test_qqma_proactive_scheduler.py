@@ -1276,7 +1276,7 @@ def test_memory_service_owns_l2_lifecycle_and_due_window() -> None:
 
 def test_memory_service_reliability_due_windows_and_failure_retry() -> None:
     import plugins.memory.service as memory_service
-    from qq_agent_service.app.qqma_memory_v2 import reliability_controls
+    from plugins.memory import reliability_controls
 
     calls = []
     service = memory_service.MemoryPluginService()
