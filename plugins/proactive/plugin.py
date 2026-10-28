@@ -9,6 +9,38 @@ MEMORY_BUILD_TRIGGER_OPERATION = 'proactive.memory_build_trigger.v1'
 GROUP_BATCH_RECORD_OPERATION = 'proactive.group_batch_record.v1'
 LIFECYCLE_START_OPERATION = 'proactive.lifecycle_start.v1'
 LIFECYCLE_STOP_OPERATION = 'proactive.lifecycle_stop.v1'
+CONVERSATION_TRIGGER_OPERATION = 'proactive.conversation_trigger.v1'
+
+
+def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
+    """Decide whether normalized inbound facts initiate a model conversation."""
+    from app.mention_parse import extract_textual_bot_mention
+
+    scene = str(payload.get('scene') or '')
+    text = str(payload.get('content') or '').strip()
+    raw_text = str(payload.get('raw_text') or '').strip()
+    segments = payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else []
+    self_id = str(payload.get('bot_self_id') or '').strip()
+    at_hit = scene == 'private' or bool(self_id and any(
+        isinstance(seg, dict) and seg.get('type') == 'at' and isinstance(seg.get('data'), dict)
+        and str(seg['data'].get('qq') or '').strip() == self_id for seg in segments
+    ))
+    textual_hit, textual_source, prefix, clean = extract_textual_bot_mention(text)
+    text_origin = 'content'
+    if not textual_hit and raw_text:
+        textual_hit, textual_source, prefix, raw_clean = extract_textual_bot_mention(raw_text)
+        if textual_hit:
+            clean = raw_clean
+            text_origin = 'raw_text'
+    reply_hit = scene == 'group' and payload.get('reply_to_bot') is True
+    triggered = bool(at_hit or textual_hit or reply_hit)
+    source = 'qq_at_segment' if at_hit else (textual_source if textual_hit else ('reply_to_bot' if reply_hit else 'none'))
+    return {
+        'triggered': triggered, 'at_segment': bool(at_hit), 'textual': bool(textual_hit),
+        'source': source, 'matched_prefix': prefix, 'text_origin': text_origin,
+        'reply_to_bot': bool(reply_hit),
+        'needs_reply_lookup': bool(scene == 'group' and not triggered and any(isinstance(seg, dict) and seg.get('type') == 'reply' for seg in segments)),
+    }
 
 
 class ProactivePlugin:
@@ -23,21 +55,33 @@ class ProactivePlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        def optional_service(name: str) -> Any | None:
+            try:
+                return services.service_lookup(name) if services.service_lookup is not None else None
+            except Exception as exc:
+                services.audit('proactive_optional_service_unavailable', service=name, error_type=exc.__class__.__name__)
+                return None
+
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
             memory_service_provider=services.optional_memory_service,
-            arsenal_catalog_service=services.plugin_service('arsenal'),
-            arsenal_recharge_service=services.plugin_service('arsenal'),
-            economy_service=services.plugin_service('economy'),
-            farm_service=services.plugin_service('farm'),
-            pocket_palou_service=services.plugin_service('pocket_palou'),
-            daily_welfare_service=services.plugin_service('alyx_daily_welfare'),
-            moderation_service=services.plugin_service('moderation'),
+            arsenal_catalog_service=optional_service('arsenal'),
+            arsenal_recharge_service=optional_service('arsenal'),
+            economy_service=optional_service('economy'),
+            farm_service=optional_service('farm'),
+            pocket_palou_service=optional_service('pocket_palou'),
+            daily_welfare_service=optional_service('alyx_daily_welfare'),
+            moderation_service=optional_service('moderation'),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == CONVERSATION_TRIGGER_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='conversation_trigger_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': classify_conversation_trigger(payload)})
         if operation in {LIFECYCLE_START_OPERATION, LIFECYCLE_STOP_OPERATION}:
             try:
                 if operation == LIFECYCLE_START_OPERATION:

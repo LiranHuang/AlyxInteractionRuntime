@@ -55,7 +55,16 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         '    module: plugins.ping.plugin\n'
         '    factory: create_plugin\n'
         '    priority: 54\n'
-        '    enabled: true\n',
+        '    enabled: true\n'
+        '  - name: proactive\n'
+        '    module: plugins.proactive.plugin\n'
+        '    factory: create_plugin\n'
+        '    priority: 59\n'
+        '    enabled: true\n'
+        '    config:\n'
+        '      router_capabilities:\n'
+        '      - name: conversation-trigger\n'
+        '        operation: proactive.conversation_trigger.v1\n',
         encoding='utf-8',
     )
     (openclaw / 'openclaw.json').write_text('{}\n', encoding='utf-8')
