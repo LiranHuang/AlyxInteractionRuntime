@@ -1226,7 +1226,11 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     capture_spec = {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'}
     instruction_spec = {'action': 'router-instruction-interaction', 'operation': 'memory.mark_router_instruction_interaction.v1', 'receipt': 'wrote_boolean'}
     turn_spec = {'action': 'router-turn-context', 'operation': 'memory.record_router_turn_context.v1', 'receipt': 'wrote_boolean'}
-    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, instruction_spec, turn_spec]})
+    forward_incident_spec = {
+        'action': 'forward-incident-record', 'operation': 'memory.record_forward_incident.v1',
+        'receipt': {'outcome': 'success', 'fields': {'recorded': 'boolean', 'event_id': 'string'}},
+    }
+    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, instruction_spec, turn_spec, forward_incident_spec]})
     plugin = ActionPlugin()
     host = PluginHost([manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 10})()]
@@ -1243,6 +1247,19 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     assert plugin.payloads[-1] == {
         '_qqa_internal_operation': 'memory.record_router_turn_context.v1', '_qqa_internal_payload': payload,
     }
+    forward_receipt = {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}
+    plugin.decision = forward_receipt
+    assert host.resolve_configured_admitted_message_action_receipt('forward-incident-record', payload) == forward_receipt
+    assert plugin.payloads[-1] == {
+        '_qqa_internal_operation': 'memory.record_forward_incident.v1', '_qqa_internal_payload': payload,
+    }
+    assert host.dispatch_configured_admitted_message_action('forward-incident-record', payload) is False
+    for decision in (
+        {}, {'outcome': 'success'}, {'outcome': 'success', 'recorded': 1, 'event_id': 'incident-1'},
+        {'outcome': 'success', 'recorded': True, 'event_id': 1}, {'outcome': 'success', 'recorded': False, 'event_id': '', 'extra': True},
+    ):
+        plugin.decision = decision
+        assert host.resolve_configured_admitted_message_action_receipt('forward-incident-record', payload) is None
     from plugins.memory.plugin import MemoryPlugin
     actual_plugin = MemoryPlugin()
     actual_plugin.mark_router_instruction_interaction = lambda _payload: True
@@ -1283,10 +1300,12 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
     assert PluginHost([PluginManifest(name='memory', module='plugins.memory', enabled=False, config={'admitted_message_actions': [capture_spec]})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
     assert PluginHost([PluginManifest(name='memory', module='plugins.missing', config={'admitted_message_actions': [capture_spec]})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    assert PluginHost([PluginManifest(name='memory', module='plugins.memory', enabled=False, config={'admitted_message_actions': [forward_incident_spec]})]).resolve_configured_admitted_message_action_receipt('forward-incident-record', payload) is None
     invalid_specs = (
         {'action': 'group-memory-capture', 'operation': 'other.capture.v1', 'receipt': 'wrote_boolean'},
         {'action': 'bad action', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'},
         {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'unknown'},
+        {'action': 'forward-incident-record', 'operation': 'memory.record_forward_incident.v1', 'receipt': {'outcome': 'success', 'fields': {'outcome': 'string'}}},
     )
     for invalid_spec in invalid_specs:
         try:

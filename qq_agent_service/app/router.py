@@ -39,6 +39,7 @@ from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
     dispatch_configured_admitted_message_action as shared_dispatch_configured_admitted_message_action,
+    resolve_configured_admitted_message_action_receipt as shared_resolve_configured_admitted_message_action_receipt,
     dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
@@ -351,7 +352,7 @@ def _record_forward_incident_via_memory(
     observed_at: str,
 ) -> dict[str, Any]:
     """Use the Memory plugin's sole forward-incident persistence operation."""
-    decision = _request_plugin_decision('memory', 'memory.record_forward_incident.v1', {
+    decision = shared_resolve_configured_admitted_message_action_receipt('forward-incident-record', {
         'user_id': user_id,
         'group_id': group_id,
         'message_id': message_id,

@@ -40,18 +40,18 @@ def main() -> None:
     finally:
         memory_plugin_module.record_forward_incident = original_record
 
-    original_request = router._request_plugin_decision
+    original_resolver = router.shared_resolve_configured_admitted_message_action_receipt
     dispatched: dict = {}
     try:
-        router._request_plugin_decision = lambda plugin, operation, payload: dispatched.update({
-            'plugin': plugin, 'operation': operation, 'payload': payload,
+        router.shared_resolve_configured_admitted_message_action_receipt = lambda action, payload: dispatched.update({
+            'action': action, 'payload': payload,
         }) or {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}  # type: ignore[assignment]
         assert router._record_forward_incident_via_memory(
             user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
             forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
         ) == {'recorded': True, 'event_id': 'incident-1'}
-        assert dispatched['plugin'] == 'memory' and dispatched['operation'] == FORWARD_INCIDENT_OPERATION
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'failed'}  # type: ignore[assignment]
+        assert dispatched['action'] == 'forward-incident-record'
+        router.shared_resolve_configured_admitted_message_action_receipt = lambda *_args, **_kwargs: None  # type: ignore[assignment]
         try:
             router._record_forward_incident_via_memory(
                 user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
@@ -60,7 +60,7 @@ def main() -> None:
             raise AssertionError('failed memory receipt must remain observable to Router fallback')
         except RuntimeError as exc:
             assert str(exc) == 'memory_forward_incident_record_failed'
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'success', 'recorded': 'false', 'event_id': {'bad': 'shape'}}  # type: ignore[assignment]
+        router.shared_resolve_configured_admitted_message_action_receipt = lambda *_args, **_kwargs: {'outcome': 'success', 'recorded': 'false', 'event_id': {'bad': 'shape'}}  # type: ignore[assignment]
         try:
             router._record_forward_incident_via_memory(
                 user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
@@ -70,7 +70,7 @@ def main() -> None:
         except RuntimeError as exc:
             assert str(exc) == 'memory_forward_incident_record_failed'
     finally:
-        router._request_plugin_decision = original_request
+        router.shared_resolve_configured_admitted_message_action_receipt = original_resolver
 
     with tempfile.TemporaryDirectory() as td:
         db = Path(td) / 'forward.sqlite3'

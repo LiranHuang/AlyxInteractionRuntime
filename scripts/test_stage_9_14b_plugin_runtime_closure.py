@@ -3626,9 +3626,29 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
 
 
 def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> None:
+    from plugins.memory.plugin import MemoryPlugin
+
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
-    assert 'memory.record_forward_incident.v1' in source
+    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'memory'))
+    forward_spec = {
+        'action': 'forward-incident-record',
+        'operation': 'memory.record_forward_incident.v1',
+        'receipt': {'outcome': 'success', 'fields': {'recorded': 'boolean', 'event_id': 'string'}},
+    }
+    assert forward_spec in manifest.config['admitted_message_actions']
+    plugin = MemoryPlugin()
+    plugin.record_forward_incident = lambda _payload: {'recorded': False, 'event_id': ''}
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {
+        'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority,
+    })()]
+    assert host.resolve_configured_admitted_message_action_receipt('forward-incident-record', {'message_id': 'm1'}) == {
+        'outcome': 'success', 'recorded': False, 'event_id': '',
+    }
+    assert 'memory.record_forward_incident.v1' not in source
+    assert "shared_resolve_configured_admitted_message_action_receipt('forward-incident-record'" in source
     assert 'from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
     assert 'FORWARD_INCIDENT_OPERATION' in memory_source
     assert 'def record_forward_incident(payload:' in memory_source

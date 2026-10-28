@@ -196,6 +196,13 @@ def dispatch_configured_admitted_message_action(action: str, payload: dict[str, 
     )
 
 
+def resolve_configured_admitted_message_action_receipt(action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Dispatch one declared write action and return its validated structured receipt."""
+    return _PLUGIN_RUNTIME.resolve_configured_admitted_message_action_receipt(
+        str(action or ''), deepcopy(payload if isinstance(payload, dict) else {})
+    )
+
+
 def resolve_configured_router_capability(capability: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Resolve one manifest-declared, plugin-owned Router projection."""
     return _PLUGIN_RUNTIME.resolve_configured_router_capability(

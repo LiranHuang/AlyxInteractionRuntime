@@ -47,6 +47,7 @@ _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
 })
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
+_ADMITTED_MESSAGE_ACTION_RECEIPT_FIELD_TYPES = frozenset({'boolean', 'string'})
 _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
 _ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context'})
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
@@ -1411,14 +1412,40 @@ class PluginHost:
         return None
 
     @classmethod
-    def _validate_admitted_message_action_specs(cls, manifest: PluginManifest) -> list[dict[str, str]]:
+    def _validate_admitted_message_action_receipt(cls, receipt: Any, manifest_name: str) -> str | dict[str, Any]:
+        if isinstance(receipt, str) and receipt in _ADMITTED_MESSAGE_ACTION_RECEIPTS:
+            return receipt
+        if not isinstance(receipt, dict) or set(receipt) != {'outcome', 'fields'}:
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest_name}')
+        outcome = receipt.get('outcome')
+        fields = receipt.get('fields')
+        if (
+            not isinstance(outcome, str)
+            or not _HTTP_ERROR_TOKEN.fullmatch(outcome)
+            or not isinstance(fields, dict)
+            or not fields
+            or len(fields) > 16
+            or any(
+                not isinstance(name, str)
+                or name == 'outcome'
+                or not _HTTP_ERROR_TOKEN.fullmatch(name)
+                or not isinstance(value_type, str)
+                or value_type not in _ADMITTED_MESSAGE_ACTION_RECEIPT_FIELD_TYPES
+                for name, value_type in fields.items()
+            )
+        ):
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest_name}')
+        return {'outcome': outcome, 'fields': dict(fields)}
+
+    @classmethod
+    def _validate_admitted_message_action_specs(cls, manifest: PluginManifest) -> list[dict[str, Any]]:
         """Validate the manifest-owned actions for one generic AIR phase."""
         raw = manifest.config.get('admitted_message_actions') if isinstance(manifest.config, dict) else None
         if raw is None:
             return []
         if not isinstance(raw, list) or not raw:
             raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_actions_spec_invalid:{manifest.name}')
-        specs: list[dict[str, str]] = []
+        specs: list[dict[str, Any]] = []
         for item in raw:
             if not isinstance(item, dict) or set(item) != {'action', 'operation', 'receipt'}:
                 raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_actions_spec_invalid:{manifest.name}')
@@ -1432,18 +1459,15 @@ class PluginHost:
                 or not operation.startswith(f'{manifest.name}.')
             ):
                 raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_operation_invalid:{manifest.name}')
-            receipt = item.get('receipt')
-            if not isinstance(receipt, str) or receipt not in _ADMITTED_MESSAGE_ACTION_RECEIPTS:
-                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest.name}')
+            receipt = cls._validate_admitted_message_action_receipt(item.get('receipt'), manifest.name)
             specs.append({'action': action, 'operation': operation, 'receipt': receipt})
         if len({spec['action'] for spec in specs}) != len(specs):
             raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{manifest.name}')
         return specs
 
-    def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
-        """Run one closed, target-only post-normalization action and project its mechanical receipt."""
+    def _declared_admitted_message_action(self, action: str) -> tuple[PluginManifest, dict[str, Any]] | None:
         target = str(action or '').strip()
-        declared: tuple[PluginManifest, dict[str, str]] | None = None
+        declared: tuple[PluginManifest, dict[str, Any]] | None = None
         for manifest in self.manifests:
             for spec in self._validate_admitted_message_action_specs(manifest):
                 if spec['action'] != target:
@@ -1451,6 +1475,12 @@ class PluginHost:
                 if declared is not None:
                     raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{target}')
                 declared = (manifest, spec)
+        return declared
+
+    def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
+        """Run one closed, target-only post-normalization action and project its mechanical receipt."""
+        target = str(action or '').strip()
+        declared = self._declared_admitted_message_action(target)
         if declared is None:
             return False
         manifest, spec = declared
@@ -1476,6 +1506,43 @@ class PluginHost:
             and isinstance(decision.get('wrote'), bool)
             and decision['wrote']
         )
+
+    def resolve_configured_admitted_message_action_receipt(self, action: str, payload: Any) -> dict[str, Any] | None:
+        """Run one manifest-declared write action and return only its declared structured receipt."""
+        target = str(action or '').strip()
+        declared = self._declared_admitted_message_action(target)
+        if declared is None:
+            return None
+        manifest, spec = declared
+        receipt_spec = spec['receipt']
+        if not manifest.enabled or not isinstance(receipt_spec, dict):
+            return None
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': dict(payload) if isinstance(payload, dict) else {},
+            }))
+        except Exception as exc:
+            self.services.audit('configured_admitted_message_action_receipt_dispatch_error', action=target, plugin=manifest.name, error_type=exc.__class__.__name__)
+            return None
+        if result.type == PluginResultType.PASS:
+            return None
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        fields = receipt_spec['fields']
+        if (
+            not isinstance(decision, dict)
+            or set(decision) != ({'outcome'} | set(fields))
+            or decision.get('outcome') != receipt_spec['outcome']
+            or any(
+                (value_type == 'boolean' and type(decision.get(name)) is not bool)
+                or (value_type == 'string' and not isinstance(decision.get(name), str))
+                for name, value_type in fields.items()
+            )
+        ):
+            self.services.audit('configured_admitted_message_action_receipt_invalid', action=target, plugin=manifest.name)
+            return None
+        return copy.deepcopy(decision)
 
     @classmethod
     def _validate_router_capability_specs(cls, manifest: PluginManifest) -> list[dict[str, str]]:
@@ -2243,6 +2310,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
         return self.host().dispatch_configured_admitted_message_action(action, payload)
+
+    def resolve_configured_admitted_message_action_receipt(self, action: str, payload: Any) -> dict[str, Any] | None:
+        return self.host().resolve_configured_admitted_message_action_receipt(action, payload)
 
     def resolve_configured_router_capability(self, capability: str, payload: Any) -> dict[str, Any] | None:
         return self.host().resolve_configured_router_capability(capability, payload)
