@@ -2057,6 +2057,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 'error_type': exc.__class__.__name__,
             })
         reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
+        delivery_policy = _execution_profile_for_payload(payload).get('delivery_policy')
+        if isinstance(delivery_policy, dict):
+            reply_delivery = dict(reply_delivery)
+            reply_delivery['_air_delivery_policy'] = dict(delivery_policy)
         if _requires_final_reply_only(payload):
             reply_delivery = dict(reply_delivery)
             reply_delivery['final_reply_only'] = True

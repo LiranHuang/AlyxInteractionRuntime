@@ -35,7 +35,6 @@ _TYPING_STATUS_LAST_SENT_MS: dict[str, int] = {}
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES = {
     'join_request_review',
-    'qqma_recharge_dispatch',
 }
 INTERIM_OUTPUT_SUPPRESSED_TYPES = {
     'group_proactive_topic',
@@ -83,7 +82,7 @@ def _post_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> 
     if '/session-outputs' in str(url):
         outputs = result.get('outputs') if isinstance(result.get('outputs'), list) else []
         audit(
-            'qqma_recharge_session_outputs_http_finished',
+            'qqma_session_outputs_http_finished',
             started_at=started_at,
             elapsed_ms=elapsed_ms,
             timeout_seconds=int(timeout_seconds or 0),
@@ -485,36 +484,17 @@ def _active_run_contexts(active_run_ids: list[str]) -> list[dict[str, Any]]:
     return contexts
 
 
-def _is_arsenal_lifecycle_route(active_run_ids: list[str]) -> bool:
-    return any(
-        str(context.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch'
-        for context in _active_run_contexts(active_run_ids)
-    )
+def _turn_delivery_policy(turn_context: dict[str, Any] | None) -> dict[str, bool]:
+    delivery = (turn_context or {}).get('reply_delivery') if isinstance((turn_context or {}).get('reply_delivery'), dict) else {}
+    policy = delivery.get('_air_delivery_policy') if isinstance(delivery.get('_air_delivery_policy'), dict) else {}
+    return {str(key): bool(value) for key, value in policy.items() if type(value) is bool}
 
 
-def _is_recharge_route(route: dict[str, Any]) -> bool:
-    route_key = str(route.get('route_key') or '').strip().lower()
-    session_id = str(route.get('session_id') or '').strip().lower()
-    lane = str(route.get('lane') or '').strip().lower()
-    return (
-        lane == 'recharge'
-        or route_key.endswith(':recharge')
-        or ':recharge:' in session_id
-        or session_id.endswith(':recharge')
-    )
+def _route_suppresses_typing(active_run_ids: list[str]) -> bool:
+    return any(_turn_delivery_policy(turn_for_run(run_id)).get('suppress_typing_status') is True for run_id in active_run_ids)
 
 
-def _is_recharge_turn_context(turn_context: dict[str, Any] | None) -> bool:
-    if not isinstance(turn_context, dict):
-        return False
-    task_type = str(turn_context.get('task_type') or '').strip().lower()
-    lane = str(turn_context.get('lane') or '').strip().lower()
-    return task_type == 'qqma_recharge_dispatch' or lane == 'recharge'
-
-
-def _audit_recharge_session_event(event_type: str, route: dict[str, Any], **payload: Any) -> None:
-    if not _is_recharge_route(route) and not _is_recharge_turn_context(payload.get('turn_context') if isinstance(payload.get('turn_context'), dict) else None):
-        return
+def _audit_session_tool_event(event_type: str, route: dict[str, Any], **payload: Any) -> None:
     data = dict(payload)
     turn_context = data.pop('turn_context', None)
     if isinstance(turn_context, dict):
@@ -704,7 +684,7 @@ def _scan_route(
     active_run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
     poll_until_ms = int(route.get('qqma_poll_until_ms') or 0)
     route_is_pending = bool(active_run_ids) and poll_until_ms > now_ms
-    lifecycle_only = _is_arsenal_lifecycle_route(active_run_ids)
+    typing_suppressed = _route_suppresses_typing(active_run_ids)
     if not route_is_pending:
         active_run_ids = []
     after_ts = int(route.get('last_seen_timestamp_ms') or 0)
@@ -811,8 +791,8 @@ def _scan_route(
             )
             continue
         if output_type == 'tool_activity':
-            _audit_recharge_session_event(
-                'qqma_recharge_session_output_observed',
+            _audit_session_tool_event(
+                'qqma_session_tool_output_observed',
                 route,
                 output_id=output_id,
                 output_type=output_type,
@@ -827,7 +807,7 @@ def _scan_route(
             # Sliding window: every tool activity refreshes observe TTL to keep
             # waiting for delayed final assistant outputs in the same session.
             extend_route_observe_window(route_key)
-            if scene == 'private' and not lifecycle_only:
+            if scene == 'private' and not typing_suppressed:
                 _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
             audit('qqma_mirror_tool_activity_observed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, observe_extend_ms=DEFAULT_OBSERVE_WINDOW_MS)
             continue
@@ -873,8 +853,8 @@ def _scan_route(
         # tool activity or arbitrary interim text.
         terminal_run_id = '' if output_is_interim else _inferred_terminal_run_id(active_run_ids, output_run_id, turn_context)
         interim_run_id = _inferred_interim_run_id(active_run_ids, output_run_id, turn_context) if output_is_interim else ''
-        _audit_recharge_session_event(
-            'qqma_recharge_session_output_observed',
+        _audit_session_tool_event(
+            'qqma_session_tool_output_observed',
             route,
             turn_context=turn_context,
             output_id=output_id,
@@ -978,12 +958,12 @@ def _scan_route(
                 plugin_stage_events=[str(event.get('event_type') or '') for event in postprocess_events],
             )
             continue
-        if task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
+        if _turn_delivery_policy(turn_context).get('suppress_final_output') is True or task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
             _mark_terminal_output_seen(route_key, output_id, ts)
             if terminal_run_id:
                 terminal_run_ids.add(terminal_run_id)
                 _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
-            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
+            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='delivery_policy' if _turn_delivery_policy(turn_context).get('suppress_final_output') is True else 'turn_task_type', reply_preview=preview_text(raw_text, 120))
             continue
         if _looks_like_join_request_review_machine_output(text):
             _mark_terminal_output_seen(route_key, output_id, ts)
@@ -1308,7 +1288,7 @@ def _scan_route(
     state = str(route.get('qqma_poll_state') or '').strip()
     typing_until_ms = int(route.get('qqma_typing_until_ms') or 0)
     typing_allowed = state == 'pending' or typing_until_ms > int(time.time() * 1000)
-    if scene == 'private' and remaining_typing_run_ids and typing_allowed and not lifecycle_only:
+    if scene == 'private' and remaining_typing_run_ids and typing_allowed and not typing_suppressed:
         _send_private_typing_status(route.get('user_id'), route_key=route_key, session_id=session_id, dry_run=dry_run)
     return delivered
 
@@ -1407,7 +1387,7 @@ def _handle_terminal_listener_event(
     if state == 'error':
         turn_context = turn_for_run(run_id) or {}
         task_type = str(turn_context.get('task_type') or '').strip()
-        suppress_user_notice = task_type in {'group_proactive_topic', 'observed_group_chat', 'arsenal_catalog_update_dispatch'}
+        suppress_user_notice = task_type in {'group_proactive_topic', 'observed_group_chat'} or _turn_delivery_policy(turn_context).get('suppress_terminal_failure_notice') is True
         if not suppress_user_notice:
             text = '这次任务没有成功完成，请重试或让我继续上一轮任务。'
             if dry_run:
@@ -1486,7 +1466,10 @@ def _notify_expired_pending_routes(*, dry_run: bool = False) -> int:
         run_ids = [str(x).strip() for x in (route.get('active_run_ids') if isinstance(route.get('active_run_ids'), list) else []) if str(x).strip()]
         turn_contexts = [turn_for_run(rid) for rid in run_ids]
         task_types = {str((ctx or {}).get('task_type') or '').strip() for ctx in turn_contexts if isinstance(ctx, dict)}
-        suppress_user_notice = bool(task_types & {'group_proactive_topic', 'observed_group_chat', 'arsenal_catalog_update_dispatch'})
+        suppress_user_notice = bool(task_types & {'group_proactive_topic', 'observed_group_chat'}) or any(
+            _turn_delivery_policy(ctx).get('suppress_terminal_failure_notice') is True
+            for ctx in turn_contexts if isinstance(ctx, dict)
+        )
         audit(
             'qqma_mirror_pending_run_expired_without_reply',
             route_key=route_key,

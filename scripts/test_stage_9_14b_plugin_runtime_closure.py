@@ -3683,10 +3683,15 @@ def test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables() -> N
     assert recharge and recharge['session_lane'] == 'recharge'
     assert recharge['message_mode'] == 'current_user_message'
     assert recharge['force_direct_image'] is True
+    assert recharge['delivery_policy'] == {'suppress_final_output': True}
     catalog = arsenal.qqma_execution_profile({'task_type': 'arsenal_catalog_update_dispatch'})
     assert catalog and catalog['session_lane'] == 'arsenal_catalog_update'
     assert catalog['image_source_role'] == 'grid_cell_selection'
     assert catalog['source_facts_mode'] == 'selected_image_facts'
+    assert catalog['delivery_policy'] == {
+        'suppress_terminal_failure_notice': True,
+        'suppress_typing_status': True,
+    }
     review_payload = {'group_id': '111840729', 'user_id': '42'}
     join = join_execution_profile({'task_type': 'join_request_review', 'join_request_review_payload': review_payload})
     assert join and join['session_lane'] == 'join_request_review'

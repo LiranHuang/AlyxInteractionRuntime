@@ -223,6 +223,7 @@ class ArsenalRouteService:
                 'agent_id': 'qqmanageragent',
                 'message_mode': 'current_user_message',
                 'force_direct_image': True,
+                'delivery_policy': {'suppress_final_output': True},
                 'extra_system_prompt': prompt,
                 'allow_group_model_override': False,
             }
@@ -236,6 +237,10 @@ class ArsenalRouteService:
             'force_direct_image': True,
             'image_source_role': 'grid_cell_selection',
             'source_facts_mode': 'selected_image_facts',
+            'delivery_policy': {
+                'suppress_terminal_failure_notice': True,
+                'suppress_typing_status': True,
+            },
             'allow_group_model_override': False,
             'extra_system_prompt': (
                 'Arsenal catalog update loop only. The single attached newest same-frame grid image is the only visual input: read visible product text, quantities, page state, and coordinates from it. Call tools directly. '

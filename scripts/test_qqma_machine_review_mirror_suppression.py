@@ -94,7 +94,7 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
     assert suppressed and suppressed[-1]['suppress_reason'] == 'join_review_schema'
 
 
-def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
+def test_mirror_suppresses_plugin_declared_machine_output():
     output = {
         'id': 'recharge-output-1',
         'text': 'qqma_task_accepted_runner_owned：runner event_path=/tmp/e; allowed_commands=advance_runner',
@@ -120,7 +120,7 @@ def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
         raise AssertionError('QQMA recharge machine output must not be sent to QQ')
 
     with Patch(mirror, '_post_json', lambda *_a, **_k: {'outputs': [output]}), \
-         Patch(mirror, '_turn_context_for_output', lambda *_a, **_k: {'task_type': 'qqma_recharge_dispatch'}), \
+         Patch(mirror, '_turn_context_for_output', lambda *_a, **_k: {'task_type': 'plugin_machine_task', 'reply_delivery': {'_air_delivery_policy': {'suppress_final_output': True}}}), \
          Patch(mirror, 'send_private_reply', fail_send), \
          Patch(mirror, 'update_route_cursor', lambda route_key, **kwargs: cursor_updates.append({'route_key': route_key, **kwargs})), \
          Patch(mirror, 'complete_route_runs', lambda _route_key, run_ids: completed_runs.append(list(run_ids))), \
@@ -132,16 +132,46 @@ def test_mirror_suppresses_qqma_recharge_dispatch_machine_output():
     assert cursor_updates == [{'route_key': 'private:534612161', 'output_id': 'recharge-output-1', 'timestamp_ms': 1_779_980_512_345}]
     assert completed_runs == []
     suppressed = [payload for event, payload in audits if event == 'qqma_mirror_machine_review_output_suppressed']
-    assert suppressed and suppressed[-1]['task_type'] == 'qqma_recharge_dispatch'
-    assert suppressed[-1]['suppress_reason'] == 'turn_task_type'
-    recharge_trace_events = [event for event, _payload in audits if event.startswith('qqma_recharge_session_outputs_') or event == 'qqma_recharge_session_output_observed']
-    assert 'qqma_recharge_session_outputs_poll_started' in recharge_trace_events
-    assert 'qqma_recharge_session_outputs_polled' in recharge_trace_events
-    assert 'qqma_recharge_session_output_observed' in recharge_trace_events
+    assert suppressed and suppressed[-1]['task_type'] == 'plugin_machine_task'
+    assert suppressed[-1]['suppress_reason'] == 'delivery_policy'
+    tool_events = [event for event, _payload in audits if event == 'qqma_session_tool_output_observed']
+    assert tool_events == ['qqma_session_tool_output_observed']
+
+
+def test_terminal_error_notice_respects_plugin_delivery_policy():
+    route = {
+        'route_key': 'private:operator',
+        'session_id': 'agent:qqmanageragent:catalog-update',
+        'scene': 'private',
+        'user_id': 'operator',
+    }
+    completed: list[tuple[str, list[str], str]] = []
+
+    def fail_send(*_args, **_kwargs):
+        raise AssertionError('plugin-suppressed terminal error must not be sent to QQ')
+
+    with Patch(mirror, 'turn_for_run', lambda _run_id: {
+        'task_type': 'plugin_catalog_task',
+        'reply_delivery': {'_air_delivery_policy': {'suppress_terminal_failure_notice': True}},
+    }), Patch(mirror, 'send_private_reply', fail_send), Patch(
+        mirror, '_complete_terminal_route_runs',
+        lambda route_key, run_ids, *, status, output_id: completed.append((route_key, list(run_ids), status)),
+    ), Patch(mirror, 'update_route_cursor', lambda *_args, **_kwargs: None):
+        delivered = mirror._handle_terminal_listener_event(
+            route,
+            {'run_id': 'catalog-run', 'terminal_state': 'error', 'event_id': 'terminal-event'},
+            dry_run=False,
+            stream_id='stream-1',
+            connection_generation=1,
+        )
+
+    assert delivered == 0
+    assert completed == [('private:operator', ['catalog-run'], 'listener_error')]
 
 
 if __name__ == '__main__':
     test_join_request_review_schema_detection()
     test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_wrong()
-    test_mirror_suppresses_qqma_recharge_dispatch_machine_output()
+    test_mirror_suppresses_plugin_declared_machine_output()
+    test_terminal_error_notice_respects_plugin_delivery_policy()
     print('OK: QQMA machine review JSON is suppressed before QQ outbound')

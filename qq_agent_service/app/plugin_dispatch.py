@@ -52,11 +52,14 @@ _QQMA_EXECUTION_AGENT_ID = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
 _QQMA_EXECUTION_PROFILE_KEYS = frozenset({
     'session_lane', 'message_mode', 'force_direct_image', 'image_source_role',
     'source_facts_mode', 'extra_system_prompt', 'request_context',
-    'prompt_fragments', 'allow_group_model_override', 'agent_id',
+    'prompt_fragments', 'allow_group_model_override', 'agent_id', 'delivery_policy',
 })
 _QQMA_EXECUTION_MESSAGE_MODES = frozenset({'prompt_plan', 'current_user_message'})
 _QQMA_EXECUTION_SOURCE_FACTS_MODES = frozenset({'original', 'selected_image_facts'})
 _QQMA_EXECUTION_PROMPT_MAX_CHARS = 16_000
+_QQMA_EXECUTION_DELIVERY_POLICY_KEYS = frozenset({
+    'suppress_final_output', 'suppress_terminal_failure_notice', 'suppress_typing_status',
+})
 _QQMA_OUTPUT_REPLY_MAX_CHARS = 12_000
 _QQMA_OUTPUT_MAX_AUDIT_EVENTS = 32
 _QQMA_OUTPUT_MAX_MEDIA = 4
@@ -151,6 +154,15 @@ def _valid_qqma_context(value: Any) -> dict[str, Any] | None:
     return dict(value) if len(encoded.encode('utf-8')) <= _QQMA_CONTEXT_MAX_BYTES else None
 
 
+def _valid_qqma_execution_delivery_policy(value: Any) -> dict[str, bool] | None:
+    """Accept only transport-neutral model-turn delivery controls from a plugin."""
+    if not isinstance(value, dict) or not value or set(value) - _QQMA_EXECUTION_DELIVERY_POLICY_KEYS:
+        return None
+    if any(type(item) is not bool for item in value.values()):
+        return None
+    return {str(key): bool(item) for key, item in value.items()}
+
+
 def _valid_qqma_execution_profile(value: Any) -> dict[str, Any] | None:
     """Validate generic mechanics while leaving task semantics to one plugin."""
     if not isinstance(value, dict) or not value or set(value) - _QQMA_EXECUTION_PROFILE_KEYS:
@@ -201,6 +213,11 @@ def _valid_qqma_execution_profile(value: Any) -> dict[str, Any] | None:
         if fragments is None:
             return None
         profile['prompt_fragments'] = fragments
+    if 'delivery_policy' in value:
+        policy = _valid_qqma_execution_delivery_policy(value.get('delivery_policy'))
+        if policy is None:
+            return None
+        profile['delivery_policy'] = policy
     return profile
 
 
