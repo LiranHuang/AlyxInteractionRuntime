@@ -39,7 +39,7 @@ from qq_agent_service.app.admin_console import (
     update_plugin as admin_update_plugin,
 )
 from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
@@ -820,69 +820,65 @@ async def _adapter_webhook(request: Request):
     message_segments = envelope.get('message_segments', [])
     media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
     self_id = str(envelope.get('account_ref', {}).get('self_id') or '')
-    user_id = envelope.get('user_ref', {}).get('id') or ''
-    group_id = envelope.get('conversation_ref', {}).get('id') if scene == 'group' else ''
-    clean_content = str(raw_text or '').strip()
-    session_control = handle_qqma_session_control(
-        scene=scene,
-        user_id=str(user_id or ''),
-        group_id=str(group_id or ''),
-        content=str(clean_content or '').strip(),
-        message_id=str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
-        transport=ingress_transport,
-    )
-    if session_control == {'outcome': 'suppressed', 'reason': 'disabled_command'}:
-        audit('qqma_session_control_suppressed', {
-            'scene': scene,
-            'group_id': str(group_id or ''),
-            'user_id': str(user_id or ''),
-            'message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
-        })
-        return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control_suppressed'})
-    if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
-        session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
-        slash_context = {
-            'inbound_message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
-            'sender_user_id': str(user_id or ''),
-            **{key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}},
-        }
-        if scene == 'group':
-            send_group_text(str(group_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context, mention_sender=False)
+    qq_at_segment_hit = bool(scene == 'private')
+    textual_bot_mention_hit = False
+    mention_source = 'none'
+    matched_prefix = ''
+    mentioned = scene == 'private'
+    clean_content = raw_text.strip()
+    reply_to_bot_mention = False
+    reply_to_bot_info: dict[str, Any] = {}
+    if scene == 'group':
+        qq_at_segment_hit = any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')) == self_id for seg in message_segments)
+        if qq_at_segment_hit:
+            clean_content = render_text_preserving_context_mentions(raw_text, message_segments, self_id)
+            mention_source = 'qq_at_segment'
         else:
-            send_private_text(str(user_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context)
-        return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control'})
-
-    trigger_facts = {
-        'scene': str(scene or ''), 'content': trigger_text_sample(raw_text), 'raw_text': '',
-        'message_segments': trigger_message_segments(message_segments), 'bot_self_id': self_id,
-        'reply_to_bot': False,
-    }
-    trigger = plugin_runtime().resolve_configured_router_capability('conversation-trigger', trigger_facts)
-    if not isinstance(trigger, dict) or type(trigger.get('triggered')) is not bool:
-        audit('conversation_trigger_unavailable', {'scene': str(scene or ''), 'message_id': str(envelope.get('message_id') or '')})
-        return JSONResponse({'accepted': False, 'reason': 'conversation_trigger_unavailable'}, status_code=503)
-    if trigger.get('needs_reply_lookup') is True:
-        reply_hit, reply_info = QQ_ADAPTER_RUNTIME.reply_targets_self(message_segments, self_id)
-        if reply_info:
-            audit('reply_to_bot_mention_checked', {
-                'message_id': str(envelope.get('message_id') or ''),
-                'group_id': str((envelope.get('conversation_ref') or {}).get('id') or ''),
-                'user_id': str((envelope.get('user_ref') or {}).get('id') or ''),
-                'reply_to_bot': bool(reply_hit), 'ok': bool(reply_info.get('ok', False)),
-            })
-        trigger_facts['reply_to_bot'] = bool(reply_hit)
-        trigger = plugin_runtime().resolve_configured_router_capability('conversation-trigger', trigger_facts)
-        if not isinstance(trigger, dict) or type(trigger.get('triggered')) is not bool:
-            return JSONResponse({'accepted': False, 'reason': 'conversation_trigger_unavailable'}, status_code=503)
-    mentioned = trigger['triggered']
-    qq_at_segment_hit = trigger.get('at_segment') is True
-    textual_bot_mention_hit = trigger.get('textual') is True
-    reply_to_bot_mention = trigger.get('reply_to_bot') is True
-    mention_source = str(trigger.get('source') or 'none')
-    matched_prefix = str(trigger.get('matched_prefix') or '')
-    clean_content = render_text_preserving_context_mentions(raw_text, message_segments, self_id) if scene == 'group' and qq_at_segment_hit else str(raw_text or '').strip()
-    if textual_bot_mention_hit:
-        audit('textual_bot_mention_detected', {'raw_content': str(raw_text or '')[:500], 'clean_content': clean_content[:500], 'mention_source': mention_source, 'matched_prefix': matched_prefix[:80]})
+            textual_hit, textual_source, matched_prefix, textual_clean = _extract_textual_bot_mention(raw_text)
+            textual_bot_mention_hit = bool(textual_hit)
+            if textual_bot_mention_hit:
+                clean_content = str(textual_clean or '').strip()
+                mention_source = textual_source
+                audit('textual_bot_mention_detected', {
+                    'raw_content': str(raw_text or '')[:500],
+                    'clean_content': str(clean_content or '')[:500],
+                    'mention_source': mention_source,
+                    'matched_prefix': str(matched_prefix or '')[:80],
+                })
+                audit('bot_mention_normalized', {
+                    'raw_content': str(raw_text or '')[:500],
+                    'clean_content': str(clean_content or '')[:500],
+                    'mention_source': mention_source,
+                    'matched_prefix': str(matched_prefix or '')[:80],
+                })
+            else:
+                if re.search(r'alyx', str(raw_text or ''), flags=re.I):
+                    audit('textual_bot_mention_ignored', {
+                        'raw_content': str(raw_text or '')[:500],
+                        'clean_content': str(raw_text or '')[:500],
+                        'mention_source': 'none',
+                        'matched_prefix': '',
+                    })
+            if not qq_at_segment_hit and not textual_bot_mention_hit:
+                reply_to_bot_mention, reply_to_bot_info = QQ_ADAPTER_RUNTIME.reply_targets_self(message_segments, self_id)
+                if reply_to_bot_info:
+                    audit('reply_to_bot_mention_checked', {
+                        'message_id': str(envelope.get('message_id', '') or ''),
+                        'group_id': str(envelope.get('conversation_ref', {}).get('id') or ''),
+                        'user_id': str(envelope.get('user_ref', {}).get('id') or ''),
+                        'reply_to_bot': bool(reply_to_bot_mention),
+                        'quote_message_id': str(reply_to_bot_info.get('quote_message_id') or ''),
+                        'quoted_user_id': str(reply_to_bot_info.get('quoted_user_id') or ''),
+                        'quoted_nickname': str(reply_to_bot_info.get('quoted_nickname') or '')[:80],
+                        'quoted_sender_card': str(reply_to_bot_info.get('quoted_sender_card') or '')[:80],
+                        'ok': bool(reply_to_bot_info.get('ok', False)),
+                        'error': str(reply_to_bot_info.get('error') or '')[:160],
+                    })
+                if reply_to_bot_mention:
+                    mention_source = 'reply_to_bot'
+    mentioned = bool(scene == 'private' or qq_at_segment_hit or textual_bot_mention_hit or reply_to_bot_mention)
+    if scene == 'private':
+        mention_source = 'qq_at_segment'
 
     if mentioned and not str(clean_content or '').strip():
         clean_content = _mentioned_empty_message_prompt(message_segments, envelope.get('media') if isinstance(envelope.get('media'), dict) else {})
@@ -961,6 +957,34 @@ async def _adapter_webhook(request: Request):
         }
         tm_ctx.update({key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}})
     if not mentioned:
+        session_control = handle_qqma_session_control(
+            scene=scene,
+            user_id=str(user_id or ''),
+            group_id=str(group_id or ''),
+            content=str(clean_content or '').strip(),
+            message_id=str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
+            transport=ingress_transport,
+        )
+        if session_control == {'outcome': 'suppressed', 'reason': 'disabled_command'}:
+            audit('qqma_session_control_suppressed', {
+                'scene': scene,
+                'group_id': str(group_id or ''),
+                'user_id': str(user_id or ''),
+                'message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control_suppressed'})
+        if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
+            session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
+            slash_context = {
+                'inbound_message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
+                'sender_user_id': str(user_id or ''),
+                **{key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}},
+            }
+            if scene == 'group':
+                send_group_text(str(group_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context, mention_sender=False)
+            else:
+                send_private_text(str(user_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context)
+            return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control'})
         if scene == 'group':
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()

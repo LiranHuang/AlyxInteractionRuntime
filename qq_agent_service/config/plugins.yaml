@@ -890,14 +890,18 @@ plugins:
   factory: create_plugin
   priority: 59
   enabled: true
+  depends_on:
+  - arsenal
+  - economy
+  - farm
+  - pocket_palou
+  - alyx_daily_welfare
+  - moderation
   permissions:
   - proactive.schedule
   - proactive.memory_maintenance
   state_dir: qq_agent_service/state
   config:
-    router_capabilities:
-    - name: conversation-trigger
-      operation: proactive.conversation_trigger.v1
     scope:
       default: enabled
       enabled_groups: []
