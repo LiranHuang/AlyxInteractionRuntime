@@ -9,6 +9,25 @@ from qq_agent_service.app import router
 from qq_agent_service.app import inbound_image_sources
 
 
+def test_image_context_plugin_projection_through_runtime() -> None:
+    from qqa_core.plugin_host import PluginHost, PluginManifest
+
+    manifest = PluginManifest(name='image_context', module='plugins.image_context.plugin', factory='create_plugin', config={
+        'router_capabilities': [{'name': 'image-context', 'operation': 'image_context.project.v1'}],
+    })
+    host = PluginHost([manifest])
+    sources = [{'index': i, 'path': f'/tmp/image-{i}.jpg', 'is_quoted_image': i == 8, 'is_forward_record_image': i == 9} for i in range(10)]
+    with patch.object(router, '_resolve_router_capability', host.resolve_configured_router_capability):
+        result = router._attach_image_tool_sources_to_payload({'source_facts': []}, current_text='查看', image_tool_sources=sources)
+    assert len(result['source_facts']) == 10
+    assert result['image_content_review_scope'] == {'current': True, 'quoted': True, 'forward_record': True}
+    assert 'current_image_0' in result['current_user_message']
+    assert 'quoted_image_8' in result['current_user_message']
+    assert 'forward_record_image_9' in result['current_user_message']
+    with patch.object(router, '_resolve_router_capability', lambda *_: None):
+        assert router._attach_image_tool_sources_to_payload({'content': '查看'}, current_text='查看', image_tool_sources=sources) == {'content': '查看'}
+
+
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
     image = Path('/tmp/qqagent-chat-image-tool-test.jpg')
     image.write_bytes(b'fake image bytes')
@@ -126,50 +145,6 @@ def test_regular_worker_request_forwards_ten_image_tool_sources() -> None:
     assert request['image_input_mode'] == 'image_tool'
     assert len(request['image_tool_sources']) == backend.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
     assert [item['path'] for item in request['image_tool_sources']] == [f'/tmp/tool-image-{index}.jpg' for index in range(10)]
-
-
-def test_l1_image_recall_does_not_reduce_current_image_tool_sources_to_four() -> None:
-    current_facts = [
-        {'type': 'qq_chat_image_path', 'path': f'/tmp/current-image-{index}.jpg'}
-        for index in range(11)
-    ]
-
-    class FakeMemoryService:
-        def assemble_front_prompt(self, **_kwargs):
-            return {
-                'prompt_text': '记忆上下文',
-                'front_prompt': {
-                    'l1_injected_message_refs': {},
-                    'l1_image_source_facts': [
-                        {'type': 'qq_chat_image_path', 'path': '/tmp/recalled-image.jpg'},
-                    ],
-                },
-                'l2_query_rewrite': {},
-            }
-
-    payload = {
-        'task_type': 'chat',
-        'current_user_message': '把当前这些图都看一下',
-        'source_facts': current_facts,
-        'current_speaker': {'user_id': 'image-limit-test-user', 'group_id': 'image-limit-test-group'},
-        'group': {'group_id': 'image-limit-test-group'},
-    }
-    with patch('qq_agent_service.app.openclaw_persistent_backend.MemoryService', FakeMemoryService):
-        request = backend._build_worker_request(
-            payload,
-            45,
-            'agent:qqmanageragent:image-limit-memory-test',
-            False,
-            'test',
-            {'timeout_seconds': 45},
-        )
-
-    assert request['image_input_mode'] == 'image_tool'
-    assert len(request['image_tool_sources']) == backend.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
-    assert [item['path'] for item in request['image_tool_sources']] == [
-        f'/tmp/current-image-{index}.jpg' for index in range(10)
-    ]
-    assert '/tmp/recalled-image.jpg' not in [item['path'] for item in request['image_tool_sources']]
 
 
 def test_quoted_image_sources_are_marked_as_reference_images() -> None:

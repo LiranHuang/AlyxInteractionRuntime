@@ -700,38 +700,29 @@ def _build_qqma_prompt_payload(
 def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, image_tool_sources: list[dict]) -> dict:
     if not image_tool_sources:
         return payload
+    decision = _resolve_router_capability('image-context', {
+        'current_text': current_text, 'image_tool_sources': image_tool_sources,
+    })
+    if not isinstance(decision, dict) or decision.get('outcome') != 'available':
+        return payload
+    projection = decision.get('projection')
+    fields = {'current_user_message', 'content', 'raw_content', 'image_tool_required',
+              'quoted_image_tool_available', 'forward_record_image_tool_available',
+              'image_content_review_required', 'image_content_review_scope'}
+    if not isinstance(projection, dict) or set(projection) != fields:
+        return payload
+    if any(not isinstance(projection[k], str) for k in ('current_user_message', 'content', 'raw_content')):
+        return payload
+    if any(type(projection[k]) is not bool for k in ('image_tool_required', 'quoted_image_tool_available', 'forward_record_image_tool_available', 'image_content_review_required')):
+        return payload
+    scope = projection['image_content_review_scope']
+    if not isinstance(scope, dict) or set(scope) != {'current', 'quoted', 'forward_record'} or any(type(v) is not bool for v in scope.values()):
+        return payload
     source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
-    source_facts.extend(image_tool_sources)
-    payload['source_facts'] = source_facts
-    current_image_sources = [x for x in image_tool_sources if not bool(x.get('is_quoted_image', False)) and not bool(x.get('is_forward_record_image', False))]
-    quoted_image_sources = [x for x in image_tool_sources if bool(x.get('is_quoted_image', False))]
-    forward_record_image_sources = [x for x in image_tool_sources if bool(x.get('is_forward_record_image', False))]
-    image_lines: list[str] = []
-    if current_image_sources:
-        image_lines.append('本轮用户自己发送了图片。不要要求用户重发，也不要说你看不到图；请调用 image 工具读取这些本地图片路径，并结合当前文字作答：')
-        for item in current_image_sources:
-            image_lines.append(f"- current_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
-    if quoted_image_sources:
-        image_lines.append('本轮引用内容中包含图片；这些是被引用消息里的图片，不是当前用户自己新发送的图片。只有当当前文字要求查看/评价/分析引用内容时，才把它们作为引用图片读取：')
-        for item in quoted_image_sources:
-            image_lines.append(f"- quoted_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
-    if forward_record_image_sources:
-        image_lines.append(f'合并转发聊天记录中包含图片；这里只附前 {FORWARD_RECORD_IMAGE_SOURCE_LIMIT} 张代表图片供视觉分析，其余图片只保留为 [图片] 占位。请调用 image 工具读取这些本地图片路径，并结合合并转发文字作答：')
-        for item in forward_record_image_sources[:FORWARD_RECORD_IMAGE_SOURCE_LIMIT]:
-            image_lines.append(f"- forward_record_image_{int(item.get('index', 0) or 0)}: {str(item.get('path') or '')}")
-    payload['current_user_message'] = f"{current_text}\n\n" + '\n'.join(image_lines)
-    payload['content'] = str(payload.get('current_user_message') or current_text)
-    payload['raw_content'] = str(payload.get('current_user_message') or current_text)
-    payload['image_tool_required'] = bool(current_image_sources or forward_record_image_sources)
-    payload['quoted_image_tool_available'] = bool(quoted_image_sources)
-    payload['forward_record_image_tool_available'] = bool(forward_record_image_sources)
-    payload['image_content_review_required'] = True
-    payload['image_content_review_scope'] = {
-        'current': bool(current_image_sources),
-        'quoted': bool(quoted_image_sources),
-        'forward_record': bool(forward_record_image_sources),
-    }
+    payload['source_facts'] = [*source_facts, *image_tool_sources]
+    payload.update(projection)
     return payload
+
 
 
 def _audit_main_qqma_payload_context(
