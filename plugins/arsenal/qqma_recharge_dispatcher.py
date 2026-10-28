@@ -6,8 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import qqma_recharge_session_lifecycle
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
-from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
 
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
@@ -104,14 +102,16 @@ def _lines(*items: object) -> str:
 
 def _unread_instruction_memory_packet(user_id: str) -> dict[str, Any]:
     try:
-        return assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
+        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
+        return configured_plugin_service('memory').assemble_unread_instruction_prompt(user_id=user_id)
     except Exception:
         return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt'}}
 
 
 def _consume_instruction_memory_packet(user_id: str, packet: dict[str, Any]) -> None:
     try:
-        mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
+        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
+        configured_plugin_service('memory').consume_instruction_prompt(user_id=user_id, packet=packet)
     except Exception:
         # A memory-write failure must not turn an accepted model run into an
         # unknown submission.  The unread rows can safely be retried later.

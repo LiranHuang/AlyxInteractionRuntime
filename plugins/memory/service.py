@@ -29,6 +29,14 @@ class MemoryPluginService:
         from plugins.memory.l3_maintenance import L3Maintenance
         return L3Maintenance(excluded_user_ids).process_drain(data, now)
 
+    def assemble_unread_instruction_prompt(self, *, user_id: str) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
+        return assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
+
+    def consume_instruction_prompt(self, *, user_id: str, packet: dict[str, Any]) -> dict[str, int]:
+        from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
+        return mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
+
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
         return build_l2_memory(

@@ -5,8 +5,6 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from plugins.arsenal import arsenal_orders
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
-from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
@@ -100,7 +98,9 @@ def _attach_unread_instruction_temporary_memory(result: dict[str, Any]) -> None:
         user_id = str((order or {}).get('user_id') or '').strip()
         if not user_id:
             return
-        packet = assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
+        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
+        memory = configured_plugin_service('memory')
+        packet = memory.assemble_unread_instruction_prompt(user_id=user_id)
         prompt_text = str(packet.get('prompt_text') or '').strip()
         if not prompt_text:
             return
@@ -108,7 +108,7 @@ def _attach_unread_instruction_temporary_memory(result: dict[str, Any]) -> None:
         text_payload = dict(text_payload)
         text_payload['temporary_memory_prompt'] = prompt_text
         bridge['text_payload'] = text_payload
-        mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
+        memory.consume_instruction_prompt(user_id=user_id, packet=packet)
     except Exception:
         # Memory enrichment must never block the already-completed desktop action.
         return
