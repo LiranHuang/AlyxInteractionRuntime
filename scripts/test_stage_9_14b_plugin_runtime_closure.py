@@ -171,7 +171,7 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
     for forbidden in (
         'arsenal_catalog_update_flow', 'qqma_recharge_watchdog', 'merit_economy',
-        'plugins.pocket_palou', 'plugins.farm', 'plugins.alyx_daily_welfare',
+        'plugins.pocket_palou', 'plugins.farm', 'plugins.alyx_daily_welfare', 'plugins.moderation.actions',
     ):
         assert forbidden not in proactive_runtime
     assert "services.plugin_service('arsenal')" in proactive_plugin
@@ -179,15 +179,17 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     assert "services.plugin_service('farm')" in proactive_plugin
     assert "services.plugin_service('pocket_palou')" in proactive_plugin
     assert "services.plugin_service('alyx_daily_welfare')" in proactive_plugin
+    assert "services.plugin_service('moderation')" in proactive_plugin
     assert 'def _arsenal_catalog_service(' in proactive_runtime
     assert 'def _arsenal_recharge_service(' in proactive_runtime
     assert 'def _economy_service(' in proactive_runtime
     assert 'def _farm_service(' in proactive_runtime
     assert 'def _pocket_palou_service(' in proactive_runtime
     assert 'def _daily_welfare_service(' in proactive_runtime
+    assert 'def _moderation_service(' in proactive_runtime
     assert 'def start_scheduled_catalog_update(' in arsenal
     assert 'def run_recharge_watchdog(' in arsenal
-    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal\n  - economy\n  - farm\n  - pocket_palou\n  - alyx_daily_welfare' in manifest
+    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal\n  - economy\n  - farm\n  - pocket_palou\n  - alyx_daily_welfare\n  - moderation' in manifest
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:

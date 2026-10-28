@@ -17,7 +17,6 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
-from plugins.moderation.actions import apply_qqma_moderation_actions
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -33,6 +32,7 @@ _ECONOMY_SERVICE: Any | None = None
 _FARM_SERVICE: Any | None = None
 _POCKET_PALOU_SERVICE: Any | None = None
 _DAILY_WELFARE_SERVICE: Any | None = None
+_MODERATION_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 TICK_SECONDS = 15
@@ -597,7 +597,7 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
         moderation_actions = metadata.get('moderation_actions')
         moderation_results = []
         if group_id and isinstance(moderation_actions, list) and moderation_actions:
-            moderation_results = apply_qqma_moderation_actions(
+            moderation_results = _moderation_service().apply_actions(
                 moderation_actions,
                 group_id=group_id,
                 source_user_id=str((payload.get('user') or {}).get('user_id') or '') if isinstance(payload.get('user'), dict) else '',
@@ -1314,11 +1314,12 @@ def configure(
     farm_service: Any | None = None,
     pocket_palou_service: Any | None = None,
     daily_welfare_service: Any | None = None,
+    moderation_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
     global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
     global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
-    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE
+    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE, _MODERATION_SERVICE
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
@@ -1330,6 +1331,7 @@ def configure(
     _FARM_SERVICE = farm_service
     _POCKET_PALOU_SERVICE = pocket_palou_service
     _DAILY_WELFARE_SERVICE = daily_welfare_service
+    _MODERATION_SERVICE = moderation_service
 
 
 def _arsenal_catalog_service() -> Any:
@@ -1371,6 +1373,13 @@ def _daily_welfare_service() -> Any:
     service = _DAILY_WELFARE_SERVICE
     if service is None:
         raise RuntimeError('daily_welfare_service_unavailable')
+    return service
+
+
+def _moderation_service() -> Any:
+    service = _MODERATION_SERVICE
+    if service is None:
+        raise RuntimeError('moderation_service_unavailable')
     return service
 
 

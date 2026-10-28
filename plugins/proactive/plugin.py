@@ -31,6 +31,7 @@ class ProactivePlugin:
             farm_service=services.plugin_service('farm'),
             pocket_palou_service=services.plugin_service('pocket_palou'),
             daily_welfare_service=services.plugin_service('alyx_daily_welfare'),
+            moderation_service=services.plugin_service('moderation'),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
