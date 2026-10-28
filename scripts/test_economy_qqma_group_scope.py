@@ -179,6 +179,7 @@ def test_router_only_uses_the_generic_turn_entitlement_provider() -> None:
 
 
 def test_router_passes_quota_classification_independently_of_async_scheduling() -> None:
+    from qq_agent_service.app import async_reply
     captured: list[dict] = []
     rate_limit_calls: list[tuple[object, ...]] = []
 
@@ -195,7 +196,7 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             stack.enter_context(patch.object(router, '_read_group_member_identity_for_prompt', lambda **_kwargs: None))
             stack.enter_context(patch.object(router, '_route_plugins', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': scheduled_task_type, 'content': kwargs['content']}))
-            stack.enter_context(patch.object(router, 'should_async', lambda *_args, **_kwargs: (async_enabled, scheduled_task_type, 'group:g-paid', False)))
+            stack.enter_context(patch.object(async_reply, 'load_config', lambda: {'async_reply': {'enabled': async_enabled}}))
             stack.enter_context(patch.object(router, 'try_acquire', lambda *_args, **_kwargs: True))
             stack.enter_context(patch.object(router, 'release', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None))
@@ -204,12 +205,11 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
                 'task_type': task_type, 'quota_exempt': quota_exempt, 'quota_exempt_reason': quota_exempt_reason,
             }) or (True, None, {'prompt_context': {}, 'delivery_effect': None})))
             stack.enter_context(patch.object(router, 'generate_model_reply', lambda *_args, **_kwargs: {'reply': 'sync reply'}))
-            stack.enter_context(patch.object(router, 'wait_briefly_or_defer', lambda *_args, **_kwargs: (True, {'reply': 'async reply'})))
             reply, _events = router.handle_message(
                 'group', 'u-paid', 'g-paid', content, message_id=f'quota-{expected_quota_task_type}',
                 raw_text=content, message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
             )
-        assert reply == ('async reply' if async_enabled else 'sync reply')
+        assert reply == 'sync reply'
 
     neutral = {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': ''}
     privileged = {'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'}

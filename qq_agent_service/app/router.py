@@ -19,7 +19,7 @@ from qq_agent_service.app.acl import has_access, is_leader_or_above, is_system_m
 from qq_agent_service.app.config_service import RuntimeConfigError, get_snowluma_adapter_config_path
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app import inbound_image_sources
-from qq_agent_service.app.async_reply import release, send_deferred_result, should_async, try_acquire, wait_briefly_or_defer
+from qq_agent_service.app.async_reply import release, should_async, try_acquire
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.manager_core import classify_task_type
@@ -1766,10 +1766,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
     quota_task_type = classify_task_type(content)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
-    image_route_needs_sync = bool(inbound_image_sources.iter_image_candidates(media, message_segments) or _iter_file_candidates(media, message_segments) or _extract_quoted_message_id(message_segments))
-    if async_enabled and image_route_needs_sync:
-        async_enabled = False
-        audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(inbound_image_sources.iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
     quota_checked = False
     qqma_delivery_state: dict[str, Any] = {'prompt_context': {}, 'delivery_effect': None}
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
@@ -1811,36 +1807,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'busy_bypassed_for_debug', 'payload': {'message_id': message_id}})
         if debug_skip_cache:
             audit_events.append({'event_type': 'cache_bypassed_for_debug', 'payload': {'message_id': message_id}})
-    elif async_enabled:
-        async_cfg = cfg.get('async_reply', {}) or {}
-        if not try_acquire(conversation_id):
-            audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
-            return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
-        if scene == 'group' and not newcomer_direct_qqma_chat:
-            quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
-                group_id, user_id, content, message_id, audit_events,
-                task_type=quota_task_type,
-                quota_exempt=qqma_turn_policy['quota_exempt'],
-                quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
-            )
-            qqma_delivery_state = _quota_info
-            payload_preview['turn_prompt_context'] = _quota_info.get('prompt_context', {})
-            payload_preview['delivery_effect'] = _quota_info.get('delivery_effect')
-            if not quota_allowed:
-                release(conversation_id)
-                return str(quota_reply or ''), audit_events
-            quota_checked = True
-        audit_events.append({'event_type': 'async_reply_started', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'task_type': task_type}})
-        completed_in_time, result = wait_briefly_or_defer(scene, str(user_id or ''), str(group_id or ''), content, str(message_id or ''), conversation_id, task_type)
-        if completed_in_time and isinstance(result, dict):
-            audit_events.append({'event_type': 'defer_return_direct_final', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
-            return _append_delivery_effect(str(result.get('reply', '这个我现在不太确定喵。')), qqma_delivery_state.get('delivery_effect'), user_id), audit_events
-        send_deferred_result(scene, str(user_id or ''), str(group_id or ''), str(message_id or ''), conversation_id, task_type, qqma_delivery_state.get('delivery_effect'))
-        audit_events.append({'event_type': 'defer_return_placeholder', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
-        # This is only a placeholder. A plugin-owned delivery effect may appear
-        # only on the eventual confirmed primary reply.
-        return str(async_cfg.get('immediate_reply', '我想一下喵。')), audit_events
-
     acquired_sync_lock = False
     qqma_reply_user_id = ''
     qqma_target_user_id = str(user_id or '')

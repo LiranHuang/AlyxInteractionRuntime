@@ -1270,7 +1270,7 @@ async def admin_status(request: Request):
         'service': 'qqagent-unified',
         'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
         'conversation_mode': 'inprocess',
-        'async_enabled': bool((CFG.get('async_reply', {}) or {}).get('enabled', False)),
+        'async_enabled': False,
         'persistent_backend_enabled': bool((CFG.get('persistent_backend', {}) or {}).get('enabled', False)),
         'snowluma_api_health': snowluma_health,
     }

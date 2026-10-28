@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
-from qq_agent_service.app.async_reply import _append_delivery_effect
+from qq_agent_service.app.router import _append_delivery_effect
 from plugins.economy import plugin as economy_plugin
 from plugins.economy import qqma_quota_overage as quota_overage
 from qqa_plugin_sdk import PluginServices
