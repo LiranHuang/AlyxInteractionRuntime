@@ -28,6 +28,11 @@ class PluginManifest:
     # plugin host applies the closed collection contract when it enumerates
     # contributors.
     qqma_prompt_injection: Any = None
+    # A plugin may opt into providing one bounded execution profile for a
+    # model turn it owns. AIR interprets only transport-neutral fields (such
+    # as a dedicated session lane or direct image input); task semantics and
+    # prompt text remain exclusively plugin-owned.
+    qqma_execution_profile: Any = None
     # Opt-in pre-render context contributor. The host validates this closed
     # declaration before target-loading the plugin for one QQMA turn.
     qqma_prompt_context_enrichment: Any = None
@@ -69,6 +74,7 @@ class PluginManifest:
             state_dir=str(data.get('state_dir') or '').strip(),
             public_asset_roots=data.get('public_asset_roots'),
             qqma_prompt_injection=data.get('qqma_prompt_injection'),
+            qqma_execution_profile=data.get('qqma_execution_profile'),
             qqma_prompt_context_enrichment=data.get('qqma_prompt_context_enrichment'),
             qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
             qqma_output_postprocessors=data.get('qqma_output_postprocessors'),

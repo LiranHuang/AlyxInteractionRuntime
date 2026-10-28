@@ -123,6 +123,8 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: arsenal.qqma_prompt_fragments.v1
+  qqma_execution_profile:
+    operation: arsenal.qqma_execution_profile.v1
   permissions:
   - arsenal.catalog
   - arsenal.orders
@@ -798,6 +800,8 @@ plugins:
   factory: create_plugin
   priority: 57
   enabled: true
+  qqma_execution_profile:
+    operation: join_workflows.qqma_execution_profile.v1
   permissions:
   - group.join_review
   - group.join_card

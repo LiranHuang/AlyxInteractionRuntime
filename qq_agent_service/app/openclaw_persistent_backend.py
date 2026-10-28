@@ -19,10 +19,6 @@ from typing import Any
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
-from qq_agent_service.app.qqma_recharge_main_control_rules import (
-    qqma_main_control_shop_category_rulebook_lines,
-    qqma_main_control_system_prompt,
-)
 from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session
 
@@ -33,7 +29,6 @@ WORKER_SERVER_PATH = BASE / 'node_helpers/openclaw_gateway_worker_server.js'
 SESSION_MAP_PATH = BASE / 'state/openclaw_sessions.json'
 CONVERSATIONS_PATH = BASE / 'state/conversations.json'
 OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
-QQMA_RECHARGE_MAIN_CONTROL_AGENT_ID = get_active_chat_agent_id()
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 # Regular QQ image-tool sources may reach QQMA as local paths.  Direct model
@@ -424,6 +419,21 @@ def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
     ))
 
 
+def _prompt_fragments_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Merge preassembled fragments with the owning profile's generic blocks."""
+    merged = dict(payload)
+    fragments = list(merged.get('plugin_prompt_fragments') or [])
+    profile = _execution_profile_for_payload(payload)
+    owner = str(profile.get('owner') or '').strip()
+    position = profile.get('manifest_position')
+    if owner and isinstance(position, int):
+        for fragment in profile.get('prompt_fragments') if isinstance(profile.get('prompt_fragments'), list) else []:
+            if isinstance(fragment, dict):
+                fragments.append({**fragment, 'owner': owner, 'manifest_position': position})
+    merged['plugin_prompt_fragments'] = fragments
+    return _plugin_prompt_fragments(merged)
+
+
 def _plugin_worker_context(payload: dict[str, Any]) -> dict[str, Any]:
     """Return only bounded plugin fields already admitted by the collector."""
     raw = payload.get('plugin_worker_context')
@@ -738,20 +748,24 @@ def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+def _execution_profile_for_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    value = (payload or {}).get('_air_execution_profile') if isinstance(payload, dict) else None
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _with_resolved_execution_profile(payload: dict[str, Any]) -> dict[str, Any]:
+    """Resolve one plugin-owned profile without importing any business plugin."""
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_execution_profile
+
+    resolved = collect_qqma_execution_profile(payload)
+    out = dict(payload)
+    out['_air_execution_profile'] = resolved
+    return out
+
+
 def _conversation_lane_for_payload(payload: dict[str, Any] | None) -> str:
-    data = payload if isinstance(payload, dict) else {}
-    task_type = str(data.get('task_type') or '')
-    if task_type == 'join_request_review':
-        return 'join_request_review'
-    if task_type == 'qqma_recharge_dispatch':
-        return 'recharge'
-    if task_type == 'arsenal_catalog_update_dispatch':
-        # Run identity belongs to dispatch/state/artifacts and prompt content;
-        # never derive the persistent conversation lane from run_id.
-        return 'arsenal_catalog_update'
-    # Normal @, observed/non-@, newcomer, proactive, welcome, billing/affinity,
-    # and management operations all stay on the one long-lived group session.
-    return ''
+    """Read the plugin-declared neutral session lane, never a task-name table."""
+    return str(_execution_profile_for_payload(payload).get('session_lane') or '').strip()
 
 
 def build_conversation_id(group_id: str | None, user_id: str | None, lane: str = '') -> str:
@@ -994,11 +1008,13 @@ def _pin_configured_group_session_model(
     group_id: str | None,
     lane: str = '',
     cfg: dict[str, Any] | None = None,
+    *,
+    allow_group_model_override: bool = True,
 ) -> bool:
     key = str(session_key or '').strip()
     gid = _canonical_group_id(group_id).strip()
     clean_lane = str(lane or '').strip()
-    if not key or not gid or clean_lane in {'recharge', 'arsenal_catalog_update'}:
+    if not key or not gid or not allow_group_model_override:
         return False
     backend_cfg = cfg if isinstance(cfg, dict) else _cfg()
     overrides = backend_cfg.get('group_session_model_overrides')
@@ -1202,17 +1218,6 @@ TECHNICAL_EXPLAIN_KEYWORDS = (
     '解释', '什么是', '原理', '控制', '模型', '相位', '反馈', '状态空间', 'pid', '电机', '系统'
 )
 
-QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT = (
-    'Recharge tool-loop only: no chat JSON, no command_path. '
-    'Runner local OCR/vision owns the normal purchase flow. '
-    'Monitor runner_event/intervention_report from order start; use recharge tools only when status=needs_qqma_intervention. '
-    'When a terminal report exists, output exactly NO_REPLY.'
-)
-
-QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT = (
-    qqma_main_control_system_prompt()
-)
-
 def _session_uses_direct_image_model(session_key: str) -> bool:
     key = str(session_key or '').strip()
     if not key:
@@ -1231,7 +1236,7 @@ def _session_uses_direct_image_model(session_key: str) -> bool:
 def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
     attachment_facts = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
-    catalog_dispatch = str(payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch'
+    image_source_role = str(_execution_profile_for_payload(payload).get('image_source_role') or '').strip()
     facts: list[dict[str, Any]] = []
     for item in [*source_facts, *attachment_facts]:
         if not isinstance(item, dict) or not str(item.get('path') or '').strip():
@@ -1240,19 +1245,17 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if fact_type and fact_type != 'qq_chat_image_path':
             continue
         facts.append(item)
-        if not catalog_dispatch and len(facts) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
+        if not image_source_role and len(facts) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
             break
-    if catalog_dispatch:
-        # The runner owns the visual contract: exactly its newest grid overlay
-        # reaches the model, never the raw or clean evidence capture.
-        return [item for item in facts if str(item.get('role') or '') == 'grid_cell_selection'][-1:]
+    if image_source_role:
+        # The contributing plugin owns the semantic role; AIR only selects the
+        # newest matching image fact using its generic declaration.
+        return [item for item in facts if str(item.get('role') or '') == image_source_role][-1:]
     return facts
 
 
 def _should_force_direct_image_read(payload: dict[str, Any]) -> bool:
-    if str(payload.get('task_type') or '').strip() not in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
-        return False
-    return bool(payload.get('source_facts'))
+    return bool(_execution_profile_for_payload(payload).get('force_direct_image') is True and payload.get('source_facts'))
 
 
 def _requires_final_reply_only(payload: dict[str, Any]) -> bool:
@@ -1312,48 +1315,7 @@ def _model_direct_image_bytes(path: Path, mime_type: str) -> tuple[bytes, str, s
 
 
 def _extra_system_prompt_for_payload(payload: dict) -> str:
-    task_type = str(payload.get('task_type', '') or '')
-    if task_type == 'join_request_review':
-        return (
-            'You are the QQ group join-request review helper. Output exactly one JSON object only; no Markdown, no prose, no code fences. '
-            'Schema: {"suggested_decision":"approve|manual_review|reject","confidence":0.0,"parsed":{"division_hint":"","game_id":"","likely_standard_division":"","likely_clan_tag":""},"risk_flags":[],"reason":"","recommended_card":""}. '
-            'Use the injected 【入群审核上下文】 as the source of truth. For external group 894271601, approve when WOTB lookup found a plausible game ID and the reason is reasonable; if a game ID is present but the reason says the applicant was removed from or rejected by the main group, choose manual_review unless a separate hard reject rule is proven. For core group 111840729, require matching managed clan/division and verified game ID. If uncertain, manual_review; never invent missing facts.'
-        )
-    if task_type == 'qqma_recharge_dispatch':
-        mode = str(payload.get('recharge_prompt_mode') or '').strip()
-        if mode == 'qqma_main_control_runner_vision_v1':
-            return QQMA_RECHARGE_MAIN_CONTROL_SYSTEM_PROMPT
-        return QQMA_RECHARGE_RUNNER_SYSTEM_PROMPT
-    if task_type == 'arsenal_catalog_update_dispatch':
-        shop_category_contract = 'Arsenal action contract: every arsenal_catalog_action variant requires a non-empty reason explaining current screenshot evidence. Follow each tool variant schema for its fields; coordinate_click is for non-product controls including the model-selected rail, open_product_detail is the only shop product-card action, and neither declares an inventory. scroll_store preserves the model-selected nonzero integer wheel_delta within [-1800,1800]. page_type is the actual QQMA page class classified from the newest image; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid, maintains its private ledger and owns canonical scan order.'
-        return (
-            'Arsenal catalog update loop only. The single attached newest same-frame grid image is the only visual input: read visible product text, quantities, page state, and coordinates from it. Call tools directly. '
-            'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
-            'Follow the task/tool-result Click recovery contract: a missed click or nonterminal backend rejection does not end the task; try a different safe strategy in this same turn. '
-            'Use arsenal_catalog_action for coordinate_click, open_product_detail, scroll_store, category_complete, category_unavailable, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
-            'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
-            'For catalog-listed products already represented in canonical scan state, the backend skips opening detail, except 当红爆款的优选礼包、独家特供、必备礼包：these three require an actual detail open and recording on every run. '
-            'Every action reason must state the visible evidence and intended outcome. Follow the tool schema grid_cell grounding contract for each current-frame control; it is the sole coordinate-reading rule. A reason is not a substitute for recording_product. '
-            f'{shop_category_contract} '
-            'Follow the task-provided target category order starting with 活动优惠, but a pending target is not proof that its rail exists. Confirm the orange-selected rail icon and central category title using icon semantics. If dynamic 活动优惠 has no parachute-box icon and another central title is visible, use category_unavailable with both same-frame facts; never click or bind a substitute category. Otherwise scan forward with wheel_delta=-1800 after checking current USD cards. Use small negative steps to reveal clipped prices or small positive steps (e.g. +240) to recover titles clipped above, then re-read that frame. Reverse recovery remains available while the ledger is unresolved. A newly visible bottom heading outside this category is its boundary; product-card titles never count. Follow category_complete schema for actual boundary evidence; after reverse recovery resume forward scanning. Required products recorded or an empty ledger does not establish an end, and a clipped last card means further scanning is needed. '
-            'Record pre-shop USD popup details before closing; follow the task popup refusal contract. After all target categories are complete, return using coordinate_click on the newest-frame visible exit control; only call logout_account after garage/login is visible. '
-            'Use the scan contract only; enumerate visible catalog items, not single-product order search.'
-        )
-    # QQAgent's session mirror is the only QQ outbound owner. Never opt this
-    # internal gateway turn into OpenClaw's generic message-tool delivery path;
-    # that path also exposes Control UI capability recommendations (ClawHub),
-    # which are not a QQMA capability.
-    return ''
-
-
-def _join_request_review_context_lines(payload: dict) -> list[str]:
-    review_payload = payload.get('join_request_review_payload') if isinstance(payload.get('join_request_review_payload'), dict) else {}
-    if not review_payload:
-        return []
-    return [
-        '【入群审核上下文】',
-        json.dumps(review_payload, ensure_ascii=False, indent=2, sort_keys=True)[:5000],
-    ]
+    return str(_execution_profile_for_payload(payload).get('extra_system_prompt') or '')
 
 
 def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
@@ -1420,7 +1382,7 @@ def _message_text_for_payload(payload: dict) -> str:
             f"task_type: {str(payload.get('task_type') or '')}",
         ], source='proactive_payload', priority=10)
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='proactive_topic_tick_reply_mode')
-        for fragment in _plugin_prompt_fragments(payload):
+        for fragment in _prompt_fragments_for_payload(payload):
             plan.add(
                 f"plugin:{str(fragment['slot'])}", list(fragment['lines']),
                 source=f"plugin_prompt_fragment:{str(fragment['owner'])}",
@@ -1443,7 +1405,7 @@ def _message_text_for_payload(payload: dict) -> str:
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='direct_bot_mention_reply_mode')
         plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
-        for fragment in _plugin_prompt_fragments(payload):
+        for fragment in _prompt_fragments_for_payload(payload):
             plan.add(
                 f"plugin:{str(fragment['slot'])}",
                 list(fragment['lines']),
@@ -1483,7 +1445,6 @@ def _message_text_for_payload(payload: dict) -> str:
         speaker_fields.extend([f"wotb={bind_text}", f"role={role_text}"])
         speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
-        plan.add('join_review', _join_request_review_context_lines(payload), source='payload.join_request_review_payload', priority=70)
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
         plan.add('current_message', ['【当前用户消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()
@@ -1581,11 +1542,7 @@ def _direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _agent_id_for_payload(payload: dict[str, Any]) -> str:
-    if str(payload.get('task_type', '') or '') not in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
-        return ''
-    # Both direct lanes are explicitly owned by QQManagerAgent, including the
-    # autonomous recharge monitor, so tool/plugin injection uses one identity.
-    return 'qqmanageragent'
+    return str(_execution_profile_for_payload(payload).get('agent_id') or '').strip()
 
 
 def _bounded_idempotency_key(value: Any) -> str:
@@ -1632,18 +1589,21 @@ def _openclaw_identity_for_payload(payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str, system_presence_enabled: bool, system_presence_reason: str, cfg: dict) -> dict[str, Any]:
+    execution_profile = _execution_profile_for_payload(payload)
     initial_image_facts = _image_facts_for_payload(payload)
     direct_image_read = bool(initial_image_facts) and (
-        str(payload.get('task_type', '') or '') in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}
-        or _session_uses_direct_image_model(session_key)
+        _session_uses_direct_image_model(session_key)
         or _should_force_direct_image_read(payload)
     )
     prompt_payload = _direct_image_payload(payload) if direct_image_read else payload
-    if str(prompt_payload.get('task_type', '') or '') in {'qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'}:
+    if execution_profile.get('message_mode') == 'current_user_message':
         message_text = str(prompt_payload.get('current_user_message') or prompt_payload.get('content') or '')
     else:
         message_text = _message_text_for_payload(prompt_payload)
     image_facts = _image_facts_for_payload(prompt_payload)
+    source_facts = image_facts if execution_profile.get('source_facts_mode') == 'selected_image_facts' else (
+        prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else []
+    )
     memory_prompt_audit = _memory_prompt_audit(message_text, prompt_payload)
     req: dict[str, Any] = {
         'request_id': f"qqagent-{int(time.time() * 1000)}",
@@ -1653,7 +1613,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'content': message_text,
         'task_type': str(payload.get('task_type', '') or 'chat'),
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
-        'source_facts': image_facts if str(prompt_payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch' else (prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else []),
+        'source_facts': source_facts,
         'timeout_seconds': int(cfg.get('timeout_seconds', timeout_seconds) or timeout_seconds),
         'system_presence_enabled': system_presence_enabled,
         'system_presence_reason': system_presence_reason,
@@ -1682,13 +1642,14 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     req['user_profile_context'] = _identity_augmentation_profile_context(payload)
     req.update(_plugin_worker_context(payload))
+    request_context = execution_profile.get('request_context')
+    if isinstance(request_context, dict):
+        req.update(request_context)
     req['turn_prompt_context'] = payload.get('turn_prompt_context') if isinstance(payload.get('turn_prompt_context'), dict) else {}
     quoted_context = payload.get('quoted_context')
     if isinstance(quoted_context, dict) and quoted_context.get('present'):
         req['quoted_context'] = quoted_context
     req['current_user_message'] = str(payload.get('current_user_message') or '')
-    if isinstance(payload.get('join_request_review_payload'), dict):
-        req['join_request_review_payload'] = payload.get('join_request_review_payload')
     if image_facts:
         if direct_image_read:
             model_attachments = _attachments_for_model_direct(image_facts)
@@ -1779,6 +1740,7 @@ def _run_server_worker(request_payload: dict[str, Any], worker_url: str) -> dict
 
 def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -> dict:
     global _CONSECUTIVE_WORKER_FAILURES
+    payload = _with_resolved_execution_profile(payload)
     started = time.time()
     ingress_started_at = float(payload.get('_ingress_started_at') or 0.0)
     inbound_message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '')
@@ -1798,6 +1760,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     if ingress_started_at > 0:
         _log('perf_marker', {'stage': 'persistent_start', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - ingress_started_at) * 1000)})
     lane = _conversation_lane_for_payload(payload)
+    allow_group_model_override = _execution_profile_for_payload(payload).get('allow_group_model_override') is not False
     group_id = (payload.get('group') or {}).get('group_id')
     user_id = (payload.get('user') or {}).get('user_id')
     conversation_id = build_conversation_id(group_id, user_id, lane)
@@ -1816,7 +1779,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': lane})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
-    _pin_configured_group_session_model(session_key, group_id, lane, cfg)
+    _pin_configured_group_session_model(
+        session_key, group_id, lane, cfg,
+        allow_group_model_override=allow_group_model_override,
+    )
     system_presence_cfg = cfg.get('system_presence', {}) or {}
     failure_threshold = int(system_presence_cfg.get('failure_threshold', 2) or 2)
     system_presence_enabled = bool(system_presence_cfg.get('enabled', False)) or bool(payload.get('debug_health_check', False)) or (_CONSECUTIVE_WORKER_FAILURES >= failure_threshold)
@@ -1953,7 +1919,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             session_key = replacement_key
             retry_payload = dict(request_payload)
             retry_payload['session_key'] = replacement_key
-            _pin_configured_group_session_model(replacement_key, group_id, lane, cfg)
+            _pin_configured_group_session_model(
+                replacement_key, group_id, lane, cfg,
+                allow_group_model_override=allow_group_model_override,
+            )
             _log('openclaw_unavailable_session_retry_started', {
                 'request_id': str(request_payload.get('request_id') or ''),
                 'conversation_id': conversation_id,
@@ -2086,24 +2055,23 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 _log('system_presence_retry_succeeded', {'conversation_id': conversation_id, 'session_key': session_key})
     run_id_for_turn = str(parsed.get('run_id') or '')
     if run_id_for_turn:
-        if str(payload.get('task_type') or '').strip() == 'arsenal_catalog_update_dispatch':
-            try:
-                from qq_agent_service.app import arsenal_session_lifecycle
-                arsenal_session_lifecycle.mark_turn_submitted(
-                    str(payload.get('run_id') or '').strip(),
-                    run_id_for_turn,
-                )
-            except Exception as exc:
-                # The turn is already accepted. Keep route observation alive so
-                # recovery evidence is not lost, while the lifecycle lease stays
-                # fail-closed for operator repair.
-                _log('arsenal_session_lifecycle_turn_bind_failed', {
-                    'session_key': session_key,
-                    'run_id': run_id_for_turn,
-                    'arsenal_run_id': str(payload.get('run_id') or '').strip(),
-                    'error_type': exc.__class__.__name__,
-                    'error_message': str(exc)[:240],
-                })
+        try:
+            from qq_agent_service.app.plugin_dispatch import emit_plugin_event
+            emit_plugin_event('air.model_turn_submitted.v1', {
+                'profile_owner': str(_execution_profile_for_payload(payload).get('owner') or ''),
+                'task_type': str(payload.get('task_type') or ''),
+                'source_run_id': str(payload.get('run_id') or ''),
+                'model_run_id': run_id_for_turn,
+                'session_key': session_key,
+            })
+        except Exception as exc:
+            # Turn acceptance is durable already. A plugin's optional lifecycle
+            # receipt must not suppress route correlation or delivery.
+            _log('plugin_model_turn_submitted_event_failed', {
+                'session_key': session_key,
+                'run_id': run_id_for_turn,
+                'error_type': exc.__class__.__name__,
+            })
         reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
         if _requires_final_reply_only(payload):
             reply_delivery = dict(reply_delivery)

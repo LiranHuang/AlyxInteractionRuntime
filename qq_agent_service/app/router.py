@@ -32,6 +32,7 @@ from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
 from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_identity_augmentation,
+    collect_qqma_execution_profile,
     collect_qqma_prompt_context,
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
@@ -713,6 +714,7 @@ def _build_qqma_prompt_payload(
         'nickname': str(nickname or ''),
     }
     plugin_contexts, plugin_worker_context = collect_qqma_prompt_context(plugin_context_request)
+    execution_profile = collect_qqma_execution_profile(payload)
     identity_augmentation = collect_qqma_identity_augmentation(plugin_context_request) if effective_task_type not in {
         'group_proactive_topic', 'observed_group_chat',
     } else {}
@@ -721,6 +723,25 @@ def _build_qqma_prompt_payload(
         'identity_augmentation': identity_augmentation,
         'plugin_contexts': plugin_contexts,
     })
+    profile_fragments = execution_profile.get('prompt_fragments') if isinstance(execution_profile.get('prompt_fragments'), list) else []
+    claimed_slots = {str(item.get('slot') or '') for item in plugin_prompt_fragments if isinstance(item, dict)}
+    for fragment in profile_fragments:
+        if not isinstance(fragment, dict):
+            continue
+        slot = str(fragment.get('slot') or '')
+        if not slot or slot in claimed_slots:
+            plugin_audit('qqma_execution_profile_prompt_fragment_dropped', plugin=str(execution_profile.get('owner') or ''), slot=slot, reason='slot_collision')
+            continue
+        claimed_slots.add(slot)
+        plugin_prompt_fragments.append({
+            **dict(fragment),
+            'owner': str(execution_profile.get('owner') or ''),
+            'manifest_position': int(execution_profile.get('manifest_position') or 0),
+        })
+    plugin_prompt_fragments.sort(key=lambda fragment: (
+        int(fragment.get('priority') or 0), int(fragment.get('manifest_position') or 0),
+        str(fragment.get('owner') or ''), str(fragment.get('slot') or ''),
+    ))
     payload.update({
         '_ingress_started_at': float(payload.get('_ingress_started_at') or time.time()),
         'task_type': effective_task_type,
@@ -750,6 +771,7 @@ def _build_qqma_prompt_payload(
         'plugin_contexts': plugin_contexts,
         'plugin_worker_context': plugin_worker_context,
         'plugin_prompt_fragments': plugin_prompt_fragments,
+        '_air_execution_profile': execution_profile,
         'turn_prompt_context': payload.get('turn_prompt_context') if isinstance(payload.get('turn_prompt_context'), dict) else {},
         'delivery_effect': payload.get('delivery_effect') if isinstance(payload.get('delivery_effect'), dict) else None,
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],

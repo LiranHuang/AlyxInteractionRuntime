@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
@@ -12,6 +13,7 @@ JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION = 'join_workflows.friend_reques
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION = 'join_workflows.system_request_poll_lifecycle_start.v1'
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION = 'join_workflows.system_request_poll_lifecycle_stop.v1'
 JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION = 'join_workflows.division_join_notice.v1'
+JOIN_WORKFLOWS_QQMA_EXECUTION_PROFILE_OPERATION = 'join_workflows.qqma_execution_profile.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -19,6 +21,29 @@ MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 def _outbound_dry_run(framework) -> bool:
     config = framework.runtime_config()
     return bool((config.get('staging', {}) or {}).get('outbound_dry_run', False) or (config.get('outbound', {}) or {}).get('dry_run', False))
+
+
+def _qqma_execution_profile(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep join-review model instructions and review facts inside this plugin."""
+    if str(payload.get('task_type') or '').strip() != 'join_request_review':
+        return None
+    review_payload = payload.get('join_request_review_payload')
+    if not isinstance(review_payload, dict):
+        return None
+    return {
+        'session_lane': 'join_request_review',
+        'extra_system_prompt': (
+            'You are the QQ group join-request review helper. Output exactly one JSON object only; no Markdown, no prose, no code fences. '
+            'Schema: {"suggested_decision":"approve|manual_review|reject","confidence":0.0,"parsed":{"division_hint":"","game_id":"","likely_standard_division":"","likely_clan_tag":""},"risk_flags":[],"reason":"","recommended_card":""}. '
+            'Use the injected 【入群审核上下文】 as the source of truth. For external group 894271601, approve when WOTB lookup found a plausible game ID and the reason is reasonable; if a game ID is present but the reason says the applicant was removed from or rejected by the main group, choose manual_review unless a separate hard reject rule is proven. For core group 111840729, require matching managed clan/division and verified game ID. If uncertain, manual_review; never invent missing facts.'
+        ),
+        'request_context': {'join_request_review_payload': dict(review_payload)},
+        'prompt_fragments': [{
+            'slot': 'join_review',
+            'priority': 70,
+            'lines': ['【入群审核上下文】', json.dumps(review_payload, ensure_ascii=False, indent=2, sort_keys=True)[:5000]],
+        }],
+    }
 
 
 class JoinWorkflowsPlugin:
@@ -119,6 +144,14 @@ class JoinWorkflowsPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == JOIN_WORKFLOWS_QQMA_EXECUTION_PROFILE_OPERATION:
+            profile = _qqma_execution_profile(payload)
+            if profile is None:
+                return PluginResult.pass_(plugin=self.name, reason='execution_profile_not_applicable')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'join_workflows_operation': operation,
+                'decision': {'outcome': 'available', 'profile': profile},
+            })
         if operation in {JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION, JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION}:
             try:
                 outcome = self._system_request_poller.start() if operation == JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION else self._system_request_poller.stop()

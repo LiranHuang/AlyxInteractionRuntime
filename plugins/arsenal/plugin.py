@@ -21,6 +21,7 @@ from qq_agent_service.app import (
     telegram_recharge_bot,
 )
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
+from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
 from qq_agent_service.app.arsenal_launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
     start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
@@ -33,6 +34,7 @@ from plugins.arsenal import runtime as ironblood_arsenal
 ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
 ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
+ARSENAL_QQMA_EXECUTION_PROFILE_OPERATION = 'arsenal.qqma_execution_profile.v1'
 ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION = 'arsenal.private_entry_terminal.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
@@ -201,6 +203,52 @@ class ArsenalRouteService:
                 '边界: 群聊只引导私聊发送“军火库”；付款、登录邮箱、密码、下单细节不得在群里收集。',
             ],
         }]
+
+    @staticmethod
+    def qqma_execution_profile(payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Own model-turn mechanics for Arsenal's isolated tool workflows."""
+        task_type = str(payload.get('task_type') or '').strip()
+        if task_type == 'qqma_recharge_dispatch':
+            mode = str(payload.get('recharge_prompt_mode') or '').strip()
+            prompt = qqma_main_control_system_prompt() if mode == 'qqma_main_control_runner_vision_v1' else (
+                'Recharge tool-loop only: no chat JSON, no command_path. '
+                'Runner local OCR/vision owns the normal purchase flow. '
+                'Monitor runner_event/intervention_report from order start; use recharge tools only when status=needs_qqma_intervention. '
+                'When a terminal report exists, output exactly NO_REPLY.'
+            )
+            return {
+                'session_lane': 'recharge',
+                'agent_id': 'qqmanageragent',
+                'message_mode': 'current_user_message',
+                'force_direct_image': True,
+                'extra_system_prompt': prompt,
+                'allow_group_model_override': False,
+            }
+        if task_type != 'arsenal_catalog_update_dispatch':
+            return None
+        shop_category_contract = 'Arsenal action contract: every arsenal_catalog_action variant requires a non-empty reason explaining current screenshot evidence. Follow each tool variant schema for its fields; coordinate_click is for non-product controls including the model-selected rail, open_product_detail is the only shop product-card action, and neither declares an inventory. scroll_store preserves the model-selected nonzero integer wheel_delta within [-1800,1800]. page_type is the actual QQMA page class classified from the newest image; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid, maintains its private ledger and owns canonical scan order.'
+        return {
+            'session_lane': 'arsenal_catalog_update',
+            'agent_id': 'qqmanageragent',
+            'message_mode': 'current_user_message',
+            'force_direct_image': True,
+            'image_source_role': 'grid_cell_selection',
+            'source_facts_mode': 'selected_image_facts',
+            'allow_group_model_override': False,
+            'extra_system_prompt': (
+                'Arsenal catalog update loop only. The single attached newest same-frame grid image is the only visual input: read visible product text, quantities, page state, and coordinates from it. Call tools directly. '
+                'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
+                'Follow the task/tool-result Click recovery contract: a missed click or nonterminal backend rejection does not end the task; try a different safe strategy in this same turn. '
+                'Use arsenal_catalog_action for coordinate_click, open_product_detail, scroll_store, category_complete, category_unavailable, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
+                'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
+                'For catalog-listed products already represented in canonical scan state, the backend skips opening detail, except 当红爆款的优选礼包、独家特供、必备礼包：these three require an actual detail open and recording on every run. '
+                'Every action reason must state the visible evidence and intended outcome. Follow the tool schema grid_cell grounding contract for each current-frame control; it is the sole coordinate-reading rule. A reason is not a substitute for recording_product. '
+                f'{shop_category_contract} '
+                'Follow the task-provided target category order starting with 活动优惠, but a pending target is not proof that its rail exists. Confirm the orange-selected rail icon and central category title using icon semantics. If dynamic 活动优惠 has no parachute-box icon and another central title is visible, use category_unavailable with both same-frame facts; never click or bind a substitute category. Otherwise scan forward with wheel_delta=-1800 after checking current USD cards. Use small negative steps to reveal clipped prices or small positive steps (e.g. +240) to recover titles clipped above, then re-read that frame. Reverse recovery remains available while the ledger is unresolved. A newly visible bottom heading outside this category is its boundary; product-card titles never count. Follow category_complete schema for actual boundary evidence; after reverse recovery resume forward scanning. Required products recorded or an empty ledger does not establish an end, and a clipped last card means further scanning is needed. '
+                'Record pre-shop USD popup details before closing; follow the task popup refusal contract. After all target categories are complete, return using coordinate_click on the newest-frame visible exit control; only call logout_account after garage/login is visible. '
+                'Use the scan contract only; enumerate visible catalog items, not single-product order search.'
+            ),
+        }
 
     @staticmethod
     def _has_recharge_intent(current_text: str, quoted_text: str, recent: Any) -> bool:
@@ -508,6 +556,18 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'outcome': 'available', 'fragments': fragments if isinstance(fragments, list) else []},
+            })
+        if operation == ARSENAL_QQMA_EXECUTION_PROFILE_OPERATION:
+            try:
+                profile = self.service.qqma_execution_profile(payload)
+            except Exception as exc:
+                self.services.audit('arsenal_qqma_execution_profile_failed', error_type=exc.__class__.__name__)
+                return PluginResult.pass_(plugin=self.name, reason='execution_profile_failed')
+            if profile is None:
+                return PluginResult.pass_(plugin=self.name, reason='execution_profile_not_applicable')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'available', 'profile': profile},
             })
         if operation == ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION:
             return self._private_entry_terminal(context)
@@ -934,9 +994,34 @@ class ArsenalPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        if str(event.get('event_type') or '') != 'air.primary_delivery_completed.v1':
-            return PluginResult.pass_(plugin=self.name)
+        event_type = str(event.get('event_type') or '')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        if event_type == 'air.model_turn_submitted.v1':
+            if (
+                str(payload.get('profile_owner') or '') == self.name
+                and str(payload.get('task_type') or '') == 'arsenal_catalog_update_dispatch'
+            ):
+                try:
+                    arsenal_session_lifecycle.mark_turn_submitted(
+                        str(payload.get('source_run_id') or ''),
+                        str(payload.get('model_run_id') or ''),
+                    )
+                except Exception as exc:
+                    self.services.audit(
+                        'arsenal_session_lifecycle_turn_bind_failed',
+                        run_id=str(payload.get('model_run_id') or ''),
+                        arsenal_run_id=str(payload.get('source_run_id') or ''),
+                        error_type=exc.__class__.__name__,
+                    )
+                else:
+                    self.services.audit(
+                        'arsenal_session_lifecycle_turn_bound',
+                        run_id=str(payload.get('model_run_id') or ''),
+                        arsenal_run_id=str(payload.get('source_run_id') or ''),
+                    )
+            return PluginResult.pass_(plugin=self.name)
+        if event_type != 'air.primary_delivery_completed.v1':
+            return PluginResult.pass_(plugin=self.name)
         if str(payload.get('plugin') or '') != self.name:
             return PluginResult.pass_(plugin=self.name)
         job_id = str(payload.get('job_id') or '').strip()

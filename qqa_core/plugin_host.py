@@ -1048,6 +1048,36 @@ class PluginHost:
             })
         return contributors
 
+    def qqma_execution_profile_contributors(self) -> list[dict[str, str | int]]:
+        """Return target-only providers for bounded AIR model execution profiles.
+
+        A profile changes only generic turn mechanics.  Its business meaning is
+        intentionally opaque to AIR and stays with the declaring plugin.
+        """
+        contributors: list[dict[str, str | int]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_execution_profile
+            if raw is None:
+                continue
+            if not isinstance(raw, dict) or set(raw) != {'operation'}:
+                self.services.audit('qqma_execution_profile_declaration_invalid', plugin=manifest.name)
+                continue
+            operation = raw.get('operation')
+            if (
+                not isinstance(operation, str)
+                or not operation.startswith(f'{manifest.name}.')
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+            ):
+                self.services.audit('qqma_execution_profile_declaration_invalid', plugin=manifest.name)
+                continue
+            contributors.append({
+                'plugin': manifest.name,
+                'operation': operation,
+                'priority': int(manifest.priority),
+                'manifest_position': self._manifest_position(manifest.name),
+            })
+        return contributors
+
     def outbound_presentation_token_resolvers(self) -> list[dict[str, str | int]]:
         """Return the closed registry for plugin-owned outbound token semantics.
 
@@ -2508,6 +2538,9 @@ class PluginRuntime:
 
     def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
         return self.host().qqma_prompt_contributors()
+
+    def qqma_execution_profile_contributors(self) -> list[dict[str, str | int]]:
+        return self.host().qqma_execution_profile_contributors()
 
     def qqma_prompt_context_enrichers(self) -> list[dict[str, str | int | list[str]]]:
         return self.host().qqma_prompt_context_enrichers()

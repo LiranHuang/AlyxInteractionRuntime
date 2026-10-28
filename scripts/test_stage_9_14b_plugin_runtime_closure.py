@@ -3768,6 +3768,55 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
     assert 'def _identity_augmentation_profile_context(' in backend_source
 
 
+def test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables() -> None:
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_execution_profile
+    from plugins.arsenal.plugin import ArsenalRouteService
+    from plugins.join_workflows.plugin import _qqma_execution_profile as join_execution_profile
+
+    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    manifests = {item['name']: PluginManifest.from_dict(item) for item in raw_manifest['plugins']}
+    assert manifests['arsenal'].qqma_execution_profile == {'operation': 'arsenal.qqma_execution_profile.v1'}
+    assert manifests['join_workflows'].qqma_execution_profile == {'operation': 'join_workflows.qqma_execution_profile.v1'}
+
+    arsenal = ArsenalRouteService()
+    recharge = arsenal.qqma_execution_profile({'task_type': 'qqma_recharge_dispatch'})
+    assert recharge and recharge['session_lane'] == 'recharge'
+    assert recharge['message_mode'] == 'current_user_message'
+    assert recharge['force_direct_image'] is True
+    catalog = arsenal.qqma_execution_profile({'task_type': 'arsenal_catalog_update_dispatch'})
+    assert catalog and catalog['session_lane'] == 'arsenal_catalog_update'
+    assert catalog['image_source_role'] == 'grid_cell_selection'
+    assert catalog['source_facts_mode'] == 'selected_image_facts'
+    review_payload = {'group_id': '111840729', 'user_id': '42'}
+    join = join_execution_profile({'task_type': 'join_request_review', 'join_request_review_payload': review_payload})
+    assert join and join['session_lane'] == 'join_request_review'
+    assert join['request_context']['join_request_review_payload'] == review_payload
+
+    class Runtime:
+        def qqma_execution_profile_contributors(self):
+            return [{'plugin': 'example', 'operation': 'example.execution_profile.v1', 'manifest_position': 1}]
+
+        @staticmethod
+        def dispatch_named_legacy(_plugin, _content, _context):
+            return {'decision': {'outcome': 'available', 'profile': {'session_lane': 'dedicated', 'message_mode': 'current_user_message'}}}
+
+    resolved = collect_qqma_execution_profile({'task_type': 'custom'}, runtime=Runtime())
+    assert resolved['owner'] == 'example'
+    assert resolved['session_lane'] == 'dedicated'
+
+    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'def _with_resolved_execution_profile(' in backend_source
+    assert 'def _conversation_lane_for_payload(' in backend_source
+    for retired_backend_branch in (
+        "task_type == 'qqma_recharge_dispatch'",
+        "task_type == 'arsenal_catalog_update_dispatch'",
+        "task_type == 'join_request_review'",
+        'qqma_recharge_main_control_system_prompt',
+        'arsenal_session_lifecycle.mark_turn_submitted',
+    ):
+        assert retired_backend_branch not in backend_source
+
+
 def test_persona_wardrobe_state_is_plugin_owned() -> None:
     legacy_path = ROOT / 'qq_agent_service/app/qqma_memory_v2/alyx_wardrobe.py'
     plugin_path = ROOT / 'plugins/persona_progression/wardrobe.py'
@@ -3869,5 +3918,6 @@ if __name__ == '__main__':
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     test_qqma_session_control_is_framework_native_and_single_owned()
     test_router_uses_generic_plugin_prompt_context_enrichment()
+    test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables()
     test_persona_wardrobe_state_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')

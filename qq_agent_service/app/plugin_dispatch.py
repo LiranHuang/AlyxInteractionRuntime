@@ -41,6 +41,17 @@ _QQMA_PROMPT_MAX_LINES_PER_FRAGMENT = 19
 _QQMA_PROMPT_MAX_LINE_CHARS = 600
 _QQMA_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_CONTEXT_MAX_BYTES = 16_000
+_QQMA_EXECUTION_LANE = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
+_QQMA_EXECUTION_IMAGE_ROLE = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_EXECUTION_AGENT_ID = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
+_QQMA_EXECUTION_PROFILE_KEYS = frozenset({
+    'session_lane', 'message_mode', 'force_direct_image', 'image_source_role',
+    'source_facts_mode', 'extra_system_prompt', 'request_context',
+    'prompt_fragments', 'allow_group_model_override', 'agent_id',
+})
+_QQMA_EXECUTION_MESSAGE_MODES = frozenset({'prompt_plan', 'current_user_message'})
+_QQMA_EXECUTION_SOURCE_FACTS_MODES = frozenset({'original', 'selected_image_facts'})
+_QQMA_EXECUTION_PROMPT_MAX_CHARS = 16_000
 _QQMA_OUTPUT_REPLY_MAX_CHARS = 12_000
 _QQMA_OUTPUT_MAX_AUDIT_EVENTS = 32
 _QQMA_OUTPUT_MAX_MEDIA = 4
@@ -133,6 +144,59 @@ def _valid_qqma_context(value: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return dict(value) if len(encoded.encode('utf-8')) <= _QQMA_CONTEXT_MAX_BYTES else None
+
+
+def _valid_qqma_execution_profile(value: Any) -> dict[str, Any] | None:
+    """Validate generic mechanics while leaving task semantics to one plugin."""
+    if not isinstance(value, dict) or not value or set(value) - _QQMA_EXECUTION_PROFILE_KEYS:
+        return None
+    profile: dict[str, Any] = {}
+    if 'session_lane' in value:
+        lane = value.get('session_lane')
+        if not isinstance(lane, str) or _QQMA_EXECUTION_LANE.fullmatch(lane) is None:
+            return None
+        profile['session_lane'] = lane
+    if 'message_mode' in value:
+        mode = value.get('message_mode')
+        if not isinstance(mode, str) or mode not in _QQMA_EXECUTION_MESSAGE_MODES:
+            return None
+        profile['message_mode'] = mode
+    for key in ('force_direct_image', 'allow_group_model_override'):
+        if key in value:
+            if type(value.get(key)) is not bool:
+                return None
+            profile[key] = value[key]
+    if 'image_source_role' in value:
+        role = value.get('image_source_role')
+        if not isinstance(role, str) or _QQMA_EXECUTION_IMAGE_ROLE.fullmatch(role) is None:
+            return None
+        profile['image_source_role'] = role
+    if 'agent_id' in value:
+        agent_id = value.get('agent_id')
+        if not isinstance(agent_id, str) or _QQMA_EXECUTION_AGENT_ID.fullmatch(agent_id) is None:
+            return None
+        profile['agent_id'] = agent_id
+    if 'source_facts_mode' in value:
+        mode = value.get('source_facts_mode')
+        if not isinstance(mode, str) or mode not in _QQMA_EXECUTION_SOURCE_FACTS_MODES:
+            return None
+        profile['source_facts_mode'] = mode
+    if 'extra_system_prompt' in value:
+        prompt = value.get('extra_system_prompt')
+        if not isinstance(prompt, str) or len(prompt) > _QQMA_EXECUTION_PROMPT_MAX_CHARS:
+            return None
+        profile['extra_system_prompt'] = prompt
+    if 'request_context' in value:
+        context = _valid_qqma_context(value.get('request_context'))
+        if context is None:
+            return None
+        profile['request_context'] = context
+    if 'prompt_fragments' in value:
+        fragments = _valid_qqma_prompt_fragments(value.get('prompt_fragments'))
+        if fragments is None:
+            return None
+        profile['prompt_fragments'] = fragments
+    return profile
 
 
 def plugin_runtime() -> PluginRuntime:
@@ -592,6 +656,55 @@ def collect_qqma_prompt_fragments(
             str(fragment['slot']),
         ),
     )
+
+
+def collect_qqma_execution_profile(
+    payload: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    """Resolve at most one plugin-owned generic model execution profile.
+
+    AIR never selects a profile by task name. Each declared provider receives
+    the normalized turn payload and either passes or returns one bounded set of
+    neutral execution mechanics. Ambiguous, malformed, or failed providers are
+    isolated rather than affecting a normal QQMA turn.
+    """
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
+    matches: list[dict[str, Any]] = []
+    for contributor in selected_runtime.qqma_execution_profile_contributors():
+        plugin = str(contributor.get('plugin') or '')
+        operation = str(contributor.get('operation') or '')
+        if not plugin or not operation:
+            continue
+        try:
+            decision = request_plugin_decision(
+                plugin, operation, deepcopy(payload if isinstance(payload, dict) else {}), dispatch=target_dispatch,
+            )
+        except Exception as exc:
+            plugin_audit('qqma_execution_profile_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
+            continue
+        if decision is None or decision == {'outcome': 'pass'}:
+            continue
+        if not isinstance(decision, dict) or set(decision) != {'outcome', 'profile'} or decision.get('outcome') != 'available':
+            plugin_audit('qqma_execution_profile_receipt_invalid', plugin=plugin)
+            continue
+        profile = _valid_qqma_execution_profile(decision.get('profile'))
+        if profile is None:
+            plugin_audit('qqma_execution_profile_receipt_invalid', plugin=plugin)
+            continue
+        matches.append({
+            **profile,
+            'owner': plugin,
+            'manifest_position': int(contributor.get('manifest_position') or 0),
+        })
+    if len(matches) != 1:
+        if len(matches) > 1:
+            plugin_audit('qqma_execution_profile_ambiguous', plugin_count=len(matches))
+        return {}
+    return matches[0]
 
 
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
