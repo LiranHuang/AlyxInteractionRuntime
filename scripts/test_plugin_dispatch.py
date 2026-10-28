@@ -121,6 +121,73 @@ def test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots() -> None:
     assert plugin_dispatch.collect_qqma_prompt_fragments({}, runtime=Runtime(), dispatch=dispatch) == []
 
 
+def test_required_prompt_contributor_fails_closed_only_for_its_declared_task_type() -> None:
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [
+                {'plugin': 'required', 'operation': 'required.prompt.v1', 'priority': 1, 'manifest_position': 0,
+                 'required_task_types': ['group_proactive_topic']},
+                {'plugin': 'ordinary', 'operation': 'ordinary.prompt.v1', 'priority': 2, 'manifest_position': 1,
+                 'required_task_types': []},
+            ]
+
+        def dispatch_named_legacy(self, *_args):
+            raise AssertionError('explicit test dispatch required')
+
+    def dispatch(name: str, _content: str, _context: dict | None = None):
+        if name == 'required':
+            raise RuntimeError('memory unavailable')
+        return {'decision': {'outcome': 'available', 'fragments': []}}
+
+    assert plugin_dispatch.collect_qqma_prompt_contributions({'task_type': 'chat'}, runtime=Runtime(), dispatch=dispatch) == {
+        'fragments': [], 'source_facts': [],
+    }
+    try:
+        plugin_dispatch.collect_qqma_prompt_contributions(
+            {'task_type': 'group_proactive_topic'}, runtime=Runtime(), dispatch=dispatch,
+        )
+    except RuntimeError as exc:
+        assert str(exc) == 'required_qqma_prompt_contributor_unavailable:required:group_proactive_topic'
+    else:
+        raise AssertionError('declared required contributor failure must reject an incomplete task')
+
+
+def test_disabled_required_prompt_contributor_is_not_silently_skipped() -> None:
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [{
+                'plugin': 'required', 'operation': 'required.prompt.v1', 'priority': 1,
+                'manifest_position': 0, 'required_task_types': ['group_proactive_topic'], 'enabled': False,
+            }]
+
+        def dispatch_named_legacy(self, *_args):
+            raise AssertionError('disabled contributor must not dispatch')
+
+    try:
+        plugin_dispatch.collect_qqma_prompt_contributions({'task_type': 'group_proactive_topic'}, runtime=Runtime())
+    except RuntimeError as exc:
+        assert str(exc) == 'required_qqma_prompt_contributor_unavailable:required:group_proactive_topic'
+    else:
+        raise AssertionError('disabled required contributor must reject an incomplete task')
+
+
+def test_host_exposes_disabled_required_contributor_only_for_generic_fail_closed_handling() -> None:
+    runtime = PluginRuntime(services=PluginServices(logger=lambda _event, _payload: None))
+    runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+        PluginManifest(name='ordinary_disabled', module='nope', enabled=False, qqma_prompt_injection={
+            'operation': 'ordinary_disabled.prompt.v1',
+        }),
+        PluginManifest(name='required_disabled', module='nope', enabled=False, qqma_prompt_injection={
+            'operation': 'required_disabled.prompt.v1',
+            'required_task_types': ['group_proactive_topic'],
+        }),
+    ], services=runtime.services)
+    assert runtime.qqma_prompt_contributors() == [{
+        'plugin': 'required_disabled', 'operation': 'required_disabled.prompt.v1', 'priority': 100,
+        'manifest_position': 1, 'required_task_types': ['group_proactive_topic'], 'enabled': False,
+    }]
+
+
 def test_prompt_contributions_keep_plugin_source_facts_in_one_dispatch() -> None:
     class Runtime:
         def qqma_prompt_contributors(self):
@@ -226,6 +293,9 @@ if __name__ == '__main__':
     test_router_compatibility_and_runtime_entrypoint_use_the_neutral_facade()
     test_manifest_declared_prompt_contributors_are_target_only_and_closed()
     test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots()
+    test_required_prompt_contributor_fails_closed_only_for_its_declared_task_type()
+    test_disabled_required_prompt_contributor_is_not_silently_skipped()
+    test_host_exposes_disabled_required_contributor_only_for_generic_fail_closed_handling()
     test_prompt_contributions_keep_plugin_source_facts_in_one_dispatch()
     test_router_attaches_plugin_source_facts_to_the_qqma_payload()
     test_identity_augmentation_provider_is_unique_target_only_and_user_bound()

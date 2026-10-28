@@ -19,7 +19,6 @@ from typing import Any
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
-from qqa_plugin_sdk.memory import MemoryService
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session
 
 BASE = Path(__file__).resolve().parents[1]
@@ -37,23 +36,13 @@ QQMA_IMAGE_TOOL_SOURCE_LIMIT = 10
 QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
-QQMA_MEMORY_PROMPT_CONTRACT_VERSION = 'memory-v2-l1-with-alyx-presence-v3'
+QQMA_PLUGIN_PROMPT_CONTRACT_VERSION = 'plugin-prompt-contributions-v1'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
 QQMA_REPLY_MODE_THRESHOLD = 0.2
 QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
-    f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
+    f'{QQMA_PLUGIN_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
-
-
-def _memory_service() -> MemoryService:
-    """Obtain the enabled plugin-owned memory service through AIR composition."""
-    from qq_agent_service.app.plugin_dispatch import configured_plugin_service
-
-    service = configured_plugin_service('memory')
-    if not isinstance(service, MemoryService):
-        raise RuntimeError('memory_plugin_service_invalid')
-    return service
 
 
 @dataclass(frozen=True)
@@ -214,102 +203,6 @@ def _is_memory_build_only_request(text: str) -> bool:
     if any(marker in value for marker in _MEMORY_RECALL_QUERY_MARKERS):
         return False
     return any(marker in value for marker in _MEMORY_BUILD_ONLY_MARKERS)
-
-
-def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str) -> list[str]:
-    task_type = str(payload.get('task_type') or '').strip()
-    if task_type != 'group_proactive_topic':
-        return []
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
-    gid = _canonical_group_id(group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
-    if not gid:
-        return []
-    try:
-        packet = _memory_service().assemble_tick_prompt(
-            group_id=gid,
-            group_recent_context=recent_ctx,
-            current_text=current_text,
-            task_type=task_type,
-            batch_message_ids=(payload.get('batch_message_ids') if isinstance(payload.get('batch_message_ids'), list) else None),
-        )
-        _mark_qqma_l1_prompt_injected(
-            user_id='',
-            group_id=gid,
-            injected_ids={
-                'group_recent_context': (
-                    packet.get('l1_injected_message_refs')
-                    if isinstance(packet.get('l1_injected_message_refs'), list)
-                    else (packet.get('l1_injected_message_ids') if isinstance(packet.get('l1_injected_message_ids'), list) else [])
-                )
-            },
-            source='tick_prompt',
-        )
-        l1_image_facts = packet.get('l1_image_source_facts') if isinstance(packet.get('l1_image_source_facts'), list) else []
-        if l1_image_facts:
-            existing_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
-            payload['source_facts'] = _dedupe_image_source_facts([*existing_facts, *l1_image_facts])
-        prompt_text = str(packet.get('prompt_text') or '').strip()
-    except Exception as exc:
-        _log('qqma_memory_v2_tick_prompt_build_failed', {
-            'group_id': gid[:64],
-            'error_type': exc.__class__.__name__,
-            'error': str(exc)[:200],
-        })
-        raise RuntimeError('QQMA tick memory prompt assembly failed; refusing incomplete prompt') from exc
-    return prompt_text.splitlines() if prompt_text else []
-
-
-def _mark_qqma_l1_prompt_injected(*, user_id: str, group_id: str, injected_ids: dict[str, Any], source: str) -> None:
-    if not isinstance(injected_ids, dict):
-        return
-    if not any(isinstance(injected_ids.get(key), list) and injected_ids.get(key) for key in ('user_recent_context', 'group_recent_context')):
-        return
-    try:
-        marked = _memory_service().mark_l1_prompt_injected(
-            user_id=user_id,
-            group_id=group_id,
-            injected_refs=injected_ids,
-        )
-        _log('qqma_memory_v2_l1_prompt_injected_marked', {
-            'source': str(source or '')[:40],
-            'user_id': str(user_id or '')[:64],
-            'group_id': str(group_id or '')[:64],
-            'user_recent_marked': int(marked.get('user') or 0),
-            'group_recent_marked': int(marked.get('group') or 0),
-        })
-    except Exception as exc:
-        _log('qqma_memory_v2_l1_prompt_injected_mark_failed', {
-            'source': str(source or '')[:40],
-            'user_id': str(user_id or '')[:64],
-            'group_id': str(group_id or '')[:64],
-            'error_type': exc.__class__.__name__,
-            'error': str(exc)[:200],
-        })
-
-
-def _dedupe_image_source_facts(items: list[Any]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for raw in items:
-        if not isinstance(raw, dict):
-            continue
-        path = str(raw.get('path') or '').strip()
-        media_ref = str(raw.get('media_ref') or '').strip()
-        if not path:
-            continue
-        key = (path, media_ref)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(dict(raw))
-        # This combines current-turn and recalled L1 image facts before the
-        # worker request is built.  It must share the regular image-tool
-        # source budget, otherwise a recalled image silently lowers a current
-        # QQ turn back to four readable images.
-        if len(out) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
-            break
-    return out
 
 
 def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1151,12 +1044,17 @@ def _image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     attachment_facts = payload.get('attachments') if isinstance(payload.get('attachments'), list) else []
     image_source_role = str(_execution_profile_for_payload(payload).get('image_source_role') or '').strip()
     facts: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
     for item in [*source_facts, *attachment_facts]:
         if not isinstance(item, dict) or not str(item.get('path') or '').strip():
             continue
         fact_type = str(item.get('type') or '').strip()
         if fact_type and fact_type != 'qq_chat_image_path':
             continue
+        key = (str(item.get('path') or '').strip(), str(item.get('media_ref') or '').strip())
+        if key in seen:
+            continue
+        seen.add(key)
         facts.append(item)
         if not image_source_role and len(facts) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
             break
@@ -1301,7 +1199,6 @@ def _message_text_for_payload(payload: dict) -> str:
                 source=f"plugin_prompt_fragment:{str(fragment['owner'])}",
                 priority=int(fragment['priority']), selected_reason='plugin_declared_qqma_prompt_fragment',
             )
-        plan.add('tick_memory', _qqma_tick_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_tick_prompt', priority=30, selected_reason='tick_group_memory_required')
         plan.add('current_task', ['【当前任务消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()
         base = plan.render()

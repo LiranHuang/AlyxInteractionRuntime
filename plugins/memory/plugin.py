@@ -197,9 +197,37 @@ class MemoryPlugin:
         """Return the Memory-owned QQMA sections and recalled image sources."""
         task_type = str(payload.get('task_type') or '').strip()
         if task_type == 'group_proactive_topic':
-            # The group-tick assembler remains on its separately fail-closed
-            # execution lane until that lifecycle contract is migrated.
-            return {'outcome': 'available', 'fragments': []}
+            group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+            recent_context = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
+            group_id = str(group.get('group_id') or recent_context.get('group_id') or payload.get('group_id') or '').strip()
+            if group_id.lower() == 'private':
+                group_id = ''
+            if not group_id:
+                return {'outcome': 'available', 'fragments': []}
+            packet = self._memory_service().assemble_tick_prompt(
+                group_id=group_id,
+                group_recent_context=recent_context,
+                current_text=str(payload.get('current_text') or payload.get('current_user_message') or ''),
+                task_type=task_type,
+                batch_message_ids=payload.get('batch_message_ids') if isinstance(payload.get('batch_message_ids'), list) else None,
+            )
+            injected_refs = packet.get('l1_injected_message_refs')
+            if not isinstance(injected_refs, list):
+                injected_refs = packet.get('l1_injected_message_ids') if isinstance(packet.get('l1_injected_message_ids'), list) else []
+            if injected_refs:
+                self._memory_service().mark_l1_prompt_injected(
+                    user_id='',
+                    group_id=group_id,
+                    injected_refs={'group_recent_context': injected_refs},
+                )
+            prompt_text = str(packet.get('prompt_text') or '').strip()
+            result: dict[str, Any] = {'outcome': 'available', 'fragments': []}
+            if prompt_text:
+                result['fragments'].append({'slot': 'memory_tick', 'priority': 30, 'lines': prompt_text.splitlines()})
+            source_facts = packet.get('l1_image_source_facts')
+            if isinstance(source_facts, list):
+                result['source_facts'] = [dict(item) for item in source_facts if isinstance(item, dict)]
+            return result
         speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
         user_id = str(speaker.get('user_id') or '').strip()
         group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()

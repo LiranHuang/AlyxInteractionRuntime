@@ -13,6 +13,7 @@ from qq_agent_service.app.qqma_memory_v2.group_memory import group_memory_path
 from qq_agent_service.app.openclaw_persistent_backend import (
     _build_worker_request,
     _extra_system_prompt_for_payload,
+    _image_facts_for_payload,
     _message_text_for_payload,
 )
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
@@ -171,13 +172,7 @@ def build_payload(*, group_id: str) -> dict:
     return payload
 
 
-def _isolated_tick_memory_lines(_payload: dict, *, current_text: str) -> list[str]:
-    """Keep tick prompt-plan coverage independent from production memory state."""
-    return ['【临时记忆】', '- fixture L1', '【稳定记忆】', '- fixture L2', '【长期记忆】', '- fixture L3']
-
-
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-def test_persona_relationship_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
+def test_persona_relationship_fragment_uses_real_manifest_pipeline() -> None:
     payload = build_payload(group_id='987654321')
     _refresh_persona_relationship_fragment(payload)
     fragments = [
@@ -204,8 +199,7 @@ def test_persona_relationship_fragment_uses_real_manifest_pipeline(*_mocks: obje
     assert proactive_fragments == [], 'proactive tick must not receive persona prompt fragments'
 
 
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-def test_arsenal_commerce_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
+def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
     """The framework only collects/renders the Arsenal-owned commerce receipt."""
     common = {
         'task_type': 'chat',
@@ -291,8 +285,7 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline(*_mocks: object) 
     assert "plan.add('arsenal_tool'" not in backend_source
 
 
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-def main(*_mocks: object) -> None:
+def main() -> None:
     test_persona_relationship_fragment_uses_real_manifest_pipeline()
     test_arsenal_commerce_fragment_uses_real_manifest_pipeline()
     group_payload = build_payload(group_id='987654321')
@@ -825,10 +818,7 @@ def main(*_mocks: object) -> None:
 
 def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_independent_from_topic_roll() -> None:
     def render(payload: dict) -> str:
-        with (
-            patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', return_value=[]),
-            patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]),
-        ):
+        with patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]):
             return _message_text_for_payload(payload)
 
     ordinary_group = {
@@ -913,6 +903,24 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
     assert tick_message.count('topic_reply_roll=0.822194') == 1
 
 
+def test_image_tool_input_dedupes_plugin_and_ingress_source_facts() -> None:
+    facts = _image_facts_for_payload({
+        'source_facts': [
+            {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'l1:1'},
+            {'type': 'qq_chat_image_path', 'path': '/tmp/current.jpg', 'media_ref': 'current:1'},
+        ],
+        'attachments': [
+            {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'l1:1'},
+            {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'l1:2'},
+        ],
+    })
+    assert [(item['path'], item.get('media_ref')) for item in facts] == [
+        ('/tmp/recalled.jpg', 'l1:1'),
+        ('/tmp/current.jpg', 'current:1'),
+        ('/tmp/recalled.jpg', 'l1:2'),
+    ]
+
+
 def test_prompt_plan_scene_contracts() -> None:
     memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
     memory_fragment = {
@@ -968,15 +976,18 @@ def test_prompt_plan_scene_contracts() -> None:
         'group_recent_context': {'group_id': '987654321', 'entries': []},
         'group_proactive_topic': {'poke_candidates': [{'user_id': '1001'}]},
     }
-    tick['plugin_prompt_fragments'] = collect_qqma_prompt_fragments({
-        'task_type': tick['task_type'],
-        'scene': 'group',
-        'group_id': tick['group']['group_id'],
-        'current_text': tick['current_user_message'],
-        'current_user_message': tick['current_user_message'],
-    })
+    tick['plugin_prompt_fragments'] = [{
+        'slot': 'memory_tick', 'priority': 30,
+        'lines': ['【临时记忆】', '- tick fixture', '【稳定记忆】', '- tick fixture', '【长期记忆】', '- tick fixture'],
+        'owner': 'memory', 'manifest_position': 15,
+    }, {
+        'slot': 'group_moderation', 'priority': 20,
+        'lines': ['【QQMA群管上下文】', 'fixture moderation policy'],
+        'owner': 'moderation', 'manifest_position': 16,
+    }]
     tick_message = _message_text_for_payload(tick)
     assert tick['_prompt_plan']['scene'] == 'group_tick'
+    assert [row['block_id'] for row in tick['_prompt_plan']['blocks']].count('plugin:memory_tick') == 1
     assert tick_message.count('【QQMA群管上下文】') == 1
     assert '【猫娘道具库存】' not in tick_message
     assert '【用户好感度】' not in tick_message

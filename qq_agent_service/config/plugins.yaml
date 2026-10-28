@@ -645,6 +645,7 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: memory.qqma_prompt_fragments.v1
+    required_task_types: [group_proactive_topic]
   permissions:
   - memory.status
   - memory.recall_debug

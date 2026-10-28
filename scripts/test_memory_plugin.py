@@ -146,6 +146,41 @@ def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
     assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}]
 
 
+def test_memory_plugin_owns_required_tick_prompt_contribution() -> None:
+    class TickMemoryService:
+        def assemble_tick_prompt(self, **kwargs):
+            assert kwargs['group_id'] == '314'
+            assert kwargs['task_type'] == 'group_proactive_topic'
+            assert kwargs['batch_message_ids'] == ['100']
+            return {
+                'prompt_text': '【临时记忆】\n- tick context',
+                'l1_injected_message_refs': ['100'],
+                'l1_image_source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/tick.jpg'}],
+            }
+
+        def mark_l1_prompt_injected(self, **kwargs):
+            assert kwargs == {
+                'user_id': '', 'group_id': '314',
+                'injected_refs': {'group_recent_context': ['100']},
+            }
+            return {'user': 0, 'group': 1}
+
+    plugin = MemoryPlugin(services=PluginServices(memory=TickMemoryService()))
+    decision = plugin.on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': 'memory.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': {
+            'task_type': 'group_proactive_topic', 'current_text': 'topic',
+            'group': {'group_id': '314'}, 'group_recent_context': {'group_id': '314'},
+            'batch_message_ids': ['100'],
+        },
+    })).to_legacy()['decision']
+    assert decision['fragments'] == [{
+        'slot': 'memory_tick', 'priority': 30,
+        'lines': ['【临时记忆】', '- tick context'],
+    }]
+    assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/tick.jpg'}]
+
+
 if __name__ == '__main__':
     test_configured_plugin_order()
     test_memory_plugin_status_and_pass_behavior()
@@ -154,4 +189,5 @@ if __name__ == '__main__':
     test_memory_admin_schema()
     test_memory_plugin_owns_delivered_output_context()
     test_memory_plugin_owns_qqma_prompt_contribution()
+    test_memory_plugin_owns_required_tick_prompt_contribution()
     print('OK: memory plugin verified')

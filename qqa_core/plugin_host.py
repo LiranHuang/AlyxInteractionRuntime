@@ -1021,36 +1021,55 @@ class PluginHost:
         self.services.audit('plugin_event_emitted', emitted_event_type=event_type, listener_count=len(outcomes), error_count=sum(item.result.type == PluginResultType.ERROR for item in outcomes))
         return outcomes
 
-    def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
+    def qqma_prompt_contributors(self) -> list[dict[str, Any]]:
         """Return manifest-declared, target-only QQMA prompt contributors.
 
         This deliberately does not call ``load`` or resolve a plugin instance.
         QQMA payload assembly must never fan out through every enabled plugin;
         the caller will target-load only these explicitly declared operations.
         Invalid declarations are isolated to their plugin and are not a reason
-        to reject an otherwise valid chat turn.
+        to reject an otherwise valid chat turn.  A contributor may additionally
+        declare the generic task types for which its receipt is required; AIR
+        does not assign domain meaning to those task labels.
         """
-        contributors: list[dict[str, str | int]] = []
-        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+        contributors: list[dict[str, Any]] = []
+        for manifest in sorted(self.manifests, key=self._manifest_order_key):
             raw = manifest.qqma_prompt_injection
             if raw is None:
                 continue
-            if not isinstance(raw, dict) or set(raw) != {'operation'}:
+            if (
+                not isinstance(raw, dict)
+                or 'operation' not in raw
+                or set(raw) - {'operation', 'required_task_types'}
+            ):
                 self.services.audit('qqma_prompt_contributor_declaration_invalid', plugin=manifest.name)
                 continue
             operation = raw.get('operation')
+            required_task_types = raw.get('required_task_types', [])
             if (
                 not isinstance(operation, str)
                 or not operation.startswith(f'{manifest.name}.')
                 or not _VERSIONED_OPERATION.fullmatch(operation)
+                or not isinstance(required_task_types, list)
+                or len(required_task_types) > 8
+                or any(
+                    not isinstance(task_type, str)
+                    or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', task_type)
+                    for task_type in required_task_types
+                )
+                or len(set(required_task_types)) != len(required_task_types)
             ):
                 self.services.audit('qqma_prompt_contributor_declaration_invalid', plugin=manifest.name)
+                continue
+            if not manifest.enabled and not required_task_types:
                 continue
             contributors.append({
                 'plugin': manifest.name,
                 'operation': operation,
                 'priority': int(manifest.priority),
                 'manifest_position': self._manifest_position(manifest.name),
+                'required_task_types': list(required_task_types),
+                'enabled': bool(manifest.enabled),
             })
         return contributors
 
@@ -2661,7 +2680,7 @@ class PluginRuntime:
     def emit_event(self, event: dict[str, Any]) -> list[PluginEventOutcome]:
         return self.host().emit_event(event)
 
-    def qqma_prompt_contributors(self) -> list[dict[str, str | int]]:
+    def qqma_prompt_contributors(self) -> list[dict[str, Any]]:
         return self.host().qqma_prompt_contributors()
 
     def qqma_execution_profile_contributors(self) -> list[dict[str, str | int]]:

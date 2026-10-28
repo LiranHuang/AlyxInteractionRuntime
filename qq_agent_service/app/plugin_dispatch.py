@@ -638,6 +638,17 @@ def _valid_qqma_prompt_source_facts(value: Any) -> list[dict[str, Any]] | None:
     return facts
 
 
+def _required_qqma_prompt_contributor_unavailable(*, plugin: str, task_type: str, stage: str) -> None:
+    """Refuse a turn only when its manifest explicitly required this receipt."""
+    plugin_audit(
+        'qqma_prompt_required_contributor_unavailable',
+        plugin=plugin,
+        task_type=task_type,
+        stage=stage,
+    )
+    raise RuntimeError(f'required_qqma_prompt_contributor_unavailable:{plugin}:{task_type}')
+
+
 def collect_qqma_prompt_contributions(
     payload: dict[str, Any],
     *,
@@ -648,19 +659,28 @@ def collect_qqma_prompt_contributions(
 
     Each contributor is loaded only through its declared named operation. A
     bad declaration, dispatch failure, malformed receipt, or slot collision is
-    isolated to the contributor and cannot prevent QQMA payload construction.
-    A contribution can add prompt blocks and model-readable source facts in one
-    dispatch, so plugins never need a framework-specific second injection path.
+    isolated to the contributor and cannot prevent QQMA payload construction,
+    unless that contributor itself declared the current generic task type as
+    required.  A contribution can add prompt blocks and model-readable source
+    facts in one dispatch, so plugins never need a framework-specific second
+    injection path.
     """
     selected_runtime = runtime or _PLUGIN_RUNTIME
     contributors = selected_runtime.qqma_prompt_contributors()
     target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
-    candidates: list[dict[str, Any]] = []
+    task_type = str(payload.get('task_type') or '').strip()
+    candidates: list[tuple[dict[str, Any], bool]] = []
     source_fact_candidates: list[dict[str, Any]] = []
     for contributor in contributors:
         plugin = str(contributor.get('plugin') or '')
         operation = str(contributor.get('operation') or '')
+        required_task_types = contributor.get('required_task_types')
+        required = isinstance(required_task_types, list) and task_type in required_task_types
         if not plugin or not operation:
+            continue
+        if contributor.get('enabled', True) is not True:
+            if required:
+                _required_qqma_prompt_contributor_unavailable(plugin=plugin, task_type=task_type, stage='disabled')
             continue
         try:
             decision = request_plugin_decision(
@@ -671,6 +691,8 @@ def collect_qqma_prompt_contributions(
             )
         except Exception as exc:
             plugin_audit('qqma_prompt_contributor_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
+            if required:
+                _required_qqma_prompt_contributor_unavailable(plugin=plugin, task_type=task_type, stage='dispatch')
             continue
         if (
             not isinstance(decision, dict)
@@ -678,27 +700,40 @@ def collect_qqma_prompt_contributions(
             or decision.get('outcome') != 'available'
         ):
             plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            if required:
+                _required_qqma_prompt_contributor_unavailable(plugin=plugin, task_type=task_type, stage='receipt')
             continue
         fragments = _valid_qqma_prompt_fragments(decision.get('fragments'))
         if fragments is None:
             plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            if required:
+                _required_qqma_prompt_contributor_unavailable(plugin=plugin, task_type=task_type, stage='fragments')
             continue
         source_facts = _valid_qqma_prompt_source_facts(decision.get('source_facts', []))
         if source_facts is None:
             plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            if required:
+                _required_qqma_prompt_contributor_unavailable(plugin=plugin, task_type=task_type, stage='source_facts')
             continue
         for fragment in fragments:
-            candidates.append({
+            candidates.append(({
                 **fragment,
                 'owner': plugin,
                 'manifest_position': int(contributor.get('manifest_position') or 0),
-            })
+            }, required))
         source_fact_candidates.extend(source_facts)
     slot_counts: dict[str, int] = {}
-    for fragment in candidates:
+    for fragment, _required in candidates:
         slot = str(fragment['slot'])
         slot_counts[slot] = slot_counts.get(slot, 0) + 1
-    accepted = [fragment for fragment in candidates if slot_counts[str(fragment['slot'])] == 1]
+    for fragment, required in candidates:
+        if required and slot_counts[str(fragment['slot'])] > 1:
+            _required_qqma_prompt_contributor_unavailable(
+                plugin=str(fragment['owner']),
+                task_type=task_type,
+                stage='slot_collision',
+            )
+    accepted = [fragment for fragment, _required in candidates if slot_counts[str(fragment['slot'])] == 1]
     for slot, count in slot_counts.items():
         if count > 1:
             plugin_audit('qqma_prompt_contributor_slot_collision', slot=slot, contributor_count=count)
