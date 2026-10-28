@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_memory_prompt as front
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts
+from plugins.memory.build_l1_packet import build_l1_packet_from_contexts
 
 
 OLD_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')

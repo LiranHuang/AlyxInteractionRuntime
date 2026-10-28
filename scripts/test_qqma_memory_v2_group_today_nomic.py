@@ -7,7 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app.qqma_memory_v2 import group_today_nomic as recall
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts, clean_recent_context_prompt_text
+from plugins.memory.build_l1_packet import build_l1_packet_from_contexts, clean_recent_context_prompt_text
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory, build_l3_user_profile
 
 

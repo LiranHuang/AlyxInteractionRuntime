@@ -34,7 +34,7 @@ class MemoryPluginService:
         return assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
 
     def consume_instruction_prompt(self, *, user_id: str, packet: dict[str, Any]) -> dict[str, int]:
-        from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
+        from plugins.memory.prompt_injection_consumption import mark_front_prompt_packet_injected
         return mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
 
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
@@ -87,12 +87,12 @@ class MemoryPluginService:
         return debug_recall_l3_profile(user_id=user_id, group_id=group_id, query=query, top_k=top_k)
 
     def get_possible_scenes(self, *, user_id: str = '', group_id: str = '') -> list[dict[str, Any]]:
-        from qq_agent_service.app.qqma_memory_v2.build_l1_packet import get_possible_scenes
+        from plugins.memory.build_l1_packet import get_possible_scenes
         scenes = get_possible_scenes(user_id=user_id, group_id=group_id)
         return [dict(scene) for scene in scenes if isinstance(scene, dict)] if isinstance(scenes, list) else []
 
     def update_possible_scene(self, *, user_id: str = '', group_id: str = '', scene: dict[str, Any] | None = None, source_message_id: str = '') -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.build_l1_packet import update_possible_scene
+        from plugins.memory.build_l1_packet import update_possible_scene
         return update_possible_scene(user_id=user_id, group_id=group_id, scene=scene, source_message_id=source_message_id)
 
     def assemble_front_prompt(
@@ -120,7 +120,7 @@ class MemoryPluginService:
         )
 
     def mark_l1_prompt_injected(self, *, user_id: str, group_id: str, injected_ids: dict[str, Any] | None = None, injected_refs: dict[str, Any] | None = None) -> dict[str, int]:
-        from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
+        from plugins.memory.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
         return mark_l1_prompt_injected_everywhere(user_id=user_id, group_id=group_id, injected_ids=injected_ids, injected_refs=injected_refs)
 
     def daily_audit(self, *, now: float) -> dict[str, Any]:

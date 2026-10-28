@@ -1,3 +1,4 @@
+"""Memory plugin construction of L1 prompt packets."""
 from __future__ import annotations
 
 import argparse

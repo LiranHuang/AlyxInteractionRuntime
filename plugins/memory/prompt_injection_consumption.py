@@ -1,3 +1,4 @@
+"""Memory plugin ownership of prompt-injection consumption markers."""
 from __future__ import annotations
 
 from collections import defaultdict

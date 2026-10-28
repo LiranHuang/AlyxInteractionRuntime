@@ -36,7 +36,7 @@ def _presence_fragment(payload: dict, *, current_text: str) -> dict:
     fragments = decision['fragments']
     assert len(fragments) == 1
     return {**fragments[0], 'owner': 'persona_progression', 'manifest_position': 0}
-from qq_agent_service.app.qqma_memory_v2.build_l1_packet import (
+from plugins.memory.build_l1_packet import (
     _ensure_possible_scene_schema,
     get_possible_scenes,
     update_possible_scene,
