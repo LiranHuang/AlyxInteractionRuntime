@@ -272,20 +272,16 @@ def run() -> dict:
     def t_router_non_at_message_remains_tick_owned():
         orig_has_access = router.has_access
         orig_check_rate_limit = router.check_rate_limit
-        orig_is_feature_enabled = router.is_feature_enabled
         orig_get_recent = router.get_recent
         orig__record_user_seen = router._record_user_seen
         orig_skill_route = router._route_plugins
-        orig_quota = router._handle_group_quota_for_qqma
         orig_append_turn = router._append_conversation_turn
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
-            router.is_feature_enabled = lambda group_id, feature: False
             router.get_recent = lambda *a, **k: []
             router._record_user_seen = lambda *a, **k: None
             router._route_plugins = lambda *a, **k: None
-            router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: (True, None, {'allowed': True})
             router._append_conversation_turn = lambda *a, **k: None
             reply, events = router.handle_message('group', '2598066179', '111840729', '新人发的非at消息', message_id='newcomer-msg-1', display_name='探路者', raw_text='新人发的非at消息')
             assert reply == '__NO_REPLY__'
@@ -293,11 +289,9 @@ def run() -> dict:
         finally:
             router.has_access = orig_has_access
             router.check_rate_limit = orig_check_rate_limit
-            router.is_feature_enabled = orig_is_feature_enabled
             router.get_recent = orig_get_recent
             router._record_user_seen = orig__record_user_seen
             router._route_plugins = orig_skill_route
-            router._handle_group_quota_for_qqma = orig_quota
             router._append_conversation_turn = orig_append_turn
 
     def t_router_newcomer_direct_mention_bypasses_quota_gate():
@@ -305,23 +299,21 @@ def run() -> dict:
         quota_calls: list[dict] = []
         orig_has_access = router.has_access
         orig_check_rate_limit = router.check_rate_limit
-        orig_is_feature_enabled = router.is_feature_enabled
         orig_get_recent = router.get_recent
         orig__record_user_seen = router._record_user_seen
         orig_skill_route = router._route_plugins
         orig_active = router._newcomer_followup_active
-        orig_quota = router._handle_group_quota_for_qqma
+        orig_quota = router._handle_group_turn_entitlement
         orig_generate = router.generate_model_reply
         orig_append_turn = router._append_conversation_turn
         try:
             router.has_access = lambda user_id: True
             router.check_rate_limit = lambda *a, **k: True
-            router.is_feature_enabled = lambda group_id, feature: False
             router.get_recent = lambda *a, **k: []
             router._record_user_seen = lambda *a, **k: None
             router._route_plugins = lambda *a, **k: None
             router._newcomer_followup_active = lambda group_id, user_id: True
-            router._handle_group_quota_for_qqma = lambda group_id, user_id, content, message_id, audit_events: quota_calls.append({'group_id': group_id, 'user_id': user_id}) or (False, 'should-not-run', {'allowed': False})
+            router._handle_group_turn_entitlement = lambda *args, **kwargs: quota_calls.append({'args': args, 'kwargs': kwargs}) or (False, 'should-not-run', {'allowed': False})
             router.generate_model_reply = lambda payload, timeout_seconds: captured.append(dict(payload)) or {'reply': '可以，先告诉我你的游戏昵称。', 'backend_used': 'test'}
             router._append_conversation_turn = lambda *a, **k: None
             reply, events = router.handle_message(
@@ -343,14 +335,29 @@ def run() -> dict:
         finally:
             router.has_access = orig_has_access
             router.check_rate_limit = orig_check_rate_limit
-            router.is_feature_enabled = orig_is_feature_enabled
             router.get_recent = orig_get_recent
             router._record_user_seen = orig__record_user_seen
             router._route_plugins = orig_skill_route
             router._newcomer_followup_active = orig_active
-            router._handle_group_quota_for_qqma = orig_quota
+            router._handle_group_turn_entitlement = orig_quota
             router.generate_model_reply = orig_generate
             router._append_conversation_turn = orig_append_turn
+
+    def t_router_newcomer_projection_is_strict_and_scene_gated():
+        original = router._resolve_router_capability
+        calls: list[tuple[str, dict]] = []
+        try:
+            router._resolve_router_capability = lambda capability, payload: calls.append((capability, dict(payload))) or {'active': True}
+            assert router._is_active_newcomer_direct_qqma_chat('private', 'g1', 'u1', True) is False
+            assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', False) is False
+            assert calls == []
+            assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', True) is True
+            assert calls == [('newcomer-followup-active', {'group_id': 'g1', 'user_id': 'u1'})]
+            for decision in ({'active': False}, {}, {'active': 'true'}, {'active': 1}, None, 'invalid'):
+                router._resolve_router_capability = lambda *_args, decision=decision, **_kwargs: decision
+                assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', True) is False
+        finally:
+            router._resolve_router_capability = original
 
     test_case('newcomer_payload_uses_group_session', t_newcomer_payload_uses_group_session)
     test_case('newcomer_low_signal_stays_silent_before_qqma', t_newcomer_low_signal_stays_silent_before_qqma)
@@ -363,6 +370,7 @@ def run() -> dict:
     test_case('main_group_join_notice_mentions_recharge_dm_once', t_main_group_join_notice_mentions_recharge_dm_once)
     test_case('router_non_at_message_remains_tick_owned', t_router_non_at_message_remains_tick_owned)
     test_case('router_newcomer_direct_mention_bypasses_quota_gate', t_router_newcomer_direct_mention_bypasses_quota_gate)
+    test_case('router_newcomer_projection_is_strict_and_scene_gated', t_router_newcomer_projection_is_strict_and_scene_gated)
     return out
 
 

@@ -308,7 +308,7 @@ def _emit_plugin_event(event_type: str, payload: dict[str, Any], audit_events: l
 
 
 def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | None) -> bool:
-    decision = _request_plugin_decision('join_workflows', 'join_workflows.newcomer_followup_active.v1', {
+    decision = _resolve_router_capability('newcomer-followup-active', {
         'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
     })
     return isinstance(decision, dict) and decision.get('active') is True

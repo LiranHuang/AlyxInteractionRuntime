@@ -793,6 +793,9 @@ plugins:
   - group.join_welcome
   state_dir: qq_agent_service/state/join_request
   config:
+    router_capabilities:
+    - name: newcomer-followup-active
+      operation: join_workflows.newcomer_followup_active.v1
     onebot_inbound_hooks:
       request.friend:
         operation: join_workflows.friend_request_approval.v1

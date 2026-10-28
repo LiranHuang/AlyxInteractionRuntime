@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -3397,9 +3399,33 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
     finally:
         newcomer_followup.active_item = original_active
         newcomer_followup.submit_newcomer_non_at_message = original_submit
+
+    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    join_manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'join_workflows'))
+    assert join_manifest.config['router_capabilities'] == [{
+        'name': 'newcomer-followup-active',
+        'operation': 'join_workflows.newcomer_followup_active.v1',
+    }]
+    original_active = newcomer_followup.active_item
+    try:
+        newcomer_followup.active_item = lambda group_id, user_id: {'group_id': group_id, 'user_id': user_id} if group_id == 'g1' else None
+        host = PluginHost([join_manifest])
+        host.plugins = [type('Loaded', (), {
+            'manifest': join_manifest, 'instance': plugin, 'name': join_manifest.name, 'priority': join_manifest.priority,
+        })()]
+        assert host.resolve_configured_router_capability('newcomer-followup-active', {'group_id': 'g1', 'user_id': 'u1'}) == {'active': True}
+        assert host.resolve_configured_router_capability('newcomer-followup-active', {'group_id': 'g2', 'user_id': 'u1'}) == {'active': False}
+    finally:
+        newcomer_followup.active_item = original_active
+
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'def active_newcomer_followup(' not in source
     assert 'def submit_newcomer_non_at_message(' not in source
+    projection = source[source.index('def _newcomer_followup_active'):source.index('\n\n_MENTION_PARSE_PATH')]
+    assert '_resolve_router_capability(' in projection
+    assert 'newcomer-followup-active' in projection
+    assert 'join_workflows.newcomer_followup_active.v1' not in projection
+    assert "_request_plugin_decision('join_workflows'" not in projection
 
 
 def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None:
