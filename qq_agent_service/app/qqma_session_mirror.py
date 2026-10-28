@@ -380,7 +380,7 @@ def _looks_like_qqma_json_final(text: str) -> bool:
     if brace_index < 0:
         return False
     shell = value[brace_index:].strip()
-    return shell.startswith('{') and '"reply"' in shell and any(key in shell for key in ('"safety"', '"reason"', '"affinity"', '"item_changes"'))
+    return shell.startswith('{') and bool(re.search(r'["\']reply["\']\s*[:：]', shell)) and bool(re.search(r',\s*["\'][A-Za-z_][A-Za-z0-9_]*["\']\s*[:：]', shell))
 
 
 def _is_visible_interim_output(output_type: str, *, route_is_pending: bool, active_run_ids: list[str], output_run_id: str, raw_text: str) -> bool:

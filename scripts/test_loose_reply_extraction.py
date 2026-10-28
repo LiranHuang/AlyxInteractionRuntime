@@ -153,3 +153,8 @@ def test_configured_plugins_supply_output_and_event_metadata_keys():
     from qq_agent_service.app.plugin_dispatch import declared_qqma_model_metadata_keys
     keys = declared_qqma_model_metadata_keys()
     assert {'scene', 'affinity', 'item_changes', 'memory_build_evidence', 'meme_learning'} <= keys
+
+
+def test_silence_with_arbitrary_plugin_metadata_never_leaks():
+    assert normalize_model_reply('NO_REPLY","custom_plugin_field":{"value":1}') == 'NO_REPLY'
+    assert normalize_model_reply('NO_REPLY foo: bar') == 'NO_REPLY foo: bar'

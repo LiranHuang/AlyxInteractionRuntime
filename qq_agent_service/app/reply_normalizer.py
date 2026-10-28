@@ -12,10 +12,7 @@ MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
 CORRUPTED_SILENCE_PREFIX_RE = re.compile(r'^(?:NO_REPLY|__NO_REPLY__)\s*(?P<suffix>.+)$', re.IGNORECASE | re.DOTALL)
 CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
-    r'''^[\s"'`,;:{}\[\]\\]*["']?(?:'''
-    r'user_id|message_id|message_confidence|safety|reason|scene|affinity|impression|'
-    r'item_changes|moderation_actions|memory_build_evidence|meme_learning|metadata'
-    r''')["']?\s*[:：]''',
+    r"""^\s*[\"',;:{\[\]\\]+\s*[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?\s*[:：]""",
     re.IGNORECASE | re.DOTALL,
 )
 

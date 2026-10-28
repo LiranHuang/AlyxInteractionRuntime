@@ -5,6 +5,11 @@ from qq_agent_service.app import qqma_session_mirror as mirror
 from plugins.persona_progression import plugin as persona_progression
 
 
+def test_mirror_recognizes_malformed_final_with_arbitrary_plugin_field():
+    assert mirror._looks_like_qqma_json_final('prefix {"reply":"bad "inner" quote", "custom_field":{"x":1}}')
+    assert not mirror._looks_like_qqma_json_final('ordinary text')
+
+
 def _profile_service_get():
     from qq_agent_service.app.plugin_dispatch import _PLUGIN_RUNTIME
     return _PLUGIN_RUNTIME.host().get_plugin('persona_progression').services.profile
