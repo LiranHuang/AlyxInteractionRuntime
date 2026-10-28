@@ -250,6 +250,12 @@ async function unsubscribeSessionMessages(caller, record) {
     subscriptionId: record?.subscription_id || sessionSubscriptionId(key),
   }, false, 15000);
   if (SESSION_EVENT_SUBSCRIPTIONS.get(key) === record) SESSION_EVENT_SUBSCRIPTIONS.delete(key);
+  for (let index = SESSION_EVENT_LOG.length - 1; index >= 0; index -= 1) {
+    if (String(SESSION_EVENT_LOG[index]?.session_key || '').trim() === key) SESSION_EVENT_LOG.splice(index, 1);
+  }
+  SESSION_EVENT_PRUNED_CURSOR.delete(key);
+  SESSION_EVENT_HIGH_WATERMARK.delete(key);
+  wakeSessionEventWaiters();
 }
 
 async function resubscribeSessionMessages(caller, connectionGeneration) {
@@ -603,6 +609,62 @@ export async function waitForSessionEvents(request = {}, callerOverride = null) 
     connection_generation: generation,
     subscriptions: [...SESSION_EVENT_SUBSCRIPTIONS.keys()],
     events,
+  };
+}
+
+export async function releaseSessionEventSubscriptions(request = {}, callerOverride = null) {
+  const requestedKeys = [...new Set(
+    (Array.isArray(request?.session_keys) ? request.session_keys : [])
+      .map((value) => String(value || '').trim())
+      .filter(Boolean)
+      .slice(0, 64),
+  )];
+  if (!requestedKeys.length) {
+    return { ok: true, released: [], not_subscribed: [], subscriptions: [...SESSION_EVENT_SUBSCRIPTIONS.keys()] };
+  }
+  const notAfterMs = Number(request?.not_after_ms || 0);
+  if (!Number.isSafeInteger(notAfterMs) || notAfterMs <= 0) {
+    const error = new Error('listener_release_not_after_ms_required');
+    error.code = 'LISTENER_RELEASE_FENCE_REQUIRED';
+    throw error;
+  }
+  const records = [];
+  const notSubscribed = [];
+  for (const key of requestedKeys) {
+    const record = SESSION_EVENT_SUBSCRIPTIONS.get(key);
+    if (!record) {
+      notSubscribed.push(key);
+      continue;
+    }
+    const retainUntilMs = Math.max(Number(record?.pending_until_ms || 0), Number(record?.lease_until_ms || 0));
+    if (retainUntilMs > notAfterMs) {
+      const error = new Error(`listener_release_active_lease:${key}`);
+      error.code = 'LISTENER_RELEASE_ACTIVE_LEASE';
+      throw error;
+    }
+    records.push(record);
+  }
+  const released = [];
+  if (records.length) {
+    const caller = typeof callerOverride === 'function' ? callerOverride : await getCallGateway();
+    for (const record of records) {
+      await unsubscribeSessionMessages(caller, record);
+      released.push(String(record.session_key || '').trim());
+    }
+  }
+  for (const key of notSubscribed) {
+    for (let index = SESSION_EVENT_LOG.length - 1; index >= 0; index -= 1) {
+      if (String(SESSION_EVENT_LOG[index]?.session_key || '').trim() === key) SESSION_EVENT_LOG.splice(index, 1);
+    }
+    SESSION_EVENT_PRUNED_CURSOR.delete(key);
+    SESSION_EVENT_HIGH_WATERMARK.delete(key);
+  }
+  wakeSessionEventWaiters();
+  return {
+    ok: true,
+    released,
+    not_subscribed: notSubscribed,
+    subscriptions: [...SESSION_EVENT_SUBSCRIPTIONS.keys()],
   };
 }
 const RECENT_SESSION_PRECHECK = new Map();

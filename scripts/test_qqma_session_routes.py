@@ -306,8 +306,21 @@ def test_cleanup_expired_observed_sessions_deletes_openclaw_session_files():
                 'agent:qqmanageragent:conv:durable': {'sessionId': 'durable', 'sessionFile': str(durable_file)},
             }), encoding='utf-8')
 
-            result = qqma_session_routes.cleanup_expired_observed_sessions(now_ms=2_000_000_000_000)
-            assert result == {'pruned_routes': 1, 'pruned_sessions': 1}
+            released = []
+            result = qqma_session_routes.cleanup_expired_observed_sessions(
+                now_ms=2_000_000_000_000,
+                release_session_listeners=lambda session_ids, _not_after_ms: (
+                    released.extend(sorted(session_ids))
+                    or {'ok': True, 'released': sorted(session_ids), 'not_subscribed': []}
+                ),
+            )
+            assert released == [session_key]
+            assert result == {
+                'pruned_routes': 1,
+                'pruned_sessions': 1,
+                'release_blocked_sessions': 0,
+                'listener_release_ok': True,
+            }
             routes = json.loads(qqma_session_routes.ROUTES_PATH.read_text(encoding='utf-8'))
             session_map = json.loads(qqma_session_routes.SESSION_MAP_PATH.read_text(encoding='utf-8'))
             store = json.loads((qqma_session_routes.OPENCLAW_AGENT_SESSION_DIR / 'sessions.json').read_text(encoding='utf-8'))

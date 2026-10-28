@@ -9,8 +9,9 @@ import re
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from qq_agent_service.app.config_service import get_active_agent_session_artifacts_dir, get_active_chat_agent_id, session_key_matches_active_agent
 
@@ -737,29 +738,96 @@ def extend_route_observe_window(route_key: str, *, observe_ms: int = DEFAULT_OBS
         _write_json(ROUTES_PATH, data)
 
 
-def cleanup_expired_observed_sessions(*, now_ms: int | None = None) -> dict[str, int]:
+def _release_worker_session_listeners(session_ids: set[str], not_after_ms: int) -> dict[str, Any]:
+    from qq_agent_service.app.config_service import get_persistent_backend_config
+
+    cfg = get_persistent_backend_config()
+    worker_url = str(cfg.get('worker_url') or 'http://127.0.0.1:18916').strip().rstrip('/')
+    payload = json.dumps({
+        'session_keys': sorted(session_ids),
+        'not_after_ms': int(not_after_ms),
+    }).encode('utf-8')
+    request = urllib.request.Request(
+        f'{worker_url}/session-events/release',
+        data=payload,
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            result = json.loads(response.read().decode('utf-8'))
+    except Exception as exc:
+        return {'ok': False, 'error': f'{type(exc).__name__}:{str(exc)[:240]}'}
+    return result if isinstance(result, dict) else {'ok': False, 'error': 'invalid_worker_release_response'}
+
+
+def _expired_observed_cleanup_candidate(raw_key: str, raw: Any, current_ms: int) -> tuple[str, str] | None:
+    if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
+        return None
+    route_key = str(raw.get('route_key') or raw_key or '').strip()
+    lane = str(raw.get('lane') or '').strip()
+    if not _is_observed_route_key_or_lane(route_key, lane):
+        return None
+    poll_until = int(raw.get('qqma_poll_until_ms') or 0)
+    observe_until = int(raw.get('qqma_observe_until_ms') or 0)
+    has_live_run_window = bool(raw.get('active_run_ids')) and poll_until > current_ms
+    inactive = (not has_live_run_window) and poll_until <= current_ms and observe_until <= current_ms
+    if not inactive or _route_last_activity_ms(raw) + OBSERVED_ROUTE_TTL_MS > current_ms:
+        return None
+    return route_key, str(raw.get('session_id') or '').strip()
+
+
+def cleanup_expired_observed_sessions(
+    *,
+    now_ms: int | None = None,
+    release_session_listeners: Callable[[set[str], int], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    candidates: dict[str, tuple[str, str]] = {}
+    with _LOCK:
+        data = _read_json(ROUTES_PATH)
+        for raw_key, raw in list(data.items()):
+            candidate = _expired_observed_cleanup_candidate(str(raw_key), raw, current_ms)
+            if candidate:
+                candidates[str(raw_key)] = candidate
+    candidate_session_ids = {session_id for _, session_id in candidates.values() if session_id}
+    if not candidate_session_ids:
+        return {
+            'pruned_routes': 0,
+            'pruned_sessions': 0,
+            'release_blocked_sessions': 0,
+            'listener_release_ok': True,
+        }
+    release = release_session_listeners or _release_worker_session_listeners
+    release_result = release(candidate_session_ids, current_ms)
+    confirmed = {
+        str(value).strip()
+        for field in ('released', 'not_subscribed')
+        for value in (release_result.get(field) if isinstance(release_result.get(field), list) else [])
+        if str(value).strip()
+    } if isinstance(release_result, dict) else set()
+    missing_confirmations = candidate_session_ids - confirmed
+    if not isinstance(release_result, dict) or release_result.get('ok') is not True or missing_confirmations:
+        return {
+            'pruned_routes': 0,
+            'pruned_sessions': 0,
+            'release_blocked_sessions': len(candidate_session_ids),
+            'listener_release_ok': False,
+            'release_error': str((release_result or {}).get('error') or 'listener_release_unconfirmed')[:300] if isinstance(release_result, dict) else 'listener_release_invalid_response',
+        }
     pruned_route_keys: set[str] = set()
     pruned_session_ids: set[str] = set()
     with _LOCK:
         data = _read_json(ROUTES_PATH)
-        for raw_key, raw in list(data.items()):
-            if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
-                continue
-            route_key = str(raw.get('route_key') or raw_key or '').strip()
-            lane = str(raw.get('lane') or '').strip()
-            if not _is_observed_route_key_or_lane(route_key, lane):
-                continue
-            poll_until = int(raw.get('qqma_poll_until_ms') or 0)
-            observe_until = int(raw.get('qqma_observe_until_ms') or 0)
-            has_live_run_window = bool(raw.get('active_run_ids')) and poll_until > current_ms
-            inactive = (not has_live_run_window) and poll_until <= current_ms and observe_until <= current_ms
-            if not inactive or _route_last_activity_ms(raw) + OBSERVED_ROUTE_TTL_MS > current_ms:
+        for raw_key, expected in candidates.items():
+            raw = data.get(raw_key)
+            candidate = _expired_observed_cleanup_candidate(raw_key, raw, current_ms)
+            if candidate != expected:
                 continue
             data.pop(raw_key, None)
             pruned_route_keys.add(str(raw_key))
+            route_key, session_id = candidate
             pruned_route_keys.add(route_key)
-            session_id = str(raw.get('session_id') or '').strip()
             if session_id:
                 pruned_session_ids.add(session_id)
         if pruned_route_keys or pruned_session_ids:
@@ -770,6 +838,8 @@ def cleanup_expired_observed_sessions(*, now_ms: int | None = None) -> dict[str,
     return {
         'pruned_routes': len({x for x in pruned_route_keys if x}),
         'pruned_sessions': len(pruned_session_ids),
+        'release_blocked_sessions': 0,
+        'listener_release_ok': True,
     }
 
 

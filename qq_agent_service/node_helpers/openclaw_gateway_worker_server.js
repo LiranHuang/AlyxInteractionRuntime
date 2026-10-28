@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { callInternalGateway, collectAssistantOutputs, enqueueSessionOutputEvent, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, resetInternalGatewayClient, runFlow, safeErr, waitForSessionEvents } from './openclaw_gateway_worker.js';
+import { callInternalGateway, collectAssistantOutputs, enqueueSessionOutputEvent, fetchBoundedSessionHistory, gatewayTransportStatus, mergeAssistantOutputs, releaseSessionEventSubscriptions, resetInternalGatewayClient, runFlow, safeErr, waitForSessionEvents } from './openclaw_gateway_worker.js';
 import { airEnvironmentValue } from './air_environment.js';
 
 const HOST = airEnvironmentValue('ALYX_WORKER_HOST', 'QQAGENT_WORKER_HOST', '127.0.0.1');
@@ -290,6 +290,12 @@ const server = http.createServer(async (req, res) => {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
       const result = await waitForSessionEvents(body);
+      return json(res, 200, result);
+    }
+    if (req.method === 'POST' && req.url === '/session-events/release') {
+      const raw = await readBody(req);
+      const body = raw ? JSON.parse(raw) : {};
+      const result = await releaseSessionEventSubscriptions(body);
       return json(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/session-outputs') {

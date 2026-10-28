@@ -15,7 +15,7 @@ from qq_agent_service.app.qqma_session_routes import cleanup_expired_observed_se
 def main() -> int:
     result = cleanup_expired_observed_sessions()
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-    return 0
+    return 0 if result.get('listener_release_ok') is True else 1
 
 
 if __name__ == '__main__':

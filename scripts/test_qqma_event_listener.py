@@ -275,7 +275,9 @@ def test_worker_detects_local_listener_buffer_gap_once_for_exact_session():
 def test_worker_history_endpoint_is_recovery_only_and_listener_wait_is_normal_path():
     source = SERVER.read_text(encoding='utf-8')
     assert "req.url === '/session-events/wait'" in source
+    assert "req.url === '/session-events/release'" in source
     assert 'await waitForSessionEvents(body)' in source
+    assert 'await releaseSessionEventSubscriptions(body)' in source
     assert 'body.reconcile_history !== true' in source
     assert 'session_outputs_is_recovery_only' in source
     assert 'enqueueSessionOutputEvent(event.session_key, event)' in source
@@ -283,6 +285,202 @@ def test_worker_history_endpoint_is_recovery_only_and_listener_wait_is_normal_pa
     assert "delivery_mode='gateway_session_event_wait'" in mirror
     assert 'normal_history_polling=False' in mirror
     assert "'/session-outputs'" not in mirror.split('def _loop(', 1)[1]
+
+
+def test_worker_explicit_release_unsubscribes_clears_buffer_and_drops_late_event():
+    module_uri = WORKER.resolve().as_uri()
+    script = f"""
+      const mod = await import({json.dumps(module_uri)});
+      const calls = [];
+      const caller = async (method, params) => {{
+        calls.push(method);
+        if (method === 'sessions.messages.subscribe') return {{ subscribed: true, key: params.key }};
+        if (method === 'sessions.messages.unsubscribe') return {{ subscribed: false, key: params.key }};
+        throw new Error(`unexpected_method:${{method}}`);
+      }};
+      const sessionKey = 'agent:qqmanageragent:test:cleanup-release';
+      await mod.waitForSessionEvents({{
+        subscriptions: [{{ session_key: sessionKey, active_run_ids: ['run-release'], expires_at_ms: Date.now() - 1 }}],
+        timeout_ms: 0,
+      }}, caller);
+      mod.enqueueSessionOutputEvent(sessionKey, {{ id: 'before-release', run_id: 'run-release', text: 'before' }});
+      const released = await mod.releaseSessionEventSubscriptions({{
+        session_keys: [sessionKey],
+        not_after_ms: Date.now(),
+      }}, caller);
+      const late = mod.enqueueSessionOutputEvent(sessionKey, {{ id: 'after-release', run_id: 'run-release', text: 'late' }});
+      console.log(JSON.stringify({{ calls, released, late, status: mod.gatewayTransportStatus() }}));
+    """
+    completed = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert payload['calls'] == ['sessions.messages.subscribe', 'sessions.messages.unsubscribe']
+    assert payload['released']['released'] == ['agent:qqmanageragent:test:cleanup-release']
+    assert payload['released']['subscriptions'] == []
+    assert payload['late'] is None
+    assert payload['status']['session_message_subscriptions'] == 0
+
+
+def test_worker_release_refuses_active_listener_lease_without_unsubscribing():
+    module_uri = WORKER.resolve().as_uri()
+    script = f"""
+      const mod = await import({json.dumps(module_uri)});
+      const calls = [];
+      const caller = async (method, params) => {{
+        calls.push(method);
+        if (method === 'sessions.messages.subscribe') return {{ subscribed: true, key: params.key }};
+        if (method === 'sessions.messages.unsubscribe') return {{ subscribed: false, key: params.key }};
+        throw new Error(`unexpected_method:${{method}}`);
+      }};
+      const sessionKey = 'agent:qqmanageragent:test:active-release-fence';
+      const now = Date.now();
+      await mod.waitForSessionEvents({{
+        subscriptions: [{{ session_key: sessionKey, active_run_ids: ['run-active'], expires_at_ms: now + 60_000 }}],
+        timeout_ms: 0,
+      }}, caller);
+      let errorCode = '';
+      try {{
+        await mod.releaseSessionEventSubscriptions({{ session_keys: [sessionKey], not_after_ms: now }}, caller);
+      }} catch (error) {{
+        errorCode = String(error.code || '');
+      }}
+      console.log(JSON.stringify({{ calls, errorCode, status: mod.gatewayTransportStatus() }}));
+    """
+    completed = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert payload['calls'] == ['sessions.messages.subscribe']
+    assert payload['errorCode'] == 'LISTENER_RELEASE_ACTIVE_LEASE'
+    assert payload['status']['session_message_subscriptions'] == 1
+
+
+def test_worker_release_failure_keeps_subscription_and_buffer_fence():
+    module_uri = WORKER.resolve().as_uri()
+    script = f"""
+      const mod = await import({json.dumps(module_uri)});
+      const calls = [];
+      const caller = async (method, params) => {{
+        calls.push(method);
+        if (method === 'sessions.messages.subscribe') return {{ subscribed: true, key: params.key }};
+        if (method === 'sessions.messages.unsubscribe') throw new Error('unsubscribe_failed');
+        throw new Error(`unexpected_method:${{method}}`);
+      }};
+      const sessionKey = 'agent:qqmanageragent:test:release-failure';
+      await mod.waitForSessionEvents({{
+        subscriptions: [{{ session_key: sessionKey, active_run_ids: ['run-failure'], expires_at_ms: Date.now() - 1 }}],
+        timeout_ms: 0,
+      }}, caller);
+      mod.enqueueSessionOutputEvent(sessionKey, {{ id: 'retained-before-failure', run_id: 'run-failure', text: 'retained' }});
+      let error = '';
+      try {{
+        await mod.releaseSessionEventSubscriptions({{ session_keys: [sessionKey], not_after_ms: Date.now() }}, caller);
+      }} catch (value) {{
+        error = String(value.message || value);
+      }}
+      console.log(JSON.stringify({{ calls, error, status: mod.gatewayTransportStatus() }}));
+    """
+    completed = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    payload = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert payload['calls'] == ['sessions.messages.subscribe', 'sessions.messages.unsubscribe']
+    assert payload['error'] == 'unsubscribe_failed'
+    assert payload['status']['session_message_subscriptions'] == 1
+
+
+def _write_expired_observed_route(path: Path, *, session_id: str) -> None:
+    qqma_session_routes.ROUTES_PATH = path
+    route = qqma_session_routes.upsert_route(
+        scene='private', group_id='', user_id='10001', session_id=session_id, lane='observed_cleanup',
+    )
+    data = qqma_session_routes._read_json(path)
+    stored = data[route['route_key']]
+    stored.update({
+        'created_at': '1970-01-01T00:00:01Z',
+        'last_seen_timestamp_ms': 1,
+        'qqma_last_output_ms': 1,
+        'qqma_last_submit_ms': 1,
+        'qqma_poll_until_ms': 0,
+        'qqma_observe_until_ms': 0,
+        'active_run_ids': [],
+    })
+    data[route['route_key']] = stored
+    qqma_session_routes._write_json(path, data)
+
+
+def test_cleanup_releases_exact_listener_before_deleting_route_and_artifacts():
+    with _isolated_routes() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        old_prune = qqma_session_routes._prune_session_map_for_routes
+        old_delete = qqma_session_routes._delete_openclaw_session_artifacts
+        try:
+            path = Path(td) / 'routes.json'
+            session_id = 'agent:qqmanageragent:test:expired-observed'
+            _write_expired_observed_route(path, session_id=session_id)
+            order = []
+
+            def release(session_ids, _not_after_ms):
+                assert qqma_session_routes.all_routes()
+                order.append('release')
+                return {'ok': True, 'released': sorted(session_ids), 'not_subscribed': []}
+
+            qqma_session_routes._prune_session_map_for_routes = lambda *_args: order.append('map')
+            qqma_session_routes._delete_openclaw_session_artifacts = lambda *_args: order.append('artifacts')
+            result = qqma_session_routes.cleanup_expired_observed_sessions(
+                now_ms=10_000_000,
+                release_session_listeners=release,
+            )
+            assert result['listener_release_ok'] is True
+            assert result['pruned_sessions'] == 1
+            assert qqma_session_routes.all_routes() == []
+            assert order == ['release', 'map', 'artifacts']
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes._prune_session_map_for_routes = old_prune
+            qqma_session_routes._delete_openclaw_session_artifacts = old_delete
+            qqma_session_routes._JSON_CACHE.clear()
+
+
+def test_cleanup_release_failure_retains_route_map_and_session_artifacts():
+    with _isolated_routes() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        old_prune = qqma_session_routes._prune_session_map_for_routes
+        old_delete = qqma_session_routes._delete_openclaw_session_artifacts
+        try:
+            path = Path(td) / 'routes.json'
+            session_id = 'agent:qqmanageragent:test:release-failed'
+            _write_expired_observed_route(path, session_id=session_id)
+            deleted = []
+            qqma_session_routes._prune_session_map_for_routes = lambda *_args: deleted.append('map')
+            qqma_session_routes._delete_openclaw_session_artifacts = lambda *_args: deleted.append('artifacts')
+            result = qqma_session_routes.cleanup_expired_observed_sessions(
+                now_ms=10_000_000,
+                release_session_listeners=lambda *_args: {'ok': False, 'error': 'worker_unavailable'},
+            )
+            assert result['listener_release_ok'] is False
+            assert result['release_blocked_sessions'] == 1
+            assert result['pruned_routes'] == 0
+            assert len(qqma_session_routes.all_routes()) == 1
+            assert deleted == []
+        finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes._prune_session_map_for_routes = old_prune
+            qqma_session_routes._delete_openclaw_session_artifacts = old_delete
+            qqma_session_routes._JSON_CACHE.clear()
 
 
 def test_local_worker_http_timeout_recovers_the_same_deterministic_run_id():
@@ -587,6 +785,11 @@ if __name__ == '__main__':
     test_worker_uses_deterministic_run_for_ambiguous_submit_receipt_without_observer()
     test_worker_detects_local_listener_buffer_gap_once_for_exact_session()
     test_worker_history_endpoint_is_recovery_only_and_listener_wait_is_normal_path()
+    test_worker_explicit_release_unsubscribes_clears_buffer_and_drops_late_event()
+    test_worker_release_refuses_active_listener_lease_without_unsubscribing()
+    test_worker_release_failure_keeps_subscription_and_buffer_fence()
+    test_cleanup_releases_exact_listener_before_deleting_route_and_artifacts()
+    test_cleanup_release_failure_retains_route_map_and_session_artifacts()
     test_local_worker_http_timeout_recovers_the_same_deterministic_run_id()
     test_mirror_runtime_loop_blocks_on_event_wait_instead_of_scanning_routes()
     test_mirror_consumes_normalized_event_batch_without_worker_history_call()
