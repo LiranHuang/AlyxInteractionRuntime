@@ -18,17 +18,19 @@ class QQBotAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        self.original_config = qqbot_adapter.CONFIG_PATH
-        self.original_snowluma_config = qqbot_adapter.SNOWLUMA_CONFIG_PATH
+        self.original_config_getter = qqbot_adapter.get_qqbot_adapter_config_path
+        self.original_snowluma_config_getter = qqbot_adapter.get_snowluma_adapter_config_path
         self.original_registry = qqbot_adapter.REGISTRY_PATH
         self.original_profile_root = ups.PROFILE_ROOT
         self.original_profile_log = ups.LOG_PATH
-        qqbot_adapter.CONFIG_PATH = root / 'qqbot_adapter.yaml'
-        qqbot_adapter.SNOWLUMA_CONFIG_PATH = root / 'snowluma.yaml'
+        self.config_path = root / 'qqbot_adapter.yaml'
+        self.snowluma_config_path = root / 'snowluma.yaml'
+        qqbot_adapter.get_qqbot_adapter_config_path = lambda: self.config_path
+        qqbot_adapter.get_snowluma_adapter_config_path = lambda: self.snowluma_config_path
         qqbot_adapter.REGISTRY_PATH = root / 'registry.json'
         ups.PROFILE_ROOT = root / 'memory' / 'user_profile_v2'
         ups.LOG_PATH = root / 'qqagent.log'
-        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump({
+        self.config_path.write_text(yaml.safe_dump({
             'enabled': True,
             'account_id': 'default',
             'inbound': {'token': 'test'},
@@ -40,7 +42,7 @@ class QQBotAdapterTests(unittest.TestCase):
                 'users': {'LEON': '534612161', 'TARGET': '1558650100'},
             },
         }), encoding='utf-8')
-        qqbot_adapter.SNOWLUMA_CONFIG_PATH.write_text(yaml.safe_dump({
+        self.snowluma_config_path.write_text(yaml.safe_dump({
             'snowluma': {
                 'runtime': 'snowluma',
                 'webhook': {'enabled': True},
@@ -48,8 +50,8 @@ class QQBotAdapterTests(unittest.TestCase):
         }), encoding='utf-8')
 
     def tearDown(self) -> None:
-        qqbot_adapter.CONFIG_PATH = self.original_config
-        qqbot_adapter.SNOWLUMA_CONFIG_PATH = self.original_snowluma_config
+        qqbot_adapter.get_qqbot_adapter_config_path = self.original_config_getter
+        qqbot_adapter.get_snowluma_adapter_config_path = self.original_snowluma_config_getter
         qqbot_adapter.REGISTRY_PATH = self.original_registry
         ups.PROFILE_ROOT = self.original_profile_root
         ups.LOG_PATH = self.original_profile_log
@@ -364,9 +366,9 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertFalse(qqbot_adapter.REGISTRY_PATH.exists())
 
     def test_qqbot_group_ingress_suppression_respects_switches(self) -> None:
-        cfg = yaml.safe_load(qqbot_adapter.CONFIG_PATH.read_text(encoding='utf-8'))
+        cfg = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
         cfg['inbound']['suppress_when_onebot_runtime_active'] = False
-        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+        self.config_path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
         result = qqbot_adapter.qqbot_onebot_overlap_suppression({
             'scene': 'group',
             'group_openid': 'GROUP',
@@ -375,8 +377,8 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertFalse(result['suppressed'])
 
         cfg['inbound']['suppress_when_onebot_runtime_active'] = True
-        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(cfg), encoding='utf-8')
-        qqbot_adapter.SNOWLUMA_CONFIG_PATH.write_text(yaml.safe_dump({
+        self.config_path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+        self.snowluma_config_path.write_text(yaml.safe_dump({
             'snowluma': {
                 'runtime': 'qqbot',
                 'webhook': {'enabled': True},
@@ -416,15 +418,15 @@ class QQBotAdapterTests(unittest.TestCase):
             await asyncio.sleep(0)
             return result, handoffs, events
 
-        disabled = yaml.safe_load(qqbot_adapter.CONFIG_PATH.read_text(encoding='utf-8'))
+        disabled = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
         disabled['enabled'] = False
-        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(disabled), encoding='utf-8')
+        self.config_path.write_text(yaml.safe_dump(disabled), encoding='utf-8')
         result, handoffs, _events = asyncio.run(invoke({}, {}))
         self.assertEqual((result.status_code, result.body), (503, {'detail': 'qqbot_adapter_disabled'}))
         self.assertEqual(handoffs, [])
 
         disabled['enabled'] = True
-        qqbot_adapter.CONFIG_PATH.write_text(yaml.safe_dump(disabled), encoding='utf-8')
+        self.config_path.write_text(yaml.safe_dump(disabled), encoding='utf-8')
         result, handoffs, _events = asyncio.run(invoke({}, {}))
         self.assertEqual((result.status_code, result.body), (401, {'detail': 'bad_qqbot_token'}))
         self.assertEqual(handoffs, [])
@@ -555,7 +557,7 @@ class QQBotAdapterTests(unittest.TestCase):
         })
 
     def test_qqbot_config_has_no_global_transport_switch(self) -> None:
-        config = yaml.safe_load(qqbot_adapter.CONFIG_PATH.read_text(encoding='utf-8'))
+        config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
         self.assertNotIn('runtime', config)
         self.assertFalse(hasattr(qqbot_adapter, 'transport_mode'))
         self.assertFalse(hasattr(qqbot_adapter, 'transport_mode_is'))
