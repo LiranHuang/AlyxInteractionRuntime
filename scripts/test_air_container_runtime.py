@@ -34,9 +34,9 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         'manager: {enabled: false}\n'
         'agent_runtime: {active_agent_id: qqmanageragent}\n'
         'model_backend: {mode: persistent}\n'
-        'persistent_backend: {enabled: false}\n'
+        f'persistent_backend: {{enabled: true, worker_mode: server, worker_url: "http://{mock_host}:3001", per_conversation_session: true}}\n'
         'async_reply: {enabled: false}\n'
-        'qqma_session_mirror: {enabled: false}\n'
+        'qqma_session_mirror: {enabled: true, poll_interval_seconds: 1}\n'
         'external_dependencies: {}\n',
         encoding='utf-8',
     )
@@ -135,14 +135,15 @@ def _set_account_state(name: str, self_id: str) -> None:
     _docker('exec', name, 'python3', '-c', code)
 
 
-def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False) -> dict:
+def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False, text: str | None = None) -> dict:
+    content = text if text is not None else ('ping' if mention else 'container admission probe')
     segments = ([{'type': 'at', 'data': {'qq': self_id}}] if mention else []) + [
-        {'type': 'text', 'data': {'text': 'ping' if mention else 'container admission probe'}},
+        {'type': 'text', 'data': {'text': content}},
     ]
     event = {
         'post_type': 'message', 'message_type': 'group', 'group_id': group_id,
         'self_id': int(self_id), 'user_id': 987654, 'message_id': message_id,
-        'time': int(time.time()), 'raw_message': 'ping' if mention else 'container admission probe',
+        'time': int(time.time()), 'raw_message': content,
         'message': segments,
     }
     request = urllib.request.Request(
@@ -167,21 +168,35 @@ def _post_private_ping(port: int, self_id: str, message_id: int) -> dict:
         return json.loads(response.read().decode('utf-8'))
 
 
-_MOCK_ONEBOT = '''import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+_MOCK_ONEBOT = '''import json, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+account = os.environ['MOCK_ACCOUNT']
+events = []
 class Handler(BaseHTTPRequestHandler):
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
+  if self.path == '/generate':
+   session = body['session_key']; run = 'mock-run-' + account
+   print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only')}), flush=True)
+   output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': json.dumps({'reply': 'MOCK_MODEL_' + account})}
+   events.append({'kind': 'output', 'session_key': session, 'run_id': run, 'cursor': 1, 'event_id': 'mock-event-' + account, 'output': output})
+   data = {'ok': True, 'reply_suppressed': True, 'run_id': run, 'event_stream_id': 'mock-stream-' + account, 'event_connection_generation': 1}
+   raw = json.dumps(data).encode(); self.send_response(200); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
+  if self.path == '/session-events/wait':
+   subscriptions = body.get('subscriptions') or []
+   matches = [event for event in events if any(s.get('session_key') == event['session_key'] and event['run_id'] in (s.get('active_run_ids') or []) and int(s.get('cursor') or 0) < event['cursor'] for s in subscriptions)]
+   if not matches: time.sleep(0.1)
+   raw = json.dumps({'ok': True, 'events': matches, 'stream_id': 'mock-stream-' + account, 'connection_generation': 1}).encode(); self.send_response(200); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
   if self.path in ('/send_private_msg', '/send_group_msg'): print(json.dumps({'path': self.path, 'body': body}), flush=True)
   data = {'message_id': 12345} if self.path in ('/send_private_msg', '/send_group_msg') else {}
   raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': data}).encode()
   self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
  def log_message(self, *args): pass
-HTTPServer(('0.0.0.0', 3001), Handler).serve_forever()
+ThreadingHTTPServer(('0.0.0.0', 3001), Handler).serve_forever()
 '''
 
 
-def _wait_mock_delivery(name: str, path: str) -> dict:
+def _wait_mock_delivery(name: str, path: str, *, contains: str = '') -> dict:
     for _ in range(30):
         result = _docker('logs', name, check=False)
         for line in result.stdout.splitlines():
@@ -189,7 +204,7 @@ def _wait_mock_delivery(name: str, path: str) -> dict:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get('path') == path:
+            if event.get('path') == path and contains in json.dumps(event, ensure_ascii=False):
                 return event['body']
         time.sleep(1)
     raise AssertionError(f'mock_delivery_missing:{name}')
@@ -213,8 +228,8 @@ def main() -> None:
     network = f'alyx-container-smoke-{suffix}-network'
     try:
         _docker('network', 'create', network)
-        for mock in mocks:
-            _docker('run', '-d', '--name', mock, '--network', network, '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_ONEBOT)
+        for mock, account in zip(mocks, ('10001', '10002')):
+            _docker('run', '-d', '--name', mock, '--network', network, '-e', f'MOCK_ACCOUNT={account}', '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_ONEBOT)
         with tempfile.TemporaryDirectory(prefix='alyx-container-smoke-') as raw_root:
             root = Path(raw_root)
             alpha = _write_instance(root / 'alpha', self_id='10001', mock_host=mocks[0])
@@ -241,6 +256,13 @@ def main() -> None:
                 assert _post_group_message(ports[idx], self_id, 20 + idx, mention=True)['accepted'] is True
                 delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg')
                 assert str(delivery.get('group_id')) == '987123' and 'pong' in json.dumps(delivery, ensure_ascii=False)
+                assert _post_group_message(ports[idx], self_id, 30 + idx, mention=True, text='model boundary probe')['accepted'] is True
+                delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg', contains=f'MOCK_MODEL_{self_id}')
+                assert str(delivery.get('group_id')) == '987123'
+                assert f'MOCK_MODEL_{self_id}' in json.dumps(delivery, ensure_ascii=False)
+                worker_log = _docker('logs', mocks[idx]).stdout
+                assert '"path": "/generate"' in worker_log and '"submit_only": true' in worker_log
+                assert f'MOCK_MODEL_{("10002" if self_id == "10001" else "10001")}' not in worker_log
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
@@ -260,7 +282,7 @@ def main() -> None:
         for mock in mocks:
             _docker('rm', '-f', mock, check=False)
         _docker('network', 'rm', network, check=False)
-    print('OK: two AIR containers isolate account admission and plugin replies through mock OneBot transports')
+    print('OK: two AIR containers isolate account admission, plugin replies, model submissions and mirror delivery through mock transports')
 
 
 if __name__ == '__main__':
