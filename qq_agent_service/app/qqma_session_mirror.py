@@ -33,9 +33,6 @@ _TYPING_STATUS_LAST_SENT_MS: dict[str, int] = {}
 
 
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
-MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES = {
-    'join_request_review',
-}
 JOIN_REQUEST_REVIEW_DECISIONS = {'approve', 'manual_review', 'reject'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
     'no further action needed',
@@ -974,12 +971,12 @@ def _scan_route(
                 plugin_stage_events=[str(event.get('event_type') or '') for event in postprocess_events],
             )
             continue
-        if _turn_delivery_policy(turn_context).get('suppress_final_output') is True or task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
+        if _turn_delivery_policy(turn_context).get('suppress_final_output') is True:
             _mark_terminal_output_seen(route_key, output_id, ts)
             if terminal_run_id:
                 terminal_run_ids.add(terminal_run_id)
                 _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
-            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='delivery_policy' if _turn_delivery_policy(turn_context).get('suppress_final_output') is True else 'turn_task_type', reply_preview=preview_text(raw_text, 120))
+            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='delivery_policy', reply_preview=preview_text(raw_text, 120))
             continue
         if _looks_like_join_request_review_machine_output(text):
             _mark_terminal_output_seen(route_key, output_id, ts)

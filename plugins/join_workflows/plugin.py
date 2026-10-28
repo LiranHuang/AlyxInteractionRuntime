@@ -32,6 +32,7 @@ def _qqma_execution_profile(payload: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         'session_lane': 'join_request_review',
+        'delivery_policy': {'suppress_final_output': True},
         'extra_system_prompt': (
             'You are the QQ group join-request review helper. Output exactly one JSON object only; no Markdown, no prose, no code fences. '
             'Schema: {"suggested_decision":"approve|manual_review|reject","confidence":0.0,"parsed":{"division_hint":"","game_id":"","likely_standard_division":"","likely_clan_tag":""},"risk_flags":[],"reason":"","recommended_card":""}. '

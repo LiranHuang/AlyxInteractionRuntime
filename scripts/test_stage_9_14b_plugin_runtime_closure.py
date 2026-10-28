@@ -3768,7 +3768,8 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
 
 
 def test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables() -> None:
-    from qq_agent_service.app.plugin_dispatch import collect_qqma_execution_profile
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_execution_profile, _valid_qqma_execution_profile
+    from qq_agent_service.app.qqma_session_mirror import _turn_delivery_policy
     from plugins.arsenal.plugin import ArsenalRouteService
     from plugins.join_workflows.plugin import _qqma_execution_profile as join_execution_profile
 
@@ -3794,6 +3795,9 @@ def test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables() -> N
     review_payload = {'group_id': '111840729', 'user_id': '42'}
     join = join_execution_profile({'task_type': 'join_request_review', 'join_request_review_payload': review_payload})
     assert join and join['session_lane'] == 'join_request_review'
+    assert join['delivery_policy'] == {'suppress_final_output': True}
+    validated_join = _valid_qqma_execution_profile(join)
+    assert validated_join and _turn_delivery_policy({'reply_delivery': {'_air_delivery_policy': validated_join['delivery_policy']}})['suppress_final_output'] is True
     assert join['request_context']['join_request_review_payload'] == review_payload
 
     class Runtime:
