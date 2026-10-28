@@ -120,3 +120,36 @@ def test_embedded_reply_shell_accepts_plugin_declared_field_names():
 def test_malformed_reply_shell_uses_generic_field_boundary():
     raw = '{"reply":"改成"干部群"了", "custom_plugin_output":{"x":1}}'
     assert normalize_model_reply(raw) == '改成"干部群"了'
+
+
+def test_only_declared_plugin_metadata_is_preserved_and_reserved_fields_blocked():
+    raw = {'reply': 'ok', 'custom_plugin_output': {'v': 1}, 'undeclared': {'v': 2},
+           'air_output_action': {'kind': 'poke'}, 'safety': 'raw-private'}
+    result = normalize_model_reply_with_metadata(raw, plugin_keys={'custom_plugin_output', 'air_output_action', 'safety'})
+    assert result['metadata']['custom_plugin_output'] == {'v': 1}
+    assert 'undeclared' not in result['metadata']
+    assert 'air_output_action' not in result['metadata']
+    assert 'safety' not in result['metadata']
+
+
+def test_declared_plugin_metadata_survives_malformed_shell():
+    raw = '{"reply":"改成"干部群"了", "custom_plugin_output":{"v":1}}'
+    result = normalize_model_reply_with_metadata(raw, plugin_keys={'custom_plugin_output'})
+    assert result['reply'] == '改成"干部群"了'
+    assert result['metadata']['custom_plugin_output'] == {'v': 1}
+
+
+def test_metadata_declaration_failure_does_not_block_visible_reply(monkeypatch):
+    from qq_agent_service.app import plugin_dispatch
+    def fail():
+        raise RuntimeError('declaration_unavailable')
+    monkeypatch.setattr(plugin_dispatch, 'declared_qqma_model_metadata_keys', fail)
+    result = normalize_model_reply_with_metadata({'reply': 'hello', 'scene': {'v': 1}})
+    assert result['reply'] == 'hello'
+    assert 'scene' not in result['metadata']
+
+
+def test_configured_plugins_supply_output_and_event_metadata_keys():
+    from qq_agent_service.app.plugin_dispatch import declared_qqma_model_metadata_keys
+    keys = declared_qqma_model_metadata_keys()
+    assert {'scene', 'affinity', 'item_changes', 'memory_build_evidence', 'meme_learning'} <= keys

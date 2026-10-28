@@ -187,7 +187,7 @@ def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
     return {'score': score, 'stance': stance}
 
 
-def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]:
+def _extract_metadata_from_any(value: Any, max_depth: int = 4, *, plugin_keys: set[str]) -> dict[str, Any]:
     current = value
     depth = 0
     found: dict[str, Any] = {}
@@ -214,26 +214,14 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     message_confidence = _normalize_message_confidence_meta(candidate.get('message_confidence'))
                     if message_confidence:
                         found['message_confidence'] = message_confidence
-                # These three values are opaque at the AIR boundary.  Their
-                # schema, aliases, defaults and mutation policy are owned by
-                # the opted-in output plugins.
-                for plugin_key in ('scene', 'affinity', 'item_changes'):
+                for plugin_key in plugin_keys:
                     if plugin_key in candidate and plugin_key not in found:
                         opaque = _bounded_opaque_metadata(candidate.get(plugin_key))
                         if opaque is not None:
                             found[plugin_key] = opaque
                 if 'moderation_actions' in candidate and not isinstance(found.get('moderation_actions'), list):
                     raw_actions = _jsonish_to_value(candidate.get('moderation_actions'))
-                    moderation_actions = _metadata_action_list(raw_actions)
-                    found['moderation_actions'] = moderation_actions
-                if 'memory_build_evidence' in candidate and 'memory_build_evidence' not in found:
-                    opaque = _bounded_opaque_metadata(candidate.get('memory_build_evidence'))
-                    if opaque is not None:
-                        found['memory_build_evidence'] = opaque
-                if 'meme_learning' in candidate and 'meme_learning' not in found:
-                    opaque = _bounded_opaque_metadata(candidate.get('meme_learning'))
-                    if opaque is not None:
-                        found['meme_learning'] = opaque
+                    found['moderation_actions'] = _metadata_action_list(raw_actions)
             if isinstance(current.get('result'), (dict, str)):
                 current = current.get('result')
                 depth += 1
@@ -257,7 +245,7 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     depth += 1
                     continue
                 except Exception:
-                    found.update({k: v for k, v in _extract_loose_metadata_from_text(shell).items() if k not in found})
+                    found.update({k: v for k, v in _extract_loose_metadata_from_text(shell, plugin_keys=plugin_keys).items() if k not in found})
                     return found
             return found
         return found
@@ -326,7 +314,7 @@ def _extract_loose_reply_text(text: str) -> str:
     return s
 
 
-def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
+def _extract_loose_metadata_from_text(text: str, *, plugin_keys: set[str]) -> dict[str, Any]:
     s = str(text or '')
     found: dict[str, Any] = {}
     m = re.search(r'(?is)["\']user_id["\']\s*[:：]\s*(["\'])(\d{5,20})\1', s)
@@ -339,12 +327,8 @@ def _extract_loose_metadata_from_text(text: str) -> dict[str, Any]:
         mid = _normalize_reply_message_id(m.group(2))
         if mid:
             found['message_id'] = mid
-    for name, opening, closing in (
-        ('message_confidence', r'\{', r'\}'),
-        ('scene', r'\{', r'\}'),
-        ('affinity', r'\{', r'\}'),
-        ('item_changes', r'\[', r'\]'),
-    ):
+    for name in sorted(plugin_keys | {'message_confidence'}):
+        opening, closing = r'[\[{]', r'[\]}]'
         # Recovery for a malformed but still bounded JSON shell.  This only
         # restores JSON structure; domain plugins own field normalization.
         for pattern in (
@@ -454,7 +438,7 @@ def normalize_model_reply(value: Any) -> str:
     return _audio_only_reply(str(text))
 
 
-def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+def _canonical_metadata(metadata: dict[str, Any] | None, *, plugin_keys: set[str]) -> dict[str, Any]:
     raw = metadata if isinstance(metadata, dict) else {}
     out: dict[str, Any] = {}
     if raw.get('user_id'):
@@ -464,7 +448,7 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
     out['reason'] = str(raw.get('reason') or '').strip()[:160]
     message_confidence = _normalize_message_confidence_meta(raw.get('message_confidence')) if 'message_confidence' in raw else None
     out['message_confidence'] = message_confidence if isinstance(message_confidence, dict) else _default_message_confidence_meta()
-    for plugin_key in ('scene', 'affinity', 'item_changes'):
+    for plugin_key in plugin_keys:
         if plugin_key not in raw:
             continue
         opaque = _bounded_opaque_metadata(raw.get(plugin_key))
@@ -488,20 +472,26 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
                 verdict[name] = [str(x).strip()[:80] for x in item[:8] if isinstance(x, (str, int, float, bool))]
         if verdict:
             out['canonical_safety_verdict'] = verdict
-    if 'memory_build_evidence' in raw:
-        opaque = _bounded_opaque_metadata(raw['memory_build_evidence'])
-        if opaque is not None:
-            out['memory_build_evidence'] = opaque
-    if 'meme_learning' in raw:
-        opaque = _bounded_opaque_metadata(raw['meme_learning'])
-        if opaque is not None:
-            out['meme_learning'] = opaque
     return out
 
 
-def normalize_model_reply_with_metadata(value: Any) -> dict[str, Any]:
+def normalize_model_reply_with_metadata(value: Any, *, plugin_keys: set[str] | None = None) -> dict[str, Any]:
+    if plugin_keys is None:
+        try:
+            from qq_agent_service.app.plugin_dispatch import declared_qqma_model_metadata_keys
+            plugin_keys = declared_qqma_model_metadata_keys()
+        except Exception as exc:
+            audit('qqma_metadata_declarations_unavailable', error_type=exc.__class__.__name__)
+            plugin_keys = set()
+    # These names are framework-owned; a model cannot authorize transport actions
+    # or bypass the canonical safety and identity normalization by declaring one.
+    reserved = {'reply', 'result', 'text', 'metadata', 'user_id', 'message_id',
+                'reason', 'message_confidence', 'moderation_actions', 'safety',
+                'canonical_safety_verdict', 'safety_verdict', 'moderation_verdict',
+                'canonical_moderation', 'air_output_action', 'air_output_disposition', 'plugin_effects'}
+    plugin_keys = {key for key in plugin_keys if isinstance(key, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key) and key not in reserved}
     text, detected, blocked, depth = extract_clean_reply(value)
-    metadata = _canonical_metadata(_extract_metadata_from_any(value))
+    metadata = _canonical_metadata(_extract_metadata_from_any(value, plugin_keys=plugin_keys), plugin_keys=plugin_keys)
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
     if blocked or not str(text or '').strip():

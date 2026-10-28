@@ -468,6 +468,14 @@ def _valid_qqma_output_state(value: Any) -> dict[str, Any] | None:
     return normalized if len(encoded.encode('utf-8')) <= _QQMA_OUTPUT_MAX_BYTES else None
 
 
+def declared_qqma_model_metadata_keys() -> set[str]:
+    """Union the enabled output stages and event consumers."""
+    keys = set(_PLUGIN_RUNTIME.qqma_event_metadata_keys())
+    for stage in _PLUGIN_RUNTIME.qqma_output_postprocessors():
+        keys.update(stage.get('metadata_keys') or [])
+    return keys
+
+
 def run_qqma_output_postprocessors(
     state: dict[str, Any],
     context: dict[str, Any],

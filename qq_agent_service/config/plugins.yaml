@@ -610,6 +610,7 @@ plugins:
       enabled: true
       max_chars: 1200
 - name: meme_learning
+  qqma_event_metadata_keys: [meme_learning]
   module: plugins.meme_learning.plugin
   factory: create_plugin
   priority: 46
@@ -886,6 +887,7 @@ plugins:
       enabled_groups: []
       disabled_groups: []
 - name: interaction_trigger
+  qqma_event_metadata_keys: [memory_build_evidence]
   module: plugins.interaction_trigger.plugin
   factory: create_plugin
   priority: 59
