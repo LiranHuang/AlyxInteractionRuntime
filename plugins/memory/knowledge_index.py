@@ -24,6 +24,8 @@ PATH_DENY_TOKENS = ('../', '/home/', '/etc/', '/root/', '/var/', '~/.openclaw', 
 DEFAULT_CHUNK_SIZE = 800
 DEFAULT_CHUNK_OVERLAP = 120
 KNOWLEDGE_SUMMARY_CHARS = 500
+KNOWLEDGE_QUERY_KEYWORDS = ['铁血', '铁血军团', '铁血编年史', '编年史', '军团', '分团', '发展战略', '铁血信条', '战团', '团长', '梯队', 'HHC']
+KNOWLEDGE_REFERENCE_KEYWORDS = ['知识库', '文献库', '档案库', '资料库', '库里有什么', '有哪些内容', '收录了什么']
 INTENT_KEYWORDS = {
     'definition_query': ['是什么', '介绍', '讲讲', '定义', '简介', '背景'],
     'summary_query': ['讲了什么', '总结', '重点', '内容', '概述'],
@@ -115,6 +117,49 @@ def load_knowledge_manifest() -> dict:
     if not isinstance(manifest, dict) or not isinstance(manifest.get('documents'), list):
         return rebuild_knowledge_manifest()
     return manifest
+
+
+def legacy_knowledge_gate(text: str) -> bool:
+    return any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS + KNOWLEDGE_REFERENCE_KEYWORDS)
+
+
+def legacy_knowledge_trigger(text: str, *, reference_query: bool = False) -> dict[str, Any]:
+    manifest = load_knowledge_manifest()
+    aliases = _load_json(ALIASES_PATH)
+    documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
+    year_terms = [term for term in ['2015', '2022', '2023', '2024', '2025', 'm41', 'm41.2024', '2015-2024', '2015-2023', '版本', '版'] if term in text.lower() or term in text]
+    doc_terms = [term for term in ['编年史', '信条', '战略', '团史', '记录', '档案', '文献', '资料', '规则'] if term in text]
+    domain_terms = [term for term in ['军团', '战团', 'hhc', '分团', '梯队', '干部', '团副'] if term in text.lower() or term in text]
+    if reference_query:
+        return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': ['knowledge_base_reference']}
+    for key, values in (aliases.items() if isinstance(aliases, dict) else []):
+        if key and key in text:
+            return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': [str(key)[:40]]}
+    if year_terms and doc_terms:
+        return {'triggered': True, 'mode': 'year_doc_combo', 'matched_terms': (year_terms + doc_terms)[:8]}
+    if doc_terms and domain_terms:
+        return {'triggered': True, 'mode': 'domain_doc_combo', 'matched_terms': (doc_terms + domain_terms)[:8]}
+    for doc in documents:
+        if not isinstance(doc, dict):
+            continue
+        title = str(doc.get('title', '') or '')
+        path = str(doc.get('path', '') or '')
+        filename = Path(path).stem
+        candidates = [title, filename] + list(doc.get('aliases', []) or []) + list(doc.get('keywords', []) or [])
+        matched = []
+        for token in candidates:
+            token = str(token or '').strip()
+            if token and len(token) >= 2 and token in text:
+                matched.append(token[:40])
+        if matched:
+            return {'triggered': True, 'mode': 'manifest_fuzzy', 'matched_terms': matched[:8], 'title': title[:80]}
+        fuzzy_parts = [part for part in re.findall(r'[\u4e00-\u9fff]{2,8}|20\d{2}|m41(?:\.20\d{2})?', text.lower()) if part]
+        joined = f'{title} {filename} {path}'.lower()
+        if sum(1 for part in fuzzy_parts if part in joined) >= 2:
+            return {'triggered': True, 'mode': 'manifest_fuzzy', 'matched_terms': fuzzy_parts[:8], 'title': title[:80]}
+    if any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS):
+        return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': [keyword for keyword in KNOWLEDGE_QUERY_KEYWORDS if keyword in text][:8]}
+    return {'triggered': False, 'mode': '', 'matched_terms': []}
 
 
 def _save_json(path: Path, data: Any) -> None:

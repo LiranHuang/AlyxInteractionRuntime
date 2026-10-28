@@ -25,11 +25,9 @@ PERSONA_KEYWORDS = [
     '你和LeonYellow什么关系', '你和 LeonYellow 什么关系', '你是LeonYellow的什么',
     '你的主人是谁', '你主人是谁', '你的人设是什么', '你记得我吗'
 ]
-KNOWLEDGE_QUERY_KEYWORDS = ['铁血', '铁血军团', '铁血编年史', '编年史', '军团', '分团', '发展战略', '铁血信条', '战团', '团长', '梯队', 'HHC']
 KNOWLEDGE_CONTEXT_MAX_CHARS = 1800
 KB_PIPELINE_VERSION = 'kb_pipeline_2024_versions_v3'
 KNOWLEDGE_SNIPPET_MAX_CHARS = 500
-KNOWLEDGE_REFERENCE_KEYWORDS = ['知识库', '文献库', '档案库', '资料库', '库里有什么', '有哪些内容', '收录了什么']
 QQMA_JSON_REPLY_CONTRACT = '输出契约由 QQManagerAgent/AGENTS.md 和 persistent backend system prompt 统一负责；Alyx人格只保留角色风格，不承载 JSON/affinity 机器契约。'
 
 
@@ -57,8 +55,8 @@ def is_persona_question(content: str) -> bool:
 
 
 def _looks_like_knowledge_query_for_gate(content: str) -> bool:
-    text = _normalize_command_text(content)
-    return any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS + KNOWLEDGE_REFERENCE_KEYWORDS)
+    result = _request_static_knowledge('memory.legacy_gate.v1', {'text': _normalize_command_text(content)})
+    return bool(result.get('matches'))
 
 
 def classify_task_type(content: str) -> str:
@@ -191,48 +189,7 @@ def build_knowledge_base_listing_reply(content: str) -> tuple[str | None, list[d
 
 def _knowledge_trigger_details(content: str) -> dict[str, Any]:
     text = _normalize_command_text(content)
-    manifest = load_knowledge_manifest()
-    aliases = _request_static_knowledge('memory.legacy_aliases_snapshot.v1', {}).get('aliases', {})
-    documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
-    year_terms = [term for term in ['2015', '2022', '2023', '2024', '2025', 'm41', 'm41.2024', '2015-2024', '2015-2023', '版本', '版'] if term in text.lower() or term in text]
-    doc_terms = [term for term in ['编年史', '信条', '战略', '团史', '记录', '档案', '文献', '资料', '规则'] if term in text]
-    domain_terms = [term for term in ['军团', '战团', 'hhc', '分团', '梯队', '干部', '团副'] if term in text.lower() or term in text]
-    if is_knowledge_base_reference_query(text):
-        return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': ['knowledge_base_reference']}
-    for key, values in (aliases.items() if isinstance(aliases, dict) else []):
-        if key and key in text:
-            return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': [str(key)[:40]]}
-    if year_terms and doc_terms:
-        return {'triggered': True, 'mode': 'year_doc_combo', 'matched_terms': (year_terms + doc_terms)[:8]}
-    if doc_terms and domain_terms:
-        return {'triggered': True, 'mode': 'domain_doc_combo', 'matched_terms': (doc_terms + domain_terms)[:8]}
-    for doc in documents:
-        if not isinstance(doc, dict):
-            continue
-        title = str(doc.get('title', '') or '')
-        path = str(doc.get('path', '') or '')
-        filename = Path(path).stem
-        candidates = [title, filename] + list(doc.get('aliases', []) or []) + list(doc.get('keywords', []) or [])
-        matched = []
-        for token in candidates:
-            token = str(token or '').strip()
-            if not token:
-                continue
-            if len(token) >= 2 and token in text:
-                matched.append(token[:40])
-        if matched:
-            return {'triggered': True, 'mode': 'manifest_fuzzy', 'matched_terms': matched[:8], 'title': title[:80]}
-        fuzzy_parts = [part for part in re.findall(r'[\u4e00-\u9fff]{2,8}|20\d{2}|m41(?:\.20\d{2})?', text.lower()) if part]
-        overlap = 0
-        joined = f'{title} {filename} {path}'.lower()
-        for part in fuzzy_parts:
-            if part in joined:
-                overlap += 1
-        if overlap >= 2:
-            return {'triggered': True, 'mode': 'manifest_fuzzy', 'matched_terms': fuzzy_parts[:8], 'title': title[:80]}
-    if any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS):
-        return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': [keyword for keyword in KNOWLEDGE_QUERY_KEYWORDS if keyword in text][:8]}
-    return {'triggered': False, 'mode': '', 'matched_terms': []}
+    return _request_static_knowledge('memory.legacy_trigger.v1', {'text': text, 'reference_query': is_knowledge_base_reference_query(text)})
 
 
 def knowledge_retrieval_required(content: str) -> bool:

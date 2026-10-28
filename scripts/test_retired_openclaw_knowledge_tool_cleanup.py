@@ -82,6 +82,10 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     assert [row['path'] for row in manifest['documents']] == ['rules.md']
     assert request('memory.manifest_load.v1', {})['result'] == manifest
     assert (kb / 'aliases.json').is_file()
+    assert request('memory.legacy_gate.v1', {'text': '铁血军团是什么'})['result']['matches']
+    assert not request('memory.legacy_gate.v1', {'text': '今天天气不错'})['result']['matches']
+    assert request('memory.legacy_trigger.v1', {'text': '铁血规则是什么'})['result']['triggered']
+    assert not request('memory.legacy_trigger.v1', {'text': '今天天气不错'})['result']['triggered']
     assert request('memory.legacy_manifest_snapshot.v1', {})['result']['manifest'] == manifest
     assert isinstance(request('memory.legacy_aliases_snapshot.v1', {})['result']['aliases'], dict)
     assert request('memory.legacy_document_read.v1', {'source': 'rules.md'})['result']['content'] == content
