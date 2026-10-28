@@ -498,8 +498,15 @@ def test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishe
             session_id = 'agent:qqmanageragent:test:cleanup-race'
             _write_expired_observed_route(path, session_id=session_id)
             child_script = textwrap.dedent(f"""
+                import sys
+                import types
                 from pathlib import Path
-                import scripts.test_adapter_runtime
+                sys.path.insert(0, {str(ROOT)!r})
+                config_stub = types.ModuleType('qq_agent_service.app.config_service')
+                config_stub.get_active_agent_session_artifacts_dir = lambda: Path({str(root / 'sessions')!r})
+                config_stub.get_active_chat_agent_id = lambda: 'qqmanageragent'
+                config_stub.session_key_matches_active_agent = lambda value: str(value or '').startswith('agent:qqmanageragent:')
+                sys.modules['qq_agent_service.app.config_service'] = config_stub
                 from qq_agent_service.app import qqma_session_routes as routes
                 routes.ROUTES_PATH = Path({str(path)!r})
                 Path({str(ready)!r}).write_text('ready', encoding='utf-8')
