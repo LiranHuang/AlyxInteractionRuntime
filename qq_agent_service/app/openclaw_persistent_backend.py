@@ -1902,9 +1902,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     normalized_reply_obj = normalize_model_reply_with_metadata(parsed.get('reply_raw', parsed.get('reply', '')))
     reply = normalize_model_reply(normalized_reply_obj.get('reply', ''))
     metadata = (normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}
-    affinity_meta = metadata.get('affinity') if isinstance(metadata.get('affinity'), dict) else None
     _enqueue_memory_build_from_metadata(metadata, payload, reply_text=reply)
-    reply_user_id = str(metadata.get('user_id') or '').strip()
     _, nested_depth, blocked = _extract_clean_reply(parsed.get('reply', ''))
     if nested_depth > 0:
         _log('reply_json_shell_unwrapped', {'request_id': str(req.get('request_id', '') or ''), 'input_type': type(parsed.get('reply')).__name__, 'nested_depth': nested_depth, 'final_chars': len(reply), 'blocked': blocked, 'preview': str(reply or '')[:80]})
@@ -1926,21 +1924,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     manager_tools = _sanitize_manager_tool_observation(profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {})
     result = {
         'reply': reply,
-        'metadata': {
-            k: v for k, v in {
-                'user_id': reply_user_id or None,
-                'message_id': str(metadata.get('message_id') or '').strip() or None,
-                'message_confidence': metadata.get('message_confidence') if isinstance(metadata.get('message_confidence'), dict) else None,
-                'scene': metadata.get('scene') if isinstance(metadata.get('scene'), dict) else None,
-                'reason': str(metadata.get('reason') or '').strip() or None,
-                'affinity': affinity_meta if isinstance(affinity_meta, dict) else None,
-                'item_changes': metadata.get('item_changes') if isinstance(metadata.get('item_changes'), list) else None,
-                'moderation_actions': metadata.get('moderation_actions') if isinstance(metadata.get('moderation_actions'), list) else None,
-                'memory_build_evidence': metadata.get('memory_build_evidence') if metadata.get('memory_build_evidence') else None,
-                # Extended QQMA output contract: proposal only; persistence remains plugin-owned.
-                'meme_learning': metadata.get('meme_learning') if isinstance(metadata.get('meme_learning'), dict) else None,
-            }.items() if v is not None
-        },
+        'metadata': dict(metadata),
         'safety': str(parsed.get('safety', 'ok') or 'ok'),
         'reason': str(parsed.get('reason', '') or ''),
         'backend_used': str(parsed.get('backend_used', 'persistent_node_worker') or 'persistent_node_worker'),

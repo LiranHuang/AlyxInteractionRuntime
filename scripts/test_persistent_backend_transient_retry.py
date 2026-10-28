@@ -56,6 +56,27 @@ def _patch_backend(monkeypatch, worker):
     monkeypatch.setattr(persistent, '_CONSECUTIVE_WORKER_FAILURES', 0)
 
 
+def test_direct_worker_preserves_safety_verdict_for_meme_plugin(monkeypatch, tmp_path):
+    from plugins.meme_learning import runtime as meme
+
+    raw = {
+        'reply': '收到', 'canonical_safety_verdict': 'hate',
+        'meme_learning': {'proposals': [{
+            'kind': 'hot_meme', 'decision': 'LEARN', 'expression_rule': '轻量反转语气',
+            'usage_context': '抽象语气', 'safety_classification': 'safe',
+        }]},
+    }
+    _patch_backend(monkeypatch, lambda *_args: {'ok': True, 'reply': raw})
+    monkeypatch.setattr(persistent, '_enqueue_memory_build_from_metadata', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(persistent, '_log', lambda *_args, **_kwargs: None)
+    result = persistent.generate_reply_via_persistent_session(_payload(), 1)
+    metadata = result['metadata']
+    assert metadata['canonical_safety_verdict'] == 'hate'
+    observed = meme.observe_qqma_metadata(metadata, group_id='10002', user_id='10001', message_id='123456',
+                                         text='普通消息', state_dir=tmp_path, config={'scope': {'default': 'enabled'}})
+    assert observed == {'written': False, 'reason': 'safety_verdict_rejected'}
+
+
 def test_persistent_server_retries_real_econnrefused_once_then_succeeds(monkeypatch):
     calls = []
 
