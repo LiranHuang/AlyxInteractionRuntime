@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
-from plugins.image_context import sources as inbound_image_sources
+from plugins.interaction_trigger import image_sources as inbound_image_sources
 
 
 def test_image_context_plugin_projection_through_runtime() -> None:
     from qqa_core.plugin_host import PluginHost, PluginManifest
 
-    manifest = PluginManifest(name='image_context', module='plugins.image_context.plugin', factory='create_plugin', config={
-        'router_capabilities': [{'name': 'image-context', 'operation': 'image_context.project.v1'}],
+    manifest = PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={
+        'router_capabilities': [{'name': 'image-context', 'operation': 'interaction_trigger.image_context.v1'}],
     })
     host = PluginHost([manifest])
     image = {'images': [{'url': 'https://example.invalid/image.jpg'}]}

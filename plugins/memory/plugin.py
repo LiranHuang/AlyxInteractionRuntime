@@ -510,7 +510,7 @@ class MemoryPlugin:
         raw_text = str(payload.get('raw_text') or '')
         segments = list(payload.get('message_segments') or [])
         try:
-            image_service = self.services.plugin_service('image_context')
+            image_service = self.services.plugin_service('interaction_trigger')
         except RuntimeError:
             image_service = None
         image_sources, image_audit = image_service.prepare_inbound_image_sources(payload.get('media') if isinstance(payload.get('media'), dict) else {}, segments, message_id, image_context='group_context_memory') if image_service is not None else ([], [])

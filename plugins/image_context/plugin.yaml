@@ -1,3 +1,0 @@
-name: image_context
-module: plugins.image_context.plugin
-factory: create_plugin

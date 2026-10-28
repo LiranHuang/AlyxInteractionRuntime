@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / 'qq_agent_service'))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
-from plugins.image_context import sources as inbound_image_sources
+from plugins.interaction_trigger import image_sources as inbound_image_sources
 
 
 def test_image_plugin_import_does_not_require_openclaw_backend() -> None:
@@ -22,7 +22,7 @@ def test_image_plugin_import_does_not_require_openclaw_backend() -> None:
     for key in ('OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN', 'ALYX_RUNTIME_ROOT'):
         env.pop(key, None)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    code = "import sys; import plugins.image_context.plugin; assert 'qq_agent_service.app.openclaw_persistent_backend' not in sys.modules"
+    code = "import sys; import plugins.interaction_trigger.image_sources; assert 'qq_agent_service.app.openclaw_persistent_backend' not in sys.modules"
     subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, check=True)
 
 

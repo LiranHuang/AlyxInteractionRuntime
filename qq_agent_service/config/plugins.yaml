@@ -905,6 +905,8 @@ plugins:
     router_capabilities:
     - name: conversation-trigger
       operation: interaction_trigger.conversation_trigger.v1
+    - name: image-context
+      operation: interaction_trigger.image_context.v1
     scope:
       default: enabled
       enabled_groups: []
@@ -1099,16 +1101,6 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
-
-- name: image_context
-  module: plugins.image_context.plugin
-  factory: create_plugin
-  priority: 48
-  enabled: true
-  config:
-    router_capabilities:
-    - name: image-context
-      operation: image_context.project.v1
 
 - name: text_attachments
   module: plugins.text_attachments.plugin

@@ -124,9 +124,10 @@ def test_group_memory_allows_only_inbound_image_file_paths() -> None:
 def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
     calls: list[tuple[str, object]] = []
     class Proactive:
+        def prepare_inbound_image_sources(self, *args, **kwargs): return [], []
         def record_group_batch_message(self, **kwargs):
             calls.append(('batch', kwargs)); return {'recorded': True}
-    services = PluginServices(service_lookup=lambda name: Proactive() if name == 'interaction_trigger' else SimpleNamespace(prepare_inbound_image_sources=lambda *args, **kwargs: ([], [])) if name == 'image_context' else None)
+    services = PluginServices(service_lookup=lambda name: Proactive() if name == 'interaction_trigger' else None)
     plugin = memory_plugin.MemoryPlugin(services=services)
     def recent(*args, **kwargs): calls.append(('recent', kwargs))
     def forward(**kwargs): calls.append(('forward', kwargs))
@@ -151,8 +152,9 @@ def test_memory_image_capture_uses_image_plugin() -> None:
         calls.append((media, segments, message_id, image_context))
         return ([{'type': 'qq_chat_image_path', 'path': image_path, 'index': 0}], [])
     class Proactive:
+        prepare_inbound_image_sources = staticmethod(prepare)
         def record_group_batch_message(self, **kwargs): return {'recorded': True}
-    services = PluginServices(service_lookup=lambda name: SimpleNamespace(prepare_inbound_image_sources=prepare) if name == 'image_context' else Proactive() if name == 'interaction_trigger' else None)
+    services = PluginServices(service_lookup=lambda name: Proactive() if name == 'interaction_trigger' else None)
     plugin = memory_plugin.MemoryPlugin(services=services)
     recorded = []
     media = {'images': [{'url': 'https://example.invalid/image.jpg'}]}

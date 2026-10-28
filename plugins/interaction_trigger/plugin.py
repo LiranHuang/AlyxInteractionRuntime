@@ -5,6 +5,7 @@ import re
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.interaction_trigger import runtime as proactive_runtime
+from plugins.interaction_trigger import image_context, image_sources
 
 QQMA_REPLY_MODE_THRESHOLD = 0.2
 QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
@@ -16,6 +17,7 @@ GROUP_BATCH_RECORD_OPERATION = 'interaction_trigger.group_batch_record.v1'
 LIFECYCLE_START_OPERATION = 'interaction_trigger.lifecycle_start.v1'
 LIFECYCLE_STOP_OPERATION = 'interaction_trigger.lifecycle_stop.v1'
 CONVERSATION_TRIGGER_OPERATION = 'interaction_trigger.conversation_trigger.v1'
+IMAGE_CONTEXT_OPERATION = 'interaction_trigger.image_context.v1'
 
 
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
@@ -170,6 +172,9 @@ class InteractionTriggerPlugin:
         self.config = config or {}
         self.services = services or PluginServices()
 
+    def prepare_inbound_image_sources(self, media, message_segments, message_id, *, image_context='current_user_message'):
+        return image_sources.prepare_inbound_image_sources(media, message_segments, message_id, image_context=image_context)
+
     def setup(self, services: PluginServices) -> None:
         self.services = services
         def optional_service(name: str) -> Any | None:
@@ -195,6 +200,11 @@ class InteractionTriggerPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == IMAGE_CONTEXT_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='image_context_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': image_context.project_image_context(payload)})
         if operation == QQMA_OUTPUT_ACTION_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
