@@ -492,17 +492,17 @@ class EconomyPlugin:
         source = source_by_kind.get(str(source_kind or '').strip())
         if source is None:
             raise ValueError('invalid_cat_item_source_kind')
-        from qq_agent_service.app import cat_feeding
+        from plugins.economy import cat_feeding
         return cat_feeding.apply_item_changes_from_qqma(str(user_id or ''), item_changes, source=source)
 
     def qqma_cat_feeding_context(self, *, user_id: str | None) -> dict[str, Any]:
         """Return the economy-owned cat-feeding prompt context for one QQMA turn."""
-        from qq_agent_service.app import cat_feeding
+        from plugins.economy import cat_feeding
         return cat_feeding.injection_context(str(user_id or ''))
 
     def qqma_output_cat_items(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Own cat-item mutation and rejection semantics in the generic output pipeline."""
-        from qq_agent_service.app import cat_feeding
+        from plugins.economy import cat_feeding
 
         state = payload.get('state') if isinstance(payload.get('state'), dict) else None
         context = payload.get('context') if isinstance(payload.get('context'), dict) else None
@@ -585,7 +585,7 @@ class EconomyPlugin:
         """Render the economy-owned relationship prompt fragment for a QQMA turn."""
         if str(task_type or '').strip() == 'observed_group_chat' or not bool(context.get('enabled')):
             return {'slot': 'relationship', 'lines': []}
-        from qq_agent_service.app import cat_feeding
+        from plugins.economy import cat_feeding
         raw_lines = cat_feeding.injection_lines(context)
         inventory_line = next((line for line in raw_lines if line.startswith('猫猫士多店库存:')), '')
         policy_line = next((line for line in raw_lines if line.startswith('猫猫士多店道具:')), '')

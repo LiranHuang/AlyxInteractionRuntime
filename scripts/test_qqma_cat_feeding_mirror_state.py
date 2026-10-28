@@ -6,7 +6,8 @@ import tempfile
 from pathlib import Path
 
 from plugins.economy.state import asset_service, merit_economy
-from qq_agent_service.app import cat_feeding, qqma_session_mirror
+from plugins.economy import cat_feeding
+from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app import user_profile_service as ups
 
 

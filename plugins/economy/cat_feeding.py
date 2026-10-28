@@ -1,3 +1,5 @@
+"""Cat-store business domain owned by the economy plugin."""
+
 from __future__ import annotations
 
 from typing import Any

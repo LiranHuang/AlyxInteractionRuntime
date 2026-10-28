@@ -20,7 +20,7 @@ def test_economy_preserves_cat_item_domain_result() -> None:
 
 
 def test_economy_cat_item_provenance_is_closed() -> None:
-    from qq_agent_service.app import cat_feeding
+    from plugins.economy import cat_feeding
     plugin = economy.EconomyPlugin()
     original = cat_feeding.apply_item_changes_from_qqma
     calls = []
@@ -43,7 +43,7 @@ def test_economy_cat_item_provenance_is_closed() -> None:
 
 
 def test_economy_output_stage_owns_cat_store_wording() -> None:
-    from qq_agent_service.app import cat_feeding
+    from plugins.economy import cat_feeding
     plugin = economy.EconomyPlugin()
     original_wording = cat_feeding.canonicalize_cat_store_terms
     original_changes = plugin.qqma_cat_item_changes
@@ -61,7 +61,7 @@ def test_economy_output_stage_owns_cat_store_wording() -> None:
 
 
 def test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot() -> None:
-    from qq_agent_service.app import cat_feeding
+    from plugins.economy import cat_feeding
     plugin = economy.EconomyPlugin()
     expected = {
         'enabled': True, 'user_id': 'u1', 'store': '猫猫士多店', 'category': 'cat_feeding',
@@ -206,7 +206,7 @@ def test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique() -> N
 def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
     from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_prompt_fragments, _plugin_worker_context
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app import cat_feeding' not in backend_source
+    assert 'cat_feeding' not in backend_source
     assert 'cat_feeding.injection_lines(' not in backend_source
     assert 'def _cat_feeding_inventory_lines(' not in backend_source
     assert "slot='relationship'" not in backend_source

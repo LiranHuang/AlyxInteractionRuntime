@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import cat_feeding
+from plugins.economy import cat_feeding
 from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_memory_root
 from qq_agent_service.app.user_profile_storage import (
     UserProfileDocumentLock,

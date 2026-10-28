@@ -11,7 +11,7 @@ from typing import Any
 
 from plugins.economy import asset_market
 from plugins.economy.state import asset_service
-from qq_agent_service.app import cat_feeding
+from plugins.economy import cat_feeding
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from plugins.economy.state.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from plugins.economy.state.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow

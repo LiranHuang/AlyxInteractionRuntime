@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from plugins.economy.state import asset_service
-from qq_agent_service.app.cat_feeding import CAT_FEEDING_CATEGORY, CAT_FEEDING_NAMES_BY_ID
+from plugins.economy.cat_feeding import CAT_FEEDING_CATEGORY, CAT_FEEDING_NAMES_BY_ID
 
 WAREHOUSE_PATH = asset_service.LEGACY_WAREHOUSE_PATH
 LOCK_PATH = asset_service.LOCK_PATH

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.economy.state import asset_service, merit_economy
-from qq_agent_service.app import cat_feeding
+from plugins.economy import cat_feeding
 from qq_agent_service.app import user_profile_service as ups
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata

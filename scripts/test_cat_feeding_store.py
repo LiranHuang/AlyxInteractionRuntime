@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.economy.state import asset_service, merit_economy
-from qq_agent_service.app import cat_feeding
+from plugins.economy import cat_feeding
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.economy import runtime_merit as merit_system
 
@@ -204,8 +204,8 @@ def main() -> None:
             toy_lines = '\n'.join(cat_feeding.injection_lines(toy_inv))
             assert '逗猫棒→C2/cat_toy_teaser_wand/cat_toy_accepted/target@28' in toy_lines
 
-            old_store_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
-            assert old_store_reply.get('reply') == '再去猫猫士多店进货喵'
+            generic_reply = normalize_model_reply_with_metadata('{"reply":"再去猫猫商店进货喵","safety":"ok"}')
+            assert generic_reply.get('reply') == '再去猫猫商店进货喵'
         finally:
             _restore_state(old)
     print('OK: cat feeding store and inventory injection verified')

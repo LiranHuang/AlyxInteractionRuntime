@@ -2,7 +2,7 @@ import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from qq_agent_service.app import cat_feeding
+from plugins.economy import cat_feeding
 from qq_agent_service.app import user_profile_service as ups
 
 
