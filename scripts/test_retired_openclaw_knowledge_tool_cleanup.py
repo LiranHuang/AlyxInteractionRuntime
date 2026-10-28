@@ -101,8 +101,23 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     native = request('memory.legacy_native_search.v1', {'content': '铁血规则', 'mode': 'hybrid'})['result']
     assert native['status']['called'] and native['status']['hit']
     assert any(row['source'] == 'rules.md' and '审核' in row['cleaned_snippet'] for row in native['context'])
-    assert request('memory.legacy_title.v1', {'source': 'rules.md'})['result']['title'] == 'rules'
     assert knowledge_index._clean_knowledge_snippet('# 标题\n内容有效')[0] == '内容有效'
+    prepared = request('memory.legacy_answer_prepare.v1', {
+        'content': '铁血规则是什么', 'normalized': '铁血规则是什么', 'context': native['context'],
+        'config': {'max_draft_chars': 100}, 'source_facts_enabled': True, 'answer_draft_enabled': True,
+    })['result']
+    assert prepared['source_facts'][0]['source'] == 'rules.md'
+    assert 'rules' in prepared['answer_draft'] and len(prepared['answer_draft']) <= 100
+    checked = request('memory.legacy_answer_validate.v1', {
+        'content': '铁血规则是什么', 'context': native['context'], 'source_facts': prepared['source_facts'], 'reply': '可能指动漫',
+    })['result']
+    assert '没有正确引用' in checked['reply']
+    assert any(event['event_type'] == 'knowledge_rewrite_rejected' for event in checked['events'])
+    checked = request('memory.legacy_answer_validate.v1', {
+        'content': '铁血规则是什么', 'context': native['context'], 'source_facts': prepared['source_facts'], 'reply': 'rules 中有审核规则',
+    })['result']
+    assert checked['reply'] == 'rules 中有审核规则'
+    assert any(event['event_type'] == 'knowledge_answer_validated' for event in checked['events'])
     monkeypatch.setattr(manager_core, '_log', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_inject'}})
     monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda _plugin, operation, payload: request(operation, payload))
@@ -113,6 +128,12 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     assert any(event['event_type'] == 'qqma_knowledge_search_hit' for event in native_events)
     context, _events, _version = manager_core.build_knowledge_context('铁血规则是什么')
     assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in context)
+    sent = []
+    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda payload, _timeout: sent.append(payload) or {'reply': '可能指动漫', 'backend_used': 'test'})
+    reply, events = manager_core.generate_reply('铁血规则是什么', [], 'u1', '')
+    assert sent[0]['source_facts'] and sent[0]['answer_draft']
+    assert '没有正确引用' in reply
+    assert any(event['event_type'] == 'knowledge_rewrite_rejected' for event in events)
     monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_vector_retrieval'}})
     vector_context, _events, version = manager_core.build_knowledge_context('铁血规则')
     assert version == 'qqagent-vector' and any(row.get('source') == 'rules.md' for row in vector_context)

@@ -135,97 +135,8 @@ def knowledge_retrieval_required(content: str) -> bool:
     return False
 
 
-def _friendly_doc_title(source: str) -> str:
-    result = _request_static_knowledge('memory.legacy_title.v1', {'source': source})
-    return str(result.get('title') or '')
-
-
-def _extract_core_points(text: str, limit: int = 5) -> list[str]:
-    parts = re.split(r'[。！？!？；;\n]+', str(text or ''))
-    points = []
-    seen = set()
-    for part in parts:
-        s = ' '.join(part.split()).strip(' ，,。;；:：')
-        if len(s) < 10:
-            continue
-        if any(marker in s for marker in ['Source PDF', 'Suggested category', 'Extract chars', 'knowledge_base/', '.md', '.pdf']):
-            continue
-        s = s[:45].rstrip('，,、；;：: ')
-        if s in seen:
-            continue
-        seen.add(s)
-        points.append(s)
-        if len(points) >= limit:
-            break
-    return points
-
-
-def _rewrite_leaked_metadata(text: str) -> bool:
-    lowered = str(text or '').lower()
-    banned = ['source pdf', 'suggested category', 'extract chars', '## extracted text', 'knowledge_base/', 'groups/ironblood_library/', 'rules/ironblood_library/', '.md', '.pdf']
-    return any(token in lowered for token in banned) or '#' in str(text or '')
-
-
 def _knowledge_answer_cfg() -> dict:
     return load_config().get('knowledge_answer', {}) or {}
-
-
-def _extract_source_evidence(knowledge_context: list[dict], query: str) -> list[dict]:
-    query_text = str(query or '')
-    query_years = re.findall(r'20\d{2}', query_text)
-    out = []
-    for item in knowledge_context[:5]:
-        source = str(item.get('source', '') or '')
-        title = str(item.get('short_title') or item.get('title') or source)
-        joined = f'{title} {source}'
-        years = sorted(set(re.findall(r'20\d{2}', joined)))
-        version_match = bool(query_years) and any(y in years for y in query_years)
-        matched_terms = [term for term in re.findall(r'[\u4e00-\u9fff]{2,10}|20\d{2}|M41\.20\d{2}', query_text) if term and term in joined]
-        out.append({'title': title, 'source': source, 'years': years, 'matched_query_terms': matched_terms[:8], 'is_version_match': version_match})
-    return out
-
-
-def _is_existence_query(text: str) -> bool:
-    return any(token in str(text or '') for token in ['有没有', '能不能查到', '是否收录', '能检索到', '有没有某版本', '有 2024', '有2024'])
-
-
-def _source_grounding_fallback(query: str, source_facts: list[dict]) -> str:
-    matched = [x for x in source_facts if x.get('is_version_match')]
-    if not matched:
-        matched = source_facts[:1]
-    if not matched:
-        return '知识库里目前没有明确记录喵。'
-    primary = matched[0]
-    title = _friendly_doc_title(str(primary.get('title') or primary.get('source') or '相关文档'))
-    other_titles = []
-    for item in source_facts[1:4]:
-        other_titles.append(_friendly_doc_title(str(item.get('title') or item.get('source') or '')))
-    extras = ''
-    if other_titles:
-        extras = '，同时也有 ' + '、'.join(other_titles[:3]) + ' 等版本记录'
-    return f'有。知识库中命中了《{title}》相关文档{extras}。你可以继续问我具体想看哪一段。'
-
-
-def build_answer_draft(content: str, knowledge_context: list[dict]) -> str:
-    max_chars = min(int(_knowledge_answer_cfg().get('max_draft_chars', 700) or 700), 350)
-    normalized = _normalize_command_text(content)
-    if not knowledge_context:
-        return '知识库里目前没有明确记录喵。'
-    source_facts = _extract_source_evidence(knowledge_context, content)
-    if _is_existence_query(normalized):
-        draft = _source_grounding_fallback(content, source_facts)
-        return draft[:max_chars]
-    ordered = knowledge_context[:3]
-    title = _friendly_doc_title(str(ordered[0].get('short_title') or ordered[0].get('title') or ordered[0].get('source') or '知识库记录'))
-    merged = ' '.join(str(item.get('cleaned_snippet', '') or item.get('snippet', '') or '') for item in ordered)
-    points = _extract_core_points(merged, limit=5)
-    intro = f'根据知识库记录，《{title}》主要讲了：' if any(key in normalized for key in ['讲了什么', '是什么', '主要内容', '重点']) else '根据知识库记录，目前能确认：'
-    if not points:
-        body = ['1. 现有正文提取有限，暂时只能确认它围绕该主题做了整理。']
-    else:
-        body = [f'{idx}. {point}' for idx, point in enumerate(points[:5], start=1)]
-    draft = intro + '\n' + '\n'.join(body) + f'\n来源：{title}'
-    return draft[:max_chars]
 
 
 def _knowledge_mode_cfg() -> dict:
@@ -352,9 +263,9 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     source_facts: list[dict] = []
     if knowledge_context and knowledge_mode != 'native_tool':
         audit_events.append({'event_type': 'kb_pipeline_marker', 'payload': {'kb_pipeline_version': KB_PIPELINE_VERSION, 'router_module': 'qq_agent_service.app.router', 'manager_core_module': 'qq_agent_service.app.manager_core', 'knowledge_base_module': 'plugins.memory.knowledge_index', 'manager_core_file': Path(__file__).name, 'query': str(content or '')[:120]}})
-        if source_facts_enabled:
-            source_facts = _extract_source_evidence(knowledge_context, content)
-        answer_draft = build_answer_draft(content, knowledge_context) if answer_draft_enabled else ''
+        answer = _request_static_knowledge('memory.legacy_answer_prepare.v1', {'content': content, 'normalized': _normalize_command_text(content), 'context': knowledge_context, 'config': _knowledge_answer_cfg(), 'source_facts_enabled': source_facts_enabled, 'answer_draft_enabled': answer_draft_enabled})
+        source_facts = answer.get('source_facts') if isinstance(answer.get('source_facts'), list) else []
+        answer_draft = str(answer.get('answer_draft') or '')
         effective_task_type = 'knowledge_answer' if not is_knowledge_base_reference_query(content) else task_type
         audit_events.append({'event_type': 'route_selected', 'payload': {'route': 'persistent_knowledge_answer' if knowledge_context else 'default'}})
         audit_events.append({'event_type': 'knowledge_context_present', 'payload': {'count': len(knowledge_context)}})
@@ -401,26 +312,10 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     result = generate_llm_reply(payload, timeout_seconds)
     reply_text = str(result.get('reply', '') or '')
     if knowledge_context and answer_draft_enabled and source_facts_enabled and knowledge_mode != 'native_tool':
-        ignored_markers = ['可能指', '有多个指代', '一般来说', '铁血的奥尔芬斯', '小说', '动漫', '影视作品', '泛指']
-        draft_keywords = [str(item.get('short_title', '') or item.get('source', '')).split('/')[-1].replace('.md', '')[:20] for item in knowledge_context[:2]]
-        contradiction = False
-        if source_facts and _is_existence_query(content):
-            matched_years = {y for fact in source_facts for y in fact.get('years', [])}
-            query_years = set(re.findall(r'20\d{2}', str(content or '')))
-            if query_years & matched_years and any(bad in reply_text for bad in ['没有', '未查到', '只查到 2015-2022', '只到 2022', '没有 2024']):
-                contradiction = True
-                audit_events.append({'event_type': 'source_grounding_contradiction', 'payload': {'query_years': sorted(query_years), 'matched_sources': source_facts[:3], 'reply': reply_text[:200]}})
-                result['reply'] = '知识库里有相关记录，但我刚才没有正确引用，需要重新整理一下喵。'
-                audit_events.append({'event_type': 'source_grounding_fallback_used', 'payload': {'reply': str(result.get('reply', ''))[:200]}})
-        if not contradiction and (any(marker in reply_text for marker in ignored_markers) or _rewrite_leaked_metadata(reply_text) or (draft_keywords and not any(keyword and keyword in reply_text for keyword in draft_keywords))):
-            audit_events.append({'event_type': 'knowledge_rewrite_rejected', 'payload': {'markers': [m for m in ignored_markers if m in reply_text], 'draft_keywords': draft_keywords, 'metadata_leak': _rewrite_leaked_metadata(reply_text)}})
-            result['reply'] = '知识库里有相关记录，但我刚才没有正确引用，需要重新整理一下喵。'
-            audit_events.append({'event_type': 'knowledge_answer_validation_blocked', 'payload': {'reason': 'rewrite_rejected'}})
-        else:
-            if source_facts:
-                audit_events.append({'event_type': 'source_grounding_match', 'payload': {'matched_sources': source_facts[:3]}})
-                audit_events.append({'event_type': 'source_grounding_validation_passed', 'payload': {'matched_sources': source_facts[:3]}})
-            audit_events.append({'event_type': 'knowledge_rewrite_accepted', 'payload': {'chars': len(str(result.get('reply', '') or ''))}})
-            audit_events.append({'event_type': 'knowledge_answer_validated', 'payload': {'valid': True}})
+        checked = _request_static_knowledge('memory.legacy_answer_validate.v1', {'content': content, 'context': knowledge_context, 'source_facts': source_facts, 'reply': reply_text})
+        if isinstance(checked.get('reply'), str):
+            result['reply'] = checked['reply']
+        if isinstance(checked.get('events'), list):
+            audit_events.extend(checked['events'])
     audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend}})
     return str(result.get('reply', '') or FALLBACK_REPLY['reply']), audit_events

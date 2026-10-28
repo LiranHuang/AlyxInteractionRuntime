@@ -30,7 +30,8 @@ KNOWLEDGE_INDEX_OPERATIONS = {
     'memory.index_rebuild.v1', 'memory.index_available.v1',
     'memory.manifest_rebuild.v1', 'memory.legacy_gate.v1', 'memory.legacy_trigger.v1',
     'memory.legacy_query_kind.v1', 'memory.legacy_listing.v1',
-    'memory.legacy_title.v1', 'memory.legacy_native_search.v1', 'memory.legacy_context.v1',
+    'memory.legacy_native_search.v1', 'memory.legacy_context.v1',
+    'memory.legacy_answer_prepare.v1', 'memory.legacy_answer_validate.v1',
 }
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
@@ -74,7 +75,7 @@ class MemoryPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
-            from plugins.memory.knowledge_index import _friendly_doc_title, legacy_build_knowledge_context, legacy_knowledge_gate, legacy_knowledge_trigger, legacy_listing_reply, legacy_native_search_context, legacy_reference_query, legacy_specific_query, rebuild_kb_index, rebuild_knowledge_manifest
+            from plugins.memory.knowledge_index import _extract_source_evidence, build_answer_draft, legacy_build_knowledge_context, legacy_knowledge_gate, legacy_knowledge_trigger, legacy_listing_reply, legacy_native_search_context, legacy_reference_query, legacy_specific_query, legacy_validate_answer, rebuild_kb_index, rebuild_knowledge_manifest
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='knowledge_index_payload_invalid')
@@ -92,8 +93,18 @@ class MemoryPlugin:
                 result = {'reference': legacy_reference_query(text), 'specific': legacy_specific_query(text)}
             elif operation == 'memory.legacy_listing.v1':
                 result = legacy_listing_reply(str(payload.get('text') or ''), enabled=bool(payload.get('enabled')))
-            elif operation == 'memory.legacy_title.v1':
-                result = {'title': _friendly_doc_title(str(payload.get('source') or ''))}
+            elif operation == 'memory.legacy_answer_prepare.v1':
+                content = str(payload.get('content') or '')
+                context = payload.get('context') if isinstance(payload.get('context'), list) else []
+                result = {
+                    'source_facts': _extract_source_evidence(context, content) if payload.get('source_facts_enabled') else [],
+                    'answer_draft': build_answer_draft(content, context, config['knowledge_base'], str(payload.get('normalized') or '')) if payload.get('answer_draft_enabled') else '',
+                }
+            elif operation == 'memory.legacy_answer_validate.v1':
+                context = payload.get('context') if isinstance(payload.get('context'), list) else []
+                facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
+                reply, events = legacy_validate_answer(str(payload.get('content') or ''), context, facts, str(payload.get('reply') or ''))
+                result = {'reply': reply, 'events': events}
             elif operation == 'memory.legacy_native_search.v1':
                 context, events, status = legacy_native_search_context(str(payload.get('content') or ''), str(payload.get('mode') or ''))
                 result = {'context': context, 'events': events, 'status': status}
