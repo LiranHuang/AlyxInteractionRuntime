@@ -650,6 +650,11 @@ def _build_qqma_prompt_payload(
         'display_name': str(display_name or ''),
         'sender_card': str(sender_card or ''),
         'nickname': str(nickname or ''),
+        'current_speaker': dict(current_speaker) if isinstance(current_speaker, dict) else {},
+        'group': dict(payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {},
+        'group_recent_context': dict(payload.get('group_recent_context') or {}) if isinstance(payload.get('group_recent_context'), dict) else {},
+        'batch_message_ids': list(payload.get('batch_message_ids') or []) if isinstance(payload.get('batch_message_ids'), list) else [],
+        'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
     }
     plugin_contexts, plugin_worker_context = collect_qqma_prompt_context(plugin_context_request)
     execution_profile = collect_qqma_execution_profile(payload)

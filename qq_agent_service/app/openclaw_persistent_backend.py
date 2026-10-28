@@ -216,59 +216,6 @@ def _is_memory_build_only_request(text: str) -> bool:
     return any(marker in value for marker in _MEMORY_BUILD_ONLY_MARKERS)
 
 
-def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str) -> list[str]:
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    profile_ctx = _identity_augmentation_profile_context(payload)
-    uid = str(speaker.get('user_id') or '').strip()
-    recent_ctx = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
-    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or recent_ctx.get('group_id') or '').strip()
-    if not uid:
-        return []
-    # Direct mentions and private messages are the canonical user-memory
-    # injection path. Even an explicit memory-build request must receive all
-    # three layers so the model can reconcile the new fact with existing state.
-    _log('memory_front_prompt_start', {'user_id': uid[:64], 'group_id': gid[:64]})
-    try:
-        packet = _memory_service().assemble_front_prompt(
-            user_id=uid,
-            group_id=gid,
-            current_text=current_text,
-            subject_context_text=str((payload.get('quoted_context') or {}).get('text') or payload.get('quoted_context_text') or '') if isinstance(payload.get('quoted_context'), dict) else str(payload.get('quoted_context_text') or ''),
-            current_speaker=speaker,
-            user_profile_context=profile_ctx,
-            recalled_l2=payload.get('recalled_l2_memory') if isinstance(payload.get('recalled_l2_memory'), list) else None,
-            recalled_l3=payload.get('recalled_l3_user_profile') if isinstance(payload.get('recalled_l3_user_profile'), list) else None,
-        )
-        _log('memory_front_prompt_end', {
-            'user_id': uid[:64],
-            'group_id': gid[:64],
-            'timings_ms': packet.get('timings_ms') if isinstance(packet.get('timings_ms'), dict) else {},
-        })
-        rewrite = packet.get('l2_query_rewrite') if isinstance(packet.get('l2_query_rewrite'), dict) else {}
-        payload['_qqma_memory_v2_query_plan'] = rewrite.get('query_plan') if isinstance(rewrite.get('query_plan'), dict) else {}
-        payload['_qqma_memory_v2_sections'] = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
-        front_prompt = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
-        injected_ids = front_prompt.get('l1_injected_message_refs') if isinstance(front_prompt.get('l1_injected_message_refs'), dict) else {}
-        if not injected_ids:
-            injected_ids = front_prompt.get('l1_injected_message_ids') if isinstance(front_prompt.get('l1_injected_message_ids'), dict) else {}
-        _mark_qqma_l1_prompt_injected(user_id=uid, group_id=gid, injected_ids=injected_ids, source='front_prompt')
-        l1_image_facts = front_prompt.get('l1_image_source_facts') if isinstance(front_prompt.get('l1_image_source_facts'), list) else []
-        if l1_image_facts:
-            existing_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
-            payload['source_facts'] = _dedupe_image_source_facts([*existing_facts, *l1_image_facts])
-        prompt_text = str(packet.get('prompt_text') or '').strip()
-    except Exception as exc:
-        _log('qqma_memory_v2_prompt_build_failed', {
-            'user_id': uid[:64],
-            'group_id': gid[:64],
-            'error_type': exc.__class__.__name__,
-            'error': str(exc)[:200],
-        })
-        return []
-    return prompt_text.splitlines() if prompt_text else []
-
-
 def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str) -> list[str]:
     task_type = str(payload.get('task_type') or '').strip()
     if task_type != 'group_proactive_topic':
@@ -363,28 +310,6 @@ def _dedupe_image_source_facts(items: list[Any]) -> list[dict[str, Any]]:
         if len(out) >= QQMA_IMAGE_TOOL_SOURCE_LIMIT:
             break
     return out
-
-
-def _memory_build_evidence_contract_lines(payload: dict[str, Any]) -> list[str]:
-    task_type = str(payload.get('task_type') or '').strip()
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
-    if task_type == 'group_proactive_topic':
-        return []
-    uid = str(speaker.get('user_id') or '').strip()
-    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-    if gid:
-        return []
-    message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
-    if not uid or not message_id.isdigit():
-        return []
-    return [
-        '【记忆构建】',
-        f'仅私聊实际回复；有稳定可复用信息且confidence>=0.78才输出'
-        f'`memory_build_evidence={{subject_user_id:"{uid}",group_id:"{gid}",evidence_message_ids:["{message_id}"],'
-        'confidence:0.78-1,reason:"长期价值"}`；证据限本条数字message_id；闲聊/表情/一次性情绪/不确定/NO_REPLY省略。',
-    ]
 
 
 def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1388,7 +1313,6 @@ def _message_text_for_payload(payload: dict) -> str:
         is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
         plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='direct_bot_mention_reply_mode')
-        plan.add('memory_l1_l2_l3', _qqma_memory_v2_context_lines(payload, current_text=base), source='MemoryService.assemble_front_prompt', priority=20, selected_reason='direct_user_memory_channel_required')
         for fragment in _prompt_fragments_for_payload(payload):
             plan.add(
                 f"plugin:{str(fragment['slot'])}",
@@ -1429,7 +1353,6 @@ def _message_text_for_payload(payload: dict) -> str:
         speaker_fields.append(f"role={role_text}")
         speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
-        plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)
         plan.add('current_message', ['【当前用户消息】', base], source='payload.current_user_message', priority=90)
         payload['_prompt_plan'] = plan.audit()
         base = plan.render()

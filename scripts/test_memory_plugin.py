@@ -117,6 +117,35 @@ def test_memory_plugin_owns_delivered_output_context() -> None:
     assert calls[0][0] == 'memory' and calls[1][0] == 'recent'
 
 
+def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
+    class PromptMemoryService:
+        def assemble_front_prompt(self, **kwargs):
+            assert kwargs['user_id'] == '42'
+            return {
+                'prompt_text': '【临时记忆】\n- remembered',
+                'front_prompt': {
+                    'l1_injected_message_refs': {'user_recent_context': ['100']},
+                    'l1_image_source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}],
+                },
+            }
+
+        def mark_l1_prompt_injected(self, **kwargs):
+            assert kwargs['injected_refs'] == {'user_recent_context': ['100']}
+            return {'user': 1, 'group': 0}
+
+    plugin = MemoryPlugin(services=PluginServices(memory=PromptMemoryService()))
+    result = plugin.on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': 'memory.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': {
+            'task_type': 'chat', 'current_text': 'hello', 'message_id': '123', 'group_id': '',
+            'current_speaker': {'user_id': '42', 'group_id': ''},
+        },
+    })).to_legacy()
+    decision = result['decision']
+    assert [item['slot'] for item in decision['fragments']] == ['memory_l1_l2_l3', 'memory_build']
+    assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}]
+
+
 if __name__ == '__main__':
     test_configured_plugin_order()
     test_memory_plugin_status_and_pass_behavior()
@@ -124,4 +153,5 @@ if __name__ == '__main__':
     test_plugin_host_routes_memory_through_canonical_chain()
     test_memory_admin_schema()
     test_memory_plugin_owns_delivered_output_context()
+    test_memory_plugin_owns_qqma_prompt_contribution()
     print('OK: memory plugin verified')

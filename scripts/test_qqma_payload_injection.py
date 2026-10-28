@@ -171,25 +171,12 @@ def build_payload(*, group_id: str) -> dict:
     return payload
 
 
-def _isolated_front_memory_lines(payload: dict, *, current_text: str) -> list[str]:
-    """Provide the memory contract fixture without opening a runtime SQLite store."""
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    payload['_qqma_memory_v2_query_plan'] = {
-        'rewrite_backend': 'deterministic',
-        'llm_query_rewrite': {'enabled': False},
-        'subject_user_ids': [str(speaker.get('user_id') or '')] if str(speaker.get('user_id') or '') else [],
-    }
-    payload['_qqma_memory_v2_sections'] = {'fixture': 'isolated_prompt_contract'}
-    return ['【临时记忆】', '- fixture L1', '【稳定记忆】', '- fixture L2', '【长期记忆】', '- fixture L3']
-
-
 def _isolated_tick_memory_lines(_payload: dict, *, current_text: str) -> list[str]:
     """Keep tick prompt-plan coverage independent from production memory state."""
     return ['【临时记忆】', '- fixture L1', '【稳定记忆】', '- fixture L2', '【长期记忆】', '- fixture L3']
 
 
 @patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
 def test_persona_relationship_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
     payload = build_payload(group_id='987654321')
     _refresh_persona_relationship_fragment(payload)
@@ -218,7 +205,6 @@ def test_persona_relationship_fragment_uses_real_manifest_pipeline(*_mocks: obje
 
 
 @patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
 def test_arsenal_commerce_fragment_uses_real_manifest_pipeline(*_mocks: object) -> None:
     """The framework only collects/renders the Arsenal-owned commerce receipt."""
     common = {
@@ -306,7 +292,6 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline(*_mocks: object) 
 
 
 @patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', side_effect=_isolated_tick_memory_lines)
-@patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', side_effect=_isolated_front_memory_lines)
 def main(*_mocks: object) -> None:
     test_persona_relationship_fragment_uses_real_manifest_pipeline()
     test_arsenal_commerce_fragment_uses_real_manifest_pipeline()
@@ -344,9 +329,8 @@ def main(*_mocks: object) -> None:
     assert 'source_reply_delivery_mode' not in worker_req, 'normal worker request must not enable OpenClaw visible reply tool mode'
     assert traced_worker_req.get('trace_id') == 'qqa-test-trace-001', 'worker request must preserve the ingress trace id'
     worker_audit = worker_req.get('memory_prompt_audit') or {}
-    assert worker_audit.get('rewrite_backend') == 'deterministic', 'worker audit should expose the canonical query rewrite backend'
-    assert (worker_audit.get('llm_query_rewrite') or {}).get('enabled') is False, 'worker audit should expose whether LLM query rewrite was enabled'
-    assert worker_audit.get('subject_user_ids') == ['534612161'], 'worker audit should expose subject binding for recall debugging'
+    assert 'rewrite_backend' not in worker_audit, 'a hand-built payload cannot impersonate a Memory plugin contribution'
+    assert 'subject_user_ids' not in worker_audit, 'Memory recall audit is plugin-owned, not a core payload field'
     assert tick_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'group_proactive_topic tick should not enable interim message tool mode'
     assert 'extra_system_prompt' not in tick_worker_req, 'group_proactive_topic tick should not carry the dual-output interim prompt'
     assert image_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'image+text bypass should not enable interim message tool mode'
@@ -842,10 +826,8 @@ def main(*_mocks: object) -> None:
 def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_independent_from_topic_roll() -> None:
     def render(payload: dict) -> str:
         with (
-            patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._qqma_tick_memory_v2_context_lines', return_value=[]),
             patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]),
-            patch('qq_agent_service.app.openclaw_persistent_backend._memory_build_evidence_contract_lines', return_value=[]),
         ):
             return _message_text_for_payload(payload)
 
@@ -933,77 +915,74 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
 
 def test_prompt_plan_scene_contracts() -> None:
     memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
+    memory_fragment = {
+        'slot': 'memory_l1_l2_l3', 'priority': 20, 'lines': memory_text.splitlines(),
+        'owner': 'memory', 'manifest_position': 15,
+    }
+    memory_build_fragment = {
+        'slot': 'memory_build', 'priority': 75, 'lines': ['【记忆构建】', 'fixture memory build'],
+        'owner': 'memory', 'manifest_position': 15,
+    }
 
-    class FakeMemoryService:
-        def assemble_front_prompt(self, **_kwargs):
-            return {'prompt_text': memory_text, 'front_prompt': {}, 'l2_query_rewrite': {}}
+    group = build_payload(group_id='987654321')
+    group['plugin_prompt_fragments'].append(memory_fragment)
+    group['current_user_message'] = '唯一当前消息-9241'
+    group_message = _message_text_for_payload(group)
+    assert group['_prompt_plan']['scene'] == 'group_chat'
+    assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('plugin:memory_l1_l2_l3') == 1
+    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【QQMA群管上下文】'):
+        assert group_message.count(heading) == 1
+    assert '【猫娘道具库存】' not in group_message, 'cat inventory must stay folded into the relationship block'
+    assert group_message.count('小鱼干×2') == 1
+    assert group_message.count('唯一当前消息-9241') == 1
+    group_request = _build_worker_request(group, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
+    plan_audit = group_request['prompt_plan_audit']
+    assert plan_audit['scene'] == 'group_chat'
+    assert plan_audit['total_chars'] == len(group_request['message'])
+    assert all(row['selected_reason'] and 'sha256' in row and 'budget_chars' in row for row in plan_audit['blocks'])
 
-        def assemble_tick_prompt(self, **kwargs):
-            assert 'candidate_user_ids' not in kwargs
-            return {
-                'prompt_text': memory_text,
-                'candidate_user_ids': [],
-                'l1_injected_message_ids': [],
-                'l1_image_source_facts': [],
-            }
+    memory_build = build_payload(group_id='')
+    memory_build['plugin_prompt_fragments'].extend([memory_fragment, memory_build_fragment])
+    memory_build['current_user_message'] = '请记住我以后偏好短回复'
+    memory_build['message_id'] = '123456'
+    memory_build_message = _message_text_for_payload(memory_build)
+    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
+        assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
+    assert memory_build_message.count('【记忆构建】') == 1, 'memory trigger rule should have one canonical owner'
 
-    with patch('qq_agent_service.app.openclaw_persistent_backend.MemoryService', FakeMemoryService):
-        group = build_payload(group_id='987654321')
-        group['current_user_message'] = '唯一当前消息-9241'
-        group_message = _message_text_for_payload(group)
-        assert group['_prompt_plan']['scene'] == 'group_chat'
-        assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('memory_l1_l2_l3') == 1
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【QQMA群管上下文】'):
-            assert group_message.count(heading) == 1
-        assert '【猫娘道具库存】' not in group_message, 'cat inventory must stay folded into the relationship block'
-        assert group_message.count('小鱼干×2') == 1
-        assert group_message.count('唯一当前消息-9241') == 1
-        group_request = _build_worker_request(group, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
-        plan_audit = group_request['prompt_plan_audit']
-        assert plan_audit['scene'] == 'group_chat'
-        assert plan_audit['total_chars'] == len(group_request['message'])
-        assert all(row['selected_reason'] and 'sha256' in row and 'budget_chars' in row for row in plan_audit['blocks'])
+    private = build_payload(group_id='')
+    private['plugin_prompt_fragments'].append(memory_fragment)
+    private_message = _message_text_for_payload(private)
+    assert private['_prompt_plan']['scene'] == 'private_chat'
+    assert private_message.count('【QQMA群管上下文】') == 0
+    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
+        assert private_message.count(heading) == 1
+    assert '【猫娘道具库存】' not in private_message, 'private cat inventory must stay folded into the relationship block'
+    for forbidden in ('gid=', 'card=', 'title=', 'grole='):
+        assert forbidden not in private_message
 
-        memory_build = build_payload(group_id='')
-        memory_build['current_user_message'] = '请记住我以后偏好短回复'
-        memory_build['message_id'] = '123456'
-        memory_build_message = _message_text_for_payload(memory_build)
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
-            assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
-        assert memory_build_message.count('【记忆构建】') == 1, 'memory trigger rule should have one canonical owner'
-
-        private = build_payload(group_id='')
-        private_message = _message_text_for_payload(private)
-        assert private['_prompt_plan']['scene'] == 'private_chat'
-        assert private_message.count('【QQMA群管上下文】') == 0
-        for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
-            assert private_message.count(heading) == 1
-        assert '【猫娘道具库存】' not in private_message, 'private cat inventory must stay folded into the relationship block'
-        for forbidden in ('gid=', 'card=', 'title=', 'grole='):
-            assert forbidden not in private_message
-
-        tick = {
-            'task_type': 'group_proactive_topic',
-            'current_user_message': '唯一Tick任务-5129',
-            'group': {'group_id': '987654321'},
-            'group_recent_context': {'group_id': '987654321', 'entries': []},
-            'group_proactive_topic': {'poke_candidates': [{'user_id': '1001'}]},
-        }
-        tick['plugin_prompt_fragments'] = collect_qqma_prompt_fragments({
-            'task_type': tick['task_type'],
-            'scene': 'group',
-            'group_id': tick['group']['group_id'],
-            'current_text': tick['current_user_message'],
-            'current_user_message': tick['current_user_message'],
-        })
-        tick_message = _message_text_for_payload(tick)
-        assert tick['_prompt_plan']['scene'] == 'group_tick'
-        assert tick_message.count('【QQMA群管上下文】') == 1
-        assert '【猫娘道具库存】' not in tick_message
-        assert '【用户好感度】' not in tick_message
-        assert 'chapter_progress_delta≤' not in tick_message, 'group tick without a speaker must not receive user-specific affinity policy'
-        assert 'candidate_user' not in tick_message and '候选用户' not in tick_message
-        assert tick_message.count('唯一Tick任务-5129') == 1
+    tick = {
+        'task_type': 'group_proactive_topic',
+        'current_user_message': '唯一Tick任务-5129',
+        'group': {'group_id': '987654321'},
+        'group_recent_context': {'group_id': '987654321', 'entries': []},
+        'group_proactive_topic': {'poke_candidates': [{'user_id': '1001'}]},
+    }
+    tick['plugin_prompt_fragments'] = collect_qqma_prompt_fragments({
+        'task_type': tick['task_type'],
+        'scene': 'group',
+        'group_id': tick['group']['group_id'],
+        'current_text': tick['current_user_message'],
+        'current_user_message': tick['current_user_message'],
+    })
+    tick_message = _message_text_for_payload(tick)
+    assert tick['_prompt_plan']['scene'] == 'group_tick'
+    assert tick_message.count('【QQMA群管上下文】') == 1
+    assert '【猫娘道具库存】' not in tick_message
+    assert '【用户好感度】' not in tick_message
+    assert 'chapter_progress_delta≤' not in tick_message, 'group tick without a speaker must not receive user-specific affinity policy'
+    assert 'candidate_user' not in tick_message and '候选用户' not in tick_message
+    assert tick_message.count('唯一Tick任务-5129') == 1
 
 
 if __name__ == '__main__':

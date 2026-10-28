@@ -25,6 +25,7 @@ ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_inter
 FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
 STATIC_KNOWLEDGE_SEARCH_OPERATION = 'memory.static_knowledge_search.v1'
 STATIC_KNOWLEDGE_READ_OPERATION = 'memory.static_knowledge_read.v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -65,6 +66,14 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='qqma_prompt_payload_invalid')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': self.qqma_prompt_contributions(payload),
+            })
         if operation in {STATIC_KNOWLEDGE_SEARCH_OPERATION, STATIC_KNOWLEDGE_READ_OPERATION}:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
@@ -150,6 +159,85 @@ class MemoryPlugin:
         if text in AUDIT_COMMANDS:
             return self._daily_audit(context)
         return PluginResult.pass_(plugin=self.name, reason='not_memory')
+
+    @staticmethod
+    def _identity_profile_context(payload: dict[str, Any], speaker: dict[str, Any]) -> dict[str, Any]:
+        expected_user_id = str(speaker.get('user_id') or '').strip()
+        identity = payload.get('identity_augmentation') if isinstance(payload.get('identity_augmentation'), dict) else {}
+        if (
+            not expected_user_id
+            or set(identity) != {'user_id', 'augmentation'}
+            or str(identity.get('user_id') or '').strip() != expected_user_id
+            or not isinstance(identity.get('augmentation'), dict)
+        ):
+            return {}
+        profile = dict(identity['augmentation'])
+        profile['user_id'] = expected_user_id
+        return profile
+
+    @staticmethod
+    def _memory_build_lines(payload: dict[str, Any], speaker: dict[str, Any]) -> list[str]:
+        if str(payload.get('task_type') or '').strip() == 'group_proactive_topic':
+            return []
+        user_id = str(speaker.get('user_id') or '').strip()
+        group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()
+        message_id = str(payload.get('message_id') or payload.get('inbound_message_id') or '').strip()
+        if group_id.lower() == 'private':
+            group_id = ''
+        if group_id or not user_id or not message_id.isdigit():
+            return []
+        return [
+            '【记忆构建】',
+            f'仅私聊实际回复；有稳定可复用信息且confidence>=0.78才输出'
+            f'`memory_build_evidence={{subject_user_id:"{user_id}",group_id:"{group_id}",evidence_message_ids:["{message_id}"],'
+            'confidence:0.78-1,reason:"长期价值"}`；证据限本条数字message_id；闲聊/表情/一次性情绪/不确定/NO_REPLY省略。',
+        ]
+
+    def qqma_prompt_contributions(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return the Memory-owned QQMA sections and recalled image sources."""
+        task_type = str(payload.get('task_type') or '').strip()
+        if task_type == 'group_proactive_topic':
+            # The group-tick assembler remains on its separately fail-closed
+            # execution lane until that lifecycle contract is migrated.
+            return {'outcome': 'available', 'fragments': []}
+        speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+        user_id = str(speaker.get('user_id') or '').strip()
+        group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()
+        if group_id.lower() == 'private':
+            group_id = ''
+        fragments: list[dict[str, Any]] = []
+        source_facts: list[dict[str, Any]] = []
+        if user_id:
+            try:
+                packet = self._memory_service().assemble_front_prompt(
+                    user_id=user_id,
+                    group_id=group_id,
+                    current_text=str(payload.get('current_text') or ''),
+                    subject_context_text=str(payload.get('quoted_text') or ''),
+                    current_speaker=speaker,
+                    user_profile_context=self._identity_profile_context(payload, speaker),
+                    recalled_l2=payload.get('recalled_l2_memory') if isinstance(payload.get('recalled_l2_memory'), list) else None,
+                    recalled_l3=payload.get('recalled_l3_user_profile') if isinstance(payload.get('recalled_l3_user_profile'), list) else None,
+                )
+                front_prompt = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
+                injected = front_prompt.get('l1_injected_message_refs') if isinstance(front_prompt.get('l1_injected_message_refs'), dict) else {}
+                if not injected:
+                    injected = front_prompt.get('l1_injected_message_ids') if isinstance(front_prompt.get('l1_injected_message_ids'), dict) else {}
+                if isinstance(injected, dict) and any(isinstance(injected.get(key), list) and injected.get(key) for key in ('user_recent_context', 'group_recent_context')):
+                    self._memory_service().mark_l1_prompt_injected(user_id=user_id, group_id=group_id, injected_refs=injected)
+                prompt_text = str(packet.get('prompt_text') or '').strip()
+                if prompt_text:
+                    fragments.append({'slot': 'memory_l1_l2_l3', 'priority': 20, 'lines': prompt_text.splitlines()})
+                source_facts = [dict(item) for item in (front_prompt.get('l1_image_source_facts') or []) if isinstance(item, dict)]
+            except Exception as exc:
+                self.services.audit('memory_front_prompt_contribution_failed', user_id=user_id, group_id=group_id, error_type=exc.__class__.__name__)
+        build_lines = self._memory_build_lines(payload, speaker)
+        if build_lines:
+            fragments.append({'slot': 'memory_build', 'priority': 75, 'lines': build_lines})
+        result: dict[str, Any] = {'outcome': 'available', 'fragments': fragments}
+        if source_facts:
+            result['source_facts'] = source_facts
+        return result
 
     def record_router_turn_context(self, payload: dict[str, Any]) -> bool:
         """Persist one normalized framework turn with the prior best-effort semantics."""

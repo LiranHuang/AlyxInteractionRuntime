@@ -643,6 +643,8 @@ plugins:
   factory: create_plugin
   priority: 47
   enabled: true
+  qqma_prompt_injection:
+    operation: memory.qqma_prompt_fragments.v1
   permissions:
   - memory.status
   - memory.recall_debug
