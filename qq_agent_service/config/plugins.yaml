@@ -125,6 +125,11 @@ plugins:
     operation: arsenal.qqma_prompt_fragments.v1
   qqma_execution_profile:
     operation: arsenal.qqma_execution_profile.v1
+  qqma_output_postprocessors:
+  - name: arsenal_machine_output
+    operation: arsenal.qqma_output_postprocess.v1
+    order: 5
+    metadata_keys: [air_output_disposition]
   permissions:
   - arsenal.catalog
   - arsenal.orders

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.arsenal import qqma_output
 from qq_agent_service.app import (
     arsenal_catalog,
     arsenal_catalog_update_recording,
@@ -35,6 +36,7 @@ ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
 ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
 ARSENAL_QQMA_EXECUTION_PROFILE_OPERATION = 'arsenal.qqma_execution_profile.v1'
+ARSENAL_QQMA_OUTPUT_POSTPROCESS_OPERATION = 'arsenal.qqma_output_postprocess.v1'
 ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION = 'arsenal.private_entry_terminal.v1'
 ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
@@ -310,6 +312,60 @@ class ArsenalRouteService:
     def run_qqma_recharge_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return qqma_recharge_tool_runtime.run_recharge_tool_action(action, payload)
 
+    def postprocess_qqma_output(self, state: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        """Apply Arsenal-only QQMA output handling through AIR's neutral stage."""
+        next_state = copy.deepcopy(state)
+        task_type = str(context.get('task_type') or '').strip()
+        output_is_interim = context.get('output_is_interim') is True
+        if task_type == 'qqma_recharge_dispatch' and not output_is_interim:
+            route = context.get('route') if isinstance(context.get('route'), dict) else {}
+            turn_context = context.get('turn_context') if isinstance(context.get('turn_context'), dict) else {}
+            result = qqma_output.handle_recharge_action_output(
+                str(context.get('raw_output_text') or next_state.get('reply') or ''),
+                route=route,
+                turn_context=turn_context,
+            )
+            if result.get('handled') is True:
+                next_state['reply'] = ''
+                next_state['metadata']['air_output_disposition'] = 'handled'
+                next_state['audit_events'].append({
+                    'event_type': 'arsenal_qqma_recharge_output_handled',
+                    'payload': {
+                        'action': str(result.get('action') or ''),
+                        'terminal': bool(result.get('terminal', False)),
+                        'submitted_followup': bool(result.get('submitted_followup', False)),
+                        'reason': str(result.get('reason') or ''),
+                    },
+                })
+            return next_state
+        if task_type != 'arsenal_catalog_update_dispatch' or output_is_interim:
+            return next_state
+        terminal_run_id = str(context.get('terminal_run_id') or '').strip()
+        if terminal_run_id:
+            try:
+                arsenal_session_lifecycle.mark_final_delivered(
+                    terminal_run_id,
+                    terminal_output_id=str(context.get('output_id') or ''),
+                )
+                arsenal_session_lifecycle.notify_coordinator()
+            except Exception as exc:
+                self.services.audit(
+                    'arsenal_session_lifecycle_final_delivery_failed',
+                    run_id=terminal_run_id,
+                    output_id=str(context.get('output_id') or ''),
+                    error_type=exc.__class__.__name__,
+                )
+        next_state['reply'] = ''
+        next_state['metadata']['air_output_disposition'] = 'handled'
+        next_state['audit_events'].append({
+            'event_type': 'arsenal_catalog_update_terminal_observed',
+            'payload': {
+                'run_id': terminal_run_id,
+                'output_id': str(context.get('output_id') or ''),
+            },
+        })
+        return next_state
+
     def handle_telegram_recharge_update(self, update: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
         return telegram_recharge_bot.handle_telegram_update(update, dry_run=dry_run)
 
@@ -568,6 +624,20 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'outcome': 'available', 'profile': profile},
+            })
+        if operation == ARSENAL_QQMA_OUTPUT_POSTPROCESS_OPERATION:
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else {}
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if not state:
+                return PluginResult.pass_(plugin=self.name, reason='qqma_output_state_invalid')
+            try:
+                next_state = self.service.postprocess_qqma_output(state, output_context)
+            except Exception as exc:
+                self.services.audit('arsenal_qqma_output_postprocess_failed', error_type=exc.__class__.__name__)
+                return PluginResult.pass_(plugin=self.name, reason='qqma_output_postprocess_failed')
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'outcome': 'available', 'state': next_state},
             })
         if operation == ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION:
             return self._private_entry_terminal(context)

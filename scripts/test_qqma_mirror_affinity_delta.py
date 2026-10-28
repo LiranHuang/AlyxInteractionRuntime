@@ -70,6 +70,10 @@ def test_mirror_uses_generic_output_postprocessor_chain() -> None:
             {'id': 'out-1', 'text': '{"user_id":"534612161","reply":"raw"}'},
             {'route_key': 'group:1', 'session_id': 's1', 'scene': 'group', 'group_id': '1', 'user_id': 'fallback'},
             {'task_type': 'chat'},
+            output_id='out-1',
+            output_type='',
+            terminal_run_id='run-1',
+            timestamp_ms=100,
         )
     finally:
         mirror.run_qqma_output_postprocessors = original
@@ -79,6 +83,7 @@ def test_mirror_uses_generic_output_postprocessor_chain() -> None:
     assert events == [{'event_type': 'plugin_stage', 'payload': {}}]
     assert deliveries == []
     assert calls[0][1]['source_kind'] == 'mirror_reply'
+    assert calls[0][1]['terminal_run_id'] == 'run-1'
 
 
 def test_mirror_does_not_deliver_effects_after_skipped_primary() -> None:

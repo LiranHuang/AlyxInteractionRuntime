@@ -15021,7 +15021,7 @@ def test_coordinate_click_normalizes_legacy_relative_point_shapes() -> None:
 
 def test_qqma_recharge_tool_hides_close_page_and_normalizes_close_button_to_page_exit() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    wrapper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    wrapper = load_repo_module("plugins/arsenal/qqma_output.py")
     runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
 
     assert "close_page" not in tool.QQMA_MAIN_CONTROL_TOOLS
@@ -15961,7 +15961,7 @@ def test_recharge_runner_control_contract_no_longer_requires_explicit_ids() -> N
 
 
 def test_parse_recharge_action_output_waiting_envelope() -> None:
-    wrapper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    wrapper = load_repo_module("plugins/arsenal/qqma_output.py")
     parsed = wrapper.parse_recharge_action_output('{"action":"waiting"}')
     assert parsed == {"action": "waiting"}
 
@@ -16043,7 +16043,7 @@ def test_recharge_tool_runtime_runs_script_entry() -> None:
 
 def test_recharge_action_json_is_not_treated_as_interim_output() -> None:
     mirror = load_repo_module("qq_agent_service/app/qqma_session_mirror.py")
-    assert mirror._is_recharge_action_output('{"action":"waiting"}') is True
+    assert mirror._looks_like_qqma_json_final('{"action":"waiting"}') is True
 
 
 def test_recharge_tool_resolves_identity_from_active_context_without_explicit_ids() -> None:
@@ -16069,7 +16069,7 @@ def test_recharge_tool_resolves_identity_from_active_context_without_explicit_id
 
 
 def test_handle_recharge_action_output_submits_followup_without_ids() -> None:
-    wrapper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    wrapper = load_repo_module("plugins/arsenal/qqma_output.py")
     captured: dict[str, Any] = {}
 
     class _FakeTool:
@@ -16200,7 +16200,7 @@ def test_internal_recharge_action_abort_report_is_preserved() -> None:
 
 
 def test_recharge_action_wrapper_returns_safe_validation_failure() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_wrapper.py")
+    helper = load_repo_module("plugins/arsenal/qqma_output.py")
     result = helper.handle_recharge_action_output(
         '{"action":"coordinate_click","page_type":"shop_page","grid_cell":"R01C01","reason":"category","target_type":"shop_category"}',
         route={},
@@ -16213,8 +16213,9 @@ def test_recharge_action_wrapper_returns_safe_validation_failure() -> None:
 
 def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> None:
     mirror = load_repo_module("qq_agent_service/app/qqma_session_mirror.py")
+    wrapper = load_repo_module("plugins/arsenal/qqma_output.py")
     captured: dict[str, Any] = {"tool_calls": [], "submits": []}
-    wrapper_globals = mirror.handle_recharge_action_output.__globals__
+    wrapper_globals = wrapper.__dict__
 
     class _FakeTool:
         @staticmethod
@@ -16243,6 +16244,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
     original_complete_route_runs = mirror.complete_route_runs
     original_mark_typing = mirror.mark_route_typing_activity
     original_send_private_typing = mirror._send_private_typing_status
+    original_postprocess = mirror.run_qqma_output_postprocessors
     original_loader = wrapper_globals["_load_tool_module"]
     original_submit = wrapper_globals["_submit_to_recharge_session"]
     try:
@@ -16253,7 +16255,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
                         "id": "out-1",
                         "timestamp_ms": 1000,
                         "run_id": "run-1",
-                        "text": '{"action":"waiting"}',
+                        "text": '{"action":"waiting","page_type":"loading_page","reason":"wait for the current grid to settle"}',
                     }
                 ]
             },
@@ -16263,7 +16265,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
                         "id": "out-2",
                         "timestamp_ms": 2000,
                         "run_id": "run-1",
-                        "text": '{"action":"coordinate_click","page_type":"lobby_page","grid_cell":"R01C01:1"}',
+                        "text": '{"action":"coordinate_click","page_type":"lobby_page","grid_cell":"R01C01:1","reason":"close the visible lobby overlay"}',
                     }
                 ]
             },
@@ -16312,6 +16314,17 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
         mirror.complete_route_runs = lambda route_key, run_ids: None
         mirror.mark_route_typing_activity = lambda route_key: None
         mirror._send_private_typing_status = lambda *_args, **_kwargs: True
+        def _arsenal_output_stage(state: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+            result = wrapper.handle_recharge_action_output(
+                context['raw_output_text'], route=context['route'], turn_context=context['turn_context'],
+            )
+            if result.get('handled'):
+                state = dict(state)
+                state['reply'] = ''
+                state['metadata'] = dict(state['metadata'])
+                state['metadata']['air_output_disposition'] = 'handled'
+            return state
+        mirror.run_qqma_output_postprocessors = _arsenal_output_stage
         wrapper_globals["_load_tool_module"] = lambda: _FakeTool
         wrapper_globals["_submit_to_recharge_session"] = _fake_submit
 
@@ -16338,6 +16351,7 @@ def test_recharge_pseudo_session_loop_keeps_submitting_followup_actions() -> Non
         mirror.complete_route_runs = original_complete_route_runs
         mirror.mark_route_typing_activity = original_mark_typing
         mirror._send_private_typing_status = original_send_private_typing
+        mirror.run_qqma_output_postprocessors = original_postprocess
         wrapper_globals["_load_tool_module"] = original_loader
         wrapper_globals["_submit_to_recharge_session"] = original_submit
 

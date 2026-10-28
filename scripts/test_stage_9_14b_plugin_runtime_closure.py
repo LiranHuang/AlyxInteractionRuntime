@@ -152,6 +152,18 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     assert 'parse_acl_command(content)' not in source
 
 
+def test_mirror_uses_only_generic_output_stages_for_arsenal_machine_output() -> None:
+    mirror = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
+    arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
+    manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'qqma_recharge_action_wrapper' not in mirror
+    assert 'arsenal_session_lifecycle' not in mirror
+    assert 'handle_recharge_action_output' not in mirror
+    assert 'arsenal.qqma_output_postprocess.v1' in manifest
+    assert 'def postprocess_qqma_output(' in arsenal
+    assert "from plugins.arsenal import qqma_output" in arsenal
+
+
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:
     core = (ROOT / 'qq_agent_service/app/acl.py').read_text(encoding='utf-8')
     sdk_bridge = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')

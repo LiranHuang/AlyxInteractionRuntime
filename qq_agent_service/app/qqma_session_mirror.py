@@ -14,11 +14,9 @@ from typing import Any
 from app.adapter_runtime import active_qq_adapter_runtime
 from qqa_plugin_sdk import PluginResultType
 
-from qq_agent_service.app import arsenal_session_lifecycle
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision, run_qqma_output_postprocessors, resolve_qqma_output_delivery_effects
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
-from qq_agent_service.app.qqma_recharge_action_wrapper import handle_recharge_action_output, parse_recharge_action_output
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from app.qqma_delivery_projection import outbound_result_confirms_delivery, validate_qqma_output_delivery_effects
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -196,6 +194,11 @@ def _postprocess_final_output(
     output: dict[str, Any],
     route: dict[str, Any],
     turn_context: dict[str, Any],
+    *,
+    output_id: str,
+    output_type: str,
+    terminal_run_id: str,
+    timestamp_ms: int,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Use the same generic postprocessor chain as the direct Router path."""
     text, metadata = _normalized_output(output)
@@ -209,6 +212,14 @@ def _postprocess_final_output(
                 'message_id': str(output.get('id') or output.get('run_id') or ''),
                 'task_type': str(turn_context.get('task_type') or ''),
                 'source_kind': 'mirror_reply',
+                'raw_output_text': str(output.get('text') or output.get('reply') or ''),
+                'route': dict(route),
+                'turn_context': dict(turn_context),
+                'output_id': str(output_id),
+                'output_type': str(output_type),
+                'terminal_run_id': str(terminal_run_id),
+                'timestamp_ms': int(timestamp_ms or 0),
+                'output_is_interim': False,
             },
         )
     except Exception as exc:
@@ -392,7 +403,10 @@ def _looks_like_qqma_json_final(text: str) -> bool:
         return False
     payload = _jsonish_object(value)
     if payload is not None:
-        return any(key in payload for key in ('reply', 'user_id', 'safety', 'affinity', 'item_changes'))
+        # A run-associated JSON object is a completed structured output.  Its
+        # domain schema belongs to manifest-declared output stages; the mirror
+        # must not recognize individual plugin action envelopes.
+        return True
     brace_index = value.find('{')
     if brace_index < 0:
         return False
@@ -408,10 +422,6 @@ def _is_visible_interim_output(output_type: str, *, route_is_pending: bool, acti
     if output_run_id and output_run_id not in active_run_ids:
         return False
     return not _looks_like_qqma_json_final(raw_text)
-
-
-def _is_recharge_action_output(raw_text: str) -> bool:
-    return isinstance(parse_recharge_action_output(raw_text), dict)
 
 
 def _looks_like_join_request_review_machine_output(text: str) -> bool:
@@ -876,8 +886,7 @@ def _scan_route(
             session_id=session_id,
             output_id=output_id,
         )
-        recharge_action_output = task_type == 'qqma_recharge_dispatch' and _is_recharge_action_output(raw_text)
-        output_is_interim = False if recharge_action_output else _is_visible_interim_output(
+        output_is_interim = _is_visible_interim_output(
             output_type,
             route_is_pending=route_is_pending,
             active_run_ids=active_run_ids,
@@ -941,58 +950,6 @@ def _scan_route(
                     reply_preview=preview_text(raw_text, 160),
                 )
                 continue
-        if task_type == 'qqma_recharge_dispatch' and (recharge_action_output or not output_is_interim):
-            action_ret = handle_recharge_action_output(raw_text, route=route, turn_context=turn_context)
-            if bool(action_ret.get('handled', False)):
-                _mark_terminal_output_seen(route_key, output_id, ts)
-                if terminal_run_id:
-                    terminal_run_ids.add(terminal_run_id)
-                    _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered', output_id=output_id)
-                extend_route_observe_window(route_key)
-                delivered += 1
-                _audit_recharge_session_event(
-                    'qqma_recharge_action_wrapper_handled',
-                    route,
-                    turn_context=turn_context,
-                    output_id=output_id,
-                    output_run_id=output_run_id,
-                    timestamp_ms=ts,
-                    submitted_followup=bool(action_ret.get('submitted_followup', False)),
-                    terminal=bool(action_ret.get('terminal', False)),
-                    action=str(action_ret.get('action') or ''),
-                    reason=str(action_ret.get('reason') or ''),
-                )
-                continue
-        if task_type == 'arsenal_catalog_update_dispatch' and not output_is_interim:
-            _mark_terminal_output_seen(route_key, output_id, ts)
-            if terminal_run_id:
-                terminal_run_ids.add(terminal_run_id)
-                _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered', output_id=output_id)
-                try:
-                    arsenal_session_lifecycle.mark_final_delivered(
-                        terminal_run_id,
-                        terminal_output_id=output_id,
-                    )
-                    arsenal_session_lifecycle.notify_coordinator()
-                except Exception as exc:
-                    audit(
-                        'arsenal_session_lifecycle_final_delivery_failed',
-                        route_key=route_key,
-                        session_id=session_id,
-                        run_id=terminal_run_id,
-                        output_id=output_id,
-                        error_type=exc.__class__.__name__,
-                        error_message=str(exc)[:240],
-                    )
-            delivered += 1
-            audit(
-                'arsenal_catalog_update_terminal_observed',
-                route_key=route_key,
-                session_id=session_id,
-                output_id=output_id,
-                output_run_id=output_run_id,
-            )
-            continue
         if output_is_interim and _turn_requires_final_reply_only(turn_context):
             # Dedupe the suppressed interim output, but keep the timestamp
             # cursor behind it so delayed final replies for the same run remain
@@ -1010,19 +967,20 @@ def _scan_route(
                 reply_preview=preview_text(raw_text, 120),
             )
             continue
-        if task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
-            _mark_terminal_output_seen(route_key, output_id, ts)
-            if terminal_run_id:
-                terminal_run_ids.add(terminal_run_id)
-                _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
-            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
-            continue
         if output_is_interim:
             text, metadata = _plain_interim_output(output)
             postprocess_events: list[dict[str, Any]] = []
             delivery_effects: list[dict[str, Any]] = []
         else:
-            text, metadata, postprocess_events, delivery_effects = _postprocess_final_output(output, route, turn_context)
+            text, metadata, postprocess_events, delivery_effects = _postprocess_final_output(
+                output,
+                route,
+                turn_context,
+                output_id=output_id,
+                output_type=output_type,
+                terminal_run_id=terminal_run_id,
+                timestamp_ms=ts,
+            )
             for event in postprocess_events:
                 audit(
                     'qqma_mirror_output_plugin_stage',
@@ -1031,6 +989,29 @@ def _scan_route(
                     output_id=output_id,
                     plugin_event_type=str(event.get('event_type') or ''),
                 )
+        if metadata.get('air_output_disposition') == 'handled':
+            _mark_terminal_output_seen(route_key, output_id, ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered', output_id=output_id)
+            extend_route_observe_window(route_key)
+            delivered += 1
+            audit(
+                'qqma_mirror_output_plugin_handled',
+                route_key=route_key,
+                session_id=session_id,
+                output_id=output_id,
+                task_type=task_type,
+                plugin_stage_events=[str(event.get('event_type') or '') for event in postprocess_events],
+            )
+            continue
+        if task_type in MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES:
+            _mark_terminal_output_seen(route_key, output_id, ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
+            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='turn_task_type', reply_preview=preview_text(raw_text, 120))
+            continue
         if _looks_like_join_request_review_machine_output(text):
             _mark_terminal_output_seen(route_key, output_id, ts)
             if terminal_run_id:
