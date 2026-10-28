@@ -14,7 +14,7 @@ import pytest
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
 from plugins.arsenal import launch_notice_gate as gate
-from qq_agent_service.app import arsenal_catalog_update_flow
+from plugins.arsenal import catalog_update_flow as arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
 from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispatcher
 from qq_agent_service.app import openclaw_persistent_backend
