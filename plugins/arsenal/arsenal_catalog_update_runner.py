@@ -2874,6 +2874,26 @@ def _note_family_navigation_frame(state: dict[str, Any], capture: dict[str, Any]
     state['family_traversal'] = traversal
 
 
+def _is_family_navigation_control_click(payload: dict[str, Any]) -> bool:
+    """Limit carousel evidence to model-declared visible Chinese controls."""
+    reason = re.sub(r'\s+', '', str(payload.get('reason') or ''))
+    return any(label in reason for label in ('上一个', '上个', '下一个', '下个'))
+
+
+def _complete_paged_family_cycle(paths: dict[str, Path], state: dict[str, Any],
+                                 traversal: dict[str, Any], payload: dict[str, Any],
+                                 observed: list[dict[str, Any]]) -> dict[str, Any]:
+    """Persist a proven cycle until the recorder atomically commits and clears it."""
+    traversal['completion_pending_commit'] = True
+    traversal['completed_member_keys'] = [
+        arsenal_catalog_update_recording.family_member_key(item) for item in observed
+    ]
+    state['family_traversal'] = traversal
+    _save_scan_state(paths, state)
+    payload['family_members'] = observed
+    return {'ok': True}
+
+
 def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
                                     payload: dict[str, Any], member: dict[str, Any]) -> dict[str, Any]:
     """Collect model-recorded facts, never infer family progress from a click."""
@@ -2898,6 +2918,13 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
             _save_scan_state(paths, state)
         else:
             return capacity_error
+    if traversal.get('completion_pending_commit'):
+        if key != traversal.get('first_member_key'):
+            return {**result, 'ok': False, 'status': 'family_completed_member_mismatch',
+                    'reason': 'the completed family cycle may only retry its first member commit',
+                    'required_action': 'recording_product'}
+        payload['family_members'] = observed
+        return {'ok': True}
     if traversal and member['screenshot_path'] == traversal.get('last_recorded_frame'):
         return {**result, 'ok': False, 'status': 'family_recording_same_frame',
                 'reason': 'do not repeat recording on the same frame; member observation requires a new bound screenshot',
@@ -2921,8 +2948,7 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
             # A mixed-currency paged family may contain only one recordable USD
             # member.  Backend-observed distinct detail frames prove traversal;
             # the model-confirmed return to the first USD member closes it.
-            payload['family_members'] = observed
-            return {'ok': True}
+            return _complete_paged_family_cycle(paths, state, traversal, payload, observed)
         # A->A is not a wrap, even if a click returned a newly captured image.
         misses = int(traversal.get('unchanged_count') or 0) + 1
         traversal['unchanged_count'] = misses
@@ -2934,8 +2960,7 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     elif key == traversal.get('first_member_key') and len(observed) >= 2:
         # Only recording A after a distinct B closes the observed sequence.
         # The existing recorder owns the atomic final record and state cleanup.
-        payload['family_members'] = observed
-        return {'ok': True}
+        return _complete_paged_family_cycle(paths, state, traversal, payload, observed)
     else:
         observed_keys = {arsenal_catalog_update_recording.family_member_key(item) for item in observed}
         if key in observed_keys:
@@ -3569,7 +3594,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         and source_category == family_entry.get('source_category')
         and requested_family_key == family_entry_key
     )
-    if traversal and not family_reopen and (page_type == 'shop_page' or action in {'category_complete', 'category_unavailable', 'logout_account'}) and action != 'waiting':
+    family_exit_blocked = action in {'category_complete', 'category_unavailable', 'logout_account'}
+    family_shop_action_blocked = page_type == 'shop_page' and action not in {'scroll_store', 'waiting'}
+    if traversal and not family_reopen and (family_exit_blocked or family_shop_action_blocked):
         result = {
             'ok': False,
             'status': 'family_recording_incomplete',
@@ -4084,10 +4111,13 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 binding,
             )
         _save_scan_state(paths, state)
-    elif proc.returncode == 0 and action == 'coordinate_click' and page_type == 'product_detail_page' and bound_detail_before_action:
+    elif (proc.returncode == 0 and action == 'coordinate_click'
+          and page_type == 'product_detail_page' and bound_detail_before_action
+          and _is_family_navigation_control_click(payload)):
         # Only a confirmed detail-control action contributes navigation-frame
-        # evidence. Candidate refresh already happened above and is deliberately
-        # independent from the click receipt.
+        # evidence. Closing X and other generic detail controls must not make a
+        # partial family look traversed. Candidate refresh already happened
+        # above and is deliberately independent from the click receipt.
         _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':

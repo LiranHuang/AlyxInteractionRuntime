@@ -4510,7 +4510,7 @@ def test_catalog_detail_click_does_not_infer_family_from_reason_or_state():
     assert state == {}
 
 
-def test_pending_family_blocks_shop_continuation_not_generic_detail_clicks() -> None:
+def test_pending_family_blocks_category_exit_even_with_legacy_complete_flag() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
@@ -4532,9 +4532,9 @@ def test_pending_family_blocks_shop_continuation_not_generic_detail_clicks() -> 
                         'navigation_direction': 'family_next', 'complete': complete,
                     },
                 })
-                result = runner.run_catalog_action('scroll_store', {
-                    'run_id': run_id, 'page_type': 'shop_page',
-                    'wheel_delta': -1800, 'reason': 'continue shop with unfinished family',
+                result = runner.run_catalog_action('category_complete', {
+                    'run_id': run_id, 'source_category': 'discount',
+                    'boundary_status': 'end_of_store', 'reason': 'exit with unfinished family',
                 })
                 assert result['status'] == expected
 
@@ -4841,6 +4841,96 @@ def test_paged_recording_gate_collects_facts_and_only_closed_cycle_is_persisted(
                     assert not runner._load_scan_state(paths).get('family_traversal')
                     saved = json.loads(recording._record_path('paged-gate').read_text())['records']
                     assert len(saved) == 1 and len(saved[0]['family_members']) == 2
+
+
+def test_completed_paged_family_cycle_is_retryable_until_commit_then_releases() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'), patch.object(recording, 'RUNS_ROOT', root / 'records'):
+            paths = runner.artifact_paths('paged-completion-release')
+            payload = None
+            for index, title in enumerate(('A', 'B', 'A')):
+                grid = _prime_current_grid(paths, stamp=f'20261028T13000{index}Z')
+                capture = runner._load_current_page_fact(paths)
+                capture.update(page_type='product_detail_page', source_category='discount')
+                capture['grid_json'] = str(grid)
+                capture['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
+                grid_data = json.loads(grid.read_text())
+                grid_data['source_image'] = capture['screenshot_path']
+                runner._write_json(grid, grid_data)
+                runner._write_json(paths['last_product_detail_capture'], capture)
+                payload = recording.bind_catalog_run({
+                    'product_title': title, 'price_text': '$1.00', 'is_family_product': True,
+                    'family_display_mode': 'paged_next', 'remaining_delist_time': '',
+                    'reason': 'current visible member',
+                }, active_run_id='paged-completion-release')
+                gate = runner.validate_recording_product_against_current_detail(
+                    'paged-completion-release', payload)
+                assert gate['ok'] is True, gate
+
+            state = runner._load_scan_state(paths)
+            assert state['family_traversal']['completion_pending_commit'] is True
+            assert state['family_traversal']['completed_member_keys'] == ['a|1.00', 'b|1.00']
+
+            retry_payload = recording.bind_catalog_run({
+                'product_title': 'A', 'price_text': '$1.00', 'is_family_product': True,
+                'family_display_mode': 'paged_next', 'remaining_delist_time': '',
+                'reason': 'retry the completed cycle commit from the current first member',
+            }, active_run_id='paged-completion-release')
+            retry = runner.validate_recording_product_against_current_detail(
+                'paged-completion-release', retry_payload)
+            assert retry == {'ok': True}
+            assert [item['title'] for item in retry_payload['family_members']] == ['A', 'B']
+
+            result = recording.record_product(retry_payload)
+            assert result['recorded'] is True
+            assert not runner._load_scan_state(paths).get('family_traversal')
+
+
+def test_incomplete_family_allows_scroll_recovery_but_still_blocks_category_exit() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp) / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', Path(tmp) / 'active.json'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(
+                returncode=0, stdout='{"executed": true}', stderr='')) as move,
+            patch.object(runner, '_capture_after_runner_action', side_effect=lambda paths, *, action: _post_action_capture(
+                paths, page_type='shop_page')),
+        ):
+            paths = runner.artifact_paths('family-scroll-recovery')
+            _prime_current_grid(paths)
+            traversal = {
+                'first_member_key': 'a|9.99', 'current_member_key': 'a|9.99',
+                'observed_members': [{'title': 'A', 'price_text': '$9.99'}],
+                'entry_product': {
+                    'source_category': 'discount', 'declared_product_title': 'A',
+                    'declared_price_text': '$9.99',
+                },
+            }
+            runner._save_scan_state(paths, _verified_category_state('discount', family_traversal=traversal))
+
+            scrolled = _run_catalog_action('scroll_store', {
+                'run_id': 'family-scroll-recovery', 'wheel_delta': 500,
+                'reason': 'scroll upward to recover the original family card',
+            })
+            assert scrolled['ok'] is True
+            move.assert_called_once()
+            assert runner._load_scan_state(paths)['family_traversal'] == traversal
+
+            blocked = _run_catalog_action('category_complete', {
+                'run_id': 'family-scroll-recovery', 'source_category': 'discount',
+                'boundary_status': 'end_of_store', 'reason': 'attempt exit while family remains incomplete',
+            })
+            assert blocked['status'] == 'family_recording_incomplete'
+            assert blocked['terminal'] is False
+
+
+def test_only_chinese_family_navigation_controls_add_navigation_frame_evidence() -> None:
+    state = {'family_traversal': {'navigation_frame_digests': []}}
+    assert runner._is_family_navigation_control_click({'reason': '点击可见的下一个控件'}) is True
+    assert runner._is_family_navigation_control_click({'reason': '点击上个商品'}) is True
+    assert runner._is_family_navigation_control_click({'reason': 'click next'}) is False
+    assert runner._is_family_navigation_control_click({'reason': '点击左上角关闭 X'}) is False
 
 
 def test_category_ledger_recognizes_headings_not_product_names_or_card_contents() -> None:
