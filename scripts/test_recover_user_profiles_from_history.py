@@ -4,8 +4,8 @@ import json
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import user_profile_service as ups
-from qq_agent_service.app.user_profile_storage import atomic_write_json_object, read_json_object
+from plugins.persona_progression import profile_state as ups
+from qq_agent_service.app.document_storage import atomic_write_json_object, read_json_object
 from scripts import recover_user_profiles_from_history as recovery
 
 

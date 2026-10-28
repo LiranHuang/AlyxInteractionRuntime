@@ -16,7 +16,7 @@ def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     calls: list[tuple[str, tuple, dict]] = []
-    module_name = 'qq_agent_service.app.user_profile_service'
+    module_name = 'plugins.persona_progression.profile_state'
     original = sys.modules.get(module_name)
     fake = types.ModuleType(module_name)
     fake.set_user_external_identity = lambda user_id, **kwargs: calls.append(('set', (user_id,), dict(kwargs))) or {'user_id': user_id}

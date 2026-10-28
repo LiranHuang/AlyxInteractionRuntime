@@ -183,7 +183,7 @@ def test_router_explicit_empty_affinity_preserves_legacy_default_write() -> None
 
 def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
     from qqa_plugin_sdk.profile import ProfileService
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     calls: list[dict] = []
@@ -211,7 +211,7 @@ def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
 
 def test_profile_service_adapter_preserves_affinity_command_projection_contract() -> None:
     from qqa_plugin_sdk.profile import ProfileService
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     calls: list[tuple[str, tuple, dict]] = []
@@ -269,7 +269,7 @@ def test_profile_service_adapter_preserves_affinity_command_projection_contract(
 
 def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profile() -> None:
     from qqa_plugin_sdk.profile import ProfileService
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     profile = {'user_id': 'u-cutscene', 'private': 'do not expose'}
@@ -308,7 +308,7 @@ def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profil
 
 
 def test_profile_service_adapter_builds_private_bound_identity_projection() -> None:
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     profile = {
@@ -354,7 +354,7 @@ def test_profile_service_adapter_builds_private_bound_identity_projection() -> N
 
 
 def test_profile_service_adapter_rejects_mismatched_profile_before_private_projection() -> None:
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     calls: list[str] = []
@@ -391,84 +391,80 @@ def test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback() -
         assert 'item_story_targets_from_changes(' not in source
         assert 'item_story_progress_decision(' not in source
 
-    original_router = router._request_plugin_decision
-    original_mirror = mirror.request_plugin_decision
-    calls: list[tuple[str, str, dict]] = []
-    successful = {
-        'outcome': 'applied', 'result': {'updated': True, 'new_score': 53},
-        'effective_affinity': {'scene_id': ''}, 'received_chapter_progress_delta': 4,
-        'suppression': {'suppressed': True, 'reason': 'blocked', 'targets': ['gift'], 'current_chapter': 1, 'current_progress': 0},
-    }
+    original_router = router.run_qqma_output_postprocessors
+    original_mirror = mirror.run_qqma_output_postprocessors
+    calls: list[tuple[str, dict, dict]] = []
     try:
-        router._request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or successful
         audits: list[dict] = []
-        projected = router._project_qqma_affinity_metadata(
-            user_id='u-1', group_id='g-1', message_id='inbound-5', affinity={'delta': 1},
-            item_changes=[], reason='done', audit_events=audits,
-        )
-        assert projected == successful
-        assert calls == [('persona_progression', persona_progression.QQMA_AFFINITY_METADATA_OPERATION, {
-            'user_id': 'u-1', 'group_id': 'g-1',
-            'source': {'kind': 'router_direct_reply', 'message_id': 'inbound-5'},
-            'affinity': {'delta': 1}, 'item_changes': [], 'reason': 'done',
+        router.run_qqma_output_postprocessors = lambda state, context: calls.append(('router', state, context)) or state
+        assert router._postprocess_qqma_output(
+            reply='done', metadata={}, scene='', user_id='u-1', group_id='g-1', message_id='inbound-5',
+            task_type='chat', audit_events=audits,
+        ) == ('done', {}, [])
+        assert calls == [('router', {
+            'reply': 'done', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': [],
+        }, {
+            'scene': '', 'actor_user_id': 'u-1', 'group_id': 'g-1', 'message_id': 'inbound-5',
+            'task_type': 'chat', 'source_kind': 'direct_reply',
         })]
-        for receipt in (None, {'outcome': 'failed', 'error': 'down'}, {'outcome': 'wrong'}):
-            router._request_plugin_decision = lambda *_args, receipt=receipt: receipt
-            assert router._project_qqma_affinity_metadata(
-                user_id='u-1', group_id='g-1', message_id='inbound-6', affinity={'delta': 1},
-                item_changes=[], reason='done', audit_events=[],
-            )['result']['updated'] is False
 
-        mirror.request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or successful
-        result = mirror._apply_output_affinity(
-            {'affinity': {'delta': 1}, 'item_changes': [], 'reason': 'done'},
-            {'group_id': 'g-1'}, {'id': 'output-7'}, 'u-1',
+        captured: list[tuple[dict, dict]] = []
+        mirror.run_qqma_output_postprocessors = lambda state, context: captured.append((state, context)) or state
+        reply, metadata, events, deliveries = mirror._postprocess_final_output(
+            {'text': 'done', 'id': 'output-7'}, {'group_id': 'g-1', 'user_id': 'u-1'}, {'task_type': 'chat'},
+            output_id='output-7', output_type='final', terminal_run_id='run-7', timestamp_ms=7,
         )
-        assert result['updated'] is True and result['suppressed_reason'] == 'blocked'
-        assert calls[-1][2]['source'] == {'kind': 'mirror_output', 'message_id': 'output-7'}
-        mirror.request_plugin_decision = lambda *_args: None
-        assert mirror._apply_output_affinity({'affinity': {'delta': 1}}, {'group_id': 'g-1'}, {'id': 'output-8'}, 'u-1') == {
-            'updated': False, 'reason': 'persona_progression_unavailable',
-        }
+        assert reply == 'done' and events == [] and deliveries == []
+        assert captured == [(
+            {'reply': 'done', 'metadata': metadata, 'audit_events': [], 'media': [], 'delivery_effects': []},
+            {
+                'scene': '', 'actor_user_id': 'u-1', 'group_id': 'g-1', 'message_id': 'output-7',
+                'task_type': 'chat', 'source_kind': 'mirror_reply', 'raw_output_text': 'done',
+                'route': {'group_id': 'g-1', 'user_id': 'u-1'}, 'turn_context': {'task_type': 'chat'},
+                'output_id': 'output-7', 'output_type': 'final', 'terminal_run_id': 'run-7', 'timestamp_ms': 7,
+                'output_is_interim': False,
+            },
+        )]
     finally:
-        router._request_plugin_decision = original_router
-        mirror.request_plugin_decision = original_mirror
+        router.run_qqma_output_postprocessors = original_router
+        mirror.run_qqma_output_postprocessors = original_mirror
 
 
-def test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch() -> None:
+def test_mirror_postprocessor_failure_preserves_raw_output() -> None:
     from qq_agent_service.app import qqma_session_mirror as mirror
 
-    original = mirror.request_plugin_decision
+    original = mirror.run_qqma_output_postprocessors
     try:
-        mirror.request_plugin_decision = lambda *_args: (_ for _ in ()).throw(AssertionError('must not dispatch'))
-        assert mirror._apply_output_affinity({'affinity': {}}, {'group_id': 'g-1'}, {'id': 'out-empty'}, 'u-1') == {
-            'updated': False, 'reason': 'missing_affinity_or_user',
-        }
+        mirror.run_qqma_output_postprocessors = lambda *_args: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        reply, metadata, events, deliveries = mirror._postprocess_final_output(
+            {'text': 'raw', 'id': 'out-empty'}, {'group_id': 'g-1'}, {},
+            output_id='out-empty', output_type='final', terminal_run_id='run-empty', timestamp_ms=1,
+        )
+        assert reply == 'raw' and isinstance(metadata, dict) and events == [] and deliveries == []
     finally:
-        mirror.request_plugin_decision = original
+        mirror.run_qqma_output_postprocessors = original
 
 
 def test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id() -> None:
-    from qq_agent_service.app import qqma_session_mirror as mirror
-    from qq_agent_service.app.plugin_dispatch import _PLUGIN_RUNTIME
+    from qq_agent_service.app.plugin_dispatch import _PLUGIN_RUNTIME, run_qqma_output_postprocessors
 
     plugin = _PLUGIN_RUNTIME.host().get_plugin('persona_progression')
     original_profile = plugin.services.profile
     calls: list[dict] = []
     try:
         plugin.services.profile = _Profile(lambda **kwargs: calls.append(kwargs) or {'updated': True, 'new_score': 61})
-        result = mirror._apply_output_affinity(
-            {'affinity': {'delta': 1, 'confidence': 0.9}, 'item_changes': [], 'reason': 'done'},
-            {'group_id': 'g-real'}, {'id': 'out-real', 'run_id': 'run-real'}, 'u-real',
+        result = run_qqma_output_postprocessors(
+            {'reply': 'done', 'metadata': {'user_id': 'u-real', 'affinity': {'delta': 1, 'confidence': 0.9}, 'reason': 'done'}, 'audit_events': [], 'media': [], 'delivery_effects': []},
+            {'group_id': 'g-real', 'actor_user_id': 'u-real', 'message_id': 'out-real', 'source_kind': 'mirror_reply'},
         )
-        assert result['updated'] is True and result['new_score'] == 61
+        assert result['reply'] == 'done'
         assert calls and calls[0]['message_id'] == 'out-real'
         assert calls[0]['group_id'] == 'g-real' and calls[0]['user_id'] == 'u-real'
     finally:
         plugin.services.profile = original_profile
 
     source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
-    assert 'user_profile_service import (' in source
+    assert 'profile_state import (' in source
     assert '    apply_affinity_delta,\n' not in source
     assert '\n            result = apply_affinity_delta(' not in source
 
@@ -485,6 +481,6 @@ if __name__ == '__main__':
     test_profile_service_adapter_builds_private_bound_identity_projection()
     test_profile_service_adapter_rejects_mismatched_profile_before_private_projection()
     test_router_and_mirror_use_plugin_receipts_without_direct_state_fallback()
-    test_mirror_empty_affinity_remains_a_noop_before_plugin_dispatch()
+    test_mirror_postprocessor_failure_preserves_raw_output()
     test_real_mirror_dispatch_reaches_persona_plugin_with_output_source_id()
     print('OK: persona affinity projection passed')

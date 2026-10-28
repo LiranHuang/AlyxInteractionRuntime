@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from plugins.economy import cat_feeding
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 
 
 def _with_temp_profiles():

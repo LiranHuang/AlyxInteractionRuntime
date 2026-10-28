@@ -11,7 +11,7 @@ import yaml
 from app.adapters import qqbot_adapter
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from qq_agent_service.app import qqbot_transport
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 
 
 class QQBotAdapterTests(unittest.TestCase):

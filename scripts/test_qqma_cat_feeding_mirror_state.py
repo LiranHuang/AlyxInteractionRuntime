@@ -8,7 +8,7 @@ from pathlib import Path
 from plugins.economy.state import asset_service, merit_economy
 from plugins.economy import cat_feeding
 from qq_agent_service.app import qqma_session_mirror
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 
 
 def _patch_state(root: Path):

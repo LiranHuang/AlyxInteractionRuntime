@@ -20,7 +20,7 @@ from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
-from qq_agent_service.app.user_profile_service import load_user_profile
+from plugins.persona_progression.profile_state import load_user_profile
 from plugins.economy.state.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 

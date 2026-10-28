@@ -132,7 +132,7 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
 
 def test_profile_service_adapter_forwards_user_seen_without_rewriting_state() -> None:
     from qqa_plugin_sdk.profile import ProfileService
-    from qq_agent_service.app import user_profile_service
+    from plugins.persona_progression import profile_state as user_profile_service
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
     calls: list[tuple] = []
@@ -247,7 +247,8 @@ def test_plugin_owns_relationship_prompt_fragment_from_router_projection() -> No
 
 def test_router_real_collector_renders_persona_relationship_once() -> None:
     """Exercise router -> configured collector -> plugin -> generic prompt rendering."""
-    from qq_agent_service.app import openclaw_persistent_backend, router, user_profile_service
+    from qq_agent_service.app import openclaw_persistent_backend, router
+    from plugins.persona_progression import profile_state as user_profile_service
 
     original_load = user_profile_service.load_user_profile
     original_summary = user_profile_service.summarize_user_profile
@@ -441,116 +442,60 @@ def test_router_receipts_do_not_fallback_to_direct_wardrobe_mutation() -> None:
     assert 'build_l1_packet import update_possible_scene' not in source
     assert 'update_possible_scene(' not in source
 
-    original = router._request_plugin_decision
-    update = {'action': 'add', 'name': 'test', 'prompt': 'safe'}
+    original = router.run_qqma_output_postprocessors
+    calls: list[tuple[dict, dict]] = []
     try:
-        cases = [
-            (None, 'persona_progression_unavailable', 'qqma_wardrobe_projection_unavailable'),
-            ({'outcome': 'wrong', 'result': {}}, 'persona_progression_malformed_receipt', 'qqma_wardrobe_projection_malformed'),
-            ({'outcome': 'failed', 'error': 'write failed'}, 'wardrobe_metadata_failed', 'qqma_wardrobe_apply_failed'),
-        ]
-        for decision, expected_reason, expected_event in cases:
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            audits: list[dict] = []
-            result = router._project_qqma_wardrobe_metadata(
-                update=update, approved_by_user_id='534612161', approval_source_message_id='m-4',
-                group_id='g-1', user_id='u-1', message_id='m-4', audit_events=audits,
-            )
-            assert result == {'updated': False, 'reason': expected_reason}
-            assert [event['event_type'] for event in audits] == [expected_event]
-
-        success = {'updated': True, 'action': 'add', 'outfit_id': 'outfit_001'}
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'applied', 'result': success}
-        audits = []
-        assert router._project_qqma_wardrobe_metadata(
-            update=update, approved_by_user_id='534612161', approval_source_message_id='m-5',
-            group_id='g-1', user_id='u-1', message_id='m-5', audit_events=audits,
-        ) == success
-        assert audits == []
+        router.run_qqma_output_postprocessors = lambda state, context: calls.append((state, context)) or state
+        audits: list[dict] = []
+        assert router._postprocess_qqma_output(
+            reply='QQMA回答', metadata={'scene': {'outfit': {'name': 'test'}}}, scene='', user_id='u-1',
+            group_id='g-1', message_id='m-5', task_type='chat', audit_events=audits,
+        ) == ('QQMA回答', {'scene': {'outfit': {'name': 'test'}}}, [])
+        assert calls == [(
+            {'reply': 'QQMA回答', 'metadata': {'scene': {'outfit': {'name': 'test'}}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
+            {'scene': '', 'actor_user_id': 'u-1', 'group_id': 'g-1', 'message_id': 'm-5', 'task_type': 'chat', 'source_kind': 'direct_reply'},
+        )]
     finally:
-        router._request_plugin_decision = original
+        router.run_qqma_output_postprocessors = original
 
 
 def test_router_possible_scene_receipts_do_not_fallback_or_block() -> None:
     from qq_agent_service.app import router
 
-    original = router._request_plugin_decision
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert '_project_qqma_possible_scene_metadata' not in source
+    original = router.run_qqma_output_postprocessors
     try:
-        cases = [
-            (None, 'persona_progression_unavailable', 'qqma_possible_scene_projection_unavailable'),
-            ({'outcome': 'wrong', 'result': {}}, 'persona_progression_malformed_receipt', 'qqma_possible_scene_projection_malformed'),
-            ({'outcome': 'failed', 'error': 'write failed'}, 'possible_scene_metadata_failed', 'qqma_possible_scene_apply_failed'),
-        ]
-        for decision, expected_reason, expected_event in cases:
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
-            audits: list[dict] = []
-            result = router._project_qqma_possible_scene_metadata(
-                user_id='u-1', group_id='g-1', scene={'name': 'library'}, source_message_id='m-8', audit_events=audits,
-            )
-            assert result == {'updated': False, 'reason': expected_reason}
-            assert [event['event_type'] for event in audits] == [expected_event]
-
-        success = {'updated': True, 'reason': '', 'number': 3}
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'applied', 'result': success}
-        audits = []
-        assert router._project_qqma_possible_scene_metadata(
-            user_id='u-1', group_id='g-1', scene={'name': 'library'}, source_message_id='m-9', audit_events=audits,
-        ) == success
-        assert audits == []
+        router.run_qqma_output_postprocessors = lambda *_args: (_ for _ in ()).throw(RuntimeError('plugin unavailable'))
+        audits: list[dict] = []
+        assert router._postprocess_qqma_output(
+            reply='QQMA回答', metadata={'scene': {'name': 'library'}}, scene='', user_id='u-1',
+            group_id='g-1', message_id='m-9', task_type='chat', audit_events=audits,
+        ) == ('QQMA回答', {'scene': {'name': 'library'}}, [])
+        assert audits == [{'event_type': 'qqma_output_postprocessing_failed', 'payload': {
+            'error_type': 'RuntimeError', 'message_id': 'm-9',
+        }}]
     finally:
-        router._request_plugin_decision = original
+        router.run_qqma_output_postprocessors = original
 
 
 def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
     from qq_agent_service.app import router
-
-    class Patch:
-        def __init__(self, name: str, value) -> None:
-            self.name, self.value, self.old = name, value, getattr(router, name)
-
-        def __enter__(self):
-            setattr(router, self.name, self.value)
-
-        def __exit__(self, *_):
-            setattr(router, self.name, self.old)
-
-    patches = [
-        Patch('has_access', lambda _user_id: False),
-        Patch('is_feature_enabled', lambda _group_id, _feature: False),
-        Patch('check_rate_limit', lambda *_args, **_kwargs: True),
-        Patch('get_recent', lambda *_args, **_kwargs: []),
-        Patch('_record_user_seen', lambda *_args, **_kwargs: None),
-        Patch('should_async', lambda *_args, **_kwargs: (False, 'chat', 'group:g1', False)),
-        Patch('try_acquire', lambda *_args, **_kwargs: True),
-        Patch('release', lambda *_args, **_kwargs: None),
-        Patch('build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}),
-    ]
-    original_decision = router._request_plugin_decision
-
-    def failed_scene_projection(plugin: str, operation: str, payload: dict):
-        if plugin == 'persona_progression' and operation == persona_progression.QQMA_POSSIBLE_SCENE_METADATA_OPERATION:
-            return {'outcome': 'failed', 'error': 'sqlite unavailable'}
-        return original_decision(plugin, operation, payload)
-
-    patches.extend([
-        Patch('generate_model_reply', lambda *_args, **_kwargs: {
-            'reply': 'QQMA回答',
-            'metadata': {'scene': {'number': 1, 'text': '图书馆', 'confidence': 1.0}},
-        }),
-        Patch('_request_plugin_decision', failed_scene_projection),
-    ])
-    with contextlib.ExitStack() as stack:
-        for patch in patches:
-            stack.enter_context(patch)
-        reply, events = router.handle_message(
-            'group', 'u1', 'g1', '你好', message_id='scene-projection-failure', raw_text='你好',
-            message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}],
+    original = router.run_qqma_output_postprocessors
+    try:
+        router.run_qqma_output_postprocessors = lambda state, _context: {
+            **state,
+            'audit_events': [{'event_type': 'qqma_possible_scene_apply_failed', 'payload': {'error': 'sqlite unavailable'}}],
+        }
+        audits: list[dict] = []
+        reply, metadata, deliveries = router._postprocess_qqma_output(
+            reply='QQMA回答', metadata={'scene': {'number': 1, 'text': '图书馆', 'confidence': 1.0}}, scene='',
+            user_id='u1', group_id='g1', message_id='scene-projection-failure', task_type='chat', audit_events=audits,
         )
-    assert reply == 'QQMA回答'
-    assert any(event['event_type'] == 'qqma_possible_scene_apply_failed' for event in events)
-    applied = next(event for event in events if event['event_type'] == 'qqma_possible_scene_applied')
-    assert applied['payload']['updated'] is False
-    assert applied['payload']['reason'] == 'possible_scene_metadata_failed'
+        assert reply == 'QQMA回答' and metadata['scene']['number'] == 1 and deliveries == []
+        assert any(event['event_type'] == 'qqma_possible_scene_apply_failed' for event in audits)
+    finally:
+        router.run_qqma_output_postprocessors = original
 
 
 if __name__ == '__main__':

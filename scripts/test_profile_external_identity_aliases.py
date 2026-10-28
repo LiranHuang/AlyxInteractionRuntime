@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import user_profile_service as profiles
+from plugins.persona_progression import profile_state as profiles
 
 
 def test_external_identity_aliases_are_generic_and_non_primary() -> None:

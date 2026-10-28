@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 
 
@@ -75,7 +75,7 @@ def test_missing_profile_creates_v2_runtime_profile_without_legacy_owner() -> No
             saved = json.loads((ups.PROFILE_ROOT / f'{uid}.json').read_text(encoding='utf-8'))
             assert saved['schema_version'] == ups.V2_PROFILE_SCHEMA_VERSION
             assert saved['runtime_profile']['user_id'] == uid
-            assert saved['source']['runtime_owner'] == 'user_profile_service.py'
+            assert saved['source']['runtime_owner'] == 'profile_state.py'
             assert saved['source']['legacy_user_profiles_active'] is False
             assert not hasattr(ups, 'LEGACY_PROFILE_ROOT')
         finally:

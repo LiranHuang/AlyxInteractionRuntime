@@ -118,7 +118,7 @@ class ProfileServiceAdapter:
         include_score: bool = False,
         display_name: str = '',
     ) -> str:
-        from qq_agent_service.app.user_profile_service import get_affinity_status_text
+        from plugins.persona_progression.profile_state import get_affinity_status_text
         return get_affinity_status_text(
             user_id,
             include_score=include_score,
@@ -126,25 +126,25 @@ class ProfileServiceAdapter:
         )
 
     def memory_album_text(self, *, user_id: str) -> str:
-        from qq_agent_service.app.user_profile_service import get_memory_album_text
+        from plugins.persona_progression.profile_state import get_memory_album_text
         return get_memory_album_text(user_id)
 
     def weekly_settlement_text(self, *, user_id: str) -> str:
-        from qq_agent_service.app.user_profile_service import get_weekly_settlement_text
+        from plugins.persona_progression.profile_state import get_weekly_settlement_text
         return get_weekly_settlement_text(user_id)
 
     def is_affinity_external_query_protected(self, *, user_id: str) -> bool:
-        from qq_agent_service.app.user_profile_service import is_affinity_external_query_protected
+        from plugins.persona_progression.profile_state import is_affinity_external_query_protected
         return bool(is_affinity_external_query_protected(user_id))
 
     def current_affinity_score(self, *, user_id: str) -> int:
-        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        from plugins.persona_progression.profile_state import get_affinity_context, load_user_profile
         profile = load_user_profile(user_id)
         affinity = get_affinity_context(profile)
         return int(affinity.get('score', 50) or 50)
 
     def current_affinity_level(self, *, user_id: str) -> str:
-        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        from plugins.persona_progression.profile_state import get_affinity_context, load_user_profile
         profile = load_user_profile(user_id)
         affinity = get_affinity_context(profile)
         return str(affinity.get('level') or 'neutral')
@@ -157,7 +157,7 @@ class ProfileServiceAdapter:
         reason: str = '',
         operator_user_id: str | None = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import set_affinity_score
+        from plugins.persona_progression.profile_state import set_affinity_score
         return set_affinity_score(
             user_id,
             score,
@@ -172,7 +172,7 @@ class ProfileServiceAdapter:
         reason: str = '',
         operator_user_id: str | None = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import reset_affinity
+        from plugins.persona_progression.profile_state import reset_affinity
         return reset_affinity(
             user_id,
             reason=reason,
@@ -185,12 +185,12 @@ class ProfileServiceAdapter:
         user_id: str,
         affinity_ret: dict[str, Any] | None = None,
     ) -> str:
-        from qq_agent_service.app.user_profile_service import get_chapter_unlock_notice_text
+        from plugins.persona_progression.profile_state import get_chapter_unlock_notice_text
         return get_chapter_unlock_notice_text(user_id, affinity_ret if isinstance(affinity_ret, dict) else {})
 
     def cutscene_story_context(self, *, user_id: str) -> dict[str, Any]:
         from copy import deepcopy
-        from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile
+        from plugins.persona_progression.profile_state import get_affinity_context, load_user_profile
         affinity = get_affinity_context(load_user_profile(user_id))
         storyline = affinity.get('storyline') if isinstance(affinity.get('storyline'), dict) else {}
         return {
@@ -207,7 +207,7 @@ class ProfileServiceAdapter:
         card: str = '',
         message_preview: str = '',
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import update_user_seen
+        from plugins.persona_progression.profile_state import update_user_seen
         return update_user_seen(
             user_id,
             group_id,
@@ -226,7 +226,7 @@ class ProfileServiceAdapter:
         aliases: list[str] | None = None,
         group_id: str = '',
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import link_user_external_identity
+        from plugins.persona_progression.profile_state import link_user_external_identity
         return link_user_external_identity(
             user_id,
             provider=provider,
@@ -245,7 +245,7 @@ class ProfileServiceAdapter:
         aliases: list[str] | None = None,
         group_id: str = '',
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import set_user_external_identity
+        from plugins.persona_progression.profile_state import set_user_external_identity
         return set_user_external_identity(
             user_id,
             provider=provider,
@@ -261,7 +261,7 @@ class ProfileServiceAdapter:
         provider: str,
         external_id: str = '',
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import unlink_user_external_identity
+        from plugins.persona_progression.profile_state import unlink_user_external_identity
         return unlink_user_external_identity(
             user_id,
             provider=provider,
@@ -275,7 +275,7 @@ class ProfileServiceAdapter:
         provider: str,
         external_id: str = '',
     ) -> dict[str, Any] | None:
-        from qq_agent_service.app.user_profile_service import get_user_external_identity
+        from plugins.persona_progression.profile_state import get_user_external_identity
         return get_user_external_identity(
             user_id,
             provider=provider,
@@ -291,7 +291,7 @@ class ProfileServiceAdapter:
         task_type: str,
     ) -> dict[str, Any]:
         from copy import deepcopy
-        from qq_agent_service.app.user_profile_service import (
+        from plugins.persona_progression.profile_state import (
             get_affinity_context,
             load_user_profile,
             summarize_user_profile,
@@ -346,7 +346,7 @@ class ProfileServiceAdapter:
         item_changes: Any = None,
         chapter_unlock: Any = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import apply_affinity_delta
+        from plugins.persona_progression.profile_state import apply_affinity_delta
         return apply_affinity_delta(
             user_id=user_id,
             delta=delta,

@@ -20,7 +20,7 @@ os.environ['OPENCLAW_CONFIG_PATH'] = str(_TEST_OPENCLAW_CONFIG)
 os.environ['ALYX_RUNTIME_ROOT'] = str(_TEST_RUNTIME_ROOT)
 # The test exercises the outbound-token operation only; its unrelated profile
 # history dependency is substituted before importing the full persona plugin.
-_profile_module = types.ModuleType('qq_agent_service.app.user_profile_service')
+_profile_module = types.ModuleType('plugins.persona_progression.profile_state')
 _profile_module.CHAPTER_STORYLINE = []
 _profile_module.load_user_profile = lambda *_args, **_kwargs: {}
 sys.modules[_profile_module.__name__] = _profile_module

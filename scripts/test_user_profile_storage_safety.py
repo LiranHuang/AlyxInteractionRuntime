@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 
 

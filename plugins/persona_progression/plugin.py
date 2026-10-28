@@ -12,7 +12,7 @@ from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
 from plugins.persona_progression import sticker_presentation
 from plugins.economy import cat_feeding
-from qq_agent_service.app.user_profile_service import (
+from plugins.persona_progression.profile_state import (
     CHAPTER_STORYLINE,
     MAX_CHAPTER_PROGRESS_DELTA,
     load_user_profile,

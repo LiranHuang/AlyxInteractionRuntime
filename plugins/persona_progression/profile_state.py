@@ -1,3 +1,5 @@
+"""Persona-owned user profile, affinity, and storyline state."""
+
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +12,7 @@ from typing import Any
 
 from plugins.economy import cat_feeding
 from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_memory_root
-from qq_agent_service.app.user_profile_storage import (
+from qq_agent_service.app.document_storage import (
     UserProfileDocumentLock,
     UserProfileStorageError,
     atomic_write_json_object,
@@ -209,7 +211,7 @@ def _v2_profile_base(*, user_id: str, existing: dict[str, Any] | None = None) ->
             'confidence': 0.0,
             'generated_at': now,
             'updated_at': now,
-            'source': {'type': 'user_profile_v2_runtime_owner', 'builder': 'user_profile_service.py'},
+            'source': {'type': 'user_profile_v2_runtime_owner', 'builder': 'profile_state.py'},
             'identity': [],
             'preferences': [],
             'boundaries': [],
@@ -4071,7 +4073,7 @@ def save_user_profile(profile: dict[str, Any]) -> None:
         doc['runtime_profile_schema_version'] = RUNTIME_PROFILE_SCHEMA_VERSION
         source = doc.setdefault('source', {})
         if isinstance(source, dict):
-            source['runtime_owner'] = 'user_profile_service.py'
+            source['runtime_owner'] = 'profile_state.py'
             source['legacy_user_profiles_active'] = False
         atomic_write_json_object(path, doc)
     try:

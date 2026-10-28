@@ -9,7 +9,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from plugins.persona_progression import plugin as persona_progression
-from qq_agent_service.app import router, user_profile_service
+from qq_agent_service.app import router
+from plugins.persona_progression import profile_state as user_profile_service
 from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 

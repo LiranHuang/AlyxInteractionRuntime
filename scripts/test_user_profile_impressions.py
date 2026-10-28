@@ -5,7 +5,7 @@ from pathlib import Path
 
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 from qq_agent_service.app.router import _merge_reference_user_context
 
 

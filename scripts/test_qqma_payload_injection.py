@@ -18,7 +18,7 @@ from qq_agent_service.app.openclaw_persistent_backend import (
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from qq_agent_service.app import router
 from qq_agent_service.app.router import _build_qqma_prompt_payload
-from qq_agent_service.app.user_profile_service import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
+from plugins.persona_progression.profile_state import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
 
 
 def _refresh_persona_relationship_fragment(payload: dict) -> None:

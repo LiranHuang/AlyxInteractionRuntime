@@ -259,7 +259,7 @@ def _retired_virtual_user_ids(registry: dict[str, Any]) -> set[str]:
 def _resolve_historical_user_id(*, sender_name: str, group_id: str, registry: dict[str, Any]) -> dict[str, Any] | None:
     if not str(sender_name or '').strip() or not str(group_id or '').strip():
         return None
-    from qq_agent_service.app.user_profile_service import resolve_user_id_by_exact_alias
+    from plugins.persona_progression.profile_state import resolve_user_id_by_exact_alias
 
     return resolve_user_id_by_exact_alias(
         group_id=str(group_id),
@@ -278,7 +278,7 @@ def canonical_identity(kind: str, native_id: Any, *, sender_name: str = '', grou
     if native in explicit:
         canonical = explicit[native]
     elif normalized_kind == 'user':
-        from qq_agent_service.app.user_profile_service import resolve_user_id_by_external_identity
+        from plugins.persona_progression.profile_state import resolve_user_id_by_external_identity
 
         with _LOCK:
             registry = _read_registry()
@@ -445,7 +445,7 @@ def _media_segment(media_type: str, path: str, url: str) -> dict[str, Any] | Non
 def _canonical_mentioned_users(native_mentions: list[Any], *, group_id: str) -> list[dict[str, str]]:
     users: list[dict[str, str]] = []
     seen: set[str] = set()
-    from qq_agent_service.app.user_profile_service import link_user_external_identity, load_user_profile
+    from plugins.persona_progression.profile_state import link_user_external_identity, load_user_profile
 
     for raw_mention in native_mentions:
         mention = raw_mention if isinstance(raw_mention, dict) else {}
@@ -546,7 +546,7 @@ def qqbot_payload_to_snowluma(payload: dict[str, Any]) -> dict[str, Any]:
     user_id = canonical_identity('user', native_user_id, sender_name=display_name, group_id=group_id)
     if not user_id:
         raise QQBotUserIdentityUnresolved(native_user_id, display_name, group_id)
-    from qq_agent_service.app.user_profile_service import link_user_external_identity
+    from plugins.persona_progression.profile_state import link_user_external_identity
     link_user_external_identity(
         user_id,
         provider='qqbot',

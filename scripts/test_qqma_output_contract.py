@@ -7,7 +7,7 @@ from pathlib import Path
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.moderation.actions import apply_qqma_moderation_actions, normalize_moderation_actions
 from plugins.moderation import actions as qqma_moderation_actions
-from qq_agent_service.app.user_profile_service import apply_affinity_delta
+from plugins.persona_progression.profile_state import apply_affinity_delta
 
 
 def test_framework_metadata_is_structural_and_plugin_fields_are_opaque() -> None:

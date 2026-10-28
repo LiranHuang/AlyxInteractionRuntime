@@ -8,8 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import user_profile_service as ups
-from qq_agent_service.app.user_profile_storage import (
+from plugins.persona_progression import profile_state as ups
+from qq_agent_service.app.document_storage import (
     UserProfileDocumentLock,
     atomic_write_json_object,
     read_json_object,

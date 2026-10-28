@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 from plugins.non_at_business.plugin import NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression

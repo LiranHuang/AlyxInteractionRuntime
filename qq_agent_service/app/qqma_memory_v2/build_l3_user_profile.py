@@ -15,7 +15,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.knowledge_base import CHUNK_INDEX_PATH, rebuild_kb_index
-from qq_agent_service.app.user_profile_storage import (
+from qq_agent_service.app.document_storage import (
     UserProfileDocumentLock,
     atomic_write_json_object,
     read_json_object,
@@ -3856,7 +3856,7 @@ def _preserve_runtime_profile(*, profile: dict[str, Any], existing: dict[str, An
     profile['runtime_profile_schema_version'] = str(existing.get('runtime_profile_schema_version') or 'qqma_user_profile_runtime_v1')
     source = profile.setdefault('source', {})
     if isinstance(source, dict):
-        source['runtime_owner'] = 'user_profile_service.py'
+        source['runtime_owner'] = 'profile_state.py'
         source['legacy_user_profiles_active'] = False
 
 

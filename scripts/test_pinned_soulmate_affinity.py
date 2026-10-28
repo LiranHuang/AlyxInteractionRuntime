@@ -11,7 +11,7 @@ for path in (ROOT, SERVICE):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from qq_agent_service.app import user_profile_service as ups
+from plugins.persona_progression import profile_state as ups
 
 
 class Patch:
