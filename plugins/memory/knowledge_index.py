@@ -123,14 +123,72 @@ def legacy_knowledge_gate(text: str) -> bool:
     return any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS + KNOWLEDGE_REFERENCE_KEYWORDS)
 
 
-def legacy_knowledge_trigger(text: str, *, reference_query: bool = False) -> dict[str, Any]:
+def legacy_reference_query(text: str) -> bool:
+    explicit = ['知识库', '文献室', '目录', '收录', '资料库', '文档库']
+    signals = ['有什么', '有哪些', '收录', '内容', '资料', '文档', '目录', '知道哪些', '有哪些文档', '收录了什么']
+    return any(term in text for term in explicit) and any(signal in text for signal in signals)
+
+
+def legacy_specific_query(text: str) -> bool:
+    doc_terms = ['编年史', '信条', '战略', '团副', '干部', '梯队', '规则']
+    signals = ['版本', '版', '有哪些版本', '2024', '2023', '2015-2024', '2015-2023', '2015-2022', '讲了什么', '怎么说', '重点是什么', '里讲了什么', '我想了解', '我想知道', '有没有']
+    return any(term in text for term in doc_terms) and any(signal in text for signal in signals)
+
+
+def _legacy_friendly_category(category: str) -> str:
+    value = str(category or '').strip().lower()
+    for token, label in (('legion', '军团发展'), ('groups', '编年史/群资料'), ('rules', '规则信条'), ('reports', '索引报告'), ('game', '游戏资料'), ('terms', '术语'), ('raw_docs', '原始资料')):
+        if token in value:
+            return label
+    return str(category or '其他资料')[:20]
+
+
+def legacy_listing_reply(text: str, *, enabled: bool) -> dict[str, Any]:
+    events: list[dict[str, Any]] = []
+    if not enabled:
+        return {'reply': None, 'events': events}
+    if legacy_specific_query(text):
+        events.append({'event_type': 'kb_direct_reply_candidate', 'payload': {'query': text[:120], 'candidate': 'listing_direct_reply'}})
+        events.append({'event_type': 'kb_direct_reply_blocked_for_specific_query', 'payload': {'query': text[:120], 'blocked': True}})
+        return {'reply': None, 'events': events}
+    if not legacy_reference_query(text):
+        return {'reply': None, 'events': events}
+    events.append({'event_type': 'knowledge_base_listing_intent', 'payload': {'query': text[:120]}})
+    if not MANIFEST_PATH.exists():
+        events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_missing'}})
+        return {'reply': '知识库索引还没建立喵，可以让 Master 先执行重建知识库索引。', 'events': events}
+    manifest = _load_json(MANIFEST_PATH)
+    docs = manifest.get('documents', []) if isinstance(manifest, dict) else []
+    if not isinstance(docs, list) or not docs:
+        events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_empty'}})
+        return {'reply': '知识库索引还没建立喵，可以让 Master 先执行重建知识库索引。', 'events': events}
+    events.append({'event_type': 'knowledge_base_manifest_loaded', 'payload': {'documents_indexed': len(docs)}})
+    grouped: dict[str, list[str]] = {}
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        category = _legacy_friendly_category(str(doc.get('category', '') or ''))
+        grouped.setdefault(category, [])
+        title = str(doc.get('title', '') or '').strip()
+        if title and title not in grouped[category]:
+            grouped[category].append(title[:36])
+    lines = [f'知识库目前收录了 {len(docs)} 个文档，主要包括：']
+    for idx, (category, titles) in enumerate(list(grouped.items())[:4], start=1):
+        lines.append(f'{idx}. {category}：' + '、'.join(titles[:3]))
+    lines.append('你可以继续问我，比如“铁血编年史讲了什么”或“2025军团发展战略重点”。')
+    reply = '\n'.join(lines)[:500]
+    events.append({'event_type': 'knowledge_base_listing_reply', 'payload': {'reply_chars': len(reply)}})
+    return {'reply': reply, 'events': events}
+
+
+def legacy_knowledge_trigger(text: str) -> dict[str, Any]:
     manifest = load_knowledge_manifest()
     aliases = _load_json(ALIASES_PATH)
     documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
     year_terms = [term for term in ['2015', '2022', '2023', '2024', '2025', 'm41', 'm41.2024', '2015-2024', '2015-2023', '版本', '版'] if term in text.lower() or term in text]
     doc_terms = [term for term in ['编年史', '信条', '战略', '团史', '记录', '档案', '文献', '资料', '规则'] if term in text]
     domain_terms = [term for term in ['军团', '战团', 'hhc', '分团', '梯队', '干部', '团副'] if term in text.lower() or term in text]
-    if reference_query:
+    if legacy_reference_query(text):
         return {'triggered': True, 'mode': 'exact_topic', 'matched_terms': ['knowledge_base_reference']}
     for key, values in (aliases.items() if isinstance(aliases, dict) else []):
         if key and key in text:

@@ -114,82 +114,27 @@ def load_knowledge_manifest() -> dict:
 
 
 def is_knowledge_base_reference_query(content: str) -> bool:
-    text = _normalize_command_text(content)
-    explicit_catalog_terms = ['知识库', '文献室', '目录', '收录', '资料库', '文档库']
-    if not any(term in text for term in explicit_catalog_terms):
-        return False
-    listing_signals = ['有什么', '有哪些', '收录', '内容', '资料', '文档', '目录', '知道哪些', '有哪些文档', '收录了什么']
-    return any(signal in text for signal in listing_signals)
+    result = _request_static_knowledge('memory.legacy_query_kind.v1', {'text': _normalize_command_text(content)})
+    return bool(result.get('reference'))
 
 
 def _is_specific_kb_query(content: str) -> bool:
-    text = _normalize_command_text(content)
-    doc_terms = ['编年史', '信条', '战略', '团副', '干部', '梯队', '规则']
-    specific_signals = ['版本', '版', '有哪些版本', '2024', '2023', '2015-2024', '2015-2023', '2015-2022', '讲了什么', '怎么说', '重点是什么', '里讲了什么', '我想了解', '我想知道', '有没有']
-    return any(term in text for term in doc_terms) and any(signal in text for signal in specific_signals)
-
-
-def _friendly_category_name(category: str) -> str:
-    value = str(category or '').strip().lower()
-    if 'legion' in value:
-        return '军团发展'
-    if 'groups' in value:
-        return '编年史/群资料'
-    if 'rules' in value:
-        return '规则信条'
-    if 'reports' in value:
-        return '索引报告'
-    if 'game' in value:
-        return '游戏资料'
-    if 'terms' in value:
-        return '术语'
-    if 'raw_docs' in value:
-        return '原始资料'
-    return str(category or '其他资料')[:20]
+    result = _request_static_knowledge('memory.legacy_query_kind.v1', {'text': _normalize_command_text(content)})
+    return bool(result.get('specific'))
 
 
 def build_knowledge_base_listing_reply(content: str) -> tuple[str | None, list[dict]]:
-    audit_events: list[dict] = []
-    if not bool(_knowledge_mode_cfg().get('listing_direct_reply_enabled', True)):
-        return None, audit_events
-    if _is_specific_kb_query(content):
-        audit_events.append({'event_type': 'kb_direct_reply_candidate', 'payload': {'query': _normalize_command_text(content)[:120], 'candidate': 'listing_direct_reply'}})
-        audit_events.append({'event_type': 'kb_direct_reply_blocked_for_specific_query', 'payload': {'query': _normalize_command_text(content)[:120], 'blocked': True}})
-        return None, audit_events
-    if not is_knowledge_base_reference_query(content):
-        return None, audit_events
-    audit_events.append({'event_type': 'knowledge_base_listing_intent', 'payload': {'query': _normalize_command_text(content)[:120]}})
-    snapshot = _request_static_knowledge('memory.legacy_manifest_snapshot.v1', {})
-    if not snapshot.get('exists'):
-        audit_events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_missing'}})
-        return '知识库索引还没建立喵，可以让 Master 先执行重建知识库索引。', audit_events
-    manifest = snapshot.get('manifest', {})
-    docs = manifest.get('documents', []) if isinstance(manifest, dict) else []
-    if not isinstance(docs, list) or not docs:
-        audit_events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_empty'}})
-        return '知识库索引还没建立喵，可以让 Master 先执行重建知识库索引。', audit_events
-    audit_events.append({'event_type': 'knowledge_base_manifest_loaded', 'payload': {'documents_indexed': len(docs)}})
-    grouped: dict[str, list[str]] = {}
-    for doc in docs:
-        if not isinstance(doc, dict):
-            continue
-        category = _friendly_category_name(str(doc.get('category', '') or ''))
-        grouped.setdefault(category, [])
-        title = str(doc.get('title', '') or '').strip()
-        if title and title not in grouped[category]:
-            grouped[category].append(title[:36])
-    lines = [f'知识库目前收录了 {len(docs)} 个文档，主要包括：']
-    for idx, (category, titles) in enumerate(list(grouped.items())[:4], start=1):
-        lines.append(f'{idx}. {category}：' + '、'.join(titles[:3]))
-    lines.append('你可以继续问我，比如“铁血编年史讲了什么”或“2025军团发展战略重点”。')
-    reply = '\n'.join(lines)[:500]
-    audit_events.append({'event_type': 'knowledge_base_listing_reply', 'payload': {'reply_chars': len(reply)}})
-    return reply, audit_events
-
+    result = _request_static_knowledge('memory.legacy_listing.v1', {
+        'text': _normalize_command_text(content),
+        'enabled': bool(_knowledge_mode_cfg().get('listing_direct_reply_enabled', True)),
+    })
+    reply = result.get('reply') if isinstance(result.get('reply'), str) else None
+    events = result.get('events') if isinstance(result.get('events'), list) else []
+    return reply, events
 
 def _knowledge_trigger_details(content: str) -> dict[str, Any]:
     text = _normalize_command_text(content)
-    return _request_static_knowledge('memory.legacy_trigger.v1', {'text': text, 'reference_query': is_knowledge_base_reference_query(text)})
+    return _request_static_knowledge('memory.legacy_trigger.v1', {'text': text})
 
 
 def knowledge_retrieval_required(content: str) -> bool:

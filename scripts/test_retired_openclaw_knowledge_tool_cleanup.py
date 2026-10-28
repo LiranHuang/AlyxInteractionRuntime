@@ -86,6 +86,11 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     assert not request('memory.legacy_gate.v1', {'text': '今天天气不错'})['result']['matches']
     assert request('memory.legacy_trigger.v1', {'text': '铁血规则是什么'})['result']['triggered']
     assert not request('memory.legacy_trigger.v1', {'text': '今天天气不错'})['result']['triggered']
+    kind = request('memory.legacy_query_kind.v1', {'text': '知识库有哪些内容'})['result']
+    assert kind == {'reference': True, 'specific': False}
+    listing = request('memory.legacy_listing.v1', {'text': '知识库有哪些内容', 'enabled': True})['result']
+    assert 'rules' in listing['reply'] and any(e['event_type'] == 'knowledge_base_listing_reply' for e in listing['events'])
+    assert request('memory.legacy_listing.v1', {'text': '知识库有哪些内容', 'enabled': False})['result']['reply'] is None
     assert request('memory.legacy_manifest_snapshot.v1', {})['result']['manifest'] == manifest
     assert isinstance(request('memory.legacy_aliases_snapshot.v1', {})['result']['aliases'], dict)
     assert request('memory.legacy_document_read.v1', {'source': 'rules.md'})['result']['content'] == content
@@ -98,6 +103,8 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     monkeypatch.setattr(manager_core, '_log', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_inject'}})
     monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda _plugin, operation, payload: request(operation, payload))
+    reply, listing_events = manager_core.build_knowledge_base_listing_reply('知识库有哪些内容')
+    assert reply == listing['reply'] and listing_events == listing['events']
     context, _events, _version = manager_core.build_knowledge_context('铁血规则是什么')
     assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in context)
     monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda *_args, **_kwargs: None)
