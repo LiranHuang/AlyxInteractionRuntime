@@ -25,6 +25,7 @@ class ProactivePlugin:
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
+            arsenal_catalog_service=services.plugin_service('arsenal'),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:

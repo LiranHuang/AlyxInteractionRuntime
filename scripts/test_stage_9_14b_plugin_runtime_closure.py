@@ -164,6 +164,18 @@ def test_mirror_uses_only_generic_output_stages_for_arsenal_machine_output() -> 
     assert "from plugins.arsenal import qqma_output" in arsenal
 
 
+def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -> None:
+    proactive_plugin = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
+    proactive_runtime = (ROOT / 'plugins/proactive/runtime.py').read_text(encoding='utf-8')
+    arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
+    manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'arsenal_catalog_update_flow' not in proactive_runtime
+    assert "services.plugin_service('arsenal')" in proactive_plugin
+    assert 'def _arsenal_catalog_service(' in proactive_runtime
+    assert 'def start_scheduled_catalog_update(' in arsenal
+    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal' in manifest
+
+
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:
     core = (ROOT / 'qq_agent_service/app/acl.py').read_text(encoding='utf-8')
     sdk_bridge = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')

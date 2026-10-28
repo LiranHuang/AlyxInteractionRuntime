@@ -376,6 +376,28 @@ class ArsenalRouteService:
             wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
         )
 
+    def active_catalog_run_id(self) -> str:
+        return arsenal_catalog_update_runner.active_run_id()
+
+    def catalog_run_finalized(self, run_id: str) -> bool:
+        return arsenal_catalog_update_runner.catalog_run_finalized(str(run_id or ''))
+
+    def successful_catalog_run_for_beijing_date(
+        self,
+        date_key: str,
+        *,
+        not_before_hour: int = 0,
+        not_before_minute: int = 0,
+    ) -> str:
+        return arsenal_catalog_update_runner.successful_catalog_run_for_beijing_date(
+            str(date_key or ''),
+            not_before_hour=int(not_before_hour),
+            not_before_minute=int(not_before_minute),
+        )
+
+    def start_scheduled_catalog_update(self) -> dict[str, Any]:
+        return arsenal_catalog_update_runner.start_catalog_update()
+
     def resume_catalog_session(self, body: dict[str, Any]) -> dict[str, Any]:
         return arsenal_catalog_update_runner.resume_catalog_session(
             str(body.get('run_id') or ''),

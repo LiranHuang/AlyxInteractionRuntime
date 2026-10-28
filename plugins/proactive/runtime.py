@@ -19,7 +19,6 @@ from qq_agent_service.app.model_backend import generate_reply as generate_model_
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
 from qq_agent_service.app import qqma_recharge_watchdog
 from qq_agent_service.app import merit_economy
-from qq_agent_service.app import arsenal_catalog_update_flow
 from plugins.pocket_palou import runtime as pocket_palou
 from plugins.farm import runtime as ironblood_farm
 from plugins.alyx_daily_welfare import runtime as alyx_daily_welfare
@@ -33,6 +32,7 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+_ARSENAL_CATALOG_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 TICK_SECONDS = 15
@@ -124,15 +124,16 @@ def _catalog_update_marker_still_blocks_today(
     *,
     run_key: str,
 ) -> bool:
+    service = _arsenal_catalog_service()
     last_started_run_key = str(state.get('last_started_run_key') or '')
     last_start_result = state.get('last_start_result')
     marker_matches = last_started_run_key == run_key or last_started_run_key.startswith(f'{run_key}T')
     run_id = str(last_start_result.get('run_id') or '').strip() if isinstance(last_start_result, dict) else ''
     if marker_matches and isinstance(last_start_result, dict) and bool(last_start_result.get('started')) and run_id:
         try:
-            if arsenal_catalog_update_flow.active_catalog_run_id() == run_id:
+            if service.active_catalog_run_id() == run_id:
                 return True
-            marker_finalized = arsenal_catalog_update_flow.catalog_run_finalized(run_id)
+            marker_finalized = service.catalog_run_finalized(run_id)
         except Exception as exc:
             state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
             return True
@@ -146,7 +147,7 @@ def _catalog_update_marker_still_blocks_today(
     try:
         adopted_run_id = (
             '' if run_key.startswith('force:') else
-            arsenal_catalog_update_flow.successful_catalog_run_for_beijing_date(
+            service.successful_catalog_run_for_beijing_date(
                 run_key,
                 not_before_hour=ARSENAL_CATALOG_UPDATE_HOUR,
                 not_before_minute=ARSENAL_CATALOG_UPDATE_MINUTE,
@@ -1281,7 +1282,7 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
     state['last_attempt_run_key'] = run_key
     state['last_attempt_at'] = now
     try:
-        result = arsenal_catalog_update_flow.start_catalog_update()
+        result = _arsenal_catalog_service().start_scheduled_catalog_update()
     except Exception as exc:
         state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
         state['last_failure_result'] = {'reason': state['last_error'], 'started': False, 'submitted': False}
@@ -1334,14 +1335,23 @@ def configure(
     config: dict[str, Any] | None = None,
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    arsenal_catalog_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
-    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
+    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _ARSENAL_CATALOG_SERVICE
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
     )
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
+    _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
+
+
+def _arsenal_catalog_service() -> Any:
+    service = _ARSENAL_CATALOG_SERVICE
+    if service is None:
+        raise RuntimeError('arsenal_catalog_service_unavailable')
+    return service
 
 
 def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:

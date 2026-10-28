@@ -877,6 +877,8 @@ plugins:
   factory: create_plugin
   priority: 59
   enabled: true
+  depends_on:
+  - arsenal
   permissions:
   - proactive.schedule
   - proactive.memory_maintenance
