@@ -4,6 +4,7 @@ import types
 import json
 import subprocess
 import textwrap
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -411,6 +412,7 @@ def _write_expired_observed_route(path: Path, *, session_id: str) -> None:
     stored = data[route['route_key']]
     stored.update({
         'created_at': '1970-01-01T00:00:01Z',
+        'updated_at': '1970-01-01T00:00:01Z',
         'last_seen_timestamp_ms': 1,
         'qqma_last_output_ms': 1,
         'qqma_last_submit_ms': 1,
@@ -477,6 +479,75 @@ def test_cleanup_release_failure_retains_route_map_and_session_artifacts():
             assert len(qqma_session_routes.all_routes()) == 1
             assert deleted == []
         finally:
+            qqma_session_routes.ROUTES_PATH = old_path
+            qqma_session_routes._prune_session_map_for_routes = old_prune
+            qqma_session_routes._delete_openclaw_session_artifacts = old_delete
+            qqma_session_routes._JSON_CACHE.clear()
+
+
+def test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishes():
+    with _isolated_routes() as td:
+        old_path = qqma_session_routes.ROUTES_PATH
+        old_prune = qqma_session_routes._prune_session_map_for_routes
+        old_delete = qqma_session_routes._delete_openclaw_session_artifacts
+        child = None
+        try:
+            root = Path(td)
+            path = root / 'routes.json'
+            ready = root / 'activation-ready'
+            session_id = 'agent:qqmanageragent:test:cleanup-race'
+            _write_expired_observed_route(path, session_id=session_id)
+            child_script = textwrap.dedent(f"""
+                from pathlib import Path
+                import scripts.test_adapter_runtime
+                from qq_agent_service.app import qqma_session_routes as routes
+                routes.ROUTES_PATH = Path({str(path)!r})
+                Path({str(ready)!r}).write_text('ready', encoding='utf-8')
+                routes.activate_route_polling(
+                    scene='private', group_id='', user_id='10001',
+                    session_id={session_id!r}, lane='observed_cleanup',
+                    run_id='run-after-cleanup', timeout_ms=60_000,
+                )
+                print('activated')
+            """)
+            def prune_while_locked(*_args):
+                nonlocal child
+                child = subprocess.Popen(
+                    [sys.executable, '-c', child_script],
+                    cwd=ROOT,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                deadline = time.monotonic() + 10
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert ready.exists(), 'activation child did not reach the route lifecycle lock'
+                time.sleep(0.25)
+                assert child.poll() is None, 'activation crossed cleanup deletion boundary'
+
+            qqma_session_routes._prune_session_map_for_routes = prune_while_locked
+            qqma_session_routes._delete_openclaw_session_artifacts = lambda *_args: None
+            result = qqma_session_routes.cleanup_expired_observed_sessions(
+                now_ms=10_000_000,
+                release_session_listeners=lambda session_ids, _not_after_ms: {
+                    'ok': True,
+                    'released': sorted(session_ids),
+                    'not_subscribed': [],
+                },
+            )
+            stdout, stderr = child.communicate(timeout=15)
+            assert child.returncode == 0, stderr
+            assert stdout.strip() == 'activated'
+            assert result['pruned_sessions'] == 1
+            stored = qqma_session_routes.all_routes()
+            assert len(stored) == 1
+            assert stored[0]['active_run_ids'] == ['run-after-cleanup']
+            assert stored[0]['qqma_poll_state'] == 'pending'
+        finally:
+            if child is not None and child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
             qqma_session_routes.ROUTES_PATH = old_path
             qqma_session_routes._prune_session_map_for_routes = old_prune
             qqma_session_routes._delete_openclaw_session_artifacts = old_delete
@@ -790,6 +861,7 @@ if __name__ == '__main__':
     test_worker_release_failure_keeps_subscription_and_buffer_fence()
     test_cleanup_releases_exact_listener_before_deleting_route_and_artifacts()
     test_cleanup_release_failure_retains_route_map_and_session_artifacts()
+    test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishes()
     test_local_worker_http_timeout_recovers_the_same_deterministic_run_id()
     test_mirror_runtime_loop_blocks_on_event_wait_instead_of_scanning_routes()
     test_mirror_consumes_normalized_event_batch_without_worker_history_call()

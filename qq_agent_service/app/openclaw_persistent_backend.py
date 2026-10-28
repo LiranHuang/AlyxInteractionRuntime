@@ -18,7 +18,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_session_binding_matches, session_key_for_route
+from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
     qqma_main_control_system_prompt,
@@ -770,7 +770,7 @@ def _conversation_owns_delivery_route(group_id: str | None, lane: str = '') -> b
 
 
 def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
-    with _SESSION_MAPPING_LOCK:
+    with route_lifecycle_lock(), _SESSION_MAPPING_LOCK:
         return _session_key_for_conversation_locked(conversation_id, group_id, user_id, lane)
 
 
@@ -820,21 +820,22 @@ def _session_key_for_conversation_locked(conversation_id: str, group_id: str | N
             })
             return session_key
         session_key = str(existing.get('session_key') or '')
-        if _conversation_owns_delivery_route(group_id, lane) and not route_session_binding_matches(
-            scene='group' if str(group_id or '').strip() else 'private',
-            group_id=group_id,
-            user_id=user_id,
-            session_id=session_key,
-            lane=lane,
-        ):
-            replace_route_session(
-                scene='group' if str(group_id or '').strip() else 'private',
-                group_id=group_id,
-                user_id=user_id,
-                session_id=session_key,
-                lane=lane,
-                reset_reason='session_mapping_route_reconciliation',
-            )
+        if _conversation_owns_delivery_route(group_id, lane):
+            route_args = {
+                'scene': 'group' if str(group_id or '').strip() else 'private',
+                'group_id': group_id,
+                'user_id': user_id,
+                'session_id': session_key,
+                'lane': lane,
+            }
+            if not route_session_binding_matches(**route_args):
+                replace_route_session(**route_args, reset_reason='session_mapping_route_reconciliation')
+            else:
+                # Refresh the exact binding inside the same cross-process
+                # lifecycle lock as the session-map read.  Cleanup can then
+                # neither delete the reused mapping in the pre-submit gap nor
+                # mistake the incoming turn for an expired observed route.
+                upsert_route(**route_args)
         _log('openclaw_session_key_reused', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': str(lane or '')})
         return session_key
 
@@ -876,7 +877,7 @@ def rotate_conversation_session(
     """Rotate one QQMA conversation through the canonical map-and-route owner."""
     conversation_id = build_conversation_id(group_id, user_id, lane)
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    with _SESSION_MAPPING_LOCK:
+    with route_lifecycle_lock(), _SESSION_MAPPING_LOCK:
         data = _read_json(SESSION_MAP_PATH)
         previous = data.get(conversation_id) if isinstance(data.get(conversation_id), dict) else {}
         previous_key = str(previous.get('session_key') or '').strip()
@@ -944,7 +945,7 @@ def _replace_unavailable_conversation_session(
     reason: str,
 ) -> tuple[str, bool]:
     now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    with _SESSION_MAPPING_LOCK:
+    with route_lifecycle_lock(), _SESSION_MAPPING_LOCK:
         data = _read_json(SESSION_MAP_PATH)
         existing = data.get(conversation_id) if isinstance(data.get(conversation_id), dict) else {}
         current_session_key = str(existing.get('session_key') or '').strip()

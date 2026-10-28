@@ -5,11 +5,13 @@ import copy
 import glob
 import hashlib
 import json
+import os
 import re
 import tempfile
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,6 +23,7 @@ TURNS_PATH = SERVICE_ROOT / 'state' / 'qqma_turn_correlation.json'
 SESSION_MAP_PATH = SERVICE_ROOT / 'state' / 'openclaw_sessions.json'
 OPENCLAW_AGENT_SESSION_DIR = get_active_agent_session_artifacts_dir()
 _LOCK = threading.RLock()
+_ROUTE_LOCK_STATE = threading.local()
 _JSON_CACHE: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 DEFAULT_PENDING_TIMEOUT_MS = 3_600_000
@@ -28,6 +31,65 @@ DEFAULT_OBSERVE_WINDOW_MS = 600_000
 OBSERVED_ROUTE_TTL_MS = 180_000
 PROACTIVE_TOPIC_REPLY_TTL_MS = 75_000
 FINAL_DELIVERY_PENDING_STATUSES = {'pending', 'interim_delivered'}
+
+
+@contextmanager
+def route_lifecycle_lock():
+    """Serialize route, mapping, and session-artifact lifecycle across processes."""
+    _LOCK.acquire()
+    depth = int(getattr(_ROUTE_LOCK_STATE, 'depth', 0) or 0)
+    if depth:
+        _ROUTE_LOCK_STATE.depth = depth + 1
+        try:
+            yield
+        finally:
+            _ROUTE_LOCK_STATE.depth = depth
+            _LOCK.release()
+        return
+    lock_path = ROUTES_PATH.with_name(f'{ROUTES_PATH.name}.lock')
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open('a+b')
+    locked = False
+    try:
+        if os.name == 'nt':
+            import msvcrt
+
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b'\0')
+                handle.flush()
+            deadline = time.monotonic() + 60.0
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f'qqma_route_lifecycle_lock_timeout:{lock_path}')
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            locked = True
+        _ROUTE_LOCK_STATE.depth = 1
+        yield
+    finally:
+        _ROUTE_LOCK_STATE.depth = 0
+        if locked:
+            if os.name == 'nt':
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+        _LOCK.release()
 
 
 def now_iso() -> str:
@@ -125,6 +187,7 @@ def _route_last_activity_ms(route: dict[str, Any]) -> int:
         int(route.get('qqma_last_submit_ms') or 0),
         int(route.get('last_seen_timestamp_ms') or 0),
         _iso_to_ms(route.get('created_at')),
+        _iso_to_ms(route.get('updated_at')),
     ]
     return max(candidates)
 
@@ -319,7 +382,7 @@ def _upsert_route_in_data(data: dict[str, Any], *, scene: str, group_id: str | N
 
 
 def upsert_route(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '') -> dict[str, Any]:
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         _route_key, route = _upsert_route_in_data(data, scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
         _write_json(ROUTES_PATH, data)
@@ -336,7 +399,7 @@ def replace_route_session(*, scene: str, group_id: str | None, user_id: str | No
     sid = str(session_id or '').strip()
     if not sid:
         raise ValueError('session_id_required')
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route_key = route_key_for(scene, group_id, user_id, lane)
         previous = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
@@ -385,7 +448,7 @@ def route_session_binding_matches(*, scene: str, group_id: str | None, user_id: 
     if not sid:
         return False
     route_key = route_key_for(scene, group_id, user_id, lane)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(route_key) if isinstance(data.get(route_key), dict) else {}
     return str(route.get('session_id') or '').strip() == sid and _response_window_binding_matches(route)
@@ -402,7 +465,7 @@ def update_route_cursor(
     gateway_connection_generation: int | None = None,
     expected_session_id: str = '',
 ) -> bool:
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(route_key) if isinstance(data.get(route_key), dict) else None
         if not route:
@@ -439,7 +502,7 @@ def complete_route_runs(route_key: str, run_ids: list[str] | tuple[str, ...] | s
     done = {str(x).strip() for x in (run_ids or []) if str(x).strip()}
     if not key or not done:
         return
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -486,7 +549,7 @@ def mark_route_run_interim(route_key: str, run_id: str, output_id: str = '') -> 
     rid = str(run_id or '').strip()
     if not key or not rid:
         return
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -515,7 +578,7 @@ def mark_route_run_terminal(route_key: str, run_ids: list[str] | tuple[str, ...]
     terminal_status = str(status or '').strip() or 'final_delivered'
     if not key or not done:
         return
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -546,7 +609,7 @@ def claim_route_interim_delivery(route_key: str, run_id: str, output_id: str, *,
     if not key or not rid or not oid:
         return False
     limit = max(0, int(max_count or 0))
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -585,7 +648,7 @@ def claim_route_interim_delivery(route_key: str, run_id: str, output_id: str, *,
 
 def activate_route_polling(*, scene: str, group_id: str | None, user_id: str | None, session_id: str, lane: str = '', run_id: str = '', timeout_ms: int = DEFAULT_PENDING_TIMEOUT_MS, final_delivery_required: bool = True, gateway_event_stream_id: str = '', gateway_connection_generation: int = 0) -> dict[str, Any]:
     now_ms = int(time.time() * 1000)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route_key, current = _upsert_route_in_data(data, scene=scene, group_id=group_id, user_id=user_id, session_id=session_id, lane=lane)
         run_ids = current.get('active_run_ids') if isinstance(current.get('active_run_ids'), list) else []
@@ -646,7 +709,7 @@ def ensure_bound_group_session_observed(*, group_id: str, session_id: str, lane:
     sid = str(session_id or '').strip()
     if not gid or not sid:
         raise ValueError('group_id_and_session_id_required')
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route_key, current = _upsert_route_in_data(
             data,
@@ -682,7 +745,7 @@ def ensure_bound_group_session_observed(*, group_id: str, session_id: str, lane:
 def route_has_pending_run(*, scene: str, group_id: str | None = None, user_id: str | None = None, lane: str = '') -> bool:
     route_key = route_key_for(scene, group_id, user_id, lane)
     now_ms = int(time.time() * 1000)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(route_key) if isinstance(data.get(route_key), dict) else None
         if not route:
@@ -704,7 +767,7 @@ def mark_route_typing_activity(route_key: str, *, typing_ms: int = 8_000) -> Non
     if not key:
         return
     now_ms = int(time.time() * 1000)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -720,7 +783,7 @@ def extend_route_observe_window(route_key: str, *, observe_ms: int = DEFAULT_OBS
     if not key:
         return
     now_ms = int(time.time() * 1000)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -784,7 +847,7 @@ def cleanup_expired_observed_sessions(
 ) -> dict[str, Any]:
     current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     candidates: dict[str, tuple[str, str]] = {}
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         for raw_key, raw in list(data.items()):
             candidate = _expired_observed_cleanup_candidate(str(raw_key), raw, current_ms)
@@ -817,7 +880,7 @@ def cleanup_expired_observed_sessions(
         }
     pruned_route_keys: set[str] = set()
     pruned_session_ids: set[str] = set()
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         for raw_key, expected in candidates.items():
             raw = data.get(raw_key)
@@ -832,9 +895,8 @@ def cleanup_expired_observed_sessions(
                 pruned_session_ids.add(session_id)
         if pruned_route_keys or pruned_session_ids:
             _write_json(ROUTES_PATH, data)
-    if pruned_route_keys or pruned_session_ids:
-        _prune_session_map_for_routes(pruned_route_keys, pruned_session_ids)
-        _delete_openclaw_session_artifacts(pruned_session_ids)
+            _prune_session_map_for_routes(pruned_route_keys, pruned_session_ids)
+            _delete_openclaw_session_artifacts(pruned_session_ids)
     return {
         'pruned_routes': len({x for x in pruned_route_keys if x}),
         'pruned_sessions': len(pruned_session_ids),
@@ -846,7 +908,7 @@ def cleanup_expired_observed_sessions(
 def active_routes() -> list[dict[str, Any]]:
     now_ms = int(time.time() * 1000)
     changed = False
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         out: list[dict[str, Any]] = []
         for raw_key, raw in list(data.items()):
@@ -907,7 +969,7 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
     current_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     expired: list[dict[str, Any]] = []
     changed = False
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         for raw_key, raw in list(data.items()):
             if not isinstance(raw, dict) or not str(raw.get('session_id') or '').strip():
@@ -972,7 +1034,7 @@ def expire_pending_routes_without_final(*, now_ms: int | None = None) -> list[di
 
 
 def all_routes() -> list[dict[str, Any]]:
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
     by_key: dict[str, dict[str, Any]] = {}
     for raw_key, raw in data.items():
@@ -1004,7 +1066,7 @@ def claim_route_delivery_signature(route_key: str, signature: str, *, ttl_ms: in
     if not key or not sig:
         return True
     now_ms = int(time.time() * 1000)
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route:
@@ -1026,7 +1088,7 @@ def release_route_delivery_signature(route_key: str, signature: str) -> None:
     sig = str(signature or '').strip()
     if not key or not sig:
         return
-    with _LOCK:
+    with route_lifecycle_lock():
         data = _read_json(ROUTES_PATH)
         route = data.get(key) if isinstance(data.get(key), dict) else None
         if not route or str(route.get('qqma_last_delivery_signature') or '').strip() != sig:
