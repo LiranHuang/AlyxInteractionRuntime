@@ -75,6 +75,8 @@ class MemoryPlugin:
     def _scope_enabled(self, group_id: str) -> bool:
         scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
         group_id = str(group_id or '').strip()
+        if group_id.lower() == 'private':
+            group_id = ''
         enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
         disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
         default_enabled = str(scope.get('default') or 'enabled').strip().lower() == 'enabled'
@@ -82,6 +84,10 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation in {ROUTER_TURN_CONTEXT_OPERATION, ROUTER_INSTRUCTION_INTERACTION_OPERATION, FORWARD_INCIDENT_OPERATION, GROUP_CAPTURE_OPERATION}:
+            payload = context.extras.get('_qqa_internal_payload')
+            if isinstance(payload, dict) and not self._scope_enabled(str(payload.get('group_id') or '')):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
             from plugins.memory.knowledge_index import _extract_source_evidence, build_answer_draft, legacy_build_knowledge_context, legacy_knowledge_gate, legacy_knowledge_trigger, legacy_listing_reply, legacy_native_search_context, legacy_reference_query, legacy_specific_query, legacy_validate_answer, rebuild_kb_index, rebuild_knowledge_manifest
             payload = context.extras.get('_qqa_internal_payload')
@@ -175,8 +181,6 @@ class MemoryPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='forward_incident_invalid')
-            if not self._scope_enabled(str(payload.get('group_id') or '')):
-                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
             try:
                 incident = self.record_forward_incident(payload)
             except Exception as exc:
@@ -261,7 +265,7 @@ class MemoryPlugin:
             group_id = str(group.get('group_id') or recent_context.get('group_id') or payload.get('group_id') or '').strip()
             if group_id.lower() == 'private':
                 group_id = ''
-            if not group_id:
+            if not group_id or not self._scope_enabled(group_id):
                 return {'outcome': 'available', 'fragments': []}
             packet = self._memory_service().assemble_tick_prompt(
                 group_id=group_id,
@@ -292,6 +296,8 @@ class MemoryPlugin:
         group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()
         if group_id.lower() == 'private':
             group_id = ''
+        if not self._scope_enabled(group_id):
+            return {'outcome': 'available', 'fragments': []}
         fragments: list[dict[str, Any]] = []
         source_facts: list[dict[str, Any]] = []
         if user_id:

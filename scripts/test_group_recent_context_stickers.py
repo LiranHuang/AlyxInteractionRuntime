@@ -181,6 +181,42 @@ def test_missing_bridge_returns_typed_failure() -> None:
     assert result['decision']['outcome'] == 'failed'
 
 
+def test_memory_scope_controls_observation_turns_and_prompt(monkeypatch) -> None:
+    plugin = memory_plugin.MemoryPlugin(config={'scope': {
+        'default': 'disabled', 'enabled_groups': ['enabled'], 'disabled_groups': ['blocked'], 'private_enabled': False,
+    }})
+    calls = []
+    for method in ('capture_group_message', 'record_router_turn_context', 'mark_router_instruction_interaction'):
+        monkeypatch.setattr(plugin, method, lambda payload, method=method: calls.append((method, payload['group_id'])) or True)
+    monkeypatch.setattr(plugin, 'record_forward_incident', lambda payload: calls.append(('forward', payload['group_id'])) or {'recorded': True, 'event_id': 'id'})
+    operations = (memory_plugin.GROUP_CAPTURE_OPERATION, memory_plugin.ROUTER_TURN_CONTEXT_OPERATION,
+                  memory_plugin.ROUTER_INSTRUCTION_INTERACTION_OPERATION, memory_plugin.FORWARD_INCIDENT_OPERATION)
+    for operation in operations:
+        for group_id, expected in (('blocked', False), ('other', False), ('private', False), ('enabled', True)):
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': operation,
+                '_qqa_internal_payload': {'group_id': group_id, 'user_id': 'u1'},
+            })).to_legacy()
+            assert result['decision'] == {'outcome': 'success', 'wrote': expected}
+    assert len(calls) == 4 and all(group == 'enabled' for _method, group in calls)
+
+    class MemoryService:
+        def assemble_tick_prompt(self, **kwargs):
+            calls.append(('tick', kwargs['group_id']))
+            return {'prompt_text': 'tick evidence'}
+        def assemble_front_prompt(self, **kwargs):
+            calls.append(('front', kwargs['group_id']))
+            return {'prompt_text': 'front evidence'}
+    monkeypatch.setattr(plugin, '_memory_service', lambda: MemoryService())
+    for group_id in ('blocked', 'other'):
+        assert plugin.qqma_prompt_contributions({'task_type': 'group_proactive_topic', 'group_id': group_id}) == {'outcome': 'available', 'fragments': []}
+        assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': group_id}}) == {'outcome': 'available', 'fragments': []}
+    assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': 'private'}}) == {'outcome': 'available', 'fragments': []}
+    assert plugin.qqma_prompt_contributions({'task_type': 'group_proactive_topic', 'group_id': 'enabled'})['fragments'][0]['slot'] == 'memory_tick'
+    assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': 'enabled'}})['fragments'][0]['slot'] == 'memory_l1_l2_l3'
+    assert calls[-2:] == [('tick', 'enabled'), ('front', 'enabled')]
+
+
 def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
