@@ -84,6 +84,26 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == 'memory.qqma_output_topic_guard.v1':
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict) or not isinstance(payload.get('state'), dict) or not isinstance(payload.get('context'), dict):
+                return PluginResult.pass_(plugin=self.name, reason='topic_guard_invalid')
+            state = dict(payload['state'])
+            details = payload['context']
+            current = str(details.get('current_text') or '')
+            reply = str(state.get('reply') or '')
+            if details.get('source_kind') == 'direct_reply' and self._scope_enabled(str(details.get('group_id') or '')):
+                keys = [token for token in ('水母陆战队', '贩鸡', '饭鸡', '状态反馈控制') if token in current]
+                if keys and not any(key in reply for key in keys):
+                    reason = 'stale_topic_answer' if '水母陆战队' in keys and any(token in reply for token in ('贩鸡', '饭鸡', 'Heaven_Is_A_PlaceOnEarth')) else 'missing_current_topic_keywords'
+                    events = list(state.get('audit_events') or [])
+                    events.extend([
+                        {'event_type': 'answer_topic_validation_failed', 'payload': {'reason': reason, 'current_text': current[:200], 'reply_preview': reply[:200]}},
+                        {'event_type': 'stale_topic_answer_rejected', 'payload': {'reason': reason}},
+                    ])
+                    state['audit_events'] = events
+                    state['reply'] = '我目前没有找到这个问题的明确记录喵。你可以补充更多线索，我再帮你查。'
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == 'memory.classify_task.v1':
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict) or not self._scope_enabled(str(payload.get('group_id') or '')):

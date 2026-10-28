@@ -646,6 +646,11 @@ plugins:
   qqma_prompt_injection:
     operation: memory.qqma_prompt_fragments.v1
     required_task_types: [group_proactive_topic]
+  qqma_output_postprocessors:
+  - name: memory_topic_guard
+    operation: memory.qqma_output_topic_guard.v1
+    order: 0
+    metadata_keys: []
   permissions:
   - memory.status
   - memory.recall_debug

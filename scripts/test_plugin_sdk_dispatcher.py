@@ -1166,6 +1166,36 @@ def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_order
             raise AssertionError('ambiguous admitted-message gates must fail closed')
 
 
+def test_memory_topic_guard_is_plugin_scoped_and_generic_output_pipeline(monkeypatch):
+    from plugins.memory.plugin import MemoryPlugin
+    from qq_agent_service.app.plugin_dispatch import run_qqma_output_postprocessors
+    from qq_agent_service.app import router
+    manifest = PluginManifest(name='memory', module='plugins.memory', qqma_output_postprocessors=[{
+        'name': 'memory_topic_guard', 'operation': 'memory.qqma_output_topic_guard.v1', 'order': 0, 'metadata_keys': [],
+    }])
+    plugin = MemoryPlugin(config={'scope': {'default': 'disabled', 'enabled_groups': ['enabled']}})
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 47})()]
+    dispatch = lambda name, content, context: host.dispatch_named_message(name, PluginContext.from_legacy(content, context)).to_legacy()
+    state = {'reply': '这里是贩鸡', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}
+    context = {'source_kind': 'direct_reply', 'current_text': '水母陆战队是什么', 'group_id': 'enabled'}
+    result = run_qqma_output_postprocessors(state, context, runtime=host, dispatch=dispatch)
+    assert '没有找到这个问题' in result['reply']
+    assert [event['event_type'] for event in result['audit_events']] == ['answer_topic_validation_failed', 'stale_topic_answer_rejected']
+    assert run_qqma_output_postprocessors(state, {**context, 'group_id': 'disabled'}, runtime=host, dispatch=dispatch)['reply'] == state['reply']
+    assert run_qqma_output_postprocessors(state, {**context, 'current_text': '普通聊天'}, runtime=host, dispatch=dispatch)['reply'] == state['reply']
+    assert run_qqma_output_postprocessors(state, {**context, 'source_kind': 'mirror'}, runtime=host, dispatch=dispatch)['reply'] == state['reply']
+    monkeypatch.setattr(router, 'run_qqma_output_postprocessors', lambda state, context: run_qqma_output_postprocessors(state, context, runtime=host, dispatch=dispatch))
+    monkeypatch.setattr(router, 'resolve_qqma_output_delivery_effects', lambda *_args: [])
+    events = []
+    reply, _metadata, _effects = router._postprocess_qqma_output(
+        reply=state['reply'], metadata={}, scene='group', user_id='u1', group_id='enabled', message_id='m1', task_type='chat', audit_events=events, current_text='水母陆战队是什么',
+    )
+    assert '没有找到这个问题' in reply and any(event['event_type'] == 'stale_topic_answer_rejected' for event in events)
+    manifest.enabled = False
+    assert run_qqma_output_postprocessors(state, context, runtime=host, dispatch=dispatch)['reply'] == state['reply']
+
+
 def test_observation_fanout_is_plugin_declared_and_failure_isolated():
     received = []
     class Observer:

@@ -181,6 +181,7 @@ def _postprocess_qqma_output(
     message_id: str | None,
     task_type: str,
     audit_events: list[dict[str, Any]],
+    current_text: str = '',
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     """Apply only the closed generic QQMA output pipeline.
 
@@ -194,7 +195,7 @@ def _postprocess_qqma_output(
             {
                 'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
                 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-                'task_type': str(task_type or ''), 'source_kind': 'direct_reply',
+                'task_type': str(task_type or ''), 'source_kind': 'direct_reply', 'current_text': str(current_text or ''),
             },
         )
     except Exception as exc:
@@ -432,17 +433,6 @@ def is_textual_bot_mention(content: str) -> bool:
 
 def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
     return _shared_extract_textual_bot_mention(content)
-
-
-def _extract_current_keywords(text: str) -> list[str]:
-    s = str(text or '').strip()
-    if not s:
-        return []
-    keywords: list[str] = []
-    for token in ['水母陆战队', '贩鸡', '饭鸡', '状态反馈控制']:
-        if token in s:
-            keywords.append(token)
-    return keywords
 
 
 def _role_label(user_id: str | None) -> str:
@@ -788,19 +778,6 @@ def _audit_main_qqma_payload_context(
     audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
     audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': str(current_text or '')[:300], 'current_text_chars': len(str(current_text or ''))}})
 
-
-
-def _validate_answer_topic(current_text: str, reply: str) -> tuple[bool, str]:
-    current = str(current_text or '')
-    out = str(reply or '')
-    keys = _extract_current_keywords(current)
-    if not keys:
-        return True, ''
-    if any(k in out for k in keys):
-        return True, ''
-    if ('贩鸡' in out or '饭鸡' in out or 'Heaven_Is_A_PlaceOnEarth' in out) and ('水母陆战队' in keys):
-        return False, 'stale_topic_answer'
-    return False, 'missing_current_topic_keywords'
 
 
 def _configured_qqma_turn_policy(
@@ -1968,11 +1945,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return str(extra_reply or ''), audit_events
         qqma_direct_reply = True
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
-        ok_topic, reason_topic = _validate_answer_topic(current_text, reply)
-        if not ok_topic:
-            audit_events.append({'event_type': 'answer_topic_validation_failed', 'payload': {'reason': reason_topic, 'current_text': current_text[:200], 'reply_preview': reply[:200]}})
-            audit_events.append({'event_type': 'stale_topic_answer_rejected', 'payload': {'reason': reason_topic}})
-            reply = '我目前没有找到这个问题的明确记录喵。你可以补充更多线索，我再帮你查。'
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
         profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
         metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
@@ -1994,6 +1966,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             message_id=message_id,
             task_type=str(payload.get('task_type') or ''),
             audit_events=audit_events,
+            current_text=current_text,
         )
         manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
         if manager_tools:
