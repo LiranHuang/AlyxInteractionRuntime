@@ -743,17 +743,28 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
         'content': 'ordinary question', 'mention_stripped_content': 'ordinary question',
         'help_command': False, 'trusted_identity': False,
     }
+    plugin.service.handle_priority = lambda *_args: None
+    plugin.service.looks_like_command = lambda *_args: False
+    plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(AssertionError('ordinary turn must bypass WoTB identity gate'))
+    ordinary = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_qqa_internal_payload': denied_context,
+    })).to_legacy()
+    assert isinstance(ordinary, dict) and ordinary['decision'] == {'outcome': 'pass'}
+
+    wotb_context = {**denied_context, 'content': '我的战绩', 'mention_stripped_content': '我的战绩'}
+    plugin.service.looks_like_command = lambda *_args: True
     plugin.service.chat_gate_identity_check = lambda _context, _content: {'allowed': False, 'reply': '请先完成绑定喵。'}
     denied = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
-        '_qqa_internal_payload': denied_context,
+        '_qqa_internal_payload': wotb_context,
     })).to_legacy()
     assert isinstance(denied, dict) and denied['decision'] == {'outcome': 'handled', 'reply': '请先完成绑定喵。'}
 
     plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(RuntimeError('unavailable'))
     unavailable = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
-        '_qqa_internal_payload': denied_context,
+        '_qqa_internal_payload': wotb_context,
     })).to_legacy()
     assert isinstance(unavailable, dict) and unavailable['decision'] == {
         'outcome': 'handled', 'reply': '身份验证服务暂不可用，请稍后再试。',

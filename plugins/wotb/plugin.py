@@ -208,6 +208,22 @@ class WotbPlugin:
             priority_context = dict(execution_context)
             priority_context.pop('recent', None)
             group_id = str(execution_context.get('group_id') or '')
+            # This terminal hook sees every admitted @/reply turn.  The WoTB
+            # identity gate is a WoTB-command policy, never a prerequisite for
+            # ordinary conversation to reach QQMA.
+            try:
+                priority = self.service.handle_priority(str(execution_context.get('content') or ''), priority_context)
+            except Exception as exc:
+                self.services.audit('wotb_priority_handler_error', error_type=exc.__class__.__name__, message_id=context.message_id)
+                priority = None
+            if isinstance(priority, dict) and priority.get('handled'):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'handled', 'reply': str(priority.get('reply') or ''),
+                }})
+
+            if not self.service.looks_like_command(command_text, execution_context):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+
             if (
                 str(execution_context.get('scene') or '') == 'group'
                 and self.services.framework_bridge().feature_enabled(group_id, 'chat_gate')
@@ -241,17 +257,6 @@ class WotbPlugin:
                     return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                         'outcome': 'handled', 'reply': '身份验证服务暂不可用，请稍后再试。',
                     }})
-            try:
-                priority = self.service.handle_priority(str(execution_context.get('content') or ''), priority_context)
-            except Exception as exc:
-                self.services.audit('wotb_priority_handler_error', error_type=exc.__class__.__name__, message_id=context.message_id)
-                priority = None
-            if isinstance(priority, dict) and priority.get('handled'):
-                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
-                    'outcome': 'handled', 'reply': str(priority.get('reply') or ''),
-                }})
-            if not self.service.looks_like_command(command_text, execution_context):
-                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
             self.services.audit(
                 'wotb_hard_route_triggered',
                 content=command_text[:120],
