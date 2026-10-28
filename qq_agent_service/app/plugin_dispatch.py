@@ -225,6 +225,14 @@ def dispatch_configured_admitted_message_terminal_handlers(payload: dict[str, An
     )
 
 
+def dispatch_configured_fail_closed_terminal_commands(payload: dict[str, Any], *, phase: str) -> dict[str, Any] | None:
+    """Dispatch a manifest-declared command lane that never lets a candidate reach QQMA."""
+    return _PLUGIN_RUNTIME.dispatch_configured_fail_closed_terminal_commands(
+        deepcopy(payload if isinstance(payload, dict) else {}),
+        phase=str(phase or ''),
+    )
+
+
 def collect_qqma_prompt_context(
     payload: dict[str, Any],
     *,

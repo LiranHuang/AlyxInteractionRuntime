@@ -764,14 +764,14 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
         original_gate = router._wotb_chat_gate_decision
         original_applicability = router._wotb_chat_gate_applicability
         original_help = router._is_help_command
-        original_acl = router._acl_admin_command_classified
+        original_pre_gate = router._dispatch_fail_closed_terminal_commands
         original_model = router.generate_model_reply
         model_calls: list[bool] = []
         try:
             router._wotb_chat_gate_decision = lambda *_args, **_kwargs: gate_result
             router._wotb_chat_gate_applicability = lambda *_args, **_kwargs: applicability
             router._is_help_command = lambda *_args, **_kwargs: False
-            router._acl_admin_command_classified = lambda *_args, **_kwargs: 'pass'
+            router._dispatch_fail_closed_terminal_commands = lambda *_args, **_kwargs: None
             router.generate_model_reply = lambda *_args, **_kwargs: model_calls.append(True) or {'reply': 'MODEL_MUST_NOT_RUN'}
             reply, events = router.handle_message(
                 'group', 'u1', 'g1', 'ordinary question',
@@ -784,7 +784,7 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
             router._wotb_chat_gate_decision = original_gate
             router._wotb_chat_gate_applicability = original_applicability
             router._is_help_command = original_help
-            router._acl_admin_command_classified = original_acl
+            router._dispatch_fail_closed_terminal_commands = original_pre_gate
             router.generate_model_reply = original_model
 
     reply, _events, model_calls = invoke_gate(None)

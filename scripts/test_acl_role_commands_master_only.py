@@ -24,7 +24,7 @@ def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant
 
 def _handle(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': acl_admin.ACL_ADMIN_HANDLE_OPERATION,
+        '_qqa_internal_operation': acl_admin.ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION,
         '_qqa_internal_payload': payload,
     })).to_legacy()
     assert isinstance(result, dict) and isinstance(result.get('decision'), dict)

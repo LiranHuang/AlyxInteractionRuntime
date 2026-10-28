@@ -41,6 +41,7 @@ from qq_agent_service.app.plugin_dispatch import (
     dispatch_configured_admitted_message_action as shared_dispatch_configured_admitted_message_action,
     resolve_configured_admitted_message_action_receipt as shared_resolve_configured_admitted_message_action_receipt,
     dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
+    dispatch_configured_fail_closed_terminal_commands as shared_dispatch_configured_fail_closed_terminal_commands,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
     resolve_configured_router_capability as shared_resolve_configured_router_capability,
@@ -124,6 +125,43 @@ def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, pha
     return None
 
 
+def _dispatch_fail_closed_terminal_commands(payload: dict[str, Any], *, phase: str) -> dict[str, Any] | None:
+    """Run a generic pre-gate command lane before model-facing processing."""
+    try:
+        decision = shared_dispatch_configured_fail_closed_terminal_commands(payload, phase=phase)
+    except Exception as exc:
+        plugin_audit('fail_closed_terminal_command_unavailable', error_type=exc.__class__.__name__)
+        return {'plugin': 'air', 'reply': '当前命令处理配置不可用，请稍后再试。'}
+    if (
+        isinstance(decision, dict)
+        and set(decision) in ({'plugin', 'reply'}, {'plugin', 'reply', 'audit_events'})
+        and isinstance(decision.get('plugin'), str)
+        and decision['plugin'].strip()
+        and isinstance(decision.get('reply'), str)
+        and (
+            'audit_events' not in decision
+            or (
+                isinstance(decision.get('audit_events'), list)
+                and all(
+                    isinstance(event, dict)
+                    and set(event) == {'event_type', 'payload'}
+                    and isinstance(event.get('event_type'), str)
+                    and isinstance(event.get('payload'), dict)
+                    for event in decision['audit_events']
+                )
+            )
+        )
+    ):
+        response: dict[str, Any] = {'plugin': decision['plugin'].strip(), 'reply': decision['reply']}
+        if decision.get('audit_events'):
+            response['audit_events'] = [
+                {'event_type': event['event_type'], 'payload': dict(event['payload'])}
+                for event in decision['audit_events']
+            ]
+        return response
+    return None
+
+
 def _resolve_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
     """Compatibility seam for a manifest-declared, framework-neutral command phase."""
     return shared_resolve_configured_pre_qqma_terminal_command(payload, phase=phase)
@@ -176,82 +214,6 @@ def _postprocess_qqma_output(
         'effects': delivery_effects,
     }})
     return final_reply, dict(state['metadata']), delivery_effects
-
-
-def _acl_admin_command_classified(content: str) -> bool:
-    """Ask the command-owner plugin for a fail-closed chat-gate bypass fact."""
-    return _acl_admin_command_classification(content) == 'recognized'
-
-
-def _acl_admin_command_classification(content: str) -> str:
-    """Return the typed command classification without collapsing service failure into pass."""
-    try:
-        decision = _request_plugin_decision('acl_admin', 'acl_admin.classify_command.v1', {
-            'content': str(content or ''),
-        })
-    except Exception:
-        return 'unavailable'
-    if decision == {'outcome': 'recognized'}:
-        return 'recognized'
-    if decision == {'outcome': 'pass'}:
-        return 'pass'
-    return 'unavailable'
-
-
-def _acl_admin_command_candidate(content: str) -> bool:
-    """Conservatively protect command-shaped input while its plugin is unavailable."""
-    text = str(content or '').strip()
-    return text.startswith(('干部列表', '干部天团', '授权团长', '授权副团长', '撤销团长', '撤销副团长'))
-
-
-def _acl_admin_command_result(
-    *,
-    content: str,
-    user_id: str | None,
-    message_segments: list[dict] | None,
-    bot_self_id: str | None,
-) -> tuple[str, list[dict[str, Any]]] | None:
-    """Route a command receipt without restoring framework command ownership."""
-    classification = _acl_admin_command_classification(content)
-    if classification == 'pass':
-        return None
-    if classification != 'recognized':
-        if not _acl_admin_command_candidate(content):
-            return None
-        return '权限管理功能暂不可用，请稍后再试喵。', [{
-            'event_type': 'acl_admin_command_unavailable',
-            'payload': {'actor_user_id': str(user_id or '')},
-        }]
-    payload = {
-        'content': str(content or ''),
-        'actor_user_id': str(user_id or ''),
-        'message_segments': list(message_segments or []),
-        'bot_self_id': str(bot_self_id or ''),
-    }
-    try:
-        decision = _request_plugin_decision('acl_admin', 'acl_admin.handle_command.v1', payload)
-    except Exception:
-        decision = None
-    if (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'reply', 'audit_events'}
-        and decision.get('outcome') == 'handled'
-        and isinstance(decision.get('reply'), str)
-        and isinstance(decision.get('audit_events'), list)
-        and all(
-            isinstance(event, dict)
-            and set(event) == {'event_type', 'payload'}
-            and isinstance(event.get('event_type'), str)
-            and isinstance(event.get('payload'), dict)
-            for event in decision['audit_events']
-        )
-    ):
-        return str(decision['reply']), [dict(event) for event in decision['audit_events']]
-    return '权限管理功能暂不可用，请稍后再试喵。', [{
-        'event_type': 'acl_admin_command_unavailable',
-        'payload': {'actor_user_id': str(user_id or '')},
-    }]
-
 
 
 def _record_user_seen(
@@ -1862,16 +1824,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }})
         return str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。'), audit_events
 
-    acl_admin_result = _acl_admin_command_result(
-        content=content,
-        user_id=user_id,
-        message_segments=message_segments,
-        bot_self_id=bot_self_id,
-    )
-    if acl_admin_result is not None:
-        reply, command_events = acl_admin_result
-        audit_events.extend(command_events)
-        return reply, audit_events
+    pre_gate_terminal = _dispatch_fail_closed_terminal_commands({
+        'scene': scene,
+        'user_id': str(user_id or ''),
+        'actor_user_id': str(user_id or ''),
+        'group_id': str(group_id or ''),
+        'content': str(content or ''),
+        'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
+        'bot_self_id': bot_self_id,
+        'message_id': str(message_id or ''),
+    }, phase='pre_gate')
+    if pre_gate_terminal is not None:
+        audit_events.extend(pre_gate_terminal.get('audit_events', []))
+        audit_events.append({'event_type': 'fail_closed_terminal_command_handled', 'payload': {
+            'phase': 'pre_gate', 'plugin': pre_gate_terminal['plugin'],
+        }})
+        return pre_gate_terminal['reply'], audit_events
 
     cfg = load_config()
     _forward_image_segments: list[dict] = []
@@ -1939,7 +1907,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 content,
                 bypass_text=gate_text,
                 help_command=_is_help_command(content, message_segments),
-                acl_command=_acl_admin_command_classified(gate_text),
+                acl_command=False,
                 trusted_identity=trusted_identity is True,
             )
             if gate is None or gate.get('outcome') == 'unavailable':

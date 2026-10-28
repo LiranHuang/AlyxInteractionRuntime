@@ -5,8 +5,7 @@ from pathlib import Path
 
 from plugins.acl_admin import plugin as acl_plugin_module
 from plugins.acl_admin.plugin import (
-    ACL_ADMIN_CLASSIFY_OPERATION,
-    ACL_ADMIN_HANDLE_OPERATION,
+    ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION,
     ACL_ADMIN_NON_AT_HANDLE_OPERATION,
     AclAdminPlugin,
 )
@@ -41,52 +40,63 @@ def _decision(plugin: AclAdminPlugin, operation: str, payload: dict) -> dict:
     return result['decision']
 
 
-def test_classifier_is_side_effect_free_and_strict() -> None:
+def test_admitted_terminal_command_is_plugin_owned_and_strict() -> None:
     plugin = AclAdminPlugin()
-    assert _decision(plugin, ACL_ADMIN_CLASSIFY_OPERATION, {'content': '干部列表'}) == {'outcome': 'recognized'}
-    assert _decision(plugin, ACL_ADMIN_CLASSIFY_OPERATION, {'content': '你好'}) == {'outcome': 'pass'}
-    assert _decision(plugin, ACL_ADMIN_HANDLE_OPERATION, {'content': '你好'}) == {'outcome': 'pass'}
+    assert _decision(plugin, ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION, {'content': '你好'}) == {'outcome': 'pass'}
+    with Patch(plugin, '_handle', lambda _payload: {'outcome': 'handled', 'reply': '列表', 'audit_events': []}):
+        assert _decision(plugin, ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION, {'content': '干部列表'}) == {
+            'outcome': 'handled', 'reply': '列表', 'audit_events': [],
+        }
     source = Path(acl_plugin_module.__file__).read_text(encoding='utf-8')
     assert 'qq_agent_service.app.acl' not in source
     assert 'def _parse_acl_command(' in source
+    assert 'acl_admin.classify_command.v1' not in source
+    assert 'acl_admin.handle_command.v1' not in source
 
 
-def test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed() -> None:
-    received: list[dict] = []
-
-    def decision(plugin: str, operation: str, payload: dict):
-        if plugin == 'acl_admin' and operation == ACL_ADMIN_CLASSIFY_OPERATION:
-            return {'outcome': 'recognized'} if payload['content'] == '干部列表' else {'outcome': 'pass'}
-        if plugin == 'wotb' and operation == 'wotb.chat_gate_bypass_decision.v1':
-            received.append(dict(payload))
-            return {'outcome': 'bypass'} if payload['acl_command'] else {'outcome': 'pass'}
-        return None
-
-    with Patch(router, '_request_plugin_decision', decision):
-        assert router._chat_gate_bypass_decision('干部列表', []) is True
-        assert router._chat_gate_bypass_decision('普通聊天', []) is False
-    assert [entry['acl_command'] for entry in received] == [True, False]
-    with Patch(router, '_request_plugin_decision', lambda *_args: None):
-        assert router._chat_gate_bypass_decision('干部列表', []) is False
-        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') == (
-            '权限管理功能暂不可用，请稍后再试喵。',
-            [{'event_type': 'acl_admin_command_unavailable', 'payload': {'actor_user_id': 'u1'}}],
-        )
-        assert router._acl_admin_command_result(content='普通聊天', user_id='u1', message_segments=[], bot_self_id='bot') is None
-    with Patch(router, '_request_plugin_decision', lambda *_args: {'outcome': 'failed', 'error': 'unavailable'}):
-        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') is not None
-    with Patch(router, '_request_plugin_decision', lambda *_args: {'outcome': 'unknown'}):
-        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') is not None
+def test_router_uses_only_the_generic_pre_gate_contract() -> None:
+    source = Path(router.__file__).read_text(encoding='utf-8')
+    assert '_acl_admin_command_' not in source
+    assert 'acl_admin.classify_command.v1' not in source
+    assert 'acl_admin.handle_command.v1' not in source
+    session_index = source.index('session_control = handle_qqma_session_control(')
+    terminal_index = source.index('pre_gate_terminal = _dispatch_fail_closed_terminal_commands(')
+    forward_index = source.index('cfg = load_config()', terminal_index)
+    assert session_index < terminal_index < forward_index
+    original = router.shared_dispatch_configured_fail_closed_terminal_commands
+    try:
+        router.shared_dispatch_configured_fail_closed_terminal_commands = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('unavailable'))
+        assert router._dispatch_fail_closed_terminal_commands({'content': 'ordinary'}, phase='pre_gate') == {
+            'plugin': 'air', 'reply': '当前命令处理配置不可用，请稍后再试。',
+        }
+    finally:
+        router.shared_dispatch_configured_fail_closed_terminal_commands = original
 
 
-def test_router_command_receipt_is_typed_and_unavailable_is_terminal() -> None:
-    handled = {'outcome': 'handled', 'reply': '列表', 'audit_events': []}
-    with Patch(router, '_request_plugin_decision', lambda plugin, operation, payload: handled if operation == ACL_ADMIN_HANDLE_OPERATION else {'outcome': 'recognized'}):
-        assert router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') == ('列表', [])
-    with Patch(router, '_request_plugin_decision', lambda plugin, operation, payload: None if operation == ACL_ADMIN_HANDLE_OPERATION else {'outcome': 'recognized'}):
-        reply, events = router._acl_admin_command_result(content='干部列表', user_id='u1', message_segments=[], bot_self_id='bot') or ('', [])
-    assert reply == '权限管理功能暂不可用，请稍后再试喵。'
-    assert events[0]['event_type'] == 'acl_admin_command_unavailable'
+def test_router_pre_gate_terminal_preserves_authorized_actor_identity() -> None:
+    captured: list[dict] = []
+    original_session = router.handle_qqma_session_control
+    original_dispatch = router.shared_dispatch_configured_fail_closed_terminal_commands
+    try:
+        router.handle_qqma_session_control = lambda **_kwargs: None
+        router.shared_dispatch_configured_fail_closed_terminal_commands = lambda payload, *, phase: (
+            captured.append(dict(payload)) or {
+                'plugin': 'acl_admin', 'reply': '授权团长成功喵。',
+                'audit_events': [{'event_type': 'role_auth_target_updated', 'payload': {'actor_user_id': payload['actor_user_id']}}],
+            }
+        ) if phase == 'pre_gate' else None
+        reply, events = router.handle_message('private', 'master-1', None, '授权团长 123456', message_id='acl-router-actor')
+    finally:
+        router.handle_qqma_session_control = original_session
+        router.shared_dispatch_configured_fail_closed_terminal_commands = original_dispatch
+    assert reply == '授权团长成功喵。'
+    assert captured == [{
+        'scene': 'private', 'user_id': 'master-1', 'actor_user_id': 'master-1', 'group_id': '',
+        'content': '授权团长 123456', 'message_segments': [], 'bot_self_id': router._bot_self_id(),
+        'message_id': 'acl-router-actor',
+    }]
+    assert any(event.get('event_type') == 'role_auth_target_updated' for event in events)
+    assert any(event.get('event_type') == 'fail_closed_terminal_command_handled' for event in events)
 
 
 def test_acl_plugin_owns_non_at_list_only_receipt() -> None:
@@ -114,12 +124,21 @@ def test_configured_acl_admin_target_load_has_no_wotb_dependency() -> None:
     assert manifest.depends_on == []
     assert host.get_plugin('acl_admin') is not None
     assert all(item.name != 'wotb' for item in host.plugins)
+    assert manifest.config['fail_closed_terminal_command'] == {
+        'name': 'acl-administration',
+        'operation': ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION,
+        'order': 10,
+        'phase': 'pre_gate',
+        'candidate_prefixes': ['干部列表', '干部天团', '授权团长', '授权副团长', '撤销团长', '撤销副团长'],
+        'unavailable_reply': '权限管理功能暂不可用，请稍后再试喵。',
+        'unavailable_event_type': 'acl_admin_command_unavailable',
+    }
 
 
 if __name__ == '__main__':
-    test_classifier_is_side_effect_free_and_strict()
-    test_router_classifier_controls_the_wotb_gate_and_unavailable_stays_closed()
-    test_router_command_receipt_is_typed_and_unavailable_is_terminal()
+    test_admitted_terminal_command_is_plugin_owned_and_strict()
+    test_router_uses_only_the_generic_pre_gate_contract()
+    test_router_pre_gate_terminal_preserves_authorized_actor_identity()
     test_acl_plugin_owns_non_at_list_only_receipt()
     test_configured_acl_admin_target_load_has_no_wotb_dependency()
     print('OK: ACL administration plugin boundary')

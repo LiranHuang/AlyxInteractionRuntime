@@ -52,6 +52,11 @@ _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
 _ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context'})
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_BYTES_MAX = 16_384
+_FAIL_CLOSED_TERMINAL_COMMAND_PHASES = frozenset({'pre_gate'})
+_FAIL_CLOSED_TERMINAL_COMMAND_PREFIXES_MAX = 16
+_FAIL_CLOSED_TERMINAL_COMMAND_PREFIX_MAX_CHARS = 96
+_FAIL_CLOSED_TERMINAL_COMMAND_EVENT_TYPE = re.compile(r'^[a-z][a-z0-9_]{0,95}$')
+_FAIL_CLOSED_TERMINAL_COMMAND_CONFIG_REPLY = '当前命令处理配置不可用，请稍后再试。'
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _ROUTER_CAPABILITY_MAX_BYTES = 24_000
 _ROUTER_CAPABILITY_MAX_DEPTH = 12
@@ -98,6 +103,10 @@ class ConfiguredPluginAdmittedMessageActionError(ValueError):
 
 class ConfiguredPluginAdmittedMessageTerminalHandlerError(ValueError):
     """A manifest-declared post-admission terminal handler is malformed or ambiguous."""
+
+
+class ConfiguredPluginFailClosedTerminalCommandError(ValueError):
+    """A manifest-declared fail-closed terminal command is malformed or ambiguous."""
 
 
 class ConfiguredPluginRouterCapabilityError(ValueError):
@@ -1795,6 +1804,125 @@ class PluginHost:
         return None
 
     @classmethod
+    def _validate_fail_closed_terminal_command_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('fail_closed_terminal_command') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        expected = {'name', 'operation', 'order', 'phase', 'candidate_prefixes', 'unavailable_reply', 'unavailable_event_type'}
+        if not isinstance(raw, dict) or set(raw) != expected:
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_spec_invalid:{manifest.name}')
+        name = raw.get('name')
+        operation = raw.get('operation')
+        order = raw.get('order')
+        phase = raw.get('phase')
+        prefixes = raw.get('candidate_prefixes')
+        unavailable_reply = raw.get('unavailable_reply')
+        unavailable_event_type = raw.get('unavailable_event_type')
+        if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_name_invalid:{manifest.name}')
+        if not isinstance(operation, str) or not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_operation_invalid:{manifest.name}')
+        if isinstance(order, bool) or not isinstance(order, int) or not 0 <= order <= 9999:
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_order_invalid:{manifest.name}')
+        if not isinstance(phase, str) or phase not in _FAIL_CLOSED_TERMINAL_COMMAND_PHASES:
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_phase_invalid:{manifest.name}')
+        if (
+            not isinstance(prefixes, list)
+            or not 1 <= len(prefixes) <= _FAIL_CLOSED_TERMINAL_COMMAND_PREFIXES_MAX
+            or any(not isinstance(prefix, str) or not prefix or prefix != prefix.strip() or len(prefix) > _FAIL_CLOSED_TERMINAL_COMMAND_PREFIX_MAX_CHARS for prefix in prefixes)
+            or len(set(prefixes)) != len(prefixes)
+        ):
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_prefixes_invalid:{manifest.name}')
+        if (
+            not isinstance(unavailable_reply, str)
+            or not unavailable_reply.strip()
+            or len(unavailable_reply) > _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS
+            or not isinstance(unavailable_event_type, str)
+            or not _FAIL_CLOSED_TERMINAL_COMMAND_EVENT_TYPE.fullmatch(unavailable_event_type)
+        ):
+            raise ConfiguredPluginFailClosedTerminalCommandError(f'fail_closed_terminal_command_fallback_invalid:{manifest.name}')
+        return {
+            'name': name, 'operation': operation, 'order': order, 'phase': phase,
+            'candidate_prefixes': list(prefixes), 'unavailable_reply': unavailable_reply,
+            'unavailable_event_type': unavailable_event_type,
+        }
+
+    @staticmethod
+    def _fail_closed_terminal_command_response(manifest: PluginManifest, spec: dict[str, Any], payload: Any) -> dict[str, Any]:
+        source = payload if isinstance(payload, dict) else {}
+        return {
+            'plugin': manifest.name,
+            'reply': str(spec['unavailable_reply']),
+            'audit_events': [{
+                'event_type': str(spec['unavailable_event_type']),
+                'payload': {'actor_user_id': str(source.get('user_id') or '')},
+            }],
+        }
+
+    def dispatch_configured_fail_closed_terminal_commands(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
+        """Dispatch a manifest-owned command lane without letting a candidate reach QQMA."""
+        phase_value = str(phase or '').strip()
+        if phase_value not in _FAIL_CLOSED_TERMINAL_COMMAND_PHASES:
+            self.services.audit('configured_fail_closed_terminal_command_phase_invalid', phase=phase_value)
+            return None
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        try:
+            for manifest in self.manifests:
+                spec = self._validate_fail_closed_terminal_command_spec(manifest)
+                if spec is not None and spec['phase'] == phase_value:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginFailClosedTerminalCommandError as exc:
+            self.services.audit('configured_fail_closed_terminal_command_invalid', error=str(exc))
+            return {'plugin': 'air', 'reply': _FAIL_CLOSED_TERMINAL_COMMAND_CONFIG_REPLY, 'audit_events': []}
+        if not declarations:
+            return None
+        names = [item[1]['name'] for item in declarations]
+        operations = [item[1]['operation'] for item in declarations]
+        orders = [item[1]['order'] for item in declarations]
+        prefixes = [prefix for _manifest, spec in declarations for prefix in spec['candidate_prefixes']]
+        if (
+            len(set(names)) != len(names)
+            or len(set(operations)) != len(operations)
+            or len(set(orders)) != len(orders)
+            or len(set(prefixes)) != len(prefixes)
+            or any(first.startswith(second) or second.startswith(first) for index, first in enumerate(prefixes) for second in prefixes[index + 1:])
+        ):
+            self.services.audit('configured_fail_closed_terminal_command_ambiguous', plugins=[item[0].name for item in declarations])
+            return {'plugin': 'air', 'reply': _FAIL_CLOSED_TERMINAL_COMMAND_CONFIG_REPLY, 'audit_events': []}
+        source = payload if isinstance(payload, dict) else {}
+        content = str(source.get('content') or '').strip()
+        candidates = [item for item in declarations if any(content.startswith(prefix) for prefix in item[1]['candidate_prefixes'])]
+        if not candidates:
+            return None
+        manifest, spec = sorted(candidates, key=lambda item: item[1]['order'])[0]
+        fallback = self._fail_closed_terminal_command_response(manifest, spec, source)
+        if not manifest.enabled:
+            self.services.audit('configured_fail_closed_terminal_command_disabled', plugin=manifest.name)
+            return fallback
+        legacy_context = copy.deepcopy(source)
+        legacy_context['_qqa_internal_operation'] = spec['operation']
+        legacy_context['_qqa_internal_payload'] = copy.deepcopy(source)
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', legacy_context))
+        except Exception as exc:
+            self.services.audit('configured_fail_closed_terminal_command_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+            return fallback
+        if result.type == PluginResultType.PASS:
+            self.services.audit('configured_fail_closed_terminal_command_candidate_pass', plugin=manifest.name)
+            return fallback
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str):
+            audit_events = self._normalize_admitted_message_terminal_audit_events(decision.get('audit_events', []))
+            if set(decision) in ({'outcome', 'reply'}, {'outcome', 'reply', 'audit_events'}) and len(decision['reply']) <= _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS and audit_events is not None:
+                response: dict[str, Any] = {'plugin': manifest.name, 'reply': decision['reply']}
+                if audit_events:
+                    response['audit_events'] = audit_events
+                return response
+        self.services.audit('configured_fail_closed_terminal_command_invalid_receipt', plugin=manifest.name)
+        return fallback
+
+    @classmethod
     def _validate_post_normalization_message_gate_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
         raw = manifest.config.get('post_normalization_message_gate') if isinstance(manifest.config, dict) else None
         if raw is None:
@@ -2322,6 +2450,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_terminal_handlers(payload, phase=phase)
+
+    def dispatch_configured_fail_closed_terminal_commands(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
+        return self.host().dispatch_configured_fail_closed_terminal_commands(payload, phase=phase)
 
     def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
         return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)

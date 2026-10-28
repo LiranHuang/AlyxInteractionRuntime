@@ -1051,6 +1051,14 @@ plugins:
   - acl.admin
   state_dir: qq_agent_service/state/plugins/acl_admin
   config:
+    fail_closed_terminal_command:
+      name: acl-administration
+      operation: acl_admin.admitted_command_terminal.v1
+      order: 10
+      phase: pre_gate
+      candidate_prefixes: [干部列表, 干部天团, 授权团长, 授权副团长, 撤销团长, 撤销副团长]
+      unavailable_reply: 权限管理功能暂不可用，请稍后再试喵。
+      unavailable_event_type: acl_admin_command_unavailable
     non_at_handler: {handler_id: acl_admin, order: 12, dispatch: operation, operation: acl_admin.non_at_handle.v1, source: acl_list_non_at, reason: acl_list, mention_sender: false, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled

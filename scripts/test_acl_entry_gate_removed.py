@@ -37,6 +37,7 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
         Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, '_route_plugins', lambda *a, **k: None),
         Patch(router, '_route_named_plugin', lambda *a, **k: None),
+        Patch(router, '_dispatch_fail_closed_terminal_commands', lambda *a, **k: None),
         Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: None),
         Patch(router, '_resolve_router_capability', capability),
         Patch(router, '_emit_plugin_event', lambda *a, **k: None),

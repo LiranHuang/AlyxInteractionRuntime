@@ -1437,6 +1437,63 @@ def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_an
         assert PluginHost([PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': invalid})]).dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
 
 
+def test_configured_fail_closed_terminal_commands_are_targeted_and_candidate_safe():
+    class CommandPlugin:
+        name = 'commands'
+        priority = 1
+
+        def __init__(self, decision, *, raises=False):
+            self.decision = decision
+            self.raises = raises
+            self.payloads = []
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            if self.raises:
+                raise RuntimeError('command_failed')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {
+        'name': 'command-owner', 'operation': 'commands.admitted_terminal.v1', 'order': 10,
+        'phase': 'pre_gate', 'candidate_prefixes': ['manage', 'roles'],
+        'unavailable_reply': 'command unavailable', 'unavailable_event_type': 'command_unavailable',
+    }
+    manifest = PluginManifest(name='commands', module='plugins.commands', config={'fail_closed_terminal_command': spec})
+    plugin = CommandPlugin({'outcome': 'handled', 'reply': 'done', 'audit_events': [{'event_type': 'changed', 'payload': {'id': 'u1'}}]})
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'commands', 'priority': 1})()]
+    payload = {'content': 'ordinary chat', 'user_id': 'u1', 'nested': {'stable': True}}
+    assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate') is None
+    assert plugin.payloads == []
+    payload['content'] = 'manage roles'
+    handled = host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')
+    assert handled == {'plugin': 'commands', 'reply': 'done', 'audit_events': [{'event_type': 'changed', 'payload': {'id': 'u1'}}]}
+    assert len(plugin.payloads) == 1
+    assert plugin.payloads[0]['_qqa_internal_operation'] == 'commands.admitted_terminal.v1'
+    assert plugin.payloads[0]['_qqa_internal_payload'] == {'content': 'manage roles', 'user_id': 'u1', 'nested': {'stable': True}}
+    assert plugin.payloads[0]['nested'] == {'stable': True}
+    payload['nested']['stable'] = False
+    assert plugin.payloads[0]['_qqa_internal_payload']['nested']['stable'] is True
+    plugin.decision = {'outcome': 'pass'}
+    assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate') == {
+        'plugin': 'commands', 'reply': 'command unavailable',
+        'audit_events': [{'event_type': 'command_unavailable', 'payload': {'actor_user_id': 'u1'}}],
+    }
+    plugin.decision = {'outcome': 'handled', 'reply': 'bad', 'audit_events': [{'event_type': '', 'payload': {}}]}
+    assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')['reply'] == 'command unavailable'
+    plugin.raises = True
+    assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')['reply'] == 'command unavailable'
+    disabled = PluginHost([PluginManifest(name='commands', module='plugins.commands', enabled=False, config={'fail_closed_terminal_command': spec})])
+    assert disabled.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')['reply'] == 'command unavailable'
+    invalid = PluginHost([PluginManifest(name='commands', module='plugins.commands', config={'fail_closed_terminal_command': {}})])
+    assert invalid.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')['plugin'] == 'air'
+    duplicate = PluginManifest(name='other', module='plugins.other', config={'fail_closed_terminal_command': {
+        **spec, 'name': 'other-command-owner', 'operation': 'other.admitted_terminal.v1', 'order': 20,
+    }})
+    assert PluginHost([manifest, duplicate]).dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')['plugin'] == 'air'
+    assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='wrong') is None
+
+
 def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     class GatePlugin:
         name = 'moderation'

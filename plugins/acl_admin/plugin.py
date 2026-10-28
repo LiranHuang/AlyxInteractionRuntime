@@ -7,8 +7,7 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
-ACL_ADMIN_CLASSIFY_OPERATION = 'acl_admin.classify_command.v1'
-ACL_ADMIN_HANDLE_OPERATION = 'acl_admin.handle_command.v1'
+ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION = 'acl_admin.admitted_command_terminal.v1'
 ACL_ADMIN_NON_AT_HANDLE_OPERATION = 'acl_admin.non_at_handle.v1'
 
 
@@ -289,14 +288,10 @@ class AclAdminPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         request = dict(payload) if isinstance(payload, dict) else {}
-        if operation == ACL_ADMIN_CLASSIFY_OPERATION:
-            return PluginResult.reply_('', plugin=self.name, payload={'decision': self._classify(request)})
-        if operation == ACL_ADMIN_HANDLE_OPERATION:
-            try:
-                decision = self._handle(request)
-            except Exception as exc:
-                decision = {'outcome': 'failed', 'error': exc.__class__.__name__}
-            return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
+        if operation == ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION:
+            if self._classify(request) == {'outcome': 'pass'}:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self._handle(request)})
         if operation == ACL_ADMIN_NON_AT_HANDLE_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self._non_at_handle(request)})
         return PluginResult.pass_(plugin=self.name)
