@@ -982,7 +982,7 @@ def test_mirror_suppresses_proactive_topic_interim_outputs():
             'run_id': run_id,
             'task_type': 'group_proactive_topic',
             'speaker_user_id': '',
-            'reply_delivery': {'proactive_group_topic': True},
+            'reply_delivery': {'proactive_group_topic': True, 'final_reply_only': True},
         }
         _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}

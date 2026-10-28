@@ -36,9 +36,6 @@ SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MACHINE_TASK_OUTPUT_SUPPRESSED_TYPES = {
     'join_request_review',
 }
-INTERIM_OUTPUT_SUPPRESSED_TYPES = {
-    'group_proactive_topic',
-}
 JOIN_REQUEST_REVIEW_DECISIONS = {'approve', 'manual_review', 'reject'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
     'no further action needed',
@@ -535,9 +532,6 @@ def _inferred_interim_run_id(active_run_ids: list[str], output_run_id: str, turn
 
 
 def _turn_requires_final_reply_only(turn_context: dict[str, Any] | None) -> bool:
-    task_type = str((turn_context or {}).get('task_type') or '').strip()
-    if task_type in INTERIM_OUTPUT_SUPPRESSED_TYPES:
-        return True
     delivery = (turn_context or {}).get('reply_delivery') if isinstance((turn_context or {}).get('reply_delivery'), dict) else {}
     return bool(delivery.get('final_reply_only'))
 

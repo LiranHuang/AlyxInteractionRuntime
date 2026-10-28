@@ -1055,9 +1055,6 @@ def _should_force_direct_image_read(payload: dict[str, Any]) -> bool:
 
 
 def _requires_final_reply_only(payload: dict[str, Any]) -> bool:
-    task_type = str((payload or {}).get('task_type') or '').strip()
-    if task_type == 'group_proactive_topic':
-        return True
     return bool(_image_facts_for_payload(payload))
 
 

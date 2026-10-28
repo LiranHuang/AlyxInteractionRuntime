@@ -531,12 +531,36 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
 
 
+def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
+    from qq_agent_service.app import plugin_dispatch
+
+    monkeypatch.setattr(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', None)
+    payload = scheduler._topic_payload('10002', {'batch_id': 'batch1', 'batch_message_ids': ['123456']})
+    payload['disable_route_polling'] = True
+    recorded = []
+    monkeypatch.setattr(openclaw_persistent_backend, '_cfg', lambda: {'worker_mode': 'server', 'worker_url': 'http://worker'})
+    monkeypatch.setattr(openclaw_persistent_backend, '_run_server_worker', lambda *_args: {'ok': True, 'reply_suppressed': True, 'run_id': 'run1'})
+    monkeypatch.setattr(openclaw_persistent_backend, '_pin_configured_group_session_model', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(openclaw_persistent_backend, 'record_turn', lambda **kwargs: recorded.append(kwargs))
+    monkeypatch.setattr(openclaw_persistent_backend, '_log', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda *_args, **_kwargs: [])
+    result = openclaw_persistent_backend.generate_reply_via_persistent_session(payload, 1)
+    assert result['reply_suppressed'] is True
+    assert len(recorded) == 1 and recorded[0]['reply_delivery']['final_reply_only'] is True
+    assert qqma_session_mirror._turn_requires_final_reply_only(recorded[0])
+
+
 def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     active_recent = _recent('1072756612')
     active_recent['batch_id'] = 'qqma-g10-1072756612-test-2'
     active_recent['batch_message_ids'] = ['9001', '9002']
     active = scheduler._topic_payload('1072756612', active_recent)
     active_again = scheduler._topic_payload('1072756612', active_recent)
+    assert active['reply_delivery']['final_reply_only'] is True
+    assert not openclaw_persistent_backend._requires_final_reply_only({'task_type': 'group_proactive_topic'})
+    assert openclaw_persistent_backend._requires_final_reply_only({'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/image.jpg'}]})
+    assert not qqma_session_mirror._turn_requires_final_reply_only({'task_type': 'group_proactive_topic'})
+    assert qqma_session_mirror._turn_requires_final_reply_only({'reply_delivery': active['reply_delivery']})
 
     active_topic = active['group_proactive_topic']
     assert active_topic['decision_mode'] == 'sealed_batch_pseudorandom_topic_gate'
