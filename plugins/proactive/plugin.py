@@ -26,6 +26,8 @@ class ProactivePlugin:
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
             arsenal_catalog_service=services.plugin_service('arsenal'),
+            arsenal_recharge_service=services.plugin_service('arsenal'),
+            economy_service=services.plugin_service('economy'),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:

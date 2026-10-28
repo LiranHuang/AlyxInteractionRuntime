@@ -17,8 +17,6 @@ from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
-from qq_agent_service.app import qqma_recharge_watchdog
-from qq_agent_service.app import merit_economy
 from plugins.pocket_palou import runtime as pocket_palou
 from plugins.farm import runtime as ironblood_farm
 from plugins.alyx_daily_welfare import runtime as alyx_daily_welfare
@@ -33,6 +31,8 @@ _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 _ARSENAL_CATALOG_SERVICE: Any | None = None
+_ARSENAL_RECHARGE_SERVICE: Any | None = None
+_ECONOMY_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 TICK_SECONDS = 15
@@ -1232,33 +1232,6 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
     }]
 
 
-def _process_weekly_user_asset_tax(data: dict[str, Any]) -> dict[str, Any]:
-    state = data.setdefault('weekly_user_asset_tax', {})
-    if not isinstance(state, dict):
-        state = {}
-        data['weekly_user_asset_tax'] = state
-    week_id = merit_economy.current_user_asset_tax_week_id()
-    if str(state.get('last_completed_week_id') or '') == week_id:
-        return data
-    try:
-        result = merit_economy.settle_weekly_user_asset_tax(week_id)
-        if result.get('ok'):
-            state['last_completed_week_id'] = week_id
-            state['last_result'] = {
-                'week_id': week_id,
-                'already_settled': bool(result.get('already_settled')),
-                'taxed_count': int(result.get('taxed_count') or 0),
-                'skipped_count': int(result.get('skipped_count') or 0),
-                'total_tax': int(result.get('total_tax') or 0),
-            }
-        else:
-            state['last_error'] = str(result.get('reason') or 'unknown')[:200]
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        audit('weekly_user_asset_tax_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-    return data
-
-
 def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[str, Any]:
     state = data.setdefault('arsenal_catalog_update', {})
     if not isinstance(state, dict):
@@ -1336,15 +1309,20 @@ def configure(
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     arsenal_catalog_service: Any | None = None,
+    arsenal_recharge_service: Any | None = None,
+    economy_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
-    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _ARSENAL_CATALOG_SERVICE
+    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
+    global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
     )
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
+    _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
+    _ECONOMY_SERVICE = economy_service
 
 
 def _arsenal_catalog_service() -> Any:
@@ -1352,6 +1330,33 @@ def _arsenal_catalog_service() -> Any:
     if service is None:
         raise RuntimeError('arsenal_catalog_service_unavailable')
     return service
+
+
+def _arsenal_recharge_service() -> Any:
+    service = _ARSENAL_RECHARGE_SERVICE
+    if service is None:
+        raise RuntimeError('arsenal_recharge_service_unavailable')
+    return service
+
+
+def _economy_service() -> Any:
+    service = _ECONOMY_SERVICE
+    if service is None:
+        raise RuntimeError('economy_service_unavailable')
+    return service
+
+
+def _run_plugin_maintenance(name: str, operation: Callable[[], Any]) -> dict[str, Any]:
+    """Run one plugin-owned maintenance operation without importing its domain."""
+    try:
+        result = operation()
+    except Exception as exc:
+        audit('plugin_maintenance_failed', plugin_operation=name, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        return {'ok': False, 'plugin_operation': name, 'error': f'{exc.__class__.__name__}: {str(exc)[:180]}'}
+    if not isinstance(result, dict):
+        audit('plugin_maintenance_invalid_result', plugin_operation=name, result_type=type(result).__name__)
+        return {'ok': False, 'plugin_operation': name, 'error': 'invalid_plugin_maintenance_result'}
+    return dict(result)
 
 
 def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
@@ -1927,21 +1932,40 @@ def run_once() -> dict[str, Any]:
         maintenance_work, lifecycle_result = _process_l2_lifecycle_maintenance(maintenance_work, now)
         maintenance_work, reliability_result = _process_memory_reliability_controls(maintenance_work, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()
-        recharge_watchdog = qqma_recharge_watchdog.run_once(now=now)
+        recharge_watchdog = _run_plugin_maintenance(
+            'arsenal.recharge_watchdog.v1',
+            lambda: _arsenal_recharge_service().run_recharge_watchdog(now=now),
+        )
+        economy_maintenance = _run_plugin_maintenance(
+            'economy.weekly_user_asset_tax.v1',
+            _economy_service().run_weekly_user_asset_tax,
+        )
         with _LOCK:
             data = _merge_processed_group_batches(_read_state(), batch_work)
             data = _merge_maintenance_state(maintenance_base, maintenance_work, data)
             data.pop('followups', None)
             data.pop('activity', None)
             data.pop('groups', None)
-            data = _process_weekly_user_asset_tax(data)
             data = _process_arsenal_catalog_update(data, now)
             data = _process_farm_crop_reminders(data)
             data = _process_pocket_palou_work(data)
             data = _process_pocket_palou_legendary(data)
             data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
             _write_state(data)
-    return {'group_tick_batches': group_batch_result, 'alyx_daily_welfare': alyx_welfare_result, 'memory_build': memory_build_result, 'l3_build': l3_build_result, 'l2_lifecycle': lifecycle_result, 'memory_reliability': reliability_result, 'l2_shadow_recall': l2_shadow_result, **recharge_watchdog}
+    return {
+        'group_tick_batches': group_batch_result,
+        'alyx_daily_welfare': alyx_welfare_result,
+        'memory_build': memory_build_result,
+        'l3_build': l3_build_result,
+        'l2_lifecycle': lifecycle_result,
+        'memory_reliability': reliability_result,
+        'l2_shadow_recall': l2_shadow_result,
+        **recharge_watchdog,
+        'plugin_maintenance': {
+            'arsenal_recharge_watchdog': recharge_watchdog,
+            'economy_weekly_user_asset_tax': economy_maintenance,
+        },
+    }
 
 
 def _loop() -> None:

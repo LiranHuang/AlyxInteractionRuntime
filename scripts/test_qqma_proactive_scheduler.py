@@ -36,6 +36,33 @@ class Patch:
         setattr(self.obj, self.name, self.old)
 
 
+class _ArsenalCatalogTestService:
+    """Plugin-owned catalog service fixture; never import the retired core flow."""
+
+    @staticmethod
+    def active_catalog_run_id() -> str:
+        return ''
+
+    @staticmethod
+    def catalog_run_finalized(_run_id: str) -> bool:
+        return False
+
+    @staticmethod
+    def successful_catalog_run_for_beijing_date(_date_key: str, **_window) -> str:
+        return ''
+
+    @staticmethod
+    def start_catalog_update() -> dict:
+        return {'started': False, 'submitted': False}
+
+    def start_scheduled_catalog_update(self) -> dict:
+        return self.start_catalog_update()
+
+
+scheduler.arsenal_catalog_update_flow = _ArsenalCatalogTestService()
+scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
+
+
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
     stack.enter_context(Patch(scheduler, '_process_farm_crop_reminders', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
@@ -128,6 +155,7 @@ def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
     calls: list[dict] = []
+    scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
     monday_1510_bj = datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp()
     data: dict = {}
     with contextlib.ExitStack() as stack:
@@ -403,7 +431,7 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
         data = json.loads(state_path.read_text(encoding='utf-8'))
@@ -510,6 +538,9 @@ def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None
     calls: list[str] = []
 
     class FakeEconomy:
+        def __init__(self) -> None:
+            self.last_week_id = ''
+
         @staticmethod
         def current_user_asset_tax_week_id():
             return '2026-W28'
@@ -519,13 +550,27 @@ def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None
             calls.append(week_id)
             return {'ok': True, 'week_id': week_id, 'taxed_count': 2, 'skipped_count': 0, 'total_tax': 15}
 
-    with Patch(scheduler, 'merit_economy', FakeEconomy):
-        data = scheduler._process_weekly_user_asset_tax({})
-        data = scheduler._process_weekly_user_asset_tax(data)
+        def run_weekly_user_asset_tax(self):
+            week_id = self.current_user_asset_tax_week_id()
+            if self.last_week_id == week_id:
+                return {'ok': True, 'week_id': week_id, 'skipped': True}
+            result = self.settle_weekly_user_asset_tax(week_id)
+            if result.get('ok'):
+                self.last_week_id = week_id
+            return result
+
+    fake_economy = FakeEconomy()
+    with Patch(scheduler, '_ECONOMY_SERVICE', fake_economy):
+        first = scheduler._run_plugin_maintenance(
+            'economy.weekly_user_asset_tax.v1', scheduler._economy_service().run_weekly_user_asset_tax
+        )
+        second = scheduler._run_plugin_maintenance(
+            'economy.weekly_user_asset_tax.v1', scheduler._economy_service().run_weekly_user_asset_tax
+        )
 
     assert calls == ['2026-W28']
-    assert data['weekly_user_asset_tax']['last_completed_week_id'] == '2026-W28'
-    assert data['weekly_user_asset_tax']['last_result']['total_tax'] == 15
+    assert first['total_tax'] == 15
+    assert second['skipped'] is True
 
 
 def test_mirror_ignores_reply_delivery_mentions_without_json_user() -> None:
@@ -957,7 +1002,7 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         _patch_noop_non_topic_ticks(stack)
 
@@ -1043,7 +1088,7 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
@@ -1394,7 +1439,7 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         _patch_noop_non_topic_ticks(stack)
 
@@ -1449,7 +1494,7 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_process_weekly_user_asset_tax', lambda data: data))
+        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         _patch_noop_non_topic_ticks(stack)
 

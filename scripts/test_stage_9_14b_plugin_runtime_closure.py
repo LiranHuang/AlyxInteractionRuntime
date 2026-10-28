@@ -169,11 +169,16 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     proactive_runtime = (ROOT / 'plugins/proactive/runtime.py').read_text(encoding='utf-8')
     arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
     manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
-    assert 'arsenal_catalog_update_flow' not in proactive_runtime
+    for forbidden in ('arsenal_catalog_update_flow', 'qqma_recharge_watchdog', 'merit_economy'):
+        assert forbidden not in proactive_runtime
     assert "services.plugin_service('arsenal')" in proactive_plugin
+    assert "services.plugin_service('economy')" in proactive_plugin
     assert 'def _arsenal_catalog_service(' in proactive_runtime
+    assert 'def _arsenal_recharge_service(' in proactive_runtime
+    assert 'def _economy_service(' in proactive_runtime
     assert 'def start_scheduled_catalog_update(' in arsenal
-    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal' in manifest
+    assert 'def run_recharge_watchdog(' in arsenal
+    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal\n  - economy' in manifest
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:

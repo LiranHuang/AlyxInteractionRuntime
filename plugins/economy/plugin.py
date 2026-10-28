@@ -81,6 +81,7 @@ class EconomyPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self._weekly_user_asset_tax_week_id = ''
         group_level_quota.configure(framework=self.services.framework)
 
     def setup(self, services: PluginServices) -> None:
@@ -202,6 +203,19 @@ class EconomyPlugin:
             and str(row.get('reason') or '').startswith(prefix)
             for row in read_ledger_for_user(uid, limit=bounded_limit)
         )
+
+    def run_weekly_user_asset_tax(self) -> dict[str, Any]:
+        """Run Economy's idempotent weekly asset-tax settlement at most once per process week."""
+        from qq_agent_service.app import merit_economy
+        week_id = merit_economy.current_user_asset_tax_week_id()
+        if self._weekly_user_asset_tax_week_id == week_id:
+            return {'ok': True, 'week_id': week_id, 'skipped': True, 'reason': 'already_processed_this_runtime'}
+        result = merit_economy.settle_weekly_user_asset_tax(week_id)
+        if not isinstance(result, dict):
+            raise RuntimeError('weekly_user_asset_tax_result_invalid')
+        if result.get('ok'):
+            self._weekly_user_asset_tax_week_id = week_id
+        return dict(result)
 
     def group_enabled(self, group_id: str | int | None) -> bool:
         """Return whether this group has explicitly enabled the economy plugin."""

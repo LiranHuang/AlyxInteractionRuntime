@@ -363,8 +363,7 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
          patch.object(scheduler, '_process_l2_lifecycle_maintenance', slow_lifecycle), \
          patch.object(scheduler, '_process_memory_reliability_controls', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}), \
-         patch.object(scheduler.qqma_recharge_watchdog, 'run_once', lambda **_kwargs: {}), \
-         patch.object(scheduler, '_process_weekly_user_asset_tax', lambda data: data), \
+         patch.object(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}), \
          patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data), \
          patch.object(scheduler, '_process_farm_crop_reminders', lambda data: data), \
          patch.object(scheduler, '_process_pocket_palou_work', lambda data: data), \

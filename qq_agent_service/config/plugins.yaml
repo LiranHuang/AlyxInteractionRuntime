@@ -879,6 +879,7 @@ plugins:
   enabled: true
   depends_on:
   - arsenal
+  - economy
   permissions:
   - proactive.schedule
   - proactive.memory_maintenance
