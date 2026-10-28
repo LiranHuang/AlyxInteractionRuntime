@@ -6,7 +6,7 @@ import base64
 import os
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 
 
@@ -17,8 +17,13 @@ def public_asset_base_url() -> str:
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
 
-def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '') -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
+def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '', file_mount: Mapping[str, Any] | None = None) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
     """Return the selected SnowLuma provider's outbound action surface."""
+    mount = dict(file_mount or {})
+    source_root = PurePosixPath(str(mount.get('source_root') or ''))
+    local_root = Path(str(mount.get('local_root') or ''))
+    if mount and (not source_root.is_absolute() or '..' in source_root.parts or not local_root.is_absolute()):
+        raise ValueError('snowluma_file_mount_invalid')
     def expected_generation(payload: Mapping[str, Any]) -> int | None:
         context = payload.get('delivery_context') if isinstance(payload.get('delivery_context'), Mapping) else {}
         value = context.get('snowluma_account_generation')
@@ -52,6 +57,15 @@ def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '') -
                 return {'ok': False, 'error': 'snowluma_file_unavailable', 'body': response.get('body', {}) if isinstance(response, Mapping) else {}}
             if source.startswith(('http://', 'https://')):
                 return {'ok': True, 'source_kind': 'url', 'source': source, 'file_name': file_name}
+            if mount:
+                remote_path = PurePosixPath(source)
+                if not remote_path.is_absolute() or '..' in remote_path.parts or not remote_path.is_relative_to(source_root):
+                    return {'ok': False, 'error': 'snowluma_file_outside_mount'}
+                root = local_root.resolve()
+                mapped = (root / Path(*remote_path.relative_to(source_root).parts)).resolve()
+                if not mapped.is_relative_to(root) or not mapped.is_file():
+                    return {'ok': False, 'error': 'snowluma_file_not_mounted'}
+                return {'ok': True, 'source_kind': 'host_file', 'source': str(mapped), 'file_name': file_name}
             source_path = Path(source)
             if source_path.exists() and source_path.is_file():
                 return {'ok': True, 'source_kind': 'host_file', 'source': str(source_path.resolve()), 'file_name': file_name}

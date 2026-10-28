@@ -128,6 +128,44 @@ def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
     for runtime, container in zip(runtimes, ('snow-one', 'snow-two')):
         result = runtime.perform_action('resolve_inbound_file', file_id='id', destination=str(tmp_path / (container + '.txt')))
         assert result['ok'] and calls[-1][1:3] == ['exec', container] and calls[-1][-1] == '/unshared/file.txt'
+    (tmp_path / 'file.txt').write_text('mounted', encoding='utf-8')
+    config.write_text('snowluma:\n  file_mount:\n    source_root: /unshared\n    local_root: ' + str(tmp_path) + '\n  auth: {enabled: false, header_name: Authorization, token: ""}\n', encoding='utf-8')
+    runtime = adapter_runtime.build_qq_adapter_runtime(public_asset_url_resolver=lambda *_args: None, adapter_id='snowluma')
+    result = runtime.perform_action('resolve_inbound_file', file_id='id')
+    assert Path(result['source']).read_text(encoding='utf-8') == 'mounted'
+
+
+def test_snowluma_file_mount_is_instance_scoped_and_confined(tmp_path, monkeypatch):
+    from app.adapters import snowluma_adapter
+
+    class Client:
+        source = '/app/files/message.txt'
+        def get_file(self, _file_id):
+            return {'ok': True, 'body': {'data': {'file': self.source}}}
+
+    client = Client()
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.mkdir(); second.mkdir()
+    (first / 'message.txt').write_text('first', encoding='utf-8')
+    (second / 'message.txt').write_text('second', encoding='utf-8')
+    def no_docker(*_args, **_kwargs):
+        raise AssertionError('mapped files must not invoke docker')
+    monkeypatch.setattr(snowluma_adapter.subprocess, 'run', no_docker)
+    for root, expected in ((first, 'first'), (second, 'second')):
+        dispatcher = build_snowluma_action_dispatcher(client, file_mount={'source_root': '/app/files', 'local_root': str(root)})
+        receipt = dispatcher('resolve_inbound_file', {'file_id': '1'})
+        assert receipt['ok'] and Path(receipt['source']).read_text(encoding='utf-8') == expected
+        client.source = '/app/files/../other.txt'
+        assert dispatcher('resolve_inbound_file', {'file_id': '1'})['error'] == 'snowluma_file_outside_mount'
+        client.source = '/app/files2/message.txt'
+        assert dispatcher('resolve_inbound_file', {'file_id': '1'})['error'] == 'snowluma_file_outside_mount'
+        client.source = '/app/files/missing.txt'
+        assert dispatcher('resolve_inbound_file', {'file_id': '1'})['error'] == 'snowluma_file_not_mounted'
+        client.source = '/app/files/message.txt'
+    (first / 'escape.txt').symlink_to(second / 'message.txt')
+    client.source = '/app/files/escape.txt'
+    dispatcher = build_snowluma_action_dispatcher(client, file_mount={'source_root': '/app/files', 'local_root': str(first)})
+    assert dispatcher('resolve_inbound_file', {'file_id': '1'})['error'] == 'snowluma_file_not_mounted'
 
 
 if __name__ == '__main__':

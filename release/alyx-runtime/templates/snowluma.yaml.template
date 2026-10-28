@@ -1,6 +1,9 @@
 # External SnowLuma adapter template. Fill instance-local values outside Git.
 snowluma:
   container_name: ''  # Required only when resolving files inside a local SnowLuma container.
+  # Optional: mount the SnowLuma file directory read-only into this AIR instance,
+  # then map its SnowLuma path to the corresponding AIR container path.
+  # file_mount: {source_root: '/app/data/files', local_root: '/run/alyx/snowluma-files'}
   auth:
     enabled: true
     header_name: Authorization
