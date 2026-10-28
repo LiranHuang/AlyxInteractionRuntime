@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -12,22 +11,13 @@ from typing import Any
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
-from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root, load_runtime_config
+from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, load_runtime_config
 from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-MEMORY_DIR = get_qqmanager_memory_root()
 KNOWLEDGE_BASE_DIR = get_qqmanager_memory_knowledge_root()
 KNOWLEDGE_MANIFEST_PATH = KNOWLEDGE_BASE_DIR / 'manifest.json'
 KNOWLEDGE_ALIASES_PATH = KNOWLEDGE_BASE_DIR / 'aliases.json'
-LONG_TERM_PATH = MEMORY_DIR / 'long_term_memory.json'
-USER_PATH = MEMORY_DIR / 'user_profiles.json'
-GROUP_PATH = MEMORY_DIR / 'group_summaries.json'
-PERSONA_PATH = MEMORY_DIR / 'persona_memory.json'
-GROUP_PROFILE_PATH = MEMORY_DIR / 'group_profile.json'
-LONG_TERM_STATE_PATH = SERVICE_ROOT / 'state/long_term_update_state.json'
-LONG_TERM_UPDATE_INTERVAL_SECONDS = 1800
-SENSITIVE_TERMS = ['密码', 'token', 'api key', 'apikey', '密钥', '地址', '/home/', '127.0.0.1', '端口', 'IP', 'ip']
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 KNOWLEDGE_REBUILD_COMMANDS = {'重建知识库索引'}
@@ -113,227 +103,12 @@ def _load_json(path: Path) -> dict:
         return {}
 
 
-def _save_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-
-
 def get_cached_reply(content: str, task_type: str, knowledge_context_hash: str | None = None, is_knowledge_query: bool = False, skip_cache: bool = False) -> dict | None:
     return None
 
 
 def set_cached_reply(content: str, task_type: str, reply: dict, knowledge_context_hash: str | None = None, skip_cache: bool = False) -> None:
     return
-
-
-def ensure_memory_files() -> None:
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
-    defaults = {
-        LONG_TERM_PATH: '{}',
-        USER_PATH: '{}',
-        GROUP_PATH: '{}',
-        PERSONA_PATH: json.dumps({
-            'alyx_style': {
-                'identity': 'Alyx，轻松自然、略带傲娇感的猫猫助手',
-                'tone': '轻松、自然、有人味，偶尔带一点喵，但不过量',
-                'style_notes': ['回答像群里一个人，不像客服'],
-                'interaction_patterns': ['短聊时简短自然', '解释类问题用2到4句说清楚'],
-                'common_topics': [],
-            },
-            'group_persona_overrides': {},
-            'user_notes': {},
-            'last_summary_message_count': 0,
-            'last_updated': '',
-        }, ensure_ascii=False, indent=2),
-        GROUP_PROFILE_PATH: json.dumps({'groups': {}}, ensure_ascii=False, indent=2),
-    }
-    for path, content in defaults.items():
-        if not path.exists():
-            path.write_text(content, encoding='utf-8')
-
-
-def _is_sensitive(text: str) -> bool:
-    lowered = str(text or '')
-    return any(term in lowered for term in SENSITIVE_TERMS)
-
-
-def _clean_persona_text(value: Any, max_chars: int = 200) -> str:
-    text = str(value or '').strip()
-    if not text:
-        return ''
-    if _is_sensitive(text):
-        return ''
-    text = re.sub(r'\s+', ' ', text)
-    return text[:max_chars]
-
-
-def _truncate_list(values: list[str], limit: int = 10, max_chars: int = 200) -> list[str]:
-    cleaned = []
-    for value in values:
-        text = _clean_persona_text(value, max_chars=max_chars)
-        if text and text not in cleaned:
-            cleaned.append(text)
-    return cleaned[:limit]
-
-
-def _persona_values(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [str(item or '') for item in value]
-    if isinstance(value, str):
-        return [value]
-    return []
-
-
-def build_memory_context(user_id: str, group_id: str) -> dict:
-    ensure_memory_files()
-    persona = _load_json(PERSONA_PATH)
-    group_profiles = _load_json(GROUP_PROFILE_PATH).get('groups', {})
-    group_profile = group_profiles.get(group_id, {}) if isinstance(group_profiles, dict) else {}
-    alyx_style = persona.get('alyx_style', {}) if isinstance(persona, dict) else {}
-    group_override = persona.get('group_persona_overrides', {}).get(group_id, {}) if isinstance(persona.get('group_persona_overrides', {}), dict) else {}
-    user_note = persona.get('user_notes', {}).get(user_id, '') if isinstance(persona.get('user_notes', {}), dict) else ''
-    tone = _clean_persona_text(group_override.get('tone') or group_profile.get('tone') or alyx_style.get('tone') or '', max_chars=120)
-    identity_notes = _truncate_list(_persona_values(group_override.get('identity') or alyx_style.get('identity')), limit=99, max_chars=9999)
-    relationship_notes = _truncate_list(_persona_values(group_override.get('relationship') or alyx_style.get('relationship')), limit=10, max_chars=300)
-    topics = _truncate_list(list(group_override.get('common_topics', []) or group_profile.get('common_topics', []) or alyx_style.get('common_topics', []) or []), limit=10, max_chars=120)
-    style_notes = _truncate_list(list(group_override.get('style_notes', []) or group_profile.get('style_notes', []) or alyx_style.get('style_notes', []) or []), limit=10, max_chars=300)
-    interaction_patterns = _truncate_list(list(group_override.get('interaction_patterns', []) or group_profile.get('interaction_patterns', []) or alyx_style.get('interaction_patterns', []) or []), limit=10, max_chars=300)
-    persona_parts = [f"你是Alyx，{tone or '猫猫助手'}"]
-    if identity_notes:
-        persona_parts.append('设定：' + '、'.join(identity_notes))
-    if relationship_notes:
-        persona_parts.append('关系：' + '、'.join(relationship_notes))
-    if topics:
-        persona_parts.append('本群常聊：' + '、'.join(topics))
-    if style_notes:
-        persona_parts.append(f"风格上注意{'、'.join(style_notes)}")
-    if interaction_patterns:
-        persona_parts.append(f"常见互动方式是{'、'.join(interaction_patterns)}")
-    if user_note:
-        cleaned_user_note = _clean_persona_text(user_note, max_chars=160)
-        if cleaned_user_note:
-            persona_parts.append(f"当前用户偏好：{cleaned_user_note}")
-    persona_context = '。'.join(part.strip('。') for part in persona_parts if part) + '。'
-    return {
-        'persona_context': persona_context[:9999],
-        'tone': tone,
-        'common_topics': topics,
-        'style_notes': style_notes,
-        'interaction_patterns': interaction_patterns,
-    }
-
-
-def update_persona_memory(messages: list[dict], group_id: str, user_id: str) -> None:
-    ensure_memory_files()
-    if len(messages) < 30:
-        return
-    persona = _load_json(PERSONA_PATH)
-    group_profiles_root = _load_json(GROUP_PROFILE_PATH)
-    if not isinstance(group_profiles_root.get('groups'), dict):
-        group_profiles_root['groups'] = {}
-    group_profiles = group_profiles_root['groups']
-    current = group_profiles.get(group_id, {}) if isinstance(group_profiles.get(group_id), dict) else {}
-    combined = ' '.join(str(item.get('content', '') or '') for item in messages[-50:] if isinstance(item, dict))
-    topic_candidates = []
-    for token in ['AI', '机器人', '控制', 'UFO', '游戏', '电影', '电视剧', '新闻']:
-        if token.lower() in combined.lower() or token in combined:
-            topic_candidates.append(token)
-    tone = current.get('tone') or ('轻松技术向' if any(token in topic_candidates for token in ['AI', '机器人', '控制']) else '轻松自然')
-    style_notes = _truncate_list(list(current.get('style_notes', []) or ['像群里一个人，不像客服', '不机械重复固定句式']))
-    interaction_patterns = _truncate_list(list(current.get('interaction_patterns', []) or ['短聊时自然接话', '解释类用2到4句']))
-    group_profiles[group_id] = {
-        'tone': tone[:40],
-        'common_topics': _truncate_list(topic_candidates, 5),
-        'style_notes': style_notes,
-        'interaction_patterns': interaction_patterns,
-        'last_user_id': user_id,
-        'updated_from_messages': min(len(messages), 50),
-    }
-    persona['last_summary_message_count'] = len(messages)
-    persona['last_updated'] = str(int(time.time()))
-    _save_json(GROUP_PROFILE_PATH, group_profiles_root)
-    _save_json(PERSONA_PATH, persona)
-
-
-def _normalize_memory_text(text: str) -> str:
-    value = str(text or '').strip().lower()
-    filtered = []
-    for ch in value:
-        if ch.isalnum() or '\u4e00' <= ch <= '\u9fff':
-            filtered.append(ch)
-    return ''.join(filtered)
-
-
-def _similarity_ratio(a: str, b: str) -> float:
-    if not a or not b:
-        return 0.0
-    a_set = set(a)
-    b_set = set(b)
-    overlap = len(a_set & b_set)
-    denom = max(len(a_set | b_set), 1)
-    return overlap / denom
-
-
-def _merge_similar_summary(existing: str, incoming: str) -> str:
-    old_parts = [part.strip() for part in str(existing or '').split('；') if part.strip()]
-    new_parts = [part.strip() for part in str(incoming or '').split('；') if part.strip()]
-    merged = list(old_parts)
-    normalized_existing = [_normalize_memory_text(part) for part in old_parts]
-    for part in new_parts:
-        normalized_part = _normalize_memory_text(part)
-        if not normalized_part:
-            continue
-        duplicate = False
-        for old_norm in normalized_existing:
-            if normalized_part == old_norm or normalized_part in old_norm or old_norm in normalized_part or _similarity_ratio(normalized_part, old_norm) >= 0.78:
-                duplicate = True
-                break
-        if not duplicate:
-            merged.append(part[:40])
-            normalized_existing.append(normalized_part)
-    return '；'.join(merged)[:150]
-
-
-def update_recent_summary(group_id: str, user_id: str, turns: list[dict]) -> None:
-    summary = '；'.join(str(item.get('content', '')).strip()[:40] for item in turns[-6:] if item.get('content'))[:150]
-    conv = _load_json(LONG_TERM_PATH)
-    key = f'{group_id}:{user_id}'
-    existing = str(conv.get(key, '') or '')
-    if _normalize_memory_text(existing) == _normalize_memory_text(summary):
-        return
-    merged = _merge_similar_summary(existing, summary)
-    if _normalize_memory_text(existing) == _normalize_memory_text(merged):
-        return
-    conv[key] = merged
-    _save_json(LONG_TERM_PATH, conv)
-
-
-def _build_long_term_key(group_id: str, user_id: str) -> str:
-    return f'{group_id}:{user_id}' if str(group_id or '').strip() else f'private:{user_id}'
-
-
-def maybe_periodic_long_term_update(group_id: str, user_id: str, turns: list[dict]) -> bool:
-    if len(turns) < 4:
-        return False
-    state = _load_json(LONG_TERM_STATE_PATH)
-    key = _build_long_term_key(group_id, user_id)
-    now = int(time.time())
-    last_ts = int(state.get(key, 0) or 0)
-    if now - last_ts < LONG_TERM_UPDATE_INTERVAL_SECONDS:
-        return False
-    update_recent_summary(group_id, user_id, turns)
-    state[key] = now
-    _save_json(LONG_TERM_STATE_PATH, state)
-    _log('long_term_memory_periodic_update', {'memory_key': key, 'turn_count': len(turns), 'interval_seconds': LONG_TERM_UPDATE_INTERVAL_SECONDS})
-    return True
-
-
-def read_memory_reply(user_id: str, group_id: str) -> str:
-    memory = build_memory_context(user_id, group_id)
-    persona_context = str(memory.get('persona_context', '') or '')
-    if not persona_context:
-        return '我还没形成什么稳定印象喵。'
-    return ('我现在记得的是：' + persona_context)[:140]
 
 
 def rebuild_knowledge_manifest() -> dict:
@@ -920,7 +695,6 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
         count = len(manifest.get('documents', []) or [])
         return f"知识库索引已重建喵，共收录 {count} 个文档，{kb_stats.get('chunks_indexed', 0)} 个片段。", audit_events
 
-    update_persona_memory(recent, group_id, user_id)
     knowledge_mode = _knowledge_mode()
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120]}})
     if str(group_id or '').strip() and _looks_like_knowledge_query_for_gate(content) and not is_feature_enabled(group_id, 'knowledge'):
@@ -1051,8 +825,4 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
             audit_events.append({'event_type': 'knowledge_rewrite_accepted', 'payload': {'chars': len(str(result.get('reply', '') or ''))}})
             audit_events.append({'event_type': 'knowledge_answer_validated', 'payload': {'valid': True}})
     audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend}})
-    if len(recent) >= 20:
-        update_recent_summary(group_id, user_id, recent)
-    if maybe_periodic_long_term_update(group_id, user_id, recent):
-        audit_events.append({'event_type': 'long_term_memory_periodic_update', 'payload': {'group_id': group_id, 'user_id': user_id}})
     return str(result.get('reply', '') or FALLBACK_REPLY['reply']), audit_events

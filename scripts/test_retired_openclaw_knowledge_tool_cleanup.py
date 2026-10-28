@@ -88,6 +88,18 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     assert '不可用' in reply
 
 
+def test_legacy_manager_dialogue_does_not_write_retired_memory(monkeypatch) -> None:
+    from qq_agent_service.app import manager_core
+
+    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'native_tool'}})
+    monkeypatch.setattr(manager_core, '_knowledge_trigger_details', lambda _content: {'triggered': False})
+    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda _payload, _timeout: {'reply': 'ok', 'backend_used': 'test'})
+    monkeypatch.setattr(Path, 'write_text', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('unexpected memory file write')))
+    reply, events = manager_core.generate_reply('你好', [{'content': '历史对话'}] * 40, 'u1', '')
+    assert reply == 'ok'
+    assert not any(event['event_type'] == 'long_term_memory_periodic_update' for event in events)
+
+
 def test_generic_observation_survives_without_retired_tool_fields() -> None:
     observation = _sanitize_manager_tool_observation({
         'memory_search_called': True,
