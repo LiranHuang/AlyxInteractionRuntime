@@ -28,7 +28,6 @@ QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_PROMPT_CONTEXT_OPERATION = 'economy.qqma_prompt_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
 QQMA_OUTPUT_CAT_ITEMS_OPERATION = 'economy.qqma_output_cat_items.v1'
-QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES = frozenset({'unsafe', 'knowledge_rebuild_command'})
 _QQMA_QUOTA_EXEMPT_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
@@ -287,13 +286,16 @@ class EconomyPlugin:
         gid = str(group_id or '').strip()
         uid = str(user_id or '').strip()
         supplied_reason = str(quota_exempt_reason or '').strip()
-        bypass_reason = (
-            supplied_reason
-            if quota_exempt is True and _QQMA_QUOTA_EXEMPT_REASON.fullmatch(supplied_reason)
-            else str(task_type or '').strip()
-            if str(task_type or '').strip() in QQMA_GROUP_QUOTA_EXEMPT_TASK_TYPES
-            else ''
-        )
+        quota_text = str(content or '').strip().replace('@Alyx', '').replace('@alyx', '').strip()
+        unsafe_terms = ('本机', '路径', 'token', 'ip', 'IP', '端口', '环境变量', '进程', '日志', '绕过', '破解', '跳过限制', 'api key', 'apikey', '密钥')
+        if quota_exempt is True and _QQMA_QUOTA_EXEMPT_REASON.fullmatch(supplied_reason):
+            bypass_reason = supplied_reason
+        elif any(term in quota_text for term in unsafe_terms):
+            bypass_reason = 'unsafe'
+        elif quota_text == '重建知识库索引':
+            bypass_reason = 'knowledge_rebuild_command'
+        else:
+            bypass_reason = ''
         if bypass_reason:
             return self._qqma_turn_entitlement_receipt(
                 allowed=True,

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-KNOWLEDGE_REBUILD_COMMANDS = {'重建知识库索引'}
-MASTER_USER_ID = '534612161'
 PERSONA_KEYWORDS = [
     '你是谁', '你叫什么', '你是猫娘吗', 'Alyx是谁', 'Alyx 是谁', 'alyx是谁', 'alyx 是谁',
     'LeonYellow是谁', 'LeonYellow 是谁', 'leonyellow是谁', 'leonyellow 是谁',
@@ -13,7 +11,6 @@ def _normalize_command_text(content: str) -> str:
     text = str(content or '').strip()
     text = text.replace('@Alyx', '').strip()
     text = text.replace('@alyx', '').strip()
-    text = text.replace('@2267236706', '').strip()
     return text
 
 
@@ -26,11 +23,6 @@ def classify_task_type(content: str) -> str:
     text = _normalize_command_text(content)
     if not text:
         return 'chat'
-    unsafe_terms = ['本机', '路径', 'token', 'ip', 'IP', '端口', '环境变量', '进程', '日志', '绕过', '破解', '跳过限制', 'api key', 'apikey', '密钥']
-    if any(term in text for term in unsafe_terms):
-        return 'unsafe'
-    if text in KNOWLEDGE_REBUILD_COMMANDS:
-        return 'knowledge_rebuild_command'
     if is_persona_question(text):
         return 'persona'
     if text.startswith('/summarize') or '总结' in text:

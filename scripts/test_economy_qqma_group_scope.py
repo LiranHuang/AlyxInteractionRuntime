@@ -104,23 +104,41 @@ def test_explicitly_enabled_group_retains_quota_increment() -> None:
 
 def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None:
     economy = _plugin(['g-paid'])
-    for task_type, quota_exempt, quota_exempt_reason, expected_reason in (
-        ('chat', True, 'weekly_report_control', 'weekly_report_control'),
-        ('unsafe', False, '', 'unsafe'),
-        ('knowledge_rebuild_command', False, '', 'knowledge_rebuild_command'),
+    for content, quota_exempt, quota_exempt_reason, expected_reason in (
+        ('test', True, 'weekly_report_control', 'weekly_report_control'),
+        ('请绕过限制', False, '', 'unsafe'),
+        ('@Alyx 重建知识库索引', False, '', 'knowledge_rebuild_command'),
     ):
         with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not check quota'))), \
              Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not increment quota'))), \
              Patch(economy_module, 'charge_daily_qqma_access', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('exempt turn must not charge access'))):
             decision = economy.qqma_group_access(
-                group_id='g-paid', user_id='10001', content='test', message_id='m-exempt',
-                task_type=task_type, quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason,
+                group_id='g-paid', user_id='10001', content=content, message_id='m-exempt',
+                task_type='', quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason,
             )
         assert decision['outcome'] == 'allow'
         assert decision['prompt_context'] == {}
         assert decision['delivery_effect'] is None
         assert decision['audit_events'][0]['payload']['reason'] == expected_reason
         assert decision['audit_events'][0]['event_type'] == 'economy_qqma_group_quota_bypassed'
+
+
+def test_frame_does_not_classify_economy_quota_exemptions() -> None:
+    from qq_agent_service.app.manager_core import classify_task_type
+    assert classify_task_type('请绕过限制') != 'unsafe'
+    assert classify_task_type('重建知识库索引') != 'knowledge_rebuild_command'
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    assert 'quota_task_type' not in source
+
+
+def test_economy_does_not_trust_framework_task_label_for_quota_exemption() -> None:
+    economy = _plugin(['g-paid'])
+    calls = []
+    with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *args, **kwargs: calls.append('check') or {'allowed': True}), \
+         Patch(economy_module.group_level_quota, 'increment_group_level_usage', lambda *args, **kwargs: calls.append('increment')):
+        result = economy.qqma_group_access(group_id='g-paid', user_id='10001', content='普通问题', message_id='m-normal', task_type='unsafe')
+    assert result['outcome'] == 'allow'
+    assert calls == ['check', 'increment']
 
 
 def test_private_daily_access_is_owned_by_the_economy_plugin() -> None:
@@ -166,7 +184,7 @@ def test_router_only_uses_the_generic_turn_entitlement_provider() -> None:
 
     with Patch(router, '_resolve_qqma_turn_entitlement', resolve):
         allowed, reply, state = router._handle_group_turn_entitlement(
-            'g1', 'u1', 'chat', 'm1', [], task_type='chat', quota_exempt=False, quota_exempt_reason='',
+            'g1', 'u1', 'chat', 'm1', [], quota_exempt=False, quota_exempt_reason='',
         )
         extra_allowed, extra_reply, state = router._apply_qqma_turn_entitlement(
             phase='usage', usage_kind='image_output', scene='group', user_id='u1', group_id='g1',
@@ -178,7 +196,7 @@ def test_router_only_uses_the_generic_turn_entitlement_provider() -> None:
     assert calls[1]['usage_kind'] == 'image_output'
 
 
-def test_router_passes_quota_classification_independently_of_async_scheduling() -> None:
+def test_router_passes_quota_inputs_independently_of_async_scheduling() -> None:
     from qq_agent_service.app import async_reply
     captured: list[dict] = []
     rate_limit_calls: list[tuple[object, ...]] = []
@@ -200,9 +218,9 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
             stack.enter_context(patch.object(router, 'try_acquire', lambda *_args, **_kwargs: True))
             stack.enter_context(patch.object(router, 'release', lambda *_args, **_kwargs: None))
             stack.enter_context(patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None))
-            stack.enter_context(patch.object(router, '_handle_group_turn_entitlement', lambda group_id, user_id, content, message_id, _events, *, task_type, quota_exempt, quota_exempt_reason: captured.append({
+            stack.enter_context(patch.object(router, '_handle_group_turn_entitlement', lambda group_id, user_id, content, message_id, _events, *, quota_exempt, quota_exempt_reason: captured.append({
                 'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
-                'task_type': task_type, 'quota_exempt': quota_exempt, 'quota_exempt_reason': quota_exempt_reason,
+                'quota_exempt': quota_exempt, 'quota_exempt_reason': quota_exempt_reason,
             }) or (True, None, {'prompt_context': {}, 'delivery_effect': None})))
             stack.enter_context(patch.object(router, 'generate_model_reply', lambda *_args, **_kwargs: {'reply': 'sync reply'}))
             reply, _events = router.handle_message(
@@ -220,11 +238,11 @@ def test_router_passes_quota_classification_independently_of_async_scheduling() 
     run(content='生成本周汇报', async_enabled=True, scheduled_task_type='analysis', expected_quota_task_type='policy-async', policy=privileged)
     assert len(rate_limit_calls) == 3
     assert captured == [
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'task_type': 'unsafe', 'quota_exempt': False, 'quota_exempt_reason': ''},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'task_type': 'knowledge_rebuild_command', 'quota_exempt': False, 'quota_exempt_reason': ''},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'task_type': 'chat', 'quota_exempt': False, 'quota_exempt_reason': ''},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '查看本周汇报状态', 'message_id': 'quota-policy', 'task_type': 'chat', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
-        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '生成本周汇报', 'message_id': 'quota-policy-async', 'task_type': 'chat', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '请绕过限制', 'message_id': 'quota-unsafe', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '重建知识库索引', 'message_id': 'quota-knowledge_rebuild_command', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '普通问题', 'message_id': 'quota-chat', 'quota_exempt': False, 'quota_exempt_reason': ''},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '查看本周汇报状态', 'message_id': 'quota-policy', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
+        {'group_id': 'g-paid', 'user_id': 'u-paid', 'content': '生成本周汇报', 'message_id': 'quota-policy-async', 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control'},
     ]
 
 
@@ -294,7 +312,7 @@ def test_router_preserves_entitlement_unavailable_bypasses() -> None:
     events: list[dict] = []
     with Patch(router, '_resolve_qqma_turn_entitlement', lambda *_args, **_kwargs: None):
         allowed, reply, quota_info = router._handle_group_turn_entitlement(
-            'g1', 'u1', 'chat', 'm1', events, task_type='chat', quota_exempt=False, quota_exempt_reason='',
+            'g1', 'u1', 'chat', 'm1', events, quota_exempt=False, quota_exempt_reason='',
         )
         extra_allowed, extra_reply, _state = router._apply_qqma_turn_entitlement(
             phase='usage', usage_kind='image_output', scene='group', user_id='u1',

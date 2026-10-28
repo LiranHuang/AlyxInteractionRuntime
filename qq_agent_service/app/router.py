@@ -21,7 +21,6 @@ from qq_agent_service.app import inbound_image_sources
 from qq_agent_service.app.async_reply import release, should_async, try_acquire
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.manager_core import classify_task_type
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
@@ -917,11 +916,10 @@ def _handle_group_turn_entitlement(
     message_id: str | None,
     audit_events: list[dict],
     *,
-    task_type: str,
     quota_exempt: bool,
     quota_exempt_reason: str,
 ) -> tuple[bool, str | None, dict[str, Any]]:
-    return _apply_qqma_turn_entitlement(phase='admission', scene='group', user_id=user_id, group_id=group_id, content=content, message_id=message_id, task_type=task_type, quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason, delivery_state=None, audit_events=audit_events)
+    return _apply_qqma_turn_entitlement(phase='admission', scene='group', user_id=user_id, group_id=group_id, content=content, message_id=message_id, quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason, delivery_state=None, audit_events=audit_events)
 
 
 def _handle_private_turn_entitlement(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any]]:
@@ -1728,7 +1726,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
 
 
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
-    quota_task_type = classify_task_type(content)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False
     qqma_delivery_state: dict[str, Any] = {'prompt_context': {}, 'delivery_effect': None}
@@ -1793,7 +1790,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if scene == 'group' and not newcomer_direct_qqma_chat:
             quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
                 group_id, user_id, content, message_id, audit_events,
-                task_type=quota_task_type,
                 quota_exempt=qqma_turn_policy['quota_exempt'],
                 quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
             )
