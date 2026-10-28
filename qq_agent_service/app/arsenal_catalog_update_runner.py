@@ -18,7 +18,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
-from qq_agent_service.app.arsenal_launch_notice_gate import prepare_preview
+from plugins.arsenal.launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE

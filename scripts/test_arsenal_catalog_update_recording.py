@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
-from qq_agent_service.app import arsenal_launch_notice_gate as gate
+from plugins.arsenal import launch_notice_gate as gate
 from qq_agent_service.app import arsenal_catalog_update_flow
 from qq_agent_service.app import arsenal_catalog_update_runner as runner
 from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispatcher

@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import arsenal_launch_notice_gate as gate
+from plugins.arsenal import launch_notice_gate as gate
 
 
 @contextmanager

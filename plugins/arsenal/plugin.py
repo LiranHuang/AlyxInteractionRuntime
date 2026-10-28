@@ -23,7 +23,7 @@ from qq_agent_service.app import (
 )
 from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
-from qq_agent_service.app.arsenal_launch_notice_gate import (
+from plugins.arsenal.launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
     start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
     stop_auto_dispatch_timer as stop_arsenal_launch_notice_timer,
