@@ -98,6 +98,7 @@ def test_group_lexicon_recall_is_same_group_only_and_coverage_is_observable() ->
                 encoding='utf-8',
             )
             coverage = group_lexicon_coverage_metrics(
+                excluded_user_ids=frozenset({'999999999'}),
                 now=datetime(2026, 10, 7, tzinfo=timezone.utc).timestamp(),
                 group_memory_root=group_root,
                 db_path=db,
@@ -110,6 +111,15 @@ def test_group_lexicon_recall_is_same_group_only_and_coverage_is_observable() ->
             assert coverage['latest_day_message_id_coverage'] == 1.0
             assert coverage['explicit_definitions'] == 1
             assert coverage['definitions_without_message_id'] == 0
+            excluded = group_lexicon_coverage_metrics(
+                excluded_user_ids=frozenset({'20002'}),
+                now=datetime(2026, 10, 7, tzinfo=timezone.utc).timestamp(),
+                group_memory_root=group_root, db_path=db,
+            )
+            assert excluded['eligible_relations'] == 0
+            assert group_lexicon_coverage_metrics(now=0) == {
+                'available': False, 'reason': 'self_identity_unavailable',
+            }
 
             (group_root / 'group_memory_10001_2026-10-08.md').write_text(
                 '# group_memory\n\n'
@@ -117,6 +127,7 @@ def test_group_lexicon_recall_is_same_group_only_and_coverage_is_observable() ->
                 encoding='utf-8',
             )
             degraded = group_lexicon_coverage_metrics(
+                excluded_user_ids=frozenset({'999999999'}),
                 now=datetime(2026, 10, 8, tzinfo=timezone.utc).timestamp(),
                 group_memory_root=group_root,
                 db_path=db,

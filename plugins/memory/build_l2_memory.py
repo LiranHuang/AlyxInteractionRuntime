@@ -55,7 +55,6 @@ L2_STAGING_DB_NAME = 'qqma_memory_v2_l2_staging.sqlite3'
 L2_VECTOR_INDEX_VERSION = 'l2_vector_index_nomic_v1'
 L2_VECTOR_INDEX_BACKEND = 'faiss_index_flat_ip'
 L2_VECTOR_INDEX_NUMPY_BACKEND = 'numpy_exact_inner_product'
-BOT_USER_IDS = {'2267236706'}
 EXTRACTION_MODE_SUMMARIZER = 'summarizer'
 EXTRACTION_MODE_DETERMINISTIC = 'deterministic_debug'
 SUMMARIZER_MODEL = QQMA_MEMORY_MODEL_ID
@@ -554,7 +553,11 @@ def build_l2_memory(
     include_user_recent: bool = False,
     source_message_ids: Iterable[str] | None = None,
     source_records: Iterable[dict[str, Any]] | None = None,
+    excluded_user_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    excluded_user_ids = frozenset(_safe_id(value) for value in excluded_user_ids if _safe_id(value))
+    if not excluded_user_ids:
+        return {'ok': False, 'reason': 'self_identity_unavailable'}
     mode = _normalize_extraction_mode(extraction_mode)
     target_db_path = db_path or (l2_staging_db_path() if staging else l2_db_path())
     target_message_ids = _normalized_message_id_set(source_message_ids)
@@ -575,9 +578,11 @@ def build_l2_memory(
             include_group_recent=include_group_recent,
             include_user_recent=include_user_recent,
             source_message_ids=target_message_ids,
+            excluded_user_ids=excluded_user_ids,
         ))
         if target_message_ids:
-            turns = _filter_source_turns_by_message_ids(turns, target_message_ids)
+            turns = _filter_source_turns_by_message_ids(turns, target_message_ids, excluded_user_ids=excluded_user_ids)
+    turns = [turn for turn in turns if _safe_id(turn.user_id) not in excluded_user_ids]
     source_image_turns = sum(1 for turn in turns if turn.image_sources)
     source_images_available = sum(len(turn.image_sources) for turn in turns)
     stats = SummarizerStats()
@@ -604,10 +609,11 @@ def build_l2_memory(
             worker_url=worker_url,
             stats=stats,
             existing_l2_context=existing_l2_context,
+            excluded_user_ids=excluded_user_ids,
         )
     else:
         items = _extract_l2_items_deterministic(turns, max_items=max_items)
-    items, quality_gate = _quality_gate_l2_items(items)
+    items, quality_gate = _quality_gate_l2_items(items, excluded_user_ids=excluded_user_ids)
     summarizer_failure_reason = ''
     if mode == EXTRACTION_MODE_SUMMARIZER:
         if stats.calls_succeeded < stats.calls_attempted:
@@ -867,7 +873,7 @@ def _extract_group_lexicon_items(turns: list[dict[str, Any]], *, max_items: int)
     return items
 
 
-def _quality_gate_l2_items(items: list[L2Item]) -> tuple[list[L2Item], dict[str, Any]]:
+def _quality_gate_l2_items(items: list[L2Item], *, excluded_user_ids: frozenset[str] = frozenset()) -> tuple[list[L2Item], dict[str, Any]]:
     accepted: list[L2Item] = []
     seen_keys: set[str] = set()
     reject_reasons: dict[str, int] = {}
@@ -876,7 +882,7 @@ def _quality_gate_l2_items(items: list[L2Item]) -> tuple[list[L2Item], dict[str,
         reject_reasons[reason] = reject_reasons.get(reason, 0) + 1
 
     for item in items:
-        reason = _l2_quality_reject_reason(item, seen_keys)
+        reason = _l2_quality_reject_reason(item, seen_keys, excluded_user_ids=excluded_user_ids)
         if reason:
             reject(reason)
             continue
@@ -891,7 +897,7 @@ def _quality_gate_l2_items(items: list[L2Item]) -> tuple[list[L2Item], dict[str,
     }
 
 
-def _l2_quality_reject_reason(item: L2Item, seen_keys: set[str]) -> str:
+def _l2_quality_reject_reason(item: L2Item, seen_keys: set[str], *, excluded_user_ids: frozenset[str] = frozenset()) -> str:
     content = ' '.join(str(item.content or '').split())
     memory_kind = _memory_kind(item.metadata)
     if not content:
@@ -907,7 +913,7 @@ def _l2_quality_reject_reason(item: L2Item, seen_keys: set[str]) -> str:
             return 'invalid_user_relation_scope'
         if _safe_id(item.subject_user_id):
             return 'user_relation_has_single_subject'
-        if len(related_user_ids) != 2 or any(user_id in BOT_USER_IDS for user_id in related_user_ids):
+        if len(related_user_ids) != 2 or any(user_id in excluded_user_ids for user_id in related_user_ids):
             return 'invalid_user_relation_endpoints'
         if not set(related_user_ids).issubset(evidence_user_ids):
             return 'missing_user_relation_endpoint_evidence'
@@ -921,7 +927,7 @@ def _l2_quality_reject_reason(item: L2Item, seen_keys: set[str]) -> str:
             return 'missing_group_lexicon_terms'
     elif not _safe_id(item.subject_user_id):
         return 'missing_subject_user_id'
-    if _safe_id(item.subject_user_id) in BOT_USER_IDS:
+    if _safe_id(item.subject_user_id) in excluded_user_ids:
         return 'bot_subject'
     if item.scope not in {'group', 'private'}:
         return 'invalid_scope'
@@ -969,8 +975,9 @@ def _extract_l2_items_with_summarizer(
     worker_url: str,
     stats: SummarizerStats,
     existing_l2_context: list[dict[str, Any]] | None = None,
+    excluded_user_ids: frozenset[str] = frozenset(),
 ) -> list[L2Item]:
-    clean_turns = [_clean_turn_for_llm(turn) for turn in _sort_source_turns(turns)]
+    clean_turns = [_clean_turn_for_llm(turn, excluded_user_ids=excluded_user_ids) for turn in _sort_source_turns(turns)]
     clean_turns = [dict(turn, index=i) for i, turn in enumerate(clean_turns) if turn is not None]
     chunk_size = max(3, int(llm_chunk_size or DEFAULT_LLM_CHUNK_SIZE))
     context_size = max(0, int(llm_context_turns or DEFAULT_LLM_CONTEXT_TURNS))
@@ -979,9 +986,9 @@ def _extract_l2_items_with_summarizer(
     # Explicit durable statements and group-local definitions are narrow
     # deterministic contracts. Run them before the open-ended summarizer so a
     # low max_items budget cannot crowd out the fact classes repaired here.
-    items = _extract_explicit_fact_items(clean_turns, max_items=max_count)
+    items = _extract_explicit_fact_items(clean_turns, max_items=max_count, excluded_user_ids=excluded_user_ids)
     if len(items) < max_count:
-        items.extend(_extract_salient_event_items(clean_turns, max_items=max_count - len(items)))
+        items.extend(_extract_salient_event_items(clean_turns, max_items=max_count - len(items), excluded_user_ids=excluded_user_ids))
     if len(items) < max_count:
         items.extend(_extract_group_lexicon_items(clean_turns, max_items=max_count - len(items)))
     seen_ids: set[str] = {item.id for item in items}
@@ -1047,7 +1054,7 @@ def _extract_l2_items_with_summarizer(
         for memory in memories:
             if len(items) >= max_count:
                 break
-            item = _item_from_summarizer_memory(memory, target_by_index=target_by_index)
+            item = _item_from_summarizer_memory(memory, target_by_index=target_by_index, excluded_user_ids=excluded_user_ids)
             if item is None:
                 stats.memories_rejected += 1
                 continue
@@ -1100,7 +1107,7 @@ _DETERMINISTIC_SALIENT_EVENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _extract_salient_event_items(turns: list[dict[str, Any]], *, max_items: int) -> list[L2Item]:
+def _extract_salient_event_items(turns: list[dict[str, Any]], *, max_items: int, excluded_user_ids: frozenset[str] = frozenset()) -> list[L2Item]:
     """Retain a narrow set of unmistakable, high-impact first-person events.
 
     This is deliberately not a general sentiment or profanity detector. It
@@ -1113,7 +1120,7 @@ def _extract_salient_event_items(turns: list[dict[str, Any]], *, max_items: int)
     items: list[L2Item] = []
     for turn in turns:
         speaker = _safe_id(turn.get('user_id'))
-        if not speaker or speaker in BOT_USER_IDS:
+        if not speaker or speaker in excluded_user_ids:
             continue
         text = ' '.join(str(turn.get('text') or '').split()).strip()
         matched_rule = next(
@@ -1197,7 +1204,7 @@ def _existing_l2_for_target(existing: list[dict[str, Any]], target: list[dict[st
     ]
 
 
-def _extract_explicit_fact_items(turns: list[dict[str, Any]], *, max_items: int) -> list[L2Item]:
+def _extract_explicit_fact_items(turns: list[dict[str, Any]], *, max_items: int, excluded_user_ids: frozenset[str] = frozenset()) -> list[L2Item]:
     """Extract narrow, directly stated durable facts the open-ended LLM may omit."""
     if max_items <= 0:
         return []
@@ -1207,7 +1214,7 @@ def _extract_explicit_fact_items(turns: list[dict[str, Any]], *, max_items: int)
         speaker = _safe_id(turn.get('user_id'))
         group_id = _safe_id(turn.get('group_id'))
         message_id = str(turn.get('message_id') or '').strip()
-        if not text or not speaker or speaker in BOT_USER_IDS or not _looks_like_message_id(message_id):
+        if not text or not speaker or speaker in excluded_user_ids or not _looks_like_message_id(message_id):
             continue
         subject = speaker
         content = ''
@@ -1355,8 +1362,8 @@ def _iter_l1_segments(clean_turns: list[dict[str, Any]], *, target_size: int, co
             }
 
 
-def _clean_turn_for_llm(turn: SourceTurn) -> dict[str, Any] | None:
-    if _safe_id(turn.user_id) in BOT_USER_IDS:
+def _clean_turn_for_llm(turn: SourceTurn, *, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, Any] | None:
+    if _safe_id(turn.user_id) in excluded_user_ids:
         return None
     clean = _clean_source_text(turn.text)
     flags = _quality_flags(clean)
@@ -1609,7 +1616,7 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dict[int, dict[str, Any]]) -> L2Item | None:
+def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dict[int, dict[str, Any]], excluded_user_ids: frozenset[str] = frozenset()) -> L2Item | None:
     memory_kind = str(memory.get('memory_kind') or MEMORY_KIND_USER_FACT).strip().lower()
     if memory_kind not in {
         MEMORY_KIND_USER_FACT,
@@ -1663,7 +1670,7 @@ def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dic
             scope != 'group'
             or not group_id
             or len(related_user_ids) != 2
-            or any(user_id in BOT_USER_IDS for user_id in related_user_ids)
+            or any(user_id in excluded_user_ids for user_id in related_user_ids)
             or not set(related_user_ids).issubset(evidence_user_ids)
             or any(_safe_id(turn.get('group_id')) != group_id for turn in evidence_turns)
         ):
@@ -1722,7 +1729,7 @@ def _item_from_summarizer_memory(memory: dict[str, Any], *, target_by_index: dic
             'corroborated': corroborated,
         })
     else:
-        if not subject_user_id or subject_user_id in BOT_USER_IDS:
+        if not subject_user_id or subject_user_id in excluded_user_ids:
             return None
         metadata = _identity_metadata_from_turns(evidence_turns, subject_user_id=subject_user_id)
         metadata['memory_kind'] = memory_kind
@@ -1803,6 +1810,7 @@ def _iter_source_turns(
     include_group_recent: bool = False,
     include_user_recent: bool = False,
     source_message_ids: set[str] | None = None,
+    excluded_user_ids: frozenset[str] = frozenset(),
 ) -> Iterable[SourceTurn]:
     uid = _safe_id(user_id)
     gid = _safe_id(group_id)
@@ -1825,7 +1833,7 @@ def _iter_source_turns(
     # of the canonical L2 source stream except when an explicit compatibility
     # caller opts into group-recent fallback.
     if include_group_recent and gid and gid != 'private':
-        for entry in _iter_group_recent_source_turns(gid, user_id=uid):
+        for entry in _iter_group_recent_source_turns(gid, user_id=uid, excluded_user_ids=excluded_user_ids):
             yield entry
     if include_user_recent and uid:
         for entry in _iter_user_recent_source_turns(uid, group_id=gid):
@@ -1847,7 +1855,7 @@ def _iter_source_turns(
             allow_group_dialogue_window = bool(gid and gid != 'private' and source_message_ids)
             if uid and not allow_group_dialogue_window and _safe_id(entry.user_id) != uid:
                 continue
-            if _safe_id(entry.user_id) in BOT_USER_IDS or str(entry.source or '').strip() == 'group_bot_reply':
+            if _safe_id(entry.user_id) in excluded_user_ids or str(entry.source or '').strip() == 'group_bot_reply':
                 continue
             yield SourceTurn(entry.timestamp, entry.user_id, entry.group_id, entry.message_id, 'group_memory', path.name, entry.confidence or 0.8, entry.text)
 
@@ -1861,7 +1869,7 @@ def _normalized_message_id_set(values: Iterable[str] | None) -> set[str]:
     return out
 
 
-def _filter_source_turns_by_message_ids(turns: Iterable[SourceTurn], message_ids: set[str]) -> list[SourceTurn]:
+def _filter_source_turns_by_message_ids(turns: Iterable[SourceTurn], message_ids: set[str], *, excluded_user_ids: frozenset[str] = frozenset()) -> list[SourceTurn]:
     if not message_ids:
         return list(turns)
     rows = list(turns)
@@ -1876,11 +1884,11 @@ def _filter_source_turns_by_message_ids(turns: Iterable[SourceTurn], message_ids
     for idx in selected_indices:
         turn = rows[idx]
         if _safe_id(turn.group_id) and _safe_id(turn.group_id) != 'private':
-            keep_indices.update(_neighbor_group_turn_indices(rows, idx, before=2, after=2))
+            keep_indices.update(_neighbor_group_turn_indices(rows, idx, before=2, after=2, excluded_user_ids=excluded_user_ids))
     return [turn for idx, turn in enumerate(rows) if idx in keep_indices]
 
 
-def _neighbor_group_turn_indices(rows: list[SourceTurn], center_idx: int, *, before: int, after: int) -> set[int]:
+def _neighbor_group_turn_indices(rows: list[SourceTurn], center_idx: int, *, before: int, after: int, excluded_user_ids: frozenset[str] = frozenset()) -> set[int]:
     if center_idx < 0 or center_idx >= len(rows):
         return set()
     center = rows[center_idx]
@@ -1892,7 +1900,7 @@ def _neighbor_group_turn_indices(rows: list[SourceTurn], center_idx: int, *, bef
     idx = center_idx - 1
     while idx >= 0 and left < max(0, int(before)):
         turn = rows[idx]
-        if _same_group_memory_window(center_group, center_source_type, center_source_id, turn):
+        if _same_group_memory_window(center_group, center_source_type, center_source_id, turn, excluded_user_ids=excluded_user_ids):
             out.add(idx)
             left += 1
         idx -= 1
@@ -1900,24 +1908,24 @@ def _neighbor_group_turn_indices(rows: list[SourceTurn], center_idx: int, *, bef
     idx = center_idx + 1
     while idx < len(rows) and right < max(0, int(after)):
         turn = rows[idx]
-        if _same_group_memory_window(center_group, center_source_type, center_source_id, turn):
+        if _same_group_memory_window(center_group, center_source_type, center_source_id, turn, excluded_user_ids=excluded_user_ids):
             out.add(idx)
             right += 1
         idx += 1
     return out
 
 
-def _same_group_memory_window(group_id: str, source_type: str, source_id: str, turn: SourceTurn) -> bool:
+def _same_group_memory_window(group_id: str, source_type: str, source_id: str, turn: SourceTurn, *, excluded_user_ids: frozenset[str] = frozenset()) -> bool:
     if _safe_id(turn.group_id) != group_id:
         return False
     if str(turn.source_type or '').strip() != source_type:
         return False
     if str(turn.source_id or '').strip() != source_id:
         return False
-    return _safe_id(turn.user_id) not in BOT_USER_IDS
+    return _safe_id(turn.user_id) not in excluded_user_ids
 
 
-def _iter_group_recent_source_turns(group_id: str, *, user_id: str = '') -> Iterable[SourceTurn]:
+def _iter_group_recent_source_turns(group_id: str, *, user_id: str = '', excluded_user_ids: frozenset[str] = frozenset()) -> Iterable[SourceTurn]:
     ctx = get_group_recent_context(group_id, limit=80)
     entries = ctx.get('entries') if isinstance(ctx, dict) else []
     if not isinstance(entries, list):
@@ -1930,7 +1938,7 @@ def _iter_group_recent_source_turns(group_id: str, *, user_id: str = '') -> Iter
         uid = _safe_id(raw.get('user_id'))
         if user_id and uid != user_id:
             continue
-        if uid in BOT_USER_IDS:
+        if uid in excluded_user_ids:
             continue
         mid = _safe_id(raw.get('message_id'))
         text = _clean_source_text(raw.get('text') or '')
@@ -3226,7 +3234,7 @@ def retire_l2_items_with_audit(
     }
 
 
-def _historical_quality_evidence(items: list[L2Item]) -> dict[str, list[str]]:
+def _historical_quality_evidence(items: list[L2Item], *, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, list[str]]:
     wanted = {
         source_id
         for item in items
@@ -3240,6 +3248,7 @@ def _historical_quality_evidence(items: list[L2Item]) -> dict[str, list[str]]:
             group_id=None,
             max_source_files=DEFAULT_MAX_SOURCE_FILES,
             source_message_ids=wanted,
+            excluded_user_ids=excluded_user_ids,
         ):
             if turn.message_id in wanted:
                 by_message_id.setdefault(turn.message_id, _clean_source_text(turn.text))
@@ -3254,6 +3263,7 @@ def _historical_quality_evidence(items: list[L2Item]) -> dict[str, list[str]]:
             group_id='private',
             max_source_files=1,
             source_message_ids=wanted,
+            excluded_user_ids=excluded_user_ids,
         ):
             if turn.message_id in wanted:
                 by_message_id.setdefault(turn.message_id, _clean_source_text(turn.text))
@@ -3307,7 +3317,11 @@ def run_l2_semantic_quality_review(
     batch_size: int = 8,
     max_calls: int = 20,
     timeout_seconds: int = DEFAULT_SUMMARIZER_TIMEOUT_SECONDS,
+    excluded_user_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    excluded_user_ids = frozenset(_safe_id(value) for value in excluded_user_ids if _safe_id(value))
+    if not excluded_user_ids:
+        return {'ok': False, 'reason': 'self_identity_unavailable'}
     target_db_path = db_path or l2_db_path()
     con = connect_l2(target_db_path)
     try:
@@ -3339,7 +3353,7 @@ def run_l2_semantic_quality_review(
             else item.id not in reviewed_ids and bool(_historical_quality_candidate_signals(item.content))
         )
     ]
-    evidence_by_fact = _historical_quality_evidence(candidates)
+    evidence_by_fact = _historical_quality_evidence(candidates, excluded_user_ids=excluded_user_ids)
     if candidates:
         _pin_quality_review_session_model()
     reviews: list[dict[str, Any]] = []
@@ -3508,7 +3522,11 @@ def run_l2_dream_maintenance(
     duplicate_similarity_threshold: float = DREAM_DUPLICATE_SIMILARITY_THRESHOLD,
     decay_days: int = DREAM_DECAY_DAYS,
     decay_confidence_threshold: float = DREAM_DECAY_CONFIDENCE_THRESHOLD,
+    excluded_user_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    excluded_user_ids = frozenset(_safe_id(value) for value in excluded_user_ids if _safe_id(value))
+    if not excluded_user_ids:
+        return {'ok': False, 'reason': 'self_identity_unavailable'}
     target_db_path = db_path or l2_db_path()
     con = connect_l2(target_db_path)
     try:
@@ -3527,7 +3545,7 @@ def run_l2_dream_maintenance(
         archive_reasons: dict[str, str] = {}
         reject_reasons: dict[str, int] = {}
         for item in items:
-            reason = _l2_quality_reject_reason(item, set())
+            reason = _l2_quality_reject_reason(item, set(), excluded_user_ids=excluded_user_ids)
             if not reason:
                 continue
             archive_reasons[item.id] = 'retired_quality'
@@ -3605,7 +3623,7 @@ def run_l2_dream_maintenance(
     }
 
 
-def memory_v2_status(*, db_path: Path | None = None, staging_db_path: Path | None = None) -> dict[str, Any]:
+def memory_v2_status(*, db_path: Path | None = None, staging_db_path: Path | None = None, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
     root = get_qqmanager_memory_root()
     active_path = db_path or l2_db_path()
     staging_path = staging_db_path or l2_staging_db_path()
@@ -3613,8 +3631,8 @@ def memory_v2_status(*, db_path: Path | None = None, staging_db_path: Path | Non
         'ok': True,
         'schema_version': SCHEMA_VERSION,
         'embedding_backend': EMBEDDING_BACKEND,
-        'l2_active': _l2_db_status(active_path),
-        'l2_staging': _l2_db_status(staging_path),
+        'l2_active': _l2_db_status(active_path, excluded_user_ids=excluded_user_ids),
+        'l2_staging': _l2_db_status(staging_path, excluded_user_ids=excluded_user_ids),
         'l2_vector_index': l2_vector_index_status(db_path=active_path),
         'profiles': {
             'user_profile_v2_files': _json_file_count(root / 'user_profile_v2'),
@@ -3681,7 +3699,7 @@ def inspect_l2_memory(
     }
 
 
-def _l2_db_status(path: Path) -> dict[str, Any]:
+def _l2_db_status(path: Path, *, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
     if not path.exists():
         return {'exists': False, 'path': str(path)}
     con = connect_l2(path)
@@ -3700,7 +3718,7 @@ def _l2_db_status(path: Path) -> dict[str, Any]:
                 bad_evidence += 1
             if len(_json_float_list(row['embedding_json'])) != VECTOR_DIMENSIONS:
                 bad_dims += 1
-            if _safe_id(row['subject_user_id']) in BOT_USER_IDS:
+            if _safe_id(row['subject_user_id']) in excluded_user_ids:
                 bot_rows += 1
             if _has_prompt_marker(str(row['content'] or '')):
                 old_markers += 1
@@ -3718,7 +3736,7 @@ def _l2_db_status(path: Path) -> dict[str, Any]:
         'active_quality': {
             'bad_evidence': bad_evidence,
             'bad_embedding_dims': bad_dims,
-            'bot_subject_rows': bot_rows,
+            'bot_subject_rows': bot_rows if excluded_user_ids else None,
             'old_prompt_marker_rows': old_markers,
         },
         'meta': meta,
@@ -4242,6 +4260,7 @@ def _safe_timestamp(value: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build QQMA memory v2 L2 stable memory from group/user memory.')
+    parser.add_argument('--self-user-id', action='append', default=[], help='Current adapter account ID; required for L2 writes.')
     parser.add_argument('--user-id', default='')
     parser.add_argument('--group-id', default='')
     parser.add_argument('--max-source-files', type=int, default=DEFAULT_MAX_SOURCE_FILES)
@@ -4267,7 +4286,7 @@ def main() -> int:
     parser.add_argument('--limit', type=int, default=20)
     args = parser.parse_args()
     if args.status:
-        result = memory_v2_status(db_path=Path(args.db_path) if args.db_path else None)
+        result = memory_v2_status(db_path=Path(args.db_path) if args.db_path else None, excluded_user_ids=frozenset(args.self_user_id))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok') else 1
     if args.inspect:
@@ -4286,6 +4305,7 @@ def main() -> int:
             dry_run=not bool(args.apply_quality_review),
             max_calls=args.max_llm_calls,
             timeout_seconds=args.summarizer_timeout_seconds,
+            excluded_user_ids=frozenset(args.self_user_id),
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok') else 1
@@ -4293,6 +4313,7 @@ def main() -> int:
         result = run_l2_dream_maintenance(
             db_path=Path(args.db_path) if args.db_path else l2_db_path(),
             dry_run=bool(args.dry_run_maintenance),
+            excluded_user_ids=frozenset(args.self_user_id),
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get('ok') else 1
@@ -4314,6 +4335,7 @@ def main() -> int:
         max_llm_calls=args.max_llm_calls,
         summarizer_timeout_seconds=args.summarizer_timeout_seconds,
         worker_url=args.worker_url,
+        excluded_user_ids=frozenset(args.self_user_id),
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result.get('ok') else 1

@@ -185,7 +185,7 @@ def test_group_user_relation_l2_contract_and_l3_boundary() -> None:
         original_embed = l2_builder.embed_text
         l2_builder.embed_text = lambda _text: [0.1, 0.2]  # type: ignore[assignment]
         try:
-            return l2_builder._item_from_summarizer_memory(raw_memory, target_by_index=raw_target)
+            return l2_builder._item_from_summarizer_memory(raw_memory, target_by_index=raw_target, excluded_user_ids=frozenset({'999999999'}))
         finally:
             l2_builder.embed_text = original_embed  # type: ignore[assignment]
 
@@ -234,7 +234,7 @@ def test_group_user_relation_l2_contract_and_l3_boundary() -> None:
     assert parsed(one_sided) is None
     same_user = dict(memory, related_user_ids=['10001', '10001'])
     assert parsed(same_user) is None
-    bot_endpoint = dict(memory, related_user_ids=['10001', next(iter(l2_builder.BOT_USER_IDS))])
+    bot_endpoint = dict(memory, related_user_ids=['10001', '999999999'])
     assert parsed(bot_endpoint) is None
     private_relation = dict(memory, scope='private', group_id='private')
     assert parsed(private_relation) is None
@@ -371,6 +371,7 @@ def main() -> None:
             l2_builder.get_qqmanager_memory_root = lambda: Path(tmp)  # type: ignore[assignment]
             l2_builder._pin_summarizer_session_model = lambda: True  # type: ignore[assignment]
             active_result = l2_builder.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
                 staging=False,
                 extraction_mode='summarizer',
                 max_source_files=1,
@@ -483,6 +484,7 @@ def main() -> None:
             l2_builder._pin_summarizer_session_model = lambda: True  # type: ignore[assignment]
             l2_builder._call_summarizer = fake_summarizer  # type: ignore[assignment]
             filtered_result = l2_builder.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
                 user_id='534612161',
                 group_id='private',
                 staging=True,
@@ -549,6 +551,7 @@ def main() -> None:
             l2_builder._pin_summarizer_session_model = lambda: True  # type: ignore[assignment]
             l2_builder._call_summarizer = fake_summarizer  # type: ignore[assignment]
             group_filtered_result = l2_builder.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
                 group_id='gage',
                 staging=True,
                 extraction_mode='summarizer',
@@ -701,7 +704,7 @@ def main() -> None:
         _insert_l2(maintenance_db, item_id='l2_keep', user_id='u9', group_id='g9', content='用户偏好短报告且要求直接给结论', source_ids=['1999397264'])
         _insert_l2(maintenance_db, item_id='l2_dupe', user_id='u9', group_id='g9', content='用户偏好短报告且要求直接给结论', source_ids=['1999397265'])
         _insert_l2(maintenance_db, item_id='l2_bad', user_id='', group_id='g9', content='缺主体坏项', source_ids=['1999397266'])
-        result = run_l2_dream_maintenance(db_path=maintenance_db)
+        result = run_l2_dream_maintenance(db_path=maintenance_db, excluded_user_ids=frozenset({'999999999'}))
         assert result['ok'] is True
         assert result['archived_duplicate'] == 1
         assert result['archived_quality'] == 1

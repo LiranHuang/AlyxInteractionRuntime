@@ -11,7 +11,6 @@ from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
 from plugins.memory.build_l2_memory import (
-    BOT_USER_IDS,
     MEMORY_KIND_GROUP_LEXICON,
     L3_CONSUMER_PROCESSOR_VERSIONS,
     L3_PROFILE_CONSUMER,
@@ -84,12 +83,15 @@ def _l2_shadow_metrics() -> dict[str, Any]:
 def group_lexicon_coverage_metrics(
     *,
     now: float,
+    excluded_user_ids: frozenset[str] = frozenset(),
     max_files: int = 300,
     days: int = 14,
     group_memory_root: Path | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Bounded raw-to-L2 coverage check for explicit group-local definitions."""
+    if not excluded_user_ids:
+        return {'available': False, 'reason': 'self_identity_unavailable'}
     root = group_memory_root or (get_qqmanager_memory_root() / 'group_memory')
     cutoff = (datetime.fromtimestamp(now, tz=timezone.utc) - timedelta(days=max(1, days))).date().isoformat()
     paths: list[Path] = []
@@ -112,6 +114,8 @@ def group_lexicon_coverage_metrics(
     explicit_definitions = 0
     definitions_without_message_id = 0
     for definition in entries:
+        if definition.user_id in excluded_user_ids:
+            continue
         relation = extract_group_lexicon_definition(definition.text)
         if relation is None:
             continue
@@ -123,7 +127,7 @@ def group_lexicon_coverage_metrics(
         corroborated = any(
             other.group_id == definition.group_id
             and other.user_id not in {'', definition.user_id}
-            and other.user_id not in BOT_USER_IDS
+            and other.user_id not in excluded_user_ids
             and bool(other.message_id)
             and extract_group_lexicon_definition(other.text) is None
             and (term in other.text or meaning in other.text)
@@ -242,16 +246,16 @@ def active_l2_l3_coverage_metrics(
         'processed_without_audited_outcome_l2_ids': sorted(processed_without_outcome)[:100],
     }
 
-def collect_daily_audit(*, now: float) -> dict[str, Any]:
+def collect_daily_audit(*, now: float, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
     run_id = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
     l2 = _l2_metrics()
     consumer_snapshot = l3_consumer_backlog()
     consumers = consumer_snapshot.get('consumers') if isinstance(consumer_snapshot.get('consumers'), dict) else {}
     kg = l3_kg_health_report(pending_warn_threshold=0, retry_warn_threshold=RETRIABLE_ATTEMPTS_WARN)
     vector = l2_vector_index_status()
-    memory = memory_v2_status()
+    memory = memory_v2_status(excluded_user_ids=excluded_user_ids)
     shadow = _l2_shadow_metrics()
-    lexicon_coverage = group_lexicon_coverage_metrics(now=now)
+    lexicon_coverage = group_lexicon_coverage_metrics(now=now, excluded_user_ids=excluded_user_ids)
     l2_l3_coverage = active_l2_l3_coverage_metrics()
     warnings: list[dict[str, Any]] = []
     if l2["retry_rows_at_or_above_threshold"]:
@@ -278,9 +282,9 @@ def collect_daily_audit(*, now: float) -> dict[str, Any]:
     return report
 
 
-def run_weekly_quality_dry_run(*, now: float) -> dict[str, Any]:
+def run_weekly_quality_dry_run(*, now: float, excluded_user_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
     run_id = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%GW%V")
-    result = run_l2_semantic_quality_review(dry_run=True)
+    result = run_l2_semantic_quality_review(dry_run=True, excluded_user_ids=excluded_user_ids)
     report = {"version": AUDIT_VERSION, "kind": "weekly_quality_dry_run", "run_id": run_id, "generated_at": _now_iso(now), "read_only": True, "result": result}
     report["report_path"] = _write_report("weekly-quality", run_id, report)
     return report

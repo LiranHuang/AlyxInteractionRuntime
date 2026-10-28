@@ -54,6 +54,53 @@ def _insert_l2(path: Path, *, item_id: str, user_id: str, content: str, group_id
         con.close()
 
 
+def test_l2_builders_reject_missing_identity_and_filter_current_account(tmp_path: Path) -> None:
+    output = tmp_path / 'l2.sqlite3'
+    result = l2.build_l2_memory(db_path=output, source_records=[], extraction_mode='deterministic')
+    assert result == {'ok': False, 'reason': 'self_identity_unavailable'}
+    assert not output.exists()
+    result = l2.run_l2_dream_maintenance(db_path=output)
+    assert result == {'ok': False, 'reason': 'self_identity_unavailable'}
+    assert not output.exists()
+    result = l2.run_l2_semantic_quality_review(db_path=output)
+    assert result == {'ok': False, 'reason': 'self_identity_unavailable'}
+    assert not output.exists()
+    turn = l2.SourceTurn('2026-01-01', '2267236706', '123', '10001', 'group_memory', 'a', 0.9, '我喜欢学习新的技术内容。')
+    assert l2._clean_turn_for_llm(turn, excluded_user_ids=frozenset({'2267236706'})) is None
+    assert l2._clean_turn_for_llm(turn, excluded_user_ids=frozenset({'10002'})) is not None
+    item = l2.L2Item('l2_test', '喜欢学习新的技术内容。', '2267236706', '123', 'group', 0.9, 'l2_summarizer', ['10001'], '2026-01-01', '2026-01-01', [], [])
+    assert l2._l2_quality_reject_reason(item, set(), excluded_user_ids=frozenset({'2267236706'})) == 'bot_subject'
+    assert l2._l2_quality_reject_reason(item, set(), excluded_user_ids=frozenset({'10002'})) != 'bot_subject'
+    records = [
+        {'message_id': '10001', 'user_id': '10002', 'group_id': '123', 'text': '你好'},
+        {'message_id': '10002', 'user_id': '2267236706', 'group_id': '123', 'text': '你好'},
+    ]
+    result = l2.build_l2_memory(
+        excluded_user_ids=frozenset({'10002'}), db_path=output, group_id='123',
+        source_records=records, extraction_mode='deterministic', staging=True,
+    )
+    assert result['ok'] and result['source_turns_scanned'] == 1
+
+
+def test_memory_plugin_supplies_current_adapter_identity_to_l2(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from qqa_plugin_sdk import PluginServices
+    from plugins.memory.plugin import MemoryPlugin
+
+    calls = []
+    monkeypatch.setattr(l2, 'build_l2_memory', lambda **kwargs: calls.append(kwargs) or {'ok': True})
+    plugin = MemoryPlugin()
+    plugin.setup(PluginServices(framework=SimpleNamespace(self_user_ids=lambda: {'10002'})))
+    assert plugin.service.build_group_batch_l2(batch={'group_id': '123'})['ok']
+    assert plugin.service.build_triggered_l2(item={'subject_user_id': '10001'}, policy={})['ok']
+    assert [call['excluded_user_ids'] for call in calls] == [frozenset({'10002'}), frozenset({'10002'})]
+    missing = MemoryPlugin().service
+    data = {'memory_build': {'l2_lifecycle': {'last_run_at': 1}}}
+    data, result = missing.process_l2_lifecycle(data, 50000)
+    assert result == {'ok': False, 'reason': 'self_identity_unavailable'}
+    assert data['memory_build']['l2_lifecycle']['last_run_at'] == 1
+
+
 def test_l3_builders_use_current_adapter_identity(tmp_path: Path) -> None:
     db_path = tmp_path / 'l2.sqlite3'
     l2.connect_l2(db_path).close()

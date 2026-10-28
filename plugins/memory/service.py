@@ -13,8 +13,17 @@ MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS = 30 * MEMORY_RELIABILITY_DAILY_INTE
 class MemoryPluginService:
     """Memory plugin's implementation of the public memory-service contract."""
 
-    def __init__(self, scope_enabled: Callable[[str], bool] | None = None) -> None:
+    def __init__(self, scope_enabled: Callable[[str], bool] | None = None, identity_provider: Callable[[], set[str]] | None = None) -> None:
         self._scope_enabled = scope_enabled
+        self._identity_provider = identity_provider
+
+    def _self_user_ids(self) -> frozenset[str]:
+        if self._identity_provider is None:
+            return frozenset()
+        try:
+            return frozenset(self._identity_provider())
+        except RuntimeError:
+            return frozenset()
 
     def scope_enabled(self, group_id: str) -> bool:
         return bool(self._scope_enabled is not None and self._scope_enabled(str(group_id or '')))
@@ -46,6 +55,7 @@ class MemoryPluginService:
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
         from plugins.memory.build_l2_memory import build_l2_memory
         return build_l2_memory(
+            excluded_user_ids=self._self_user_ids(),
             group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5,
             replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5,
             max_llm_calls=4, summarizer_timeout_seconds=120,
@@ -63,6 +73,7 @@ class MemoryPluginService:
         build_uid = None if str(policy.get('build_user_scope') or '') == 'group' else uid
         source_message_ids = [prompt_message_id(mid) for mid in (item.get('evidence_message_ids') or []) if prompt_message_id(mid)]
         result = build_l2_memory(
+            excluded_user_ids=self._self_user_ids(),
             user_id=build_uid, group_id=build_gid, max_source_files=80, max_items=5,
             replace_scope=False, extraction_mode='summarizer', staging=False, max_llm_calls=1,
             summarizer_timeout_seconds=120,
@@ -78,7 +89,7 @@ class MemoryPluginService:
 
     def status(self) -> dict[str, Any]:
         from plugins.memory.build_l2_memory import memory_v2_status
-        return memory_v2_status()
+        return memory_v2_status(excluded_user_ids=self._self_user_ids())
 
     def inspect_l2(self, *, user_id: str = '', group_id: str = '', status: str = 'active', limit: int = 20) -> dict[str, Any]:
         from plugins.memory.build_l2_memory import inspect_l2_memory
@@ -132,7 +143,7 @@ class MemoryPluginService:
 
     def daily_audit(self, *, now: float) -> dict[str, Any]:
         from plugins.memory.reliability_controls import collect_daily_audit
-        return collect_daily_audit(now=now)
+        return collect_daily_audit(now=now, excluded_user_ids=self._self_user_ids())
 
     def process_l2_lifecycle(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
         state = data.get('memory_build') if isinstance(data.get('memory_build'), dict) else {}
@@ -148,7 +159,10 @@ class MemoryPluginService:
             retire_l3_profile_items_without_active_evidence,
         )
 
-        l2_result = run_l2_dream_maintenance()
+        self_ids = self._self_user_ids()
+        if not self_ids:
+            return data, {'ok': False, 'reason': 'self_identity_unavailable'}
+        l2_result = run_l2_dream_maintenance(excluded_user_ids=self_ids)
         profile_result = retire_l3_profile_items_without_active_evidence()
         kg_result = refresh_l3_kg_from_l2(
             max_items=1,
@@ -190,7 +204,14 @@ class MemoryPluginService:
                 result[name] = {'skipped': True, 'reason': 'not_due'}
                 continue
             try:
-                report = runner(now=now)
+                if name in {'daily', 'weekly_quality_dry_run'}:
+                    self_ids = self._self_user_ids()
+                    if not self_ids:
+                        result[name] = {'ok': False, 'reason': 'self_identity_unavailable'}
+                        continue
+                    report = runner(now=now, excluded_user_ids=self_ids)
+                else:
+                    report = runner(now=now)
                 state[name] = {'last_run_at': now, 'last_result': report}
                 result[name] = report
                 audit('qqma_memory_reliability_control_completed', control=name, run_id=str(report.get('run_id') or ''), warning_count=len(report.get('warnings') or []), report_path=str(report.get('report_path') or ''))

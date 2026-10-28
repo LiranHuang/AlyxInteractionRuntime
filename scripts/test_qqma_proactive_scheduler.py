@@ -1322,9 +1322,9 @@ def test_memory_service_owns_l2_lifecycle_and_due_window() -> None:
 
     calls = []
     data = {'memory_build': {'l2_lifecycle': {'last_run_at': 1000}}}
-    service = MemoryPluginService()
+    service = MemoryPluginService(identity_provider=lambda: {'999999999'})
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(l2_builder, 'run_l2_dream_maintenance', lambda: calls.append('l2') or {'ok': True}))
+        stack.enter_context(Patch(l2_builder, 'run_l2_dream_maintenance', lambda **kwargs: calls.append('l2') or {'ok': True}))
         stack.enter_context(Patch(l3_builder, 'retire_l3_profile_items_without_active_evidence', lambda: calls.append('profiles') or {'ok': True}))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: calls.append(('kg', kwargs)) or {'ok': True}))
         data, early = service.process_l2_lifecycle(data, 1001)
@@ -1343,12 +1343,12 @@ def test_memory_service_reliability_due_windows_and_failure_retry() -> None:
     from plugins.memory import reliability_controls
 
     calls = []
-    service = memory_service.MemoryPluginService()
+    service = memory_service.MemoryPluginService(identity_provider=lambda: {'999999999'})
     data = {}
     with contextlib.ExitStack() as stack:
         stack.enter_context(Patch(memory_service, 'audit', lambda *_args, **_kwargs: None))
-        stack.enter_context(Patch(reliability_controls, 'collect_daily_audit', lambda *, now: calls.append(now) or {'run_id': 'daily'}))
-        stack.enter_context(Patch(reliability_controls, 'run_weekly_quality_dry_run', lambda *, now: {'run_id': 'weekly'}))
+        stack.enter_context(Patch(reliability_controls, 'collect_daily_audit', lambda *, now, excluded_user_ids: calls.append(now) or {'run_id': 'daily'}))
+        stack.enter_context(Patch(reliability_controls, 'run_weekly_quality_dry_run', lambda *, now, excluded_user_ids: {'run_id': 'weekly'}))
         stack.enter_context(Patch(reliability_controls, 'run_monthly_shadow_recovery', lambda *, now: {'run_id': 'monthly'}))
         data, first = service.process_reliability(data, 1000)
         assert first['daily']['run_id'] == 'daily'
@@ -1357,7 +1357,7 @@ def test_memory_service_reliability_due_windows_and_failure_retry() -> None:
         assert early['daily']['reason'] == 'not_due'
         assert calls == [1000]
 
-        def fail_daily(*, now):
+        def fail_daily(*, now, excluded_user_ids):
             raise RuntimeError('controlled failure')
 
         stack.enter_context(Patch(reliability_controls, 'collect_daily_audit', fail_daily))

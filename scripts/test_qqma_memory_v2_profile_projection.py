@@ -70,6 +70,7 @@ def main() -> None:
         try:
             db_path = root / 'indexes' / 'qqma_memory_v2_l2.sqlite3'
             result = l2.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
                 user_id=owner_id,
                 group_id='group-a',
                 db_path=db_path,

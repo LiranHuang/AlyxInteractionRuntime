@@ -62,11 +62,17 @@ class MemoryPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = MemoryPluginService(scope_enabled=self._scope_enabled)
+        self.service = MemoryPluginService(scope_enabled=self._scope_enabled, identity_provider=self._self_user_ids)
         self.owner_user_ids = [str(item) for item in (self.config.get('owner_user_ids') or ['534612161'])]
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+
+    def _self_user_ids(self) -> set[str]:
+        try:
+            return self.services.framework_bridge().self_user_ids()
+        except RuntimeError:
+            return set()
 
     def _memory_service(self) -> MemoryPluginService:
         """Use an explicit test/embed provider, otherwise this plugin's service."""

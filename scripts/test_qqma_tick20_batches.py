@@ -590,7 +590,7 @@ def test_l2_exact_batch_passes_exact_ordered_records_to_summarizer(tmp_path: Pat
         captured['turns'] = turns
         return []
     with patch.object(l2, '_extract_l2_items_with_summarizer', fake_extract), patch.object(l2, '_pin_summarizer_session_model', lambda: None), patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {}):
-        result = l2.build_l2_memory(group_id='g1', db_path=tmp_path / 'l2.sqlite', staging=False, source_message_ids=[str(i) for i in range(1, 11)], source_records=records)
+        result = l2.build_l2_memory(excluded_user_ids=frozenset({'999999999'}), group_id='g1', db_path=tmp_path / 'l2.sqlite', staging=False, source_message_ids=[str(i) for i in range(1, 11)], source_records=records)
     assert result['source_turns_scanned'] == 10
     assert [turn.message_id for turn in captured['turns']] == [str(i) for i in range(1, 11)]
     assert [turn.text for turn in captured['turns']] == [f'batch-{i}' for i in range(1, 11)]
@@ -673,6 +673,7 @@ def test_l2_exact_batch_exposes_validated_image_paths_to_summarizer(tmp_path: Pa
         return '{"memories":[]}'
     with patch.object(l2, '_call_summarizer', fake_call), patch.object(l2, '_pin_summarizer_session_model', lambda: None), patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {}):
         result = l2.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
             group_id='g1', db_path=tmp_path / 'l2.sqlite', staging=False,
             source_message_ids=['9001'], source_records=[{
                 'message_id': '9001', 'user_id': '1001', 'group_id': 'g1',
@@ -766,6 +767,7 @@ def test_l2_summarizer_closes_loop_and_keeps_single_impactful_event(tmp_path: Pa
          patch.object(l2, 'embed_text', lambda text: [0.0] * l2.VECTOR_DIMENSIONS), \
          patch.object(l2, '_refresh_l2_derived_indexes', lambda **kwargs: {'index_test': True}):
         result = l2.build_l2_memory(
+                excluded_user_ids=frozenset({'999999999'}),
             group_id='111840729', db_path=db_path, staging=False, replace_scope=False,
             source_message_ids=[row['message_id'] for row in source_records],
             source_records=source_records, max_items=5, max_llm_calls=1,
