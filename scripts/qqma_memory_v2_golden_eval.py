@@ -13,7 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_MODEL
+from plugins.memory.build_l2_memory import EMBEDDING_MODEL
 
 
 def cosine(a: list[float], b: list[float]) -> float:

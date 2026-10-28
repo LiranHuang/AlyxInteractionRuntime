@@ -38,7 +38,7 @@ class MemoryPluginService:
         return mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
 
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+        from plugins.memory.build_l2_memory import build_l2_memory
         return build_l2_memory(
             group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5,
             replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5,
@@ -49,7 +49,7 @@ class MemoryPluginService:
 
     def build_triggered_l2(self, *, item: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
         from qq_agent_service.app.message_ids import prompt_message_id
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+        from plugins.memory.build_l2_memory import build_l2_memory
 
         uid = str(item.get('subject_user_id') or '').strip()
         gid = str(item.get('group_id') or '').strip()
@@ -71,11 +71,11 @@ class MemoryPluginService:
         }
 
     def status(self) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import memory_v2_status
+        from plugins.memory.build_l2_memory import memory_v2_status
         return memory_v2_status()
 
     def inspect_l2(self, *, user_id: str = '', group_id: str = '', status: str = 'active', limit: int = 20) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import inspect_l2_memory
+        from plugins.memory.build_l2_memory import inspect_l2_memory
         return inspect_l2_memory(user_id=user_id or None, group_id=group_id or None, status=status, limit=limit)
 
     def recall_l2(self, *, user_id: str, group_id: str = '', query: str, top_k: int = 8, min_score: float = 0.0) -> dict[str, Any]:
@@ -135,7 +135,7 @@ class MemoryPluginService:
             return data, {'skipped': True, 'reason': 'l2_lifecycle_not_initialized'}
         if now - last_run_at < L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS:
             return data, {'skipped': True, 'reason': 'l2_lifecycle_not_due'}
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import run_l2_dream_maintenance
+        from plugins.memory.build_l2_memory import run_l2_dream_maintenance
         from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
             refresh_l3_kg_from_l2,
             retire_l3_profile_items_without_active_evidence,

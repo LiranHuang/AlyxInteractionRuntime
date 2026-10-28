@@ -4,7 +4,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+from plugins.memory import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from plugins.memory import recall_l2_memory as recall
 from plugins.memory.reliability_controls import group_lexicon_coverage_metrics

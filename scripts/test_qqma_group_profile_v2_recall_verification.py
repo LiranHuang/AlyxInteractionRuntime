@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as builder
 from plugins.memory import recall_l3_user_profile as recall
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import VECTOR_DIMENSIONS, connect_l2
+from plugins.memory.build_l2_memory import VECTOR_DIMENSIONS, connect_l2
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:

@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+from plugins.memory import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from plugins.memory import group_memory
 from plugins.memory.reliability_controls import active_l2_l3_coverage_metrics

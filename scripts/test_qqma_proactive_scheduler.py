@@ -906,7 +906,7 @@ def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
 
 
 def test_l2_source_stream_reads_explicit_group_and_user_recent_context() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
 
     group_mid = prompt_message_id('ROBOT1.0_group-source')
     private_mid = prompt_message_id('ROBOT1.0_private-source')
@@ -981,7 +981,7 @@ def test_proactive_plugin_does_not_enqueue_when_memory_disabled() -> None:
 
 def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
     from qqa_plugin_sdk import PluginServices
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
 
     services = PluginServices(service_lookup=lambda _name: None)
     calls = []
@@ -1243,7 +1243,7 @@ def test_memory_plugin_owns_l3_pending_and_excludes_bot_identity() -> None:
 
 def test_memory_service_l3_drain_skips_without_profile_backlog() -> None:
     from plugins.memory.service import MemoryPluginService
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
 
     with Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': []}):
         data, result = MemoryPluginService().process_l3_drain({'memory_build': {}}, 1000, excluded_user_ids=set())
@@ -1253,7 +1253,7 @@ def test_memory_service_l3_drain_skips_without_profile_backlog() -> None:
 
 def test_memory_service_owns_l2_lifecycle_and_due_window() -> None:
     from plugins.memory.service import MemoryPluginService, L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     calls = []
@@ -1306,7 +1306,7 @@ def test_memory_service_reliability_due_windows_and_failure_retry() -> None:
 
 
 def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
     from plugins.memory.service import MemoryPluginService
 
@@ -1347,7 +1347,7 @@ def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
 
 
 def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     now = {'value': 10_000.0}
@@ -1430,7 +1430,7 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
 
 
 def test_l3_group_profile_success_is_not_reinvoked_on_next_drain() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     now = 10_000.0
@@ -1467,7 +1467,7 @@ def test_l3_group_profile_success_is_not_reinvoked_on_next_drain() -> None:
 
 
 def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     now = 20_000.0
@@ -1507,7 +1507,7 @@ def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
 
 
 def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
 
     group_work_calls: list[dict] = []
     with contextlib.ExitStack() as stack:
@@ -1523,7 +1523,7 @@ def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
 
 
 def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
 
     user_calls: list[dict] = []
@@ -1552,7 +1552,7 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
 
 
 def test_l1_recent_triggered_build_uses_group_memory_scope() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
     from plugins.memory.service import MemoryPluginService
 
@@ -1594,7 +1594,7 @@ def test_recent_observation_has_no_hard_coded_active_topic_policy() -> None:
 
 
 def test_private_triggered_memory_build_uses_private_source_scope() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from plugins.memory import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
     from plugins.memory.service import MemoryPluginService
 

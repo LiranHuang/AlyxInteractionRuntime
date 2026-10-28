@@ -56,7 +56,7 @@ class L3Maintenance:
 
 
     def process_drain(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+        from plugins.memory.build_l2_memory import (
             l3_consumer_backlog,
             pending_l3_group_profile_work,
         )

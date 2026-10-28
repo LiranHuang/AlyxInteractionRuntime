@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.memory import recall_l3_user_profile as recall_module
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import VECTOR_DIMENSIONS
+from plugins.memory.build_l2_memory import VECTOR_DIMENSIONS
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
 
 

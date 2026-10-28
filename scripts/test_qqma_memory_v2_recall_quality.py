@@ -88,7 +88,7 @@ def main() -> None:
     def memory_db(_path):
         con = sqlite3.connect(':memory:')
         con.row_factory = sqlite3.Row
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import _ensure_schema
+        from plugins.memory.build_l2_memory import _ensure_schema
         _ensure_schema(con)
         for key, subject, group, scope in (('private-a', 'u1', '', 'private'), ('group-a', 'u1', 'g1', 'group'), ('group-b', 'u2', 'g1', 'group')):
             con.execute('''INSERT INTO l2_items (id,content,subject_user_id,group_id,scope,confidence,source_type,source_ids_json,metadata_json,created_at,last_seen_at,quality_flags_json,embedding_json,source_hash,status) VALUES (?,?,?,?,?,.9,'test','[]','{}','2026','2026','[]','[]',?,'active')''', (key, '喜欢短发', subject, group, scope, key))
@@ -126,7 +126,7 @@ def main() -> None:
         import json
         con = sqlite3.connect(':memory:')
         con.row_factory = sqlite3.Row
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import _ensure_schema
+        from plugins.memory.build_l2_memory import _ensure_schema
         _ensure_schema(con)
         rows = (('r12', ['u1', 'u2'], 'group', 'g1'), ('r13', ['u1', 'u3'], 'group', 'g1'), ('r23', ['u2', 'u3'], 'group', 'g1'),
                 ('bad_private', ['u1', 'u2'], 'private', 'g1'), ('bad_empty_group', ['u1', 'u2'], 'group', ''),
@@ -172,7 +172,7 @@ def main() -> None:
     def tail_db(_path):
         con = sqlite3.connect(':memory:')
         con.row_factory = sqlite3.Row
-        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import _ensure_schema
+        from plugins.memory.build_l2_memory import _ensure_schema
         _ensure_schema(con)
         for index in range(30):
             content = '群内键帽指贱猫' if index == 29 else '无关聊天'

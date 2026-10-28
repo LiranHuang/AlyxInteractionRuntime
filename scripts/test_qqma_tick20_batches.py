@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from plugins.proactive import runtime as scheduler
 from plugins.memory import assemble_qqma_tick_memory_prompt as assembler
-from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+from plugins.memory import build_l2_memory as l2
 
 
 def _state(path: Path) -> dict:
@@ -556,7 +556,7 @@ def test_timeout_batch_side_failures_retry_independently_with_stable_idempotency
 
 
 def test_l2_exact_batch_passes_exact_ordered_records_to_summarizer(tmp_path: Path) -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+    from plugins.memory import build_l2_memory as l2
     captured = {}
     records = [{'message_id': str(i), 'user_id': '1001', 'group_id': 'g1', 'text': f'batch-{i}'} for i in range(1, 11)]
     records.insert(0, {'message_id': 'outside-before', 'user_id': '1001', 'group_id': 'g1', 'text': 'outside'})
@@ -602,7 +602,7 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
         def fake_build_l2(**kwargs):
             captured.update(kwargs); return {'ok': True}
         from plugins.memory.service import MemoryPluginService
-        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService), patch('qq_agent_service.app.qqma_memory_v2.build_l2_memory.build_l2_memory', fake_build_l2):
+        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService), patch('plugins.memory.build_l2_memory.build_l2_memory', fake_build_l2):
             scheduler._run_group_batch_l2(batch)
         assert captured['source_message_ids'] == ids
         assert [row['message_id'] for row in captured['source_records']] == ids
@@ -771,7 +771,7 @@ def test_l2_summarizer_closes_loop_and_keeps_single_impactful_event(tmp_path: Pa
 
 
 def test_l2_deterministic_salience_keeps_one_off_enduring_sleep_distress_without_generalizing_profanity() -> None:
-    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
+    from plugins.memory import build_l2_memory as l2
 
     turns = [
         {

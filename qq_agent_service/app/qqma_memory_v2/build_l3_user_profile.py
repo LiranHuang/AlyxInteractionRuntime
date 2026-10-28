@@ -20,7 +20,7 @@ from qq_agent_service.app.document_storage import (
     atomic_write_json_object,
     read_json_object,
 )
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+from plugins.memory.build_l2_memory import (
     AUDITED_RESTORE_SOURCE_CONTEXT_SHA256,
     L3_GRAPH_CONSUMER,
     L3_PROFILE_CONSUMER,

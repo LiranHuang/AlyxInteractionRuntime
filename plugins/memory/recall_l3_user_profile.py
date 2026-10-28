@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, embed_text, embed_texts
+from plugins.memory.build_l2_memory import EMBEDDING_BACKEND, embed_text, embed_texts
 from plugins.memory.recall_query_guard import should_skip_recall_query
 from plugins.memory.recall_hybrid import lexical_relevance, rerank_and_admit
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (

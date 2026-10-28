@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+from plugins.memory.build_l2_memory import (
     EMBEDDING_BACKEND,
     EMBEDDING_MODEL,
     VECTOR_DIMENSIONS,

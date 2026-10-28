@@ -1,3 +1,4 @@
+"""L2 memory construction owned by the Memory plugin."""
 from __future__ import annotations
 
 import argparse

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
-from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
+from plugins.memory.build_l2_memory import (
     BOT_USER_IDS,
     MEMORY_KIND_GROUP_LEXICON,
     L3_CONSUMER_PROCESSOR_VERSIONS,
